@@ -40,7 +40,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     ),
     ("ps", &["-a"], &["--status"]),
     ("logs", &["-f"], &["--tail", "--since"]),
-    ("restart", &[], &[]),
+    ("restart", &["--no-deps"], &[]),
     ("start", &[], &[]),
     ("stop", &[], &[]),
     ("kill", &[], &["-s"]),
@@ -77,17 +77,13 @@ static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 15] = [
+const SENTENCES: [(&str, &str); 14] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
         "bigbrotr init",
     ),
     ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
-    (
-        "bigbrotr config check -v has them all",
-        "bigbrotr config check -v",
-    ),
     (
         "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",

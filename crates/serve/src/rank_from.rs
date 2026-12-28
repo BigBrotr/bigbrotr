@@ -61,7 +61,10 @@ impl RankFrom {
         let newest = *runs.first().ok_or_else(Problem::internal)?;
         let need = need(newest);
         if need > self.bound {
-            return Err(core.too_large(newest, need, self.bound).await.into());
+            return Err(core
+                .too_large(newest, (need, self.bound), budget)
+                .await
+                .into());
         }
         let held = self.graphs.held(&runs);
         if held.as_ref().is_some_and(|held| held.run != newest) {

@@ -296,9 +296,10 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
         row("open", RELAY, Some(of), open(c));
     }
     if let Some(c) = &l.read {
-        let events = c.events.map(|n| {
-            let events = if n == 1 { "event" } else { "events" };
-            fmt::said(&format!("{} {events} before EOSE", fmt::count(n.into())))
+        let events = c.events.map(|n| match (n, c.status) {
+            (0, CheckStatus::Ok) => fmt::said("EOSE with no event"),
+            (1, _) => fmt::said("1 event"),
+            (n, _) => fmt::said(&format!("{} events", fmt::count(n.into()))),
         });
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
         row(

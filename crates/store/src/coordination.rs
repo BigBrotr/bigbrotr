@@ -100,6 +100,11 @@ impl UrlRow {
         RelayId(u32::try_from(self.relay).unwrap_or(0))
     }
 
+    /// The host of the row.
+    pub fn host(&self) -> u32 {
+        u32::try_from(self.host).unwrap_or(0)
+    }
+
     /// The relay of the row when its URL is `url`: `None` when the row is that of another relay of the host.
     pub fn of(&self, url: &RelayUrl) -> Option<RelayId> {
         (self.url == url.as_str()).then(|| self.relay())
@@ -267,6 +272,18 @@ impl Coordination {
         Ok(row.into())
     }
 
+    /// As `measured`, of a relay in any state, also an alias or a blocked one: a person asked for the check of it.
+    pub async fn in_any_state(&self, relay: RelayId) -> Result<RelayLookup, Error> {
+        let key = relay_key(relay)?;
+        let row = self
+            .run(Again::Always, |c| async move {
+                let row = relay_status::read(&c, key).await;
+                (c, row)
+            })
+            .await?;
+        Ok(Some(row).into())
+    }
+
     /// The URL of the relay with the number `relay`, for a command that names a relay by the number that logs and
     /// notifications print (docs/spec/cli.md#grammar); `None` when no relay has it. The pseudo relay of an import has
     /// no host and is no relay to name.
@@ -282,6 +299,23 @@ impl Coordination {
             .await?;
         let row = rows.into_iter().find(|r| r.host.is_some());
         Ok(row.and_then(|r| canonical(&r.url).ok()))
+    }
+
+    /// The URLs of at most `most` relays whose host has `word`, the `active` ones first and of them the shortest, for a
+    /// person who wrote a part of a host. None of them has a secret path.
+    pub async fn relays_named(&self, word: &str, most: i64) -> Result<Vec<String>, Error> {
+        let sql = "SELECT url FROM relay WHERE host IS NOT NULL AND state <> 'alias' AND NOT secret_path \
+                   AND strpos(split_part(url, '/', 3), $1) > 0 \
+                   ORDER BY state <> 'active', length(url), url LIMIT $2";
+        let rows = self
+            .run(Again::Always, |c| async move {
+                let rows = c.query(sql, &[&word, &most]).await;
+                (c, rows.map_err(pg_error("read the relays with a name")))
+            })
+            .await?;
+        rows.iter()
+            .map(|row| pg::rows::get(row, 0, "read the relays with a name"))
+            .collect()
     }
 
     /// W, in Unix milliseconds: the highest `w` of the live lane, as `Store::w_ms` reads it; `None` before its first

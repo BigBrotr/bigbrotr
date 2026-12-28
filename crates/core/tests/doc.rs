@@ -5584,7 +5584,7 @@ fn rank_state_words() {
     assert_eq!(states.len(), 5, "{states:?}");
     words::<RankState>(&states);
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
-    assert_eq!(ranks.len(), 5, "{ranks:?}");
+    assert_eq!(ranks.len(), 6, "{ranks:?}");
     words::<RankSurface>(&ranks);
     let search = quoted_words("res-meta", "`search` is ", ";");
     assert_eq!(search.len(), 3, "{search:?}");

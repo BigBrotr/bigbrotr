@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
-use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_months};
+use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{after_relay, urls};
 use super::relay::{and_relay, is_collected};
@@ -29,11 +29,16 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["selective_absence", "selective_absence_author"],
     daily: &[],
     monthly: &[],
-    by_run: Some("month"),
+    by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
 const VIEW: &str = "bb.selective_absence";
 const AUTHORS: &str = "bb.selective_absence_author";
+
+/// The cells `a` but those of an author whom a person removed by name: the table holds them until it is built again, and no
+/// answer gives them from the start of the removal on (docs/spec/data.md#stays-removed).
+const NOT_REMOVED: &str = "concat('\"', lower(hex(a.author)), '\"') NOT IN \
+                           (SELECT arg FROM bigbrotr.prune_log WHERE what = 'author')";
 
 /// The cells of a page at most, 330 bytes each as JSON (a start value): a page ends before the item whose cells do not
 /// fit, and an item with more is a page of its own, with the cells of the most missing events.
@@ -196,7 +201,7 @@ pub async fn selective_absence(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         let cells = items.is_some().then_some(cells);
         if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
             missing.0.insert(0, ("authors".to_owned(), *word));
@@ -251,7 +256,7 @@ async fn expected(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Expect
         .await
 }
 
-/// The condition of the cells of `items` that pass the thresholds of `ask`; `None` when no item can have one, as its own
+/// The condition of the cells `a` of `items` that pass the thresholds of `ask`; `None` when no item can have one, as its own
 /// share is not below `relay_share`. A cell of which nothing is known to be missing, and none was audited, has no share
 /// (`known_share`), so it passes none, also an `author_share` of 0.
 fn passing<'a>(
@@ -266,7 +271,7 @@ fn passing<'a>(
     (!of.is_empty()).then(|| {
         format!(
             "(month, relay, kind) IN ({}) AND (audited > 0 OR refused_or_never > 0) \
-             AND (refused_or_never + removed) / expected >= {}",
+             AND (refused_or_never + removed) / expected >= {} AND {NOT_REMOVED}",
             of.join(", "),
             ask.author_share
         )
@@ -283,7 +288,7 @@ async fn standing_out(
         return Ok(HashMap::new());
     };
     let sql = format!(
-        "SELECT month, relay, kind, count() FROM bigbrotr.selective_absence_author WHERE {passing} \
+        "SELECT month, relay, kind, count() FROM bigbrotr.selective_absence_author AS a WHERE {passing} \
          GROUP BY month, relay, kind"
     );
     let rows: Vec<(u32, u32, u16, u64)> = r.rows("authors that stand out", &sql, &[]).await?;

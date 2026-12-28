@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing, Page,
-    RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface,
-    RankedKey, Sought,
+    RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun, RankStatus,
+    RankSurface, RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
@@ -438,11 +438,15 @@ impl Query {
     }
 
     /// `503 rank-unavailable`: the graph of `run` needs `need_bytes` of memory, and the walks may have `bound_bytes`.
-    pub async fn too_large(&self, run: Walked, need_bytes: u64, bound_bytes: u64) -> ReadError {
-        let status: Result<Option<RankStatus>, ReadError> = self.of_maintain(RANK).await;
-        match status {
-            Ok(status) => ReadError::RankUnavailable {
-                last: status.and_then(|s| s.last),
+    pub async fn too_large(
+        &self,
+        run: Walked,
+        (need_bytes, bound_bytes): (u64, u64),
+        budget: Budget,
+    ) -> ReadError {
+        match self.last_run(Rest::of(budget)).await {
+            Ok((last, _)) => ReadError::RankUnavailable {
+                last,
                 first: None,
                 over: Some(RankOver {
                     as_of: date(run.as_of.into()),
@@ -467,15 +471,14 @@ impl Query {
         let runs = rest.within(self.kept_runs(rest)).await;
         let runs = runs.map_err(|e| of_rank(e, rest.budget))?;
         if runs.is_empty() {
-            let status: Option<RankStatus> = self.of_maintain(RANK).await?;
-            let (last, over) = status.map_or((None, None), |s| (s.last, s.over));
+            let (last, over) = self.last_run(rest).await?;
             // a graph that was ranked is of days that were counted, also while their tables are built again
             let is_first = last.is_none() && over.is_none();
             let first = async {
-                Ok(match self.last_day(&["kind_day"], rest).await? {
-                    Err(_) if is_first => Some(Box::new(self.first_count(rest).await?)),
-                    _ => None,
-                })
+                if !is_first || self.last_day(&["kind_day"], rest).await?.is_ok() {
+                    return Ok(None);
+                }
+                Ok(Some(Box::new(self.first_count(rest).await?)))
             };
             let first = rest.within(first).await;
             let first = first.map_err(|e: LookupError| of_rank(e, rest.budget))?;
@@ -501,17 +504,30 @@ impl Query {
         Ok(found.into_iter().next())
     }
 
-    /// Why there is no rank with seeds and no run that has its keys. By the last run, not by the word of maintain, which
-    /// can be a tick older than the loss of the keys.
-    pub(crate) async fn unranked(&self) -> Result<RankSurface, ReadError> {
-        let status: Option<RankStatus> = self.of_maintain(RANK).await?;
-        Ok(match status {
-            Some(RankStatus { over: Some(_), .. }) => RankSurface::OverTheMemoryBound,
-            Some(RankStatus {
-                last: Some(last), ..
-            }) if last.converged => RankSurface::ComputedAnew,
-            _ => RankSurface::NoConvergedRun,
+    /// Why there is no rank with seeds and no run that has its keys.
+    pub(crate) async fn unranked(&self, rest: Rest) -> Result<RankSurface, ReadError> {
+        Ok(match self.last_run(rest).await? {
+            (_, Some(_)) => RankSurface::OverTheMemoryBound,
+            (Some(last), None) if last.converged => RankSurface::ComputedAnew,
+            (_, None) => RankSurface::NoConvergedRun,
         })
+    }
+
+    /// The last run, converged or not, and the graph over the bound for which maintain made none after it. The run is that
+    /// of the record: the row of maintain can be a tick older than the loss of its keys, and names none before maintain has
+    /// read the runs.
+    async fn last_run(&self, rest: Rest) -> Result<(Option<RankRun>, Option<RankOver>), ReadError> {
+        let sql = "SELECT run, as_of, passes, converged FROM bigbrotr.rank_runs FINAL ORDER BY run DESC LIMIT 1";
+        let run = rest.within(self.read(sql, "the last run of the ranking", rest));
+        let run: Vec<(u32, u16, u16, u8)> = run.await.map_err(|e| of_rank(e, rest.budget))?;
+        let last = run.first().map(|&(run, as_of, passes, converged)| RankRun {
+            run,
+            as_of: date(as_of.into()),
+            passes,
+            converged: converged == 1,
+        });
+        let status: Option<RankStatus> = self.of_maintain(RANK).await?;
+        Ok((last, status.and_then(|status| status.over)))
     }
 
     async fn key(&self, run: u32, key: &PubKey, rest: Rest) -> Result<Key, ReadError> {

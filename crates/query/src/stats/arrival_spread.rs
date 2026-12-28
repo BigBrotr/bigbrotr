@@ -115,7 +115,7 @@ pub async fn arrival_spread(
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
         let first_day = first_day(r, frame.day).await?;
-        let mut items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let mut items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         if first_day.is_some() && items.as_ref().is_some_and(Vec::is_empty) {
             missing.0.push(("items".to_owned(), MissingWord::NotYet));
             items = None;

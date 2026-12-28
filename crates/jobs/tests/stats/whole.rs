@@ -1,7 +1,8 @@
 //! The tables of lists that a day changes for its authors alone (docs/spec/statistics.md#changed-authors).
 
+use bigbrotr_core::PubKey;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::prune::{self, Action, Poorer};
 
 use crate::graph::open;
 use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
@@ -71,10 +72,10 @@ async fn equals_a_rebuild(rig: &Rig, day: i32) {
 
 // Property: a day reads the lists of the authors with a new version alone, and after each day the two tables equal a
 // rebuild from every version: with versions in a random order, late ones between two older ones, two of one second, a
-// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions
-// of it out of `list_span` by the rebuild that it queues; `write_relay_span` keeps them and needs none; and the days after
-// it go on right. Source of truth: the rebuild, whose rows `graph::follow_span_equals_direct` and
-// `authors::relay_list_equals_direct` compare with the record.
+// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month leaves of it the newest
+// list of an author alone; the rebuild that it queues takes the others out of `list_span`; `write_relay_span` keeps them and
+// needs none; and the days after it go on right. Source of truth: the rebuild, whose rows
+// `graph::follow_span_equals_direct` and `authors::relay_list_equals_direct` compare with the record.
 #[tokio::test]
 async fn changed_authors_equals_rebuild() {
     let rig = Rig::new().await;
@@ -93,7 +94,7 @@ async fn changed_authors_equals_rebuild() {
 
     let before = [rows(&rig, LISTS[0]).await, rows(&rig, LISTS[1]).await];
     prune_before(&rig, "2026-11").await;
-    let left = "SELECT count() FROM events WHERE kind = 10002 AND created_at < 1793491200";
+    let left = "SELECT count() - uniqExact(pubkey) FROM events WHERE kind = 10002 AND created_at < 1793491200";
     assert_eq!(rig.read(left).await, ["0"]);
     let gone =
         "SELECT countIf(t_from < 1793491200) > 0 FROM write_relay_span FINAL WHERE url != ''";
@@ -258,7 +259,8 @@ async fn a_refetched_list_has_its_keys() {
 
 // Property: a prune that takes only sightings asks for a rebuild too, and until it has run no day goes into a table of
 // lists: a list dated more than a day after it came does not compete, and does once its arrival is only its insert day.
-// The lists after it close the right one. Source of truth: the lists written here, and a rebuild.
+// The lists after it close the right one. The removal of an author with no event asks for none. Source of truth: the
+// lists written here, and a rebuild.
 #[tokio::test]
 async fn a_prune_of_sightings_rebuilds_the_lists() {
     let rig = whole_rig().await;
@@ -288,6 +290,12 @@ async fn a_prune_of_sightings_rebuilds_the_lists() {
     rig.run(D + 3).await;
     assert_eq!(rig.read(&open(3)).await, edge(3));
     follows_stand(&rig, D + 3).await;
+
+    let stranger = Action::Author(PubKey([0xee; 32]));
+    let name = stranger.name();
+    let doc = prune::apply(rig.db.store(), stranger, Some(&name), false).await;
+    assert!(doc.unwrap().id.is_some());
+    assert!(trigger(&rig, D + 3).await.is_none());
 }
 
 // Property: a list that `prune --marked --to meta` lowered asks for a rebuild, after which its keys follow nobody, and

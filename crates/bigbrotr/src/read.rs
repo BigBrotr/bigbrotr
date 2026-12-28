@@ -73,6 +73,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         let mut is_first = true;
         out.pages(
             &args.page,
+            |_| "no key is in this ranking".to_owned(),
             async |after| {
                 let doc = core.rank(&ask, limit, after, Budget::OPERATOR).await;
                 let doc = doc.map_err(|e| unranked(&e))?;
@@ -124,7 +125,7 @@ async fn estimate(
     })?;
     let need = run.need_bytes(1);
     if need > bound {
-        return Err(core.too_large(run, need, bound).await);
+        return Err(core.too_large(run, (need, bound), budget).await);
     }
     let from = core.walk_source(run, from, budget).await?;
     if out.style().tty {
@@ -165,11 +166,22 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         out.pages(
             &args.page,
+            // before the first counted day nothing was looked for: `when_counted` says it
+            |doc| match doc.first_count {
+                Some(_) => String::new(),
+                None => "no relay and no month matches".to_owned(),
+            },
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
                 let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
                 let doc = doc.await.map_err(|e| Failure::read(&e))?;
-                when_counted(out, doc.first_count.as_ref().filter(|_| after.is_none()));
+                let first = doc.first_count.as_ref().filter(|_| after.is_none());
+                // `-q` in a pipe has no text that could say why there is no row
+                let is_silent = out.style().quiet && !out.style().tty && !out.json();
+                if let Some(first) = first.filter(|_| is_silent) {
+                    return Err(Failure::read(&ReadError::NoStatistics(first.clone())));
+                }
+                when_counted(out, first);
                 Ok(doc)
             },
             |doc| doc.page.next.as_ref(),
@@ -255,6 +267,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         }
         out.pages(
             &args.page,
+            render::query::no_event,
             async |cursor| {
                 let page = events(&core, &filter, newest, cursor).await?;
                 // A pipe has the rows alone, so there a short page would look like the last one.
@@ -556,8 +569,10 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
-            if !out.style().tty {
-                under(out, &doc, &mut Vec::new());
+            if notes_apart(out, false) {
+                for line in render::stats::notes(&doc, out.style()) {
+                    out.line(&line);
+                }
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
@@ -639,8 +654,8 @@ enum Ask<'a> {
     Relay(RelayAsk),
 }
 
-/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr, each line
-/// once.
+/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr after the last
+/// page, each line once.
 async fn answer<D: render::stats::Paged + JsonSchema>(
     out: &Out,
     page: &Page,
@@ -652,30 +667,30 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
     let read = async |after: Option<&str>| {
         let doc = read(Paging { limit, after }).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
-        if is_csv || !out.style().tty {
-            under(out, &doc, &mut said);
+        if notes_apart(out, is_csv) {
+            render::stats::notes_of_walk(&mut said, render::stats::notes(&doc, out.style()));
         }
         Ok(doc)
     };
-    if is_csv {
-        return out.csv(page, read, |doc| doc.next()).await;
+    let none = render::stats::none::<D>;
+    let code = match is_csv {
+        true => out.csv(page, read, |doc| doc.next()).await,
+        false => {
+            let rows = render::stats::answer;
+            out.pages(page, none, read, |doc| doc.next(), rows).await
+        }
+    };
+    // also when a later page failed: the rows before it are printed
+    for line in &said {
+        out.line(line);
     }
-    out.pages(page, read, |doc| doc.next(), render::stats::answer)
-        .await
+    code
 }
 
-/// The lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
-fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
+/// Whether the lines of an answer that are no rows go to stderr.
+fn notes_apart(out: &Out, is_csv: bool) -> bool {
     let style = out.style();
-    if out.json() || style.quiet {
-        return;
-    }
-    for line in render::stats::notes(doc, style) {
-        if !said.contains(&line) {
-            out.line(&line);
-            said.push(line);
-        }
-    }
+    (is_csv || !style.tty) && !out.json() && !style.quiet
 }
 
 /// The question of `cmd`, or the refusal of what no retry can change.

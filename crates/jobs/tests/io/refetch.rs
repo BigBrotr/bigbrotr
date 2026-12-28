@@ -4,8 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::{RefetchEnded, RefetchOpen, Refetches};
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, unix_ms};
 use bigbrotr_jobs::io::refetch::{self, Action, KindPlan, RefetchCmd, RefetchDoc, Step};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_store::ops::prune::Poorer;
@@ -144,30 +145,31 @@ async fn dry_run_writes_nothing() {
         let held: u64 = rig.read(&sql(held)).await[0].parse().unwrap();
         (all, all - held)
     };
-    let plan = |kind: u16, (events, no_holder): (u64, u64)| KindPlan {
+    // The content of each event here is one byte.
+    let plan = |kind: u16, from: &[&str], (events, no_holder): (u64, u64)| KindPlan {
         kind,
-        level: "full",
+        level: "full".to_owned(),
+        from: Some(from.iter().map(|l| (*l).to_owned()).collect()),
         events: Some(events),
         no_holder: Some(no_holder),
+        content_bytes: Some(events - no_holder),
     };
     let (long, app) = (direct(30_023, 0).await, direct(30_078, 0).await);
     assert_eq!((long, app), ((7, 2), (1, 0)));
 
     let doc = run(&rig, "--kinds 30078,30023 --dry-run").await.unwrap();
     assert_eq!((doc.action, doc.since), (Action::Planned, Some(0)));
-    assert_eq!(doc.kinds, [plan(30_078, app), plan(30_023, long)]);
-    let text = doc.to_string();
-    let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("plan ")).collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    assert!(
-        lines[1].contains("kind 30023 → full · 7 events") && lines[1].contains(" 2 "),
-        "{text}"
+    let both = ["lean", "meta"];
+    assert_eq!(
+        doc.kinds,
+        [plan(30_078, &["lean"], app), plan(30_023, &both, long)]
     );
     let json = serde_json::to_value(&doc).unwrap();
     assert_eq!(json["format"], "bigbrotr.refetch/1");
     assert_eq!(
         json["kinds"][1],
-        serde_json::json!({"kind": 30023, "level": "full", "events": 7, "no_holder": 2})
+        serde_json::json!({"kind": 30023, "level": "full", "from": both, "events": 7, "no_holder": 2,
+                           "content_bytes": 5})
     );
 
     let doc = run(&rig, "--kinds 30000-30100,7 --since 2026-12 --dry-run")
@@ -177,7 +179,11 @@ async fn dry_run_writes_nothing() {
     assert_eq!(since, (5, 2));
     assert_eq!(
         doc.kinds,
-        [plan(30_023, since), plan(30_078, app), plan(7, (0, 0))]
+        [
+            plan(30_023, &both, since),
+            plan(30_078, &["lean"], app),
+            plan(7, &[], (0, 0))
+        ]
     );
     for rows in ["SELECT name FROM job", ROWS] {
         assert_eq!(pg(&rig, rows).await, Vec::<String>::new());
@@ -318,7 +324,22 @@ async fn pages_go_out_in_the_room_of_the_job() {
          FROM numbers(34000) ARRAY JOIN [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2] AS r"
     ))
     .await;
+    let standing = async || refetch::standing(rig.db.store()).await.unwrap();
+    assert_eq!(standing().await, None);
     let doc = run(&rig, "--kinds 30023,1").await.unwrap();
+    let open = |kind, events, done| RefetchOpen {
+        kind,
+        started_ms: (events > 0).then(|| unix_ms(now())),
+        events: Some(events).filter(|n| *n > 0),
+        done,
+        no_holder: 0,
+    };
+    let waits = Refetches {
+        open: Some(open(30_023, 0, 0)),
+        behind: vec![1],
+        ended: None,
+    };
+    assert_eq!(standing().await.as_ref(), Some(&waits));
     assert_eq!(
         doc.kinds.iter().map(|k| k.kind).collect::<Vec<_>>(),
         [30_023, 1]
@@ -342,6 +363,12 @@ async fn pages_go_out_in_the_room_of_the_job() {
             }
             Step::Idle => panic!("the job is gone"),
         }
+        // An event is done once its row is gone, not when its page is written.
+        let done = |steps: u64| Refetches {
+            open: Some(open(30_023, 34_000, 17_000 * steps)),
+            ..waits.clone()
+        };
+        assert_eq!(standing().await, Some(done(steps - 1)));
         let rows = pg(&rig, ROWS).await;
         // The month whole: 16,000 rows are the room, and the page that goes over it goes whole.
         assert_eq!(rows.len(), 17_000);
@@ -354,6 +381,7 @@ async fn pages_go_out_in_the_room_of_the_job() {
             );
         }
         rig.pg("DELETE FROM refetch").await;
+        assert_eq!(standing().await, Some(done(steps)));
         if steps == 1 {
             // Those of the first month, richer.
             let (id, _) = asked.first_key_value().unwrap();
@@ -382,12 +410,32 @@ async fn pages_go_out_in_the_room_of_the_job() {
         pg(&rig, sign).await,
         [r#"refetch:30023 done {"lean": 17000}"#, "refetch:1 queued "]
     );
+    let ended = |kind, events, raised| RefetchEnded {
+        kind,
+        ended_ms: unix_ms(now()),
+        events,
+        raised,
+        not_served: events - raised,
+        no_holder: 0,
+    };
+    let next = Refetches {
+        open: Some(open(1, 0, 0)),
+        behind: Vec::new(),
+        ended: Some(ended(30_023, 34_000, 17_000)),
+    };
+    assert_eq!(standing().await, Some(next));
     assert_eq!(step(&rig).await, Step::Runs(Kind(1)));
     assert_eq!(pg(&rig, ROWS).await, [format!("{} 1", hex32(2, 0))]);
     // It served nothing: collect deletes the row once it asked for its id three times.
     rig.pg("DELETE FROM refetch").await;
     assert!(matches!(step(&rig).await, Step::Ended { kind: 1, .. }));
     assert_eq!(step(&rig).await, Step::Idle);
+    let last = Refetches {
+        open: None,
+        behind: Vec::new(),
+        ended: Some(ended(1, 1, 0)),
+    };
+    assert_eq!(standing().await, Some(last));
 }
 
 // Property: an event that a mark lowered to `meta` is not what a refetch left, so the kind has its tags again: no refetch
@@ -445,7 +493,7 @@ async fn cancel_leaves_no_row() {
         [30_078]
     );
     let doc = run(&rig, "--cancel").await.unwrap();
-    assert!(doc.kinds.is_empty() && doc.to_string().contains("no refetch runs or waits"));
+    assert_eq!((doc.action, doc.kinds.len()), (Action::Cancelled, 0));
     assert_eq!(step(&rig).await, Step::Idle);
 
     for _ in 0..5 {

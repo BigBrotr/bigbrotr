@@ -10,16 +10,19 @@ use serde_json::Value;
 use crate::common::{OPS, asked, get, private, query_storing, start};
 use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
-use crate::watched::{ALIAS, ONION, cell, hrefs, page, percent, rows, serve, watched, words};
+use crate::watched::{
+    ALIAS, ONION, cell, chosen, hrefs, page, percent, rows, serve, watched, words,
+};
 
 type Row = Vec<(String, String)>;
 
-/// The rows of the list, by the address of their relay.
+/// The rows of the list, by the address of their relay: the first word of its cell, before what is under it.
 fn list(page: &[Tag]) -> Vec<(String, Row)> {
     let rows = rows(within(page, "list")).into_iter();
     let named = rows.map(|row| {
         let named = |(label, _): &&(String, String)| label.is_empty();
-        (row.iter().find(named).unwrap().1.clone(), row)
+        let cell = &row.iter().find(named).unwrap().1;
+        (cell.split(' ').next().unwrap().to_owned(), row)
     });
     named.collect()
 }
@@ -227,6 +230,65 @@ async fn directory_fields() {
     ));
 }
 
+// Property (`web::directory_choice`): the directory says of each relay what a person chooses it by, in the words of the
+// document: what it asks for and which source says so, what it did with a written event, how far back it goes beside what
+// it declares, how many authors name it, and under the name of a relay that it gives direct messages to anyone. What was
+// not measured has its word and never a "no"; the collection has none of these columns. Source of truth:
+// `/v1/relays` over the same socket, and the rows of `chosen` by hand.
+#[tokio::test]
+async fn directory_choice() {
+    let db = chosen().await;
+    let addr = serve(&db).await;
+    let found = page(&asked(addr, "/relays?view=directory&limit=100", OPS).await);
+    let list = list(&found);
+    let of = |url: &str| {
+        let row = row(&list, url);
+        ["access", "writes", "keeps", "declared by, authors"].map(|name| cell(row, name).to_owned())
+    };
+    assert_eq!(
+        of("wss://r8.example"),
+        ["open", "stored, kept 24 h", "90 d measured", "1,234"]
+    );
+    assert_eq!(
+        of("wss://r9.example"),
+        ["auth", "refused", "no limit seen", "1"]
+    );
+    let doc = json(addr, "/v1/relays?sort=reachable_share&limit=100").await;
+    let mut unknown = 0;
+    for item in doc["items"].as_array().unwrap() {
+        let url = item["relay"].as_str().unwrap();
+        let [access, writes, keeps, _] = of(url);
+        let missing = |field: &str| item["missing"][field].as_str();
+        if missing("writes") == Some("not_tested") {
+            assert_eq!(writes, "not tested", "{url}");
+            unknown += 1;
+        }
+        if missing("keeps.audited_ms") == Some("not_audited") {
+            assert_eq!(keeps, "not audited", "{url}");
+        }
+        assert_eq!(
+            missing("access") == Some("not_measured"),
+            access == "not measured by this installation",
+            "{url}: {access}"
+        );
+    }
+    assert!(unknown > 10, "{unknown}");
+    let titles: Vec<&str> = found.iter().filter_map(|t| t.get("title")).collect();
+    let title = "no NIP-11 document is read; it asked here for: auth";
+    assert!(titles.contains(&title), "{titles:?}");
+    let line = "serves direct-message kinds without AUTH";
+    let main = words(within(&found, "main"));
+    assert_eq!(main.matches(line).count(), 1, "{main}");
+    assert!(main.contains(&format!("r9.example {line}")), "{main}");
+
+    let collection = page(&asked(addr, "/relays?view=collection", OPS).await);
+    let main = words(within(&collection, "main"));
+    assert!(
+        !main.contains(line) && !main.contains("not tested"),
+        "{main}"
+    );
+}
+
 // Property (`web::directory_missing_columns`): a view has no column of a field that no relay has, and no empty one: with
 // no reach the directory is sorted by the events seen and shows them. Source of truth: `/v1/relays` over the same socket.
 #[tokio::test]
@@ -237,7 +299,9 @@ async fn directory_missing_columns() {
     let with = list(&with);
     let columns = labels(&with);
     assert!(columns.contains(&"reachable, 30 d") && !columns.contains(&"events seen, 30 d"));
-    for field in ["access", "writes", "keeps", "declared by"] {
+    // the checks read these relays; nothing wrote to them, no audit compared them and no day of the relay lists is closed
+    assert!(columns.contains(&"access"));
+    for field in ["writes", "keeps", "declared by, authors"] {
         assert!(!columns.contains(&field), "{field}");
     }
     crate::world::ch(&db, "TRUNCATE TABLE relay_reach").await;
@@ -367,9 +431,12 @@ async fn directory_presets_and_form() {
         );
     }
     // a filter that the page has no list of stands on it while the request has it
-    let filtered = page(&asked(addr, "/relays?view=directory&writes=kept", OPS).await);
-    assert!(filtered.iter().any(|t| t.text == "kept"));
-    assert!(!found.iter().any(|t| t.text == "kept"));
+    for (query, word) in [("writes=kept", "kept"), ("socket=backoff", "backoff")] {
+        let target = format!("/relays?view=directory&{query}");
+        let filtered = page(&asked(addr, &target, OPS).await);
+        assert!(filtered.iter().any(|t| t.text == word), "{query}");
+        assert!(!found.iter().any(|t| t.text == word), "{query}");
+    }
 
     let form = found
         .iter()
@@ -433,9 +500,18 @@ async fn relay_list_pages() {
     let known = page(&asked(addr, "/relays?scope=known&limit=100", OPS).await);
     let known = list(&known);
     assert_eq!(cell(row(&known, ALIAS), "state"), "alias");
+    let since: String = db
+        .postgres()
+        .query_one(
+            "SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM relay_state_log WHERE relay = 19",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     assert_eq!(
         cell(row(&known, "wss://r19.example"), "state"),
-        "dormant down"
+        format!("dormant down since {since}")
     );
 
     let part = page(&asked(addr, "/relays?q=r1.example", OPS).await);
@@ -478,9 +554,10 @@ async fn relay_list_before_the_first_closed_day() {
     assert!(!labels.contains(&"events seen, 30 d"), "{labels:?}");
     assert!(!labels.contains(&"on no other relay"), "{labels:?}");
     let says = words(within(&found, "list"));
-    let once = "With no value here: events seen, 30 d; on no other relay. not yet: after the next closed day";
+    let once =
+        "With no value here: events seen, 30 d; on no other relay. not yet: after the next count";
     assert_eq!(
-        says.matches("not yet: after the next closed day").count(),
+        says.matches("not yet: after the next count").count(),
         1,
         "{says}"
     );

@@ -1,5 +1,5 @@
-"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the blog, the
-addresses of the earlier site and the page for a wrong address (docs/spec/product.md#smaller-outputs).
+"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the blog from its
+first post on, and the page for a wrong address (docs/spec/product.md#smaller-outputs).
 
 docs/guide/build builds them from the tree of the head. Standard library only.
 """
@@ -15,14 +15,12 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import guide
 
-# The address of the site that every text of the project names. GitHub Pages serves the site there after #784.
-HOME = "https://bigbrotr.com/"
-SOURCE = "https://github.com/BigBrotr/website/blob/main/src/content/docs/"
 POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
-PART = re.compile(r"^<!-- (example|picture|screen|posts)(?:: (.+?))? -->$", re.M)
+PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
 DEMO = re.compile(r"<!-- with a demo -->\n(.*?)<!-- with no demo -->\n(.*?)<!-- end of the demo -->\n", re.S)
+BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
 # The list of a landing page has this many posts.
 NEWEST = 3
 
@@ -42,7 +40,8 @@ def head_of(name, text):
 
 
 class Post:
-    """One file docs/blog/YYYY-MM-DD-name.md: the post at /blog/name/, with the pictures of docs/blog/name/."""
+    """One file docs/blog/YYYY-MM-DD-name.md: the post at /blog/name/, and beside it the files of docs/blog/name/: its
+    pictures, scripts and results, copied as they are."""
 
     def __init__(self, file):
         m = POST.fullmatch(file.name)
@@ -59,7 +58,10 @@ class Post:
             fail("docs/blog/%s: unsafe markup %r: the site has no script, style or form of a page" % (file.name, m.group(0)))
         if not self.text.startswith("# "):
             fail("docs/blog/%s: the first line of a post is its title, `# title`" % file.name)
-        self.pictures = file.parent / self.name
+        self.files = file.parent / self.name
+        for f in sorted(self.files.rglob("*")):
+            if f.suffix.lower() in (".md", ".html", ".htm"):
+                fail("docs/blog/%s/%s: a file beside a post is no page" % (self.name, f.relative_to(self.files).as_posix()))
 
     def page(self):
         end = self.text.index("\n") + 1
@@ -84,16 +86,16 @@ def post_list(found, up):
 
 
 def feed(found, url):
-    """The Atom feed of the posts. The id of an entry is its address at the domain of the project, which the feed of the
-    earlier site gave too: a reader of that one gets no post twice, and none again when the site moves."""
+    """The Atom feed of the posts. The id of an entry is its address at the domain of the project, so that a build for
+    another address gives a reader no post again."""
     e = html.escape
     out = ['<?xml version="1.0" encoding="utf-8"?>', '<feed xmlns="http://www.w3.org/2005/Atom">',
-           "<title>BigBrotr blog</title>", "<id>%sblog/</id>" % HOME, '<link href="%sblog/"/>' % url,
+           "<title>BigBrotr blog</title>", "<id>%sblog/</id>" % guide.URL, '<link href="%sblog/"/>' % url,
            '<link rel="self" href="%sblog/atom.xml"/>' % url, "<author><name>BigBrotr</name></author>",
-           "<updated>%sT00:00:00Z</updated>" % (found[0].day if found else "1970-01-01")]
+           "<updated>%sT00:00:00Z</updated>" % found[0].day]
     for p in found:
         at = "%sT00:00:00Z" % p.day
-        out += ["<entry>", "<title>%s</title>" % e(p.title), "<id>%sblog/%s/</id>" % (HOME, p.name),
+        out += ["<entry>", "<title>%s</title>" % e(p.title), "<id>%sblog/%s/</id>" % (guide.URL, p.name),
                 '<link href="%sblog/%s/"/>' % (url, p.name), "<published>%s</published>" % at, "<updated>%s</updated>" % at,
                 "<summary>%s</summary>" % e(p.summary), "</entry>"]
     return "\n".join(out + ["</feed>", ""])
@@ -167,9 +169,10 @@ def picture(guide_dir, said):
 
 def landing(root, text, found, demo):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
-    the example, a picture, a reference screen of the terminal (its own test), the posts."""
+    the example, a picture, the posts."""
     guide_dir = root / "docs/guide"
     text = DEMO.sub(lambda m: m.group(1 if demo else 2), text)
+    text = BLOG.sub(lambda m: m.group(1) if found else "", text)
 
     def part(m):
         what, said = m.groups()
@@ -177,30 +180,9 @@ def landing(root, text, found, demo):
             return example(guide_dir)
         if what == "picture":
             return picture(guide_dir, said or "")
-        if what == "posts":
-            return post_list(found[:NEWEST], "blog/")
-        screen = root / "crates/bigbrotr/screens" / (said + ".txt")
-        return '<pre class="term">%s</pre>' % html.escape(screen.read_text(encoding="utf-8").rstrip("\n"))
+        return post_list(found[:NEWEST], "blog/")
 
     return PART.sub(part, text)
-
-
-def old_page(address):
-    """(title, page, more for its head) of an address of the earlier site that no page of this one has."""
-    if address.startswith("blog/"):
-        return ("Blog", "# Blog\n\nThis list of the earlier site is part of [the blog](@/blog/index.html) now.\n",
-                '<meta http-equiv="refresh" content="0; url=%s">')
-    return ("A page of the earlier version", (
-        "# A page of the earlier version\n\n"
-        "`/%s` was a page about the earlier version of BigBrotr, a program in Python that is not developed any more. Its\n"
-        "commands and its settings do not fit the BigBrotr of today.\n\n"
-        "- [The documents of today](@/docs/dev/index.html)\n"
-        "- [The old text](%s%s.md), in the archive of the earlier site\n") % (address, SOURCE, address.rstrip("/")), "")
-
-
-def old_addresses(root):
-    lines = (root / "docs/guide/old-addresses.txt").read_text(encoding="utf-8").split("\n")
-    return [line for line in lines if line and not line.startswith("#")]
 
 
 def versions_page(versions, version):
@@ -225,58 +207,54 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
         if name == "landing.md":
             title, text = "BigBrotr, the Nostr network observatory", landing(root, text, found, demo)
         pages[dst] = (title, summary, text, "")
-    text = "# Blog\n\nWhat we find in the Nostr network, and how BigBrotr is made. To follow it: [the feed](atom.xml).\n\n"
-    pages["blog/index.md"] = ("Blog", "What we find in the Nostr network, and how BigBrotr is made.", text + post_list(found, ""), "")
+    if found:
+        says = "What we find in the Nostr network, and how BigBrotr is made."
+        pages["blog/index.md"] = ("Blog", says, "# Blog\n\n%s To follow it: [the feed](atom.xml).\n\n%s" % (
+            says, post_list(found, "")), "")
     for p in found:
         pages["blog/%s/index.md" % p.name] = (p.title, p.summary, p.page(), "")
     pages["docs/index.md"] = ("Documents", "The documents of each version of BigBrotr.", versions_page(versions, version), "")
-    for address in old_addresses(root):
-        title, text, more = old_page(address)
-        up = "../" * address.count("/")
-        if address + "index.md" in pages:
-            fail("docs/guide/old-addresses.txt: %s has a page already" % address)
-        pages[address + "index.md"] = (title, title, text.replace("(@/", "(" + up), '<meta name="robots" content="noindex">' + (
-            more and "\n" + more % (up + "blog/index.html")))
     pages["lost.md"] = ("No page here", "This address has no page.", (
         "# There is no page here\n\nThe address is wrong, or the page has gone.\n\n- [The first page](index.html)\n"
-        "- [Documents](docs/dev/index.html)\n- [Blog](blog/index.html)\n"), '<meta name="robots" content="noindex">')
+        "- [Documents](docs/dev/index.html)\n") + ("- [Blog](blog/index.html)\n" if found else ""),
+        '<meta name="robots" content="noindex">')
     for path, (_, _, text, _) in pages.items():
         (src / path).parent.mkdir(parents=True, exist_ok=True)
         (src / path).write_text(text, encoding="utf-8")
     (src / "SUMMARY.md").write_text("# Summary\n\n" + "".join("- [Page](%s)\n" % path for path in pages), encoding="utf-8")
     shutil.copytree(guide_dir / "pictures", src / "pictures")
     for p in found:
-        if p.pictures.is_dir():
-            shutil.copytree(p.pictures, src / "blog" / p.name, dirs_exist_ok=True)
+        if p.files.is_dir():
+            shutil.copytree(p.files, src / "blog" / p.name, dirs_exist_ok=True)
     guide.assets(src / "assets", root)
     shutil.copy2(root / "design/brand/png/social-card.png", src / "assets/share.png")
     guide.theme(guide_dir, work / "theme", "", "the Nostr network observatory", commit)
     guide.mdbook(src, out, "BigBrotr", mdbook_bin)
     for path, (title, summary, _, more) in pages.items():
-        finish(out / (path[:-3] + ".html"), url, path[:-3] + ".html", title, summary, more)
+        finish(out / (path[:-3] + ".html"), url, path[:-3] + ".html", title, summary, more, bool(found))
     # GitHub Pages answers a wrong address with this file, at that address: whole links hold for every folder.
     lost = (out / "lost.html").read_text(encoding="utf-8")
     (out / "404.html").write_text(re.sub(r'\b(href|src)="(?!https:|#)', r'\1="' + url, lost), encoding="utf-8")
     (out / "lost.html").unlink()
-    for name in ("atom.xml", "rss.xml"):  # the second is the address of the feed of the earlier site
-        (out / "blog" / name).write_text(feed(found, url), encoding="utf-8")
-    # What the root of the site holds beside pages: the Nostr identity of the project, and the pictures that its profile
-    # and old links name.
+    if found:
+        (out / "blog/atom.xml").write_text(feed(found, url), encoding="utf-8")
+    # What the root of the site holds beside pages: the Nostr identity of the project and its pictures.
     shutil.copytree(guide_dir / "root", out, dirs_exist_ok=True)
 
 
-def finish(file, url, path, title, summary, more):
+def finish(file, url, path, title, summary, more, blog):
     """The title of a page and what a search, a shared link and a feed reader take from its head; more: what the page says
-    in the place of its own address, when a search leaves it out."""
+    in the place of its own address, when a search leaves it out; blog: the site has a feed."""
     e = lambda text: html.escape(text, quote=True)
     address = url + re.sub(r"(^|/)index\.html$", r"\1", path)
     whole = title if title.startswith("BigBrotr") else title + " · BigBrotr"
     head = ["<title>%s</title>" % e(whole), '<meta name="description" content="%s">' % e(summary),
             more or '<link rel="canonical" href="%s">' % e(address),
-            '<link rel="alternate" type="application/atom+xml" title="BigBrotr blog" href="%sblog/atom.xml">' % e(url),
+            *(['<link rel="alternate" type="application/atom+xml" title="BigBrotr blog" href="%sblog/atom.xml">' % e(url)]
+              if blog else []),
             *('<meta property="og:%s" content="%s">' % (k, e(v)) for k, v in (
                 ("site_name", "BigBrotr"), ("type", "website"), ("title", title), ("description", summary), ("url", address),
-                ("image", url + "assets/share.png")))]
+                ("image", url + "assets/share.png")) if not (more and k == "url"))]
     text, n = re.subn(r"<title>.*?</title>", lambda _: "\n".join(head), file.read_text(encoding="utf-8"), count=1, flags=re.S)
     if n != 1:
         fail("%s has no title" % path)
@@ -304,17 +282,17 @@ class Links(HTMLParser):
 
 def dead_links(site, url):
     """Every link of a page of the site to a page, a file or a place that the site does not have, as "page: link". A
-    link to the domain of the project is one to this site. The demo and the design are built and checked elsewhere."""
+    link to the domain of the project is one to this site. The demo is built and checked elsewhere."""
     pages = {}
     for file in site.rglob("*.html"):
-        if file.relative_to(site).parts[0] not in ("demo", "design"):
+        if file.relative_to(site).parts[0] != "demo":
             pages[file] = Links(file.read_text(encoding="utf-8"))
     out = []
     for file, page in sorted(pages.items()):
         rel = file.relative_to(site).as_posix()
         for link in sorted(page.links):
             full = urljoin(url + rel, link)
-            base = next((b for b in (url, HOME) if full.startswith(b)), None)
+            base = next((b for b in (url, guide.URL) if full.startswith(b)), None)
             if base is None:
                 if urlsplit(full).netloc == urlsplit(url).netloc:
                     out.append("%s: %s" % (rel, link))

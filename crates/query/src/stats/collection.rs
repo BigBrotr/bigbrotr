@@ -492,7 +492,8 @@ async fn history(
                 maxIf((toUnixTimestamp64Milli(ended), id, toUInt8(status)), {HISTORY} AND NOT {REVISIT}) AS last, \
                 maxIf(toUnixTimestamp64Milli(ended), method = 'neg' AND status = 'ok' AND compared > 0) AS audited \
          FROM bigbrotr.sessions FINAL \
-         WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until'){one} \
+         WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until') \
+           AND NOT JSONExtractBool(filter, 'present'){one} \
          GROUP BY canonical, access, method",
         none = u64::MAX
     );

@@ -1,7 +1,32 @@
 //! The headline numbers over time, `bigbrotr.stats.summary/1` (docs/spec/api.md#res-stats-summary). The rows of the log
 //! are written by hand, each at the insert day that showed it.
 
+use bigbrotr_query::RowCount;
+
 use super::*;
+
+// Property: an answer from memory costs its reader no row, also the one who looks at the state of the tables for it, and
+// the first reader pays for the answer. Source of truth: docs/spec/api.md#kept, and the count that the quota of a reader
+// takes.
+#[tokio::test]
+async fn an_answer_from_memory_costs_no_row() {
+    let db = world().await;
+    // each question looks at the state of the tables
+    let q = query(&db).await.keeping(Duration::ZERO);
+    let ask = SummaryAsk::default();
+    let cost = async || {
+        let count = RowCount::new(u64::MAX);
+        let doc = count
+            .over(stats::summary(&q, &ask, WHOLE, ANSWER))
+            .await
+            .unwrap();
+        (count.rows(), doc.page.cost.rows.unwrap())
+    };
+    let (paid, told) = cost().await;
+    assert!(paid > 0);
+    assert_eq!(told, paid);
+    assert_eq!(cost().await, (0, 0));
+}
 
 /// A row of the log: the insert day, the headline, the first day of its period, the value, and the relays that covered
 /// the month of those collected.

@@ -1847,8 +1847,8 @@ fn default_file() -> String {
     block(&spec("config.md"), "example-default", "```toml")
 }
 
-/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` it has the values
-/// that the file sets, with it every value. `-q` prints nothing. Source of truth: the default file
+/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` a terminal has none
+/// of the values, with it every one. `-q` prints nothing. Source of truth: the default file
 /// of docs/spec/config.md#example-default, which sets `relays` and `memory`, and docs/spec/config.md#config-check.
 #[test]
 fn default_example() {
@@ -1879,7 +1879,11 @@ fn default_example() {
         text.starts_with("0 errors, 0 warnings in bigbrotr.toml. The file needs no change.\n"),
         "{text}"
     );
-    assert_eq!(short, ["relays", "memory"], "{text}");
+    assert!(short.is_empty(), "{text}");
+    assert!(
+        text.ends_with("\nmore: bigbrotr config check -v\n"),
+        "{text}"
+    );
     for tty in [true, false] {
         let (text, whole) = keys(Style {
             tty,
@@ -2764,7 +2768,8 @@ fn keep_lines() {
                 "keep        4 months → {} is the first month kept",
                 name(month(4))
             ),
-            "            history asks no month before it, whatever since says".to_owned(),
+            "            history asks no month before it, whatever since says,".to_owned(),
+            "            but for the newest profiles, contact and relay lists".to_owned(),
             format!("            {} goes on {day}", name(month(5))),
             "            after a rebuild relay_span, author_kind and".to_owned(),
             "            author_relay cover only the months still in the record".to_owned(),

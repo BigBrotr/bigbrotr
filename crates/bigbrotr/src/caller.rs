@@ -20,30 +20,61 @@ use crate::cli::{Cli, Failure, Out};
 const TERMINALS: &str = "BIGBROTR_TERMINALS";
 /// How the person called the wrapper: `bigbrotr`, `./bigbrotr` or a path.
 const NAME: &str = "BIGBROTR_NAME";
+/// Set by the wrapper for `doctor`: what `docker compose version --short` prints on the host.
+const COMPOSE: &str = "BIGBROTR_COMPOSE";
 /// In the service `reader`: the hash of each role and engine, from the install folder that it does not see.
 pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
-/// The commands that run in the service `reader`: they write nothing, need no file of the install folder but
-/// `bigbrotr.toml`, and log in as the readers of the two engines. Every other one has a container of its own.
-pub(crate) const READS: [&str; 16] = [
-    "author",
-    "completions",
-    "coverage",
-    "event",
-    "health",
-    "kinds",
-    "meta",
-    "query",
-    "rank",
-    "relay list",
-    "relay normalize",
-    "relay show",
-    "schema",
-    "sql",
-    "stats",
-    "status",
+/// The commands of a container of their own, by what the service `reader` does not have for them. Every other word runs
+/// in `reader`: a read, and one that is no command, which has its answer at once and can write nothing.
+pub(crate) const OWN: [(&str, &[&str]); 4] = [
+    (
+        "the right to write",
+        &[
+            "import",
+            "migrate",
+            "prune",
+            "rebuild",
+            "reconcile",
+            "refetch",
+            "relay add",
+            "relay alias",
+            "relay block",
+            "relay check",
+            "relay discover",
+            "relay sync",
+            "relay unblock",
+            "restore",
+            "scrub",
+        ],
+    ),
+    (
+        "a secret",
+        &[
+            "backup list",
+            "backup run",
+            "backup verify",
+            "doctor",
+            "key import",
+            "key new",
+            "key show",
+            "notify test",
+            "open",
+            "token list",
+            "token new",
+            "token remove",
+        ],
+    ),
+    (
+        "the install folder",
+        &["config check", "config env", "export", "init", "upgrade"],
+    ),
+    (
+        "nothing: Compose runs it",
+        &["census", "collect", "maintain", "serve", "wait"],
+    ),
 ];
-/// The options with which one of `READS` needs a container of its own: a file of the install folder; a command that runs
+/// The options with which a read needs a container of its own: a file of the install folder; a command that runs
 /// until Ctrl-C; and `rank --from`, which reads the whole graph into its memory, up to the share that `serve` has for it,
 /// more than the service `reader` has.
 pub(crate) const NOT_WITH: [&str; 5] = ["-c", "--config", "--from", "--out", "--watch"];
@@ -65,6 +96,11 @@ fn variable(name: &str) -> Option<String> {
 /// The wrapper runs this command: it goes on after an upgrade with the `config env` of the new release.
 pub(crate) fn is_wrapper() -> bool {
     std::env::var_os(NAME).is_some()
+}
+
+/// The Compose plugin of the host, for `doctor`; `None` with no wrapper.
+pub(crate) fn compose() -> Option<String> {
+    variable(COMPOSE)
 }
 
 /// The wrapper runs this command in the service `reader`.
@@ -270,58 +306,29 @@ mod tests {
         );
     }
 
-    /// The commands of a container of their own, by what the service `reader` does not have for them. A new command is a
-    /// word here or in `READS`.
-    const OTHERS: [(&str, &[&str]); 4] = [
-        (
-            "the right to write",
-            &[
-                "import",
-                "migrate",
-                "prune",
-                "rebuild",
-                "reconcile",
-                "refetch",
-                "relay add",
-                "relay alias",
-                "relay block",
-                "relay check",
-                "relay discover",
-                "relay sync",
-                "relay unblock",
-                "restore",
-                "scrub",
-            ],
-        ),
-        (
-            "a secret",
-            &[
-                "backup list",
-                "backup run",
-                "backup verify",
-                "doctor",
-                "key import",
-                "key new",
-                "key show",
-                "notify test",
-                "open",
-                "token list",
-                "token new",
-                "token remove",
-            ],
-        ),
-        (
-            "the install folder",
-            &["config check", "config env", "export", "init", "upgrade"],
-        ),
-        (
-            "nothing: Compose runs it",
-            &["census", "collect", "maintain", "serve", "wait"],
-        ),
+    /// The commands that write nothing, need no file of the install folder but `bigbrotr.toml`, and log in as the readers
+    /// of the two engines. A new command is a word here or in `OWN`.
+    const READS: [&str; 16] = [
+        "author",
+        "completions",
+        "coverage",
+        "event",
+        "health",
+        "kinds",
+        "meta",
+        "query",
+        "rank",
+        "relay list",
+        "relay normalize",
+        "relay show",
+        "schema",
+        "sql",
+        "stats",
+        "status",
     ];
 
-    // Property: each command has its place: it is a read, which the service `reader` can run, or it is on the list here
-    // with what it needs more. Source of truth: the command tree, and that list.
+    // Property: each command has its place: it is a read, which the service `reader` can run, or it is in `OWN` with what
+    // it needs more. Source of truth: the command tree, and that list.
     #[test]
     fn each_command_has_its_place() {
         fn leaves(command: &clap::Command, path: &str, all: &mut Vec<String>) {
@@ -339,7 +346,7 @@ mod tests {
         all.sort();
         let mut placed: Vec<&str> = READS
             .into_iter()
-            .chain(OTHERS.iter().flat_map(|(_, all)| *all).copied())
+            .chain(OWN.iter().flat_map(|(_, all)| *all).copied())
             .collect();
         placed.sort_unstable();
         assert_eq!(all, placed);

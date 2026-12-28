@@ -71,7 +71,7 @@ pub use complete::Beside;
 pub use count::Number;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::{Rest, country_code};
+pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation, Shown};
@@ -631,8 +631,7 @@ impl Query {
 
     /// Whether a prune has ever removed events: what the writers have counted then has more than the record.
     async fn has_pruned(&self, left: Duration) -> Result<bool, ReadError> {
-        let sql =
-            "SELECT count() > 0 FROM bigbrotr.prune_log WHERE what NOT IN ('provenance', 'level')";
+        let sql = "SELECT count() > 0 FROM bigbrotr.prune_log FINAL WHERE what != 'level' AND has(tables, 'events')";
         let reading = self.store.reading().within(left);
         let found = reading.query(&self.target.statement(sql));
         found.fetch_one().await.map_err(|source| {

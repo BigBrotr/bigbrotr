@@ -7,6 +7,10 @@ discovered  2024-03-11 08:02:51 UTC · source event
 live        socket probe · sockets live 0, history 0
             no live session
 received    1 session is open, not counted yet
+keeps       not audited
+access      not measured by this installation
+writes      not tested
+declared    not yet: after the next count
 checks      none yet
 latency     24 h median from this installation · 0 checks
             open — · read —

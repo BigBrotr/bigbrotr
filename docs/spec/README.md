@@ -358,7 +358,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `restricted_kind`, `not_scanned` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next closed day", `not_read` "unknown: ClickHouse did not give it", `not_scanned` "not read: a scan gives the event only" | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `restricted_kind`, `not_scanned` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next count", `not_read` "unknown: ClickHouse did not give it", `not_scanned` "not read: a scan gives the event only" | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -482,7 +482,7 @@ client accepts a value that it does not know.
 | setup id · state | `setup[].id`, `.state` | `backup`, `notify`, `heartbeat` · `none`, `off` | yes |
 | access mode | `access_mode` | `private`, `public` | no |
 | token scope | the fourth field of a line of the tokens file | `read`, `ops` | yes |
-| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
+| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `unknown`, `no_converged_run`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
 | export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
 | problem type | `type` | the list of `api.md#errors`, kebab-case, after `/docs/problems#` | yes |

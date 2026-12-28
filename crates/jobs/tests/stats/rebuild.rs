@@ -5,10 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Period;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::rebuild::{self, Ended, Leaving, Removed, Report, Said};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_query::stats::{
+    self, AuthorVolumeAsk, NoHolderLeftAsk, OverlapAsk, Paging, SelectiveAbsenceAsk,
+};
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
@@ -17,6 +21,7 @@ use crate::authors::three_days;
 use crate::day_job::session as pg;
 use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
+use crate::query::{ANSWER, query};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::{during, killed};
 
@@ -455,8 +460,9 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
 // Property: a month that `prune --before` removed keeps its rows in a rebuild, unchanged, with the map version that they
 // were built with in `canon_removed`; events of it that came again after the last day of the table count in `readded`
 // alone. The tables with no month in their key count what is in the record now and keep nothing, and the month after it
-// is computed again; `author_cohort` counts the kept days of `author_day`. The next rebuild keeps the oldest version. With
-// `Removed::Drop` the rows of the month go, but for what came again, and `canon_removed` is NULL; `author_cohort` alone
+// is computed again, and `current` has the newest version that the removal left; `author_cohort` counts the kept days of
+// `author_day`. The next rebuild keeps the oldest version. With
+// `Removed::Drop` the rows of the month go, but for what is in the record, and `canon_removed` is NULL; `author_cohort` alone
 // leaves the month out while `author_day` still has it. A table that lost all its rows gets those of the month back, until
 // `Removed::Drop` takes their copy too. Source of truth: the rows of the jobs before the removal, and the events written
 // here.
@@ -500,8 +506,14 @@ async fn removed_months() {
     ];
     let mut kept = [&before[..], &again].concat();
     kept.sort();
-    let mut dropped = again.to_vec();
+    // The relay list of the old author stays in the record, as the newest one: with no copy it counts beside what came.
+    let left = format!("kind_day ('2026-10-27',10002,{D},0,0,1)");
+    let mut dropped = [&again[..], &[left]].concat();
     dropped.sort();
+    let current =
+        "SELECT kind, lower(hex(pubkey)), w.1, lower(hex(bitNot(w.2))) FROM current FINAL";
+    let list = format!("10002 {old} {october_at} {}", hex32(2, 1));
+    assert_eq!(rig.read(current).await, [list.as_str()]);
     // The rows come from their copy in the record, so a table that lost its own gets them back.
     for table in ["kind_day", "seen_day", "overlap"] {
         rig.ch(&format!("TRUNCATE TABLE {table}")).await;
@@ -521,6 +533,7 @@ async fn removed_months() {
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
         }
     }
+    assert_eq!(rig.read(current).await, [list.as_str()]);
     let authors = "SELECT lower(hex(pubkey)), sum(n) FROM author_kind GROUP BY pubkey";
     assert_eq!(rig.read(authors).await, [format!("{new} 1")]);
     let spans = "SELECT relay, first_ca, last_ca FROM relay_span FINAL";
@@ -1785,4 +1798,45 @@ async fn waits_or_changes_nothing() {
     let ((_, said), ()) = tokio::join!(asked(&rig, "kind_day", &[], D), waiting);
     assert_eq!(said[0], Said::Waits);
     assert_eq!(rebuilt(&rig).await, ["kind_day"]);
+}
+
+// stats::the_first_month (the jobs). Property: the first rebuild of an installation gives each table of the months its last
+// day also when no month had ended, and a question of whole months then says when the first month is counted, never an
+// empty list; once a month had its run, one that found nothing to write too, the question has an answer. Source of truth:
+// docs/spec/api.md#first-count.
+#[tokio::test]
+async fn a_first_month_after_the_first_rebuild() {
+    let rig = rig().await;
+    rig.pg("DELETE FROM derived").await;
+    // 2026-12-09, the day that the rebuild counts
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    let q = query(&rig).await;
+    let page = Paging {
+        limit: 10,
+        after: None,
+    };
+    let answers = async || {
+        let overlap = stats::overlap(&q, &OverlapAsk::default(), page, ANSWER).await;
+        let holders = stats::no_holder_left(&q, &NoHolderLeftAsk::default(), page, ANSWER).await;
+        let volume = stats::author_volume(&q, &AuthorVolumeAsk::default(), page, ANSWER).await;
+        let absence = SelectiveAbsenceAsk::default();
+        let absence = stats::selective_absence(&q, &absence, page, ANSWER).await;
+        [overlap.err(), holders.err(), volume.err(), absence.err()]
+    };
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for refused in answers().await {
+        let first = refused.unwrap().problem().first_count.unwrap();
+        assert_eq!(first.period, Period::Month);
+    }
+    // a day of November, which had ended
+    rig.write(&[Ev::new(1, &hex32(1, 2), T - 20 * DAY, &hex32(1, 2), D)])
+        .await;
+    rig.pg("DELETE FROM derived").await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for refused in answers().await {
+        assert!(refused.is_none(), "{refused:?}");
+    }
 }

@@ -16,14 +16,13 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
 
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
 SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md"}
-# Where GitHub Pages serves the site until bigbrotr.com leads to it (#784).
-URL = "https://bigbrotr.github.io/bigbrotr/"
+# The address of the site: every text of the project names it.
+URL = "https://bigbrotr.com/"
 # Not pages: the theme and the fixtures of docs/guide/test.
 NOT_PAGES = ("theme", "tests")
 # A command of the binary takes at most this long to print its help: a hang guard, never a wait.
@@ -512,22 +511,48 @@ def reference_schemas(binary, out_dir):
     return "\n".join(parts)
 
 
-def reference_screens(root):
-    """One section per command: each reference screen of the terminal (docs/spec/cli.md#reference-screens), as its file
-    has it. They are files of the tree, which a test compares with what this version prints."""
+def ordinary(name, command):
+    """The sort key of the screens of one command, the ordinary one first: the one with the name of the command, else the
+    shortest name."""
+    words = command.split() or ["bigbrotr"]
+    return (name.split("/")[1] != "-".join(words[1:] or words), len(name), name)
+
+
+def reference_screens(root, out_dir):
+    """One section per folder of the reference screens (docs/spec/cli.md#reference-screens): the ordinary screen of each
+    command, as its file has it, and a link to each other one, a file beside the page. They are files of the tree, which a
+    test compares with what this version prints."""
     folder = root / "crates/bigbrotr/screens"
-    names = sorted(p.relative_to(folder).with_suffix("").as_posix() for p in folder.glob("*/*.txt"))
-    if not names:
+    screens = {p.relative_to(folder).with_suffix("").as_posix(): p.read_text(encoding="utf-8")
+               for p in sorted(folder.glob("*/*.txt"))}
+    if not screens:
         raise SystemExit("build: %s holds no screen" % folder)
+    commands = {}
+    for name, text in screens.items():
+        # the words of the command are those before the first flag, argument or placeholder of its line
+        said = re.match(r"\$ bigbrotr((?: [a-z][a-z-]*(?= |$))*)", text.split("\n", 1)[0])
+        if said is None:
+            raise SystemExit("build: the first line of the screen %s is no command" % name)
+        commands.setdefault((name.split("/")[0], said.group(1).strip()), []).append(name)
     parts = ["# Terminal screens", "",
-             "What each command prints on a terminal of 80 columns. A name that ends with `.120` is the same screen on a "
-             "terminal of 120 columns. Every value is an example.", ""]
-    command = None
-    for name in names:
-        if name.split("/")[0] != command:
-            command = name.split("/")[0]
-            parts += ["## " + html.escape(command), ""]
-        parts += ["### " + html.escape(name), "", pre((folder / (name + ".txt")).read_text(encoding="utf-8")), ""]
+             "What each command prints on a terminal of 80 columns in the ordinary case. The links under it are its other "
+             "cases, each a text file; a name that ends with `.120` is the same screen on a terminal of 120 columns. Every "
+             "value is an example.", ""]
+    section = None
+    for (of, command), names in commands.items():
+        if of != section:
+            section = of
+            parts += ["## " + html.escape(section), ""]
+        first, *others = sorted(names, key=lambda name: ordinary(name, command))
+        parts += ["### " + html.escape(first), "", pre(screens[first]), ""]
+        links = []
+        for name in sorted(others):
+            file = out_dir / "screens" / (name + ".txt")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(screens[name], encoding="utf-8")
+            links.append('<a href="screens/%s.txt">%s</a>' % (html.escape(name), html.escape(name.split("/")[1])))
+        if links:
+            parts += ["<p>%s</p>" % " · ".join(links), ""]
     return "\n".join(parts)
 
 
@@ -575,11 +600,13 @@ def nav(summary):
 
 def theme(guide, dst, up, label, commit, summary=None):
     """The theme of one book, with the path from the book to the site root, the version label, the commit and the
-    list of pages. A book with no summary holds single pages: no list, no page before or after."""
+    list of pages. A book with no summary holds single pages: no list, no page before or after. The menu names the blog
+    when docs/blog/ of the same tree has a post."""
     dst.mkdir(parents=True)
     text = (guide / "theme/index.hbs").read_text(encoding="utf-8")
-    if summary is None:
-        text = re.sub(r"\{\{!-- book --\}\}.*?\{\{!-- end --\}\}\n", "", text, flags=re.S)
+    for part, there in (("book", summary is not None), ("blog", any((guide.parent / "blog").glob("*.md")))):
+        if not there:
+            text = re.sub(r"\{\{!-- %s --\}\}.*?\{\{!-- end --\}\}\n?" % part, "", text, flags=re.S)
     for key, value in (("@UP@", up), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
                        ("@SHAPE@", "front" if summary is None else "dsite"), ("@NAV@", nav(summary or ""))):
         text = text.replace(key, value)
@@ -649,7 +676,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
     (ref / "changes.md").write_text(reference_changes(binary, before, work), encoding="utf-8")
     (ref / "dictionary.md").write_text(reference_dictionary(binary, root), encoding="utf-8")
-    (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
+    (ref / "screens.md").write_text(reference_screens(root, ref), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)
     theme(guide, work / "theme", "../../", "documents for " + label, commit,
@@ -715,8 +742,8 @@ def number(tag):
 
 
 def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
-    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, /demo/ from the folder demo,
-    and /design/ until the site is at bigbrotr.com."""
+    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, and /demo/ from the folder
+    demo."""
     import front  # beside this file; the book of a tag needs none of it
     out = Path(out).resolve()
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
@@ -756,8 +783,6 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
             shutil.copytree(site / "docs/dev", site / "docs" / coming)
         if demo is not None:
             shutil.copytree(demo, site / "demo")
-        if urlsplit(url).hostname != "bigbrotr.com":
-            shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
         dead = front.dead_links(site, url)
         if dead:
             raise SystemExit("build: links to nothing:\n" + "\n".join(dead))

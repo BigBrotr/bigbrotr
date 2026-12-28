@@ -3,6 +3,7 @@
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
 use bigbrotr_core::doc::Verdict;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
@@ -14,7 +15,7 @@ use crate::world::{self, DAY, HOUR, T0};
 const EDGE: i64 = T0 - DAY;
 
 /// The document of the census user at `T0`, as `--json` gives it.
-async fn document(db: &TempDb, outward: Outward) -> Value {
+async fn document(db: &TempDb, outward: &Outward) -> Value {
     let store = db.store_as("census").await;
     db.census_measures(world::at(T0)).await;
     let read = store.census_status(&Relays::Discovered, world::at(T0), false);
@@ -91,7 +92,7 @@ async fn checks(db: &TempDb, rows: &[Row]) {
 async fn networks() {
     let db = TempDb::new().await;
     let off = Outward::default();
-    assert_eq!(document(&db, off).await["networks"], json!([]));
+    assert_eq!(document(&db, &off).await["networks"], json!([]));
 
     let onion = "ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion";
     let i2p = format!("ws://{}.b32.i2p", "a".repeat(52));
@@ -154,7 +155,7 @@ async fn networks() {
     )
     .await;
 
-    let doc = document(&db, off).await;
+    let doc = document(&db, &off).await;
     let mut want = Vec::new();
     for (network, p50) in [("clearnet", Some(200)), ("tor", Some(1_910)), ("i2p", None)] {
         let refuses = format!(
@@ -222,10 +223,10 @@ async fn last_24h() {
     let db = TempDb::new().await;
     let off = Outward::default();
     assert_eq!(
-        document(&db, off).await["last_24h"],
+        document(&db, &off).await["last_24h"],
         json!({"discovered": 0, "validated": 0, "aliases_found": 0, "went_down": 0, "came_back": 0})
     );
-    assert_eq!(document(&db, off).await["no_relay_30d"], json!([]));
+    assert_eq!(document(&db, &off).await["no_relay_30d"], json!([]));
 
     let ago = |hours: i64| T0 - hours * HOUR;
     let mut sql = String::new();
@@ -305,7 +306,7 @@ async fn last_24h() {
     }
     pg(&db, &sql).await;
     assert_eq!(
-        document(&db, off).await["no_relay_30d"],
+        document(&db, &off).await["no_relay_30d"],
         json!([
             {"reason": "no-name", "urls": 7},
             {"reason": "http 404", "urls": 5},
@@ -329,7 +330,7 @@ async fn last_24h() {
     .await;
     assert_eq!(n, [4, 1, 2, 3, 3]);
     assert_eq!(
-        document(&db, off).await["last_24h"],
+        document(&db, &off).await["last_24h"],
         json!({
             "discovered": n[0], "validated": n[1], "aliases_found": n[2], "went_down": n[3], "came_back": n[4],
         })
@@ -339,19 +340,26 @@ async fn last_24h() {
 // Property: each of the write probe and publication that is off says so and has no count, also with rows of a time
 // when it was on; on, it has a count of each, 0 with no row. The probe counts the relays with a `write` row of 24 h
 // and these rows by status, never a read-back. Publication counts the NIP-66 events kept now, of any age, their sends
-// answered `OK true`, and those that wait: not one of an event past its end. An event that a newer one replaced and a
-// 30166 that expired are in no count, nor are their acknowledged sends, nor the events of a NIP-85 service key and of
-// the probe key. Source of truth: docs/spec/census.md#reading, docs/spec/nip66.md#own-events, the SQL of this test, and
-// the counts worked out by hand.
+// answered `OK true`, and those that wait: not one of an event past its end; and the same by relay, the one with the
+// most refused sends first. An event that a newer one replaced and a 30166 that expired are in no count, nor are their
+// acknowledged sends, nor the events of a NIP-85 service key. Source of truth: docs/spec/census.md#reading,
+// docs/spec/nip66.md#own-events, the SQL of this test, and the counts worked out by hand.
 #[tokio::test]
 async fn probe_and_publish() {
     let db = TempDb::new().await;
-    let on = |probe, publish| Outward { probe, publish };
+    let on = |probe, publish| Outward {
+        probe,
+        publish,
+        collects: true,
+        ..Outward::default()
+    };
     let no_probe = json!({
         "on": false, "relays_24h": null, "ok_24h": null, "fail_24h": null, "skip_24h": null, "unknown_24h": null,
     });
-    let no_publish = json!({"on": false, "events": null, "acknowledged": null, "waiting": null});
-    let none = document(&db, on(true, true)).await;
+    let no_publish = json!({
+        "on": false, "events": null, "acknowledged": null, "waiting": null, "not_announced": null, "relays": [],
+    });
+    let none = document(&db, &on(true, true)).await;
     assert_eq!(
         none["probe"],
         json!({
@@ -360,7 +368,9 @@ async fn probe_and_publish() {
     );
     assert_eq!(
         none["publish"],
-        json!({"on": true, "events": 0, "acknowledged": 0, "waiting": 0})
+        json!({
+            "on": true, "events": 0, "acknowledged": 0, "waiting": 0, "not_announced": 0, "relays": [],
+        })
     );
 
     checks(
@@ -402,7 +412,8 @@ async fn probe_and_publish() {
         assert!(own_events::put(pg, &e, &relays).await.unwrap());
         for (relay, done) in relays.iter().zip(tries) {
             if let Some(done) = done {
-                let tried = own_events::tried(pg, &e.id, relay, "", *done).await;
+                let tried =
+                    own_events::tried(pg, &e.id, relay, "blocked: members only", *done).await;
                 assert!(tried.unwrap());
             }
         }
@@ -440,7 +451,7 @@ async fn probe_and_publish() {
     put(service, "30382:k", 7, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
     put(probe_key, "0:", 8, T0 - HOUR, &[sent(T0 - HOUR), None]).await;
 
-    let doc = document(&db, on(false, false)).await;
+    let doc = document(&db, &on(false, false)).await;
     assert_eq!((&doc["probe"], &doc["publish"]), (&no_probe, &no_publish));
 
     let rows = async |what: &str| {
@@ -464,7 +475,7 @@ async fn probe_and_publish() {
             "on": true, "relays_24h": 4, "ok_24h": 3, "fail_24h": 1, "skip_24h": 1, "unknown_24h": 1,
         })
     );
-    let doc = document(&db, on(true, false)).await;
+    let doc = document(&db, &on(true, false)).await;
     assert_eq!((&doc["probe"], &doc["publish"]), (&probe, &no_publish));
 
     let n = numbers(
@@ -480,12 +491,88 @@ async fn probe_and_publish() {
     )
     .await;
     assert_eq!(n, [4, 3, 3]);
-    let doc = document(&db, on(false, true)).await;
+    let of = |i: u8, [taken, refused, untried]: [u64; 3]| {
+        let is_refused = refused > 0;
+        json!({
+            "relay": format!("wss://p{i}.example.com"), "taken": taken, "refused": refused, "untried": untried,
+            "answer": is_refused.then_some("blocked: members only"),
+            "next_try_ms": is_refused.then_some(T0 + HOUR),
+        })
+    };
+    let relays = [of(2, [0, 1, 0]), of(0, [3, 0, 0]), of(1, [0, 0, 2])];
+    let doc = document(&db, &on(false, true)).await;
     assert_eq!(
         (&doc["probe"], &doc["publish"]),
         (
             &no_probe,
-            &json!({"on": true, "events": n[0], "acknowledged": n[1], "waiting": n[2]})
+            &json!({
+                "on": true, "events": n[0], "acknowledged": n[1], "waiting": n[2], "not_announced": 0,
+                "relays": relays,
+            })
         )
     );
+}
+
+// status::census_not_announced. Property: on a host with 100 `active` relays, where a check comes less often than every
+// 2 h, publication says nothing of the 68 to which collect holds no live socket; with collect stopped, and with every
+// kind at `skip`, of none of the 100, whatever the rows say; a relay on a host of its own is announced each time.
+// Source of truth: docs/spec/nip66.md#cadence and docs/spec/census.md#host-part, the rows of this test.
+#[tokio::test]
+async fn census_not_announced() {
+    let db = TempDb::new().await;
+    let when = at(T0 - DAY);
+    pg(
+        &db,
+        &format!(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'many.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT i, 'wss://many.example/' || i, 1, 1, 'clearnet', 'active', 'up', {when}, {when}, 'seed' \
+             FROM generate_series(1, 100) i; \
+             INSERT INTO relay_status (relay, at, socket, attempts) \
+             SELECT i, {when}, CASE WHEN i <= 32 THEN 'connected' ELSE 'revisit' END, 1 \
+             FROM generate_series(1, 100) i;"
+        ),
+    )
+    .await;
+    let alone = relay(
+        101,
+        "wss://alone.example",
+        "clearnet",
+        "active",
+        "up",
+        T0 - DAY,
+    );
+    pg(&db, &alone).await;
+    let outward = |collects| Outward {
+        publish: true,
+        collects,
+        ..Outward::default()
+    };
+    let silent = async |collects| {
+        let doc = document(&db, &outward(collects)).await;
+        doc["publish"]["not_announced"].as_u64().unwrap()
+    };
+    assert_eq!(silent(true).await, 100, "no tick of collect");
+    let tick = |at_ms: i64| {
+        format!(
+            "INSERT INTO governor (id, at, credit, cap, live, bulk, guard, delayed, rejected, disk_free, wanted, reason, \
+               stages) \
+             VALUES (1, {}, 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, '', '{{\"collect\": {{\"at_ms\": {at_ms}}}}}') \
+             ON CONFLICT (id) DO UPDATE SET stages = EXCLUDED.stages",
+            at(at_ms)
+        )
+    };
+    pg(&db, &tick(T0 - 10_000)).await;
+    assert_eq!(silent(true).await, 68);
+    assert_eq!(silent(false).await, 100, "every kind at skip");
+    pg(&db, &tick(T0 - 31_000)).await;
+    assert_eq!(silent(true).await, 100, "collect stopped");
+    let mine = Outward {
+        own_hosts: OwnHosts::new(["many.example".to_owned()]),
+        ..outward(true)
+    };
+    let doc = document(&db, &mine).await;
+    assert_eq!(doc["publish"]["not_announced"], 0, "a host of the user");
+    assert!(document(&db, &Outward::default()).await["publish"]["not_announced"].is_null());
 }

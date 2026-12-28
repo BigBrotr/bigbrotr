@@ -1,13 +1,13 @@
-//! `bigbrotr status census` (docs/spec/census.md#reading): the v0.3 lines of the census loop, the registry by state and
-//! health, the vantage and the canary, every value a field of `bigbrotr.status.census/1`. Ages are counted to
-//! `as_of_ms`, so the text depends on the document alone. The lines of v0.5 (networks, the last 24 h, the write probe,
-//! publishing) are not printed.
+//! `bigbrotr status census` (docs/spec/census.md#reading): the census loop, the registry by state and health and what the
+//! relays took of the publications; with `-v` the networks, the vantage, what changed in a day, the write probe and the
+//! canary. Every value is a field of `bigbrotr.status.census/1`. Ages are counted to `as_of_ms`, so the text depends on
+//! the document alone.
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::service::Service;
 
-use super::form::{DASH, age, age_between, count, counted, minute, on_addresses};
+use super::form::{DASH, age, age_between, count, counted, minute, on_addresses, word};
 use super::inert::inert_line;
 use super::mark::Mark;
 use super::screen::Screen;
@@ -26,12 +26,21 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             .sum()
     };
     let active = of(RelayState::Active, None);
-    let word = |h: Health| of(RelayState::Active, Some(h));
-    let parts = [Health::Up, Health::Down, Health::Unknown].map(word);
+    let in_health = |h: Health| of(RelayState::Active, Some(h));
+    let parts = [Health::Up, Health::Down, Health::Unknown].map(in_health);
     let (sentence, next) = answer(doc, style, parts[0], parts.iter().sum());
     let own = "bigbrotr status census";
     answered(&mut s, doc.verdict.as_ref(), own, &sentence, next);
     head(&mut s, doc, style);
+    // `-v` counts the addresses too, and what a round did
+    let of_state = |relays_of: u64, addresses, cdn| {
+        let mut text = relays(style, relays_of);
+        if style.detail {
+            text = format!("{text} {}", on_addresses(style, addresses, cdn));
+        }
+        vec![text]
+    };
+    let detail = |facts: Vec<String>| if style.detail { facts } else { Vec::new() };
     let r = &doc.registry;
     s.row(
         "registry",
@@ -49,23 +58,19 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     s.row(
         "active",
         &[
-            vec![format!(
-                "{} {}",
-                relays(style, active),
-                on_addresses(style, a.addresses, a.addresses_cdn)
-            )],
+            of_state(active, a.addresses, a.addresses_cdn),
             match parts.iter().sum::<u64>() {
                 0 if active > 0 => vec!["health not measured".to_owned()],
                 _ => words(style, parts, a.refusing),
             },
-            vec![
+            detail(vec![
                 format!("wait (rate limit) now {}", n(a.paused)),
                 format!(
                     "limited rounds in 24 h: {} on {}",
                     n(a.limited_rounds_24h),
                     relays(style, a.limited_relays_24h)
                 ),
-            ],
+            ]),
         ],
     );
     let d = &doc.dormant;
@@ -73,11 +78,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     s.row(
         "dormant",
         &[
-            vec![format!(
-                "{} {}",
-                relays(style, dormant),
-                on_addresses(style, d.addresses, d.addresses_cdn)
-            )],
+            of_state(dormant, d.addresses, d.addresses_cdn),
             // A dormant relay is down from here, or refuses this installation (docs/spec/census.md#life-cycle).
             vec![
                 "checked once a day".to_owned(),
@@ -86,10 +87,26 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             ],
         ],
     );
-    s.row(
-        "blocked",
-        &[vec![relays(style, of(RelayState::Blocked, None))]],
-    );
+    let blocked = of(RelayState::Blocked, None);
+    if style.detail || blocked > 0 {
+        s.row("blocked", &[vec![relays(style, blocked)]]);
+    }
+    if !style.detail {
+        publications(&mut s, doc, style);
+        s.more("bigbrotr status census -v");
+        return s.end();
+    }
+    for of in &doc.networks {
+        let known = |name: &str, n: Option<u64>| n.map(|n| format!("{name} {}", count(style, n)));
+        let mut facts: Vec<String> = [known("up", of.up), known("down", of.down)]
+            .into_iter()
+            .flatten()
+            .collect();
+        facts.push(format!("dormant {}", n(of.dormant)));
+        let open = of.open_p50_ms.map(|ms| format!("{} ms", n(ms.into())));
+        facts.push(format!("median open {}", open.unwrap_or(DASH.to_owned())));
+        s.row(&word(&of.network), &[facts]);
+    }
     let v = &doc.vantage;
     let mut vantage = vec![if v.families.is_empty() {
         DASH.to_owned()
@@ -118,9 +135,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
             format!("rounds unknown {}", n(c.rounds_unknown)),
         ]],
     );
-    if !style.detail {
-        return s.end();
-    }
+    outward(&mut s, doc, style);
     // The URLs of relays: text from strangers (docs/spec/security.md#output).
     let now = c.canary_now.iter().map(|url| inert_line(url));
     let pool = format!(
@@ -134,6 +149,110 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     );
     s.row("canary", &[vec![pool], now.collect()]);
     s.end()
+}
+
+/// What changed in 24 h, the URLs that turned out to be no relay, the write probe and publication, each with the key
+/// that turns it on while it is off.
+fn outward(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
+    let n = |v: u64| count(style, v);
+    let day = &doc.last_24h;
+    s.row(
+        "last 24 h",
+        &[
+            vec![
+                format!("discovered {}", n(day.discovered)),
+                format!("validated {}", n(day.validated)),
+                format!("aliases found {}", n(day.aliases_found)),
+            ],
+            vec![
+                format!("went down {}", n(day.went_down)),
+                format!("came back {}", n(day.came_back)),
+            ],
+        ],
+    );
+    if !doc.no_relay_30d.is_empty() {
+        let urls = doc.no_relay_30d.iter().map(|r| r.urls).sum();
+        let mut facts = vec![format!("{} in 30 d", counted(style, urls, "URL", "URLs"))];
+        let reasons = doc.no_relay_30d.iter();
+        facts.extend(reasons.map(|r| format!("{} {}", inert_line(&r.reason), n(r.urls))));
+        s.row("no relay", &[facts]);
+    }
+    let p = &doc.probe;
+    s.row(
+        "probe",
+        &[match p.on {
+            false => vec!["off (write_probe = false)".to_owned()],
+            true => {
+                let [relays, ok, fail, skip, unknown] = [
+                    p.relays_24h,
+                    p.ok_24h,
+                    p.fail_24h,
+                    p.skip_24h,
+                    p.unknown_24h,
+                ]
+                .map(Option::unwrap_or_default);
+                let not_ok = fail.saturating_add(skip).saturating_add(unknown);
+                vec![
+                    "on".to_owned(),
+                    format!("24 h: {} written", super::status::relays(style, relays)),
+                    format!("write ok {}", n(ok)),
+                    format!("not ok {}", n(not_ok)),
+                ]
+            }
+        }],
+    );
+    publications(s, doc, style);
+}
+
+/// What goes out of this installation as a publication: with `-v` whether it is on and its events, then the relays that
+/// no event speaks of, and a row for each relay that it goes to: what it took, what it did not take and why, and what
+/// waits for its first try.
+fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
+    let n = |v: u64| count(style, v);
+    let p = &doc.publish;
+    if !p.on {
+        if style.detail {
+            let off = "off ([census.publish] enabled = false)".to_owned();
+            s.row("publish", &[vec![off]]);
+        }
+        return;
+    }
+    let [events, acknowledged, waiting, silent] =
+        [p.events, p.acknowledged, p.waiting, p.not_announced].map(Option::unwrap_or_default);
+    let mut lines = Vec::new();
+    if style.detail {
+        lines.push(vec![
+            "on".to_owned(),
+            format!("{} kept", counted(style, events, "event", "events")),
+            format!("{} of their sends acknowledged", n(acknowledged)),
+            format!("{} waiting", n(waiting)),
+        ]);
+    }
+    if silent > 0 {
+        let silent = counted(style, silent, "active relay", "active relays");
+        let why = "checked less often than every 2 h, no live socket";
+        lines.push(vec![format!("{silent} not announced: {why}")]);
+    }
+    if !lines.is_empty() {
+        s.row("publish", &lines);
+    }
+    for of in &doc.publish.relays {
+        // the URL and the answer are text from strangers (docs/spec/security.md#output)
+        let mut facts = vec![inert_line(&of.relay), format!("{} taken", n(of.taken))];
+        if of.refused > 0 {
+            facts.push(format!("{} refused", n(of.refused)));
+        }
+        if of.untried > 0 {
+            let wait = counted(style, of.untried, "waits", "wait");
+            facts.push(format!("{wait} for the first try"));
+        }
+        let next = of.next_try_ms.map(|at| match at > doc.as_of_ms {
+            true => format!("next try in {}", age_between(doc.as_of_ms, at)),
+            false => "next try now".to_owned(),
+        });
+        let why = of.answer.as_deref().map(inert_line);
+        s.row("publish", &[facts, why.into_iter().chain(next).collect()]);
+    }
 }
 
 /// `up 1,829 · down 345 · not checked yet 12 · refuse 9`: the parts of the relays that the census measures, from
@@ -179,7 +298,21 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
                 counted(style, active, "active relay is", "active relays are"),
                 age_between(at, doc.as_of_ms)
             );
-            (why, Next::Nothing)
+            // a few that a relay did not take go again by themselves; one that takes less than it refuses needs a person
+            let refuse = doc.publish.relays.iter().filter(|of| of.refused > of.taken);
+            match refuse.count() {
+                0 => (why, Next::Nothing),
+                1 => {
+                    let one = "One relay refuses most publications, for the reason in its row `publish`: ask its \
+                               operator, or take it out of relays in [census.publish].";
+                    (format!("{why} {one}"), Next::Said)
+                }
+                n => {
+                    let all = "relays refuse most publications, for the reasons in their rows `publish`: ask their \
+                               operators, or take them out of relays in [census.publish].";
+                    (format!("{why} {n} {all}"), Next::Said)
+                }
+            }
         }
         (None, _) => {
             let why = "Census runs, and has not checked a relay yet.";
@@ -229,6 +362,7 @@ fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     } else {
         (Mark::Ring, "not running")
     };
+    let pace = if style.detail { pace } else { Vec::new() };
     s.state(
         "census",
         mark,
@@ -367,6 +501,8 @@ pub(super) mod tests {
                 events: None,
                 acknowledged: None,
                 waiting: None,
+                not_announced: None,
+                relays: Vec::new(),
             },
         }
     }
@@ -382,7 +518,11 @@ pub(super) mod tests {
         doc.ok = false;
         doc.running_since_ms = None;
         doc.vantage.families.clear();
-        let text = status(&doc, &tty());
+        let detail = Style {
+            detail: true,
+            ..tty()
+        };
+        let text = status(&doc, &detail);
         assert!(
             text.starts_with(
                 "Census does not run: no relay is checked.\nfix: docker compose up -d --no-recreate census\n\
@@ -394,7 +534,7 @@ pub(super) mod tests {
         doc.ok = true;
         doc.round = None;
         doc.last_check_ms = None;
-        let text = status(&doc, &tty());
+        let text = status(&doc, &detail);
         assert!(
             text.starts_with(
                 "Census runs, and has not checked a relay yet. Nothing to do.\n\

@@ -28,7 +28,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
-use crate::caller::{NOT_WITH, READS, ROLE_HASHES};
+use crate::caller::{NOT_WITH, OWN, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -304,8 +304,9 @@ impl Installed {
 /// Docker makes a bind folder that is missing, as root: a folder of root is first of all the place of a disk that is
 /// away. A running container keeps the folder that it started with.
 fn foreign(folder: &str, owner: u32, uid: u32, gid: u32) -> Refusal {
-    let mounted =
-        "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain";
+    // `--no-deps`: with a restart of an engine Compose restarts every role, also collect.
+    let mounted = "is its disk mounted? If not, mount it, then: \
+                   docker compose restart --no-deps clickhouse maintain";
     let away = (owner == 0).then(|| mounted.to_owned());
     Refusal {
         what: format!("the folder {folder} is owned by uid {owner}, not by BIGBROTR_UID {uid}"),
@@ -1052,15 +1053,14 @@ fn wrapper(input: &Input, project: &str) -> String {
         (OVERRIDE, input.own_compose),
     ];
     let there = there.map(|(path, is)| format!("[ {}-e {path} ]", if is { "" } else { "! " }));
+    let own = OWN.iter().flat_map(|(_, commands)| *commands);
+    let own: Vec<String> = own.map(|command| format!("'{command} '*")).collect();
     include_str!("bigbrotr.sh")
         .replace("@version@", env!("CARGO_PKG_VERSION"))
         .replace("@project@", project)
         .replace("@generated@", GENERATED)
         .replace("@not_with@", &not_with.join("|"))
-        .replace(
-            "@reads@",
-            &READS.map(|read| format!("'{read} '*")).join("|"),
-        )
+        .replace("@own@", &own.join("|"))
         .replace("@there@", &there.join(" && "))
         .replace("@placeholder@", crate::init::files::PLACEHOLDER)
 }

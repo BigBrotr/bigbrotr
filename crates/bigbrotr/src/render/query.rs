@@ -136,6 +136,17 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     s
 }
 
+/// What a pipe says beside a page with no event.
+pub(crate) fn no_event(doc: &EventsDoc) -> String {
+    match doc.items {
+        None => format!(
+            "no kind of this filter is stored ({})",
+            skipped(&doc.skipped_kinds)
+        ),
+        Some(_) => "no event matches".to_owned(),
+    }
+}
+
 /// What a list of the newest events leaves out: the events dated after its `end`, counted in `doc`, and how to see them,
 /// in the lines of a terminal. `None` without one.
 pub(crate) fn later(doc: &CountDoc, end: u64, style: &Style) -> Option<String> {

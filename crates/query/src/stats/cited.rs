@@ -153,7 +153,7 @@ pub async fn cited(
                 event: event.map(|e| e.event),
             }
         });
-        frame.known(q, items.collect(), ("items", &[]), &mut missing)
+        frame.known(q, items.collect(), ("items", &[]), &mut missing)?
     } else {
         None
     };

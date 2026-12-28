@@ -145,15 +145,39 @@ pub async fn stored_args(store: &Store, name: &str) -> Result<Option<serde_json:
     store.postgres_run(Again::Always, read).await
 }
 
-/// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
-pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
-    let at = "read the open jobs";
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM job WHERE name LIKE $1 AND state IN ('queued', 'running'))";
+/// One row of `standing`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub id: i64,
+    pub name: String,
+    pub state: State,
+    pub started: Option<SystemTime>,
+    pub ended: Option<SystemTime>,
+    pub checkpoint: Option<serde_json::Value>,
+}
+
+/// The jobs whose name starts with `prefix`, which holds no `%` and no `_`: those that wait or run, in the order in which
+/// they were queued, then the last one that is `done`.
+pub async fn standing(store: &Store, prefix: &str) -> Result<Vec<Standing>, Error> {
+    let at = "read where jobs stand";
+    let sql = "SELECT id, name, state, started, ended, checkpoint \
+               FROM (SELECT *, row_number() OVER (PARTITION BY state = 'done' ORDER BY id DESC) AS newest \
+                     FROM job WHERE name LIKE $1 AND state IN ('queued', 'running', 'done')) j \
+               WHERE state <> 'done' OR newest = 1 ORDER BY state = 'done', id";
     let like = format!("{prefix}%");
     let read = async |pg: &tokio_postgres::Client| {
-        let row = pg.query_one(sql, &[&like]).await.map_err(pg_error(at))?;
-        get(&row, 0, at)
+        let rows = pg.query(sql, &[&like]).await.map_err(pg_error(at))?;
+        let standing = rows.iter().map(|r| {
+            Ok(Standing {
+                id: get(r, 0, at)?,
+                name: get(r, 1, at)?,
+                state: get(r, 2, at)?,
+                started: get(r, 3, at)?,
+                ended: get(r, 4, at)?,
+                checkpoint: json(r, 5, at)?,
+            })
+        });
+        standing.collect()
     };
     store.postgres_run(Again::Always, read).await
 }
@@ -1305,6 +1329,11 @@ impl Coordination {
     /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
     /// to write. `None` before the first one, and for a position that this binary cannot read.
     pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
+        Ok(self.month_runs(table).await?.get(&month).copied())
+    }
+
+    /// `month_run` of every month that had a run for the table `table`.
+    pub async fn month_runs(&self, table: &str) -> Result<BTreeMap<u32, u16>, Error> {
         let name = &monthly(table);
         let runs = self
             .run(Again::Always, |c| async move {
@@ -1312,8 +1341,11 @@ impl Coordination {
                 (c, runs)
             })
             .await?;
-        let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
-        Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+        let runs = runs.as_ref().and_then(serde_json::Value::as_object);
+        let run = |(month, day): (&String, &serde_json::Value)| {
+            Some((month.parse().ok()?, day.as_u64()?.try_into().ok()?))
+        };
+        Ok(runs.into_iter().flatten().filter_map(run).collect())
     }
 
     /// The headlines of the newest insert day that had their turn.

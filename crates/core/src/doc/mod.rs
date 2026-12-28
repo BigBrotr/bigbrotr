@@ -163,10 +163,10 @@ pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit,
-    MemoryUse, NextJob, Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions,
-    Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc,
-    StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle, every_key_required,
+    MemoryUse, NextJob, Pending, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen,
+    Refetches, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState,
+    Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic,
+    Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 
@@ -454,9 +454,11 @@ pub enum MissingWord {
     NotAudited,
     /// The write probe is off, or it has not come to the relay yet.
     NotTested,
-    /// The census or the job that measures it is off, or an input kind is stored at `meta`.
+    /// The census or the job that measures it is off, an input kind is stored at `meta`, or no month asked for is one
+    /// that the monthly job counts by itself.
     NotMeasured,
-    /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
+    /// The job counts it, and has not come to it: before the first closed insert day, what came after the last, and a
+    /// month that has not ended.
     NotYet,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
@@ -479,7 +481,7 @@ impl MissingWord {
             MissingWord::NotAudited => "not audited",
             MissingWord::NotTested => "not tested",
             MissingWord::NotMeasured => "not measured by this installation",
-            MissingWord::NotYet => "not yet: after the next closed day",
+            MissingWord::NotYet => "not yet: after the next count",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "unknown: ClickHouse did not give it",

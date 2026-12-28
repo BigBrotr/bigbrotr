@@ -38,7 +38,7 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             facts
         }
     };
-    s.row("last ok", &[last]);
+    s.some_row("last ok", &[last]);
     let (unproven, total) = doc.cycle.map_or((0, 0), |c| (c.unproven, c.total));
     if let Some(proven) = proven(style, doc.last_proven_ms, unproven, total, doc.as_of_ms) {
         let at = doc.last_proven_ms.map(|at| format!("{} UTC", minute(at)));

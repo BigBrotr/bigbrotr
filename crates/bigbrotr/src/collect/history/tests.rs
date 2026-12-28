@@ -219,6 +219,8 @@ struct Wiring {
     fail_walk: Vec<(RelayId, Status)>,
     /// The key `keep` of the file.
     keep: Keep,
+    /// `Setup::present`: history asks the present state of people below `since`. Most tests look at the range above.
+    present: bool,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
     /// The history credit of each step of the plan, set at its read of the clock: a step reads the credit after that.
@@ -276,6 +278,9 @@ fn acting(
     }
 }
 
+/// `since = "none"`.
+const NO_HISTORY: u64 = u64::MAX;
+
 /// Room for every list that a test does not bound.
 const ROOM: u64 = 1 << 30;
 
@@ -307,6 +312,7 @@ impl Default for Wiring {
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
             keep: Keep::default(),
+            present: false,
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
@@ -927,8 +933,9 @@ impl Role {
                         .collect(),
                 ),
                 sockets: wiring.sockets,
-                since: Some(since),
+                since: (since != NO_HISTORY).then_some(since),
                 keep: wiring.keep,
+                present: wiring.present,
                 logged: no_file(),
                 provenance: wiring.provenance,
                 auth: wiring.auth.is_some(),
@@ -2203,6 +2210,7 @@ mod retry;
 mod revisit;
 mod room;
 mod samples;
+mod since;
 mod spot;
 mod stages;
 mod walk;

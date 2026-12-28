@@ -129,7 +129,7 @@ fn sampled() -> Value {
             "findings": [
                 { "key": "wrong_folders", "severity": "problem",
                   "detail": format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID 1000"),
-                  "fix": [ "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain",
+                  "fix": [ "is its disk mounted? If not, mount it, then: docker compose restart --no-deps clickhouse maintain",
                            format!("sudo chown -R 1000:1000 {folder}") ] }
             ],
             "summary": { "ok": 13, "warn": 0, "fail": 1 }
@@ -595,6 +595,14 @@ fn of_an_author() -> Value {
     )
 }
 
+/// A prune of an author with no stored event.
+fn of_no_event() -> Value {
+    with(
+        of_an_author(),
+        json!({ "months": [], "events": 0, "rows": 0, "bytes": 0, "rebuilds": [] }),
+    )
+}
+
 fn largest_prune() -> Value {
     let months: Vec<u32> = (2020..2040).map(|y| y * 100 + 6).chain([0, 1]).collect();
     let kind = |kind| {
@@ -624,6 +632,8 @@ fn prunes() -> Vec<Reference> {
         dry.clone(),
         json!({ "not_counted_by": ["kind_day", "relay_day", "author_day"] }),
     );
+    // 2027-05-20 12:00:00 UTC
+    let before_that = json!({ "removed_at_ms": 1_810_814_400_000_i64 });
     vec![
         of(
             "prune/before",
@@ -659,6 +669,21 @@ fn prunes() -> Vec<Reference> {
             "prune/author",
             "bigbrotr prune --author npub1sg6…63m",
             of_an_author(),
+        ),
+        of(
+            "prune/author-not-stored",
+            "bigbrotr prune --author npub1sg6…63m",
+            of_no_event(),
+        ),
+        of(
+            "prune/author-again",
+            "bigbrotr prune --author npub1sg6…63m",
+            with(of_no_event(), before_that.clone()),
+        ),
+        of(
+            "prune/author-again-stored",
+            "bigbrotr prune --author npub1sg6…63m",
+            with(of_an_author(), before_that),
         ),
         of(
             "prune/id",
@@ -770,7 +795,7 @@ error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim live events tha
 lost rows after they were acknowledged, or a restore was partial
 fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr reconcile: repairs this from the record and deletes nothing; \
 then bigbrotr doctor shows 0
-fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor --report > report.json: if it comes \
+more\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor --report > report.json: if it comes \
 back after reconcile, open an issue and attach the file
 warning:\tprune\tprune in progress: months 2024-11 → 2024-12, step 2 of 3
 fix\tprune\tthe next start of maintain finishes it; bigbrotr prune finishes it before its own action

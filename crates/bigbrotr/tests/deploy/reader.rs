@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Output, Stdio};
@@ -102,9 +103,9 @@ fn status(release: &Release) -> Value {
     serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap()
 }
 
-/// Property: each command that only reads ends as in a container of its own, and Docker makes no container for it, also
-/// when more of them come at one time than the service runs: those wait for their turn. A command that needs a file of
-/// the installation, or more memory than the service has, gets a container of its own.
+/// Property: each command that only reads, and a word that is no command, ends as in a container of its own, and Docker
+/// makes no container for it, also when more of them come at one time than the service runs: those wait for their turn. A
+/// command that needs a file of the installation, or more memory than the service has, gets a container of its own.
 fn reads_at_once(release: &Release, made: &mut Made) {
     let id = "0".repeat(64);
     // `status disk` draws the first row of collect alone.
@@ -133,6 +134,10 @@ fn reads_at_once(release: &Release, made: &mut Made) {
         (vec!["completions", "bash"], &[0]),
         (vec!["prune", "--help"], &[0]),
         (vec!["--version"], &[0]),
+        // a word that is no command has its error as fast
+        (vec!["statz"], &[2]),
+        (vec!["relay", "foo"], &[2]),
+        (vec!["config", "chek"], &[2]),
     ]
     .into_iter()
     .unzip();
@@ -397,9 +402,11 @@ fn a_killed_read_ends(release: &Release) {
 /// Ctrl-C, and its container goes; one with a name that is near to it stays.
 fn a_closed_terminal_leaves_no_container(release: &Release) {
     let near = format!("{}-cli-run-near", release.project);
+    // `--rm`: after a case that fails before its end the container goes with its program.
     let run = [
         "run",
         "-d",
+        "--rm",
         "--name",
         &near,
         "--network",
@@ -436,7 +443,7 @@ fn a_closed_terminal_leaves_no_container(release: &Release) {
     until("their containers are gone", || {
         left() == [near_runs.clone()]
     });
-    docker(&["rm", "--force", &near]);
+    docker(&["kill", &near]);
     assert_eq!(ends, [Some(129), Some(143), Some(130)]);
 }
 
@@ -554,6 +561,38 @@ fn a_project_of_another_folder(release: &Release) {
     assert_eq!(release.container("reader"), before);
 }
 
+/// Property: `./bigbrotr doctor` warns of a Compose plugin that is too old, by its version, and refuses nothing; the
+/// one of this host gives no warning. The old one is a `docker` of the test, which gives only its version itself.
+fn doctor_names_an_old_compose(release: &Release) {
+    let real = std::env::var("PATH").unwrap();
+    let bin = release.dir.with_file_name("old-compose");
+    fs::create_dir_all(&bin).unwrap();
+    let old = format!(
+        "#!/bin/sh\n[ \"$*\" = 'compose version --short' ] && echo 2.29.3 && exit\nPATH='{real}' exec docker \"$@\"\n"
+    );
+    fs::write(bin.join("docker"), old).unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let doctor = |path: &str| -> Vec<Value> {
+        let mut doctor = release.command("./bigbrotr", &["doctor", "--json"]);
+        let doc = text(&doctor.env("PATH", path).output().unwrap(), "doctor");
+        let doc: Value = serde_json::from_str(&doc).unwrap();
+        let findings = doc["findings"].as_array().unwrap().iter();
+        findings
+            .filter(|f| f["key"] == "compose")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(doctor(&real), Vec::<Value>::new());
+    let [old] = &doctor(&format!("{}:{real}", bin.display()))[..] else {
+        panic!("one warning of the Compose plugin");
+    };
+    assert_eq!(old["severity"], "warning");
+    assert!(
+        old["detail"].as_str().unwrap().contains(" 2.29.3,"),
+        "{old}"
+    );
+}
+
 /// `./bigbrotr ARGS` on a terminal, with `answer` typed when its question is there: its exit code.
 fn answered(release: &Release, args: &str, question: &str, answer: &[u8]) -> Option<i32> {
     let line = format!("./bigbrotr {args}");
@@ -638,6 +677,9 @@ pub(super) fn cases_of_own_containers(release: &Release) {
     });
     cases.run("a_question_on_a_terminal", || {
         a_question_on_a_terminal(release);
+    });
+    cases.run("doctor_names_an_old_compose", || {
+        doctor_names_an_old_compose(release);
     });
     cases.run("an_edit_ends_the_reader", || {
         an_edit_ends_the_reader(release, made);

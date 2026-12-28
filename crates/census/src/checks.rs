@@ -80,7 +80,7 @@ use crate::nip11::{self, Bad};
 use crate::offset::Offsets;
 use crate::own::Monitor;
 use crate::part::{Parts, Share, Unit, Use};
-use crate::places::{Editions, Places};
+use crate::places::{Editions, Looked, Places};
 use crate::probe::Probes;
 
 mod periodic;
@@ -111,6 +111,9 @@ const REDIRECT_MS: i64 = 120_000;
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
+/// The relay of a check by hand of a URL on a host with no relay: no row counts its connections, its requests and its
+/// refusals (docs/spec/collect.md#limits). The registry numbers its relays from 1.
+pub(crate) const NO_ROW: RelayId = RelayId(0);
 /// The last checks of the runs before that a run reads: twice the longest interval of a host of 1,000 relays.
 const PAST_MS: i64 = 16 * 86_400_000;
 
@@ -129,6 +132,12 @@ pub struct Net<R> {
     pub(crate) ranks: Option<Vec<RelayUrl>>,
     /// Between two opens on a host: `HOST_GAP` in the role, `CLI_GAP` in the CLI.
     gap: Duration,
+    /// The check of one relay by hand (`Net::by_hand`).
+    by_hand: bool,
+    /// The row that counts it.
+    counts: Option<Counts>,
+    /// The refused answer of its relay when no row counts it (`NO_ROW`), so no pause of the shared budget says it.
+    refused: Mutex<Option<(Refusal, Option<u32>)>>,
     pub(crate) parts: Parts,
     /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
     pub(crate) beside_live: bool,
@@ -147,6 +156,16 @@ pub struct Net<R> {
     /// The comparisons of the alias test that open their two sockets now: one fewer than the sockets of the census on
     /// an address. As many as the sockets could each hold one and wait for the other without end.
     pub(crate) pairs: Semaphore,
+}
+
+/// The relay whose row counts the connections of a check by hand: that of the check, or for a URL that is no relay the
+/// one that `Coordination::url_host` names. A person asked for it, so it is checked in any state, also `blocked`.
+#[derive(Clone, Copy, Debug)]
+pub struct Counts {
+    pub relay: RelayId,
+    pub host: u32,
+    /// It is `active`: where collect runs, its last connections are for its live socket.
+    pub live: bool,
 }
 
 /// The turn of a host for one open of the census, to `urls`, one URL or the two of a comparison of the alias test: no
@@ -214,12 +233,34 @@ impl<R> Net<R> {
         if self.beside_live { LIVE_ONLY } else { 0 }
     }
 
-    /// `for_live` for a dial to `r`.
+    /// `for_live` for a dial to `r`. The relay of a check by hand has no state here (`Checks::by_hand`): its row says
+    /// whether it has a live socket.
     pub(crate) fn for_live_of(&self, r: &CensusRelay) -> usize {
-        match r.state {
-            RelayState::Dormant => 0,
+        match (r.state, self.counts) {
+            (RelayState::Dormant, _) => 0,
+            (_, Some(counts)) if counts.relay == r.id && !counts.live => 0,
             _ => self.for_live(),
         }
+    }
+
+    /// The new connections that a probe of the canary leaves each relay of its pool of `pool`, beside those of live: one
+    /// of a check by hand leaves the census its next probe, which has no other relay to ask.
+    pub(crate) fn for_census(&self, pool: usize) -> usize {
+        match self.by_hand {
+            true => canary::kept(pool),
+            false => 0,
+        }
+    }
+
+    /// Whether a relay that no row counts may be asked: the rounds of the census bound its connections. Nothing bounds
+    /// those of the checks by hand, each a process of its own, nor keeps a pause for the next one.
+    pub(crate) fn asks_uncounted(&self) -> bool {
+        !self.by_hand
+    }
+
+    /// The refused answer of the relay of a check by hand that no row counts, with its own wait in seconds.
+    pub(crate) fn refused_unseen(&self) -> Option<(Refusal, Option<u32>)> {
+        *self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The dialer of a census run, with `table` paced at `gap`, the census part of `[resources]
@@ -251,6 +292,9 @@ impl<R> Net<R> {
             monitor: None,
             ranks: None,
             gap: CLI_GAP,
+            by_hand: false,
+            counts: None,
+            refused: Mutex::default(),
             parts: Parts::new(pace::HOST_CONNS.size.try_into().unwrap_or(u32::MAX)),
             beside_live: false,
             asks: Asks::default(),
@@ -391,10 +435,25 @@ impl<R> Net<R> {
         self.turn_after(url, self.gap).await
     }
 
-    /// The turn of the host of `url` for a `GET` or a handshake, `HOST_GAP` after the open before in the CLI too: it is
-    /// no request (docs/spec/collect.md#limits).
+    /// The turn of the host of `url` for a `GET` or a handshake, `HOST_GAP` after the open before in the CLI too, but in
+    /// a check by hand: it is no request (docs/spec/collect.md#limits).
     pub(crate) async fn get_turn(&self, url: &RelayUrl) -> Turn {
-        self.turn_after(url, HOST_GAP).await
+        let gap = match self.by_hand {
+            true => CLI_GAP,
+            false => HOST_GAP,
+        };
+        self.turn_after(url, gap).await
+    }
+
+    /// The dialer of the check of one relay by hand, whose connections the row of `counts` counts; `None`: no row does. A
+    /// person waits for them, so the `GET` and the handshake come `CLI_GAP` after the open before, as the opens do.
+    #[must_use]
+    pub fn by_hand(self, counts: Option<Counts>) -> Net<R> {
+        Net {
+            by_hand: true,
+            counts,
+            ..self
+        }
     }
 
     async fn turn_after(&self, url: &RelayUrl, gap: Duration) -> Turn {
@@ -442,6 +501,27 @@ pub struct Checked {
     /// The certificates of the `ssl` checks, also those that are stored.
     pub certs: Vec<CertRow>,
     pub seen: Seen,
+}
+
+impl Checked {
+    /// Adds the rows of the checks of one relay.
+    fn add(&mut self, made: Made) {
+        let Made {
+            rows,
+            http,
+            nip11,
+            host,
+        } = made;
+        self.rows.extend(rows.into_iter().flatten());
+        self.rows.extend(http);
+        self.rows.extend(host.rows);
+        self.certs.extend(host.cert);
+        match nip11 {
+            Some(Got::Row(row)) => self.rows.push(row),
+            Some(Got::Document(found)) => self.documents.push(found),
+            None => {}
+        }
+    }
 }
 
 /// The checks of a round that count only in a stored round: a round that is not stored checked none of these relays,
@@ -763,7 +843,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     stands(r, step);
                     continue;
                 }
-                (RelayState::Active, Health::Unknown) if !self.first_done.contains(&r.id) => {
+                // A relay that a user unblocked meanwhile is a new one again.
+                (RelayState::Active, Health::Unknown)
+                    if !self.first_done.contains(&r.id)
+                        || last.is_some_and(|last| last < unix_ms(r.state_at)) =>
+                {
                     Some(begins)
                 }
                 (RelayState::Active, _) if self.delivers(&r, last) => {
@@ -830,12 +914,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     out.certs.extend(host.cert);
                 }
                 Done::Rows(made) => {
-                    let Made {
-                        rows,
-                        http,
-                        nip11,
-                        host,
-                    } = *made;
+                    let (rows, host) = (&made.rows, &made.host);
                     // A check that a pause skipped is no check of the relay.
                     let open = rows.as_ref().map(|[open, _]| open);
                     if open.is_none_or(|o| o.status != CheckStatus::Skip) {
@@ -852,15 +931,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     if rows.is_none() && !host.rows.is_empty() {
                         out.through.push(r.id);
                     }
-                    out.rows.extend(rows.into_iter().flatten());
-                    out.rows.extend(http);
-                    out.rows.extend(host.rows);
-                    out.certs.extend(host.cert);
-                    match nip11 {
-                        Some(Got::Row(row)) => out.rows.push(row),
-                        Some(Got::Document(found)) => out.documents.push(found),
-                        None => {}
-                    }
+                    out.add(*made);
                 }
             }
         }
@@ -882,7 +953,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         checked.seen.changed = settled.changed;
         let looked = self
             .places
-            .look(store, &self.net.table, &checked.rows)
+            .look(Some(store), &self.net.table, &checked.rows)
             .await?;
         checked.rows.extend(looked.rows);
         checked.seen.addresses = looked.known;
@@ -1149,6 +1220,30 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }))
     }
 
+    /// Every check of `r` now, whatever its times (`by_hand`).
+    pub(crate) async fn every(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        places: &[Semaphore; 2],
+    ) -> Checked {
+        let whenever = (i64::MAX, periodic::PERIOD_MS);
+        let done = self
+            .relay(r, None, clock, whenever, places, &mut Vec::new())
+            .await;
+        let mut out = Checked::default();
+        // `Late` and `Left`: the budget let no connection go, and no check ran.
+        if let Done::Rows(made) = done {
+            out.add(*made);
+        }
+        out
+    }
+
+    /// The `net` and `geo` rows of `rows`, also of an address that has them stored (`by_hand`).
+    pub(crate) async fn look_all(&mut self, rows: &[CheckRow]) -> Result<Looked, Error> {
+        self.places.look(None, &self.net.table, rows).await
+    }
+
     /// The place of a connection of the round to `url`: one of `places`, or on Tor one of the run (`Net::tor_place`).
     async fn place<'p>(
         &'p self,
@@ -1289,17 +1384,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             Err(Held::Late) => return Err(Done::Late),
             Err(Held::Left) => return Err(Done::Left),
         };
-        let Some((open, read, requested)) = self.net.open_read(turn, &r.url, host_sockets).await
-        else {
+        let of = (&r.url, Some((r.id, at_ms)));
+        let Some((open, read)) = self.net.open_read(turn, of, host_sockets).await else {
             return Err(Done::Late);
         };
-        self.ended(
-            s,
-            &r.url,
-            status.as_deref(),
-            (&open, read.as_ref(), requested),
-        )
-        .await;
+        self.ended(s, &r.url, status.as_deref(), (&open, read.as_ref()))
+            .await;
         let http = Check::http(&open).row(s);
         Ok(([Check::Open(open).row(s), Check::Read(read).row(s)], http))
     }
@@ -1385,19 +1475,16 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// What a check of `url`, the relay of `s`, leaves once it has ended (`Net::open_read`), of a round or of a probe of
-    /// the canary: its `REQ` and its refused answer in the day counters of the relay, the pause of the host for both
-    /// roles after a refused answer, and the time of an answer. `status`: the row of the relay before the check.
+    /// the canary: its refused answer in the day counters of the relay, the pause of the host for both roles after it, and
+    /// the time of an answer. `status`: the row of the relay before the check.
     pub(crate) async fn ended(
         &self,
         s: Subject,
         url: &RelayUrl,
         status: Option<&RelayStatus>,
-        (open, read, requested): (&Open, Option<&Read>, bool),
+        (open, read): (&Open, Option<&Read>),
     ) {
         let table = &self.net.table;
-        if requested {
-            self.net.asks.request(s.relay, s.at_ms);
-        }
         let refused = monitor::refusal(open, read, s.at_ms);
         // The first answer that is no flat no after the 403 rule ends the run of refusals of the host, and a refusal
         // among them is the first of a new run (docs/spec/collect.md#backoff, rule 7).
@@ -1410,6 +1497,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
             );
             let pause = table.refused(url, refusal, own, spread);
+            if s.relay == NO_ROW {
+                let mut refused = self
+                    .net
+                    .refused
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                *refused = Some((refusal, own));
+            }
             self.net.refusal(s.relay, s.at_ms, pause, refusal).await;
         } else if read.is_some_and(|r| matches!(r.end, ReadEnd::Eose | ReadEnd::Event)) {
             table.on_success(url);
@@ -1428,10 +1523,23 @@ impl<R: Resolve + Sync> Net<R> {
         kept: usize,
         share: Share,
     ) -> Result<Room, Held> {
+        if r.id == NO_ROW {
+            return match self.table.paused(&r.url) {
+                Some(_) => Err(Held::Paused),
+                None => Ok(Room {
+                    status: None,
+                    host_sockets: u16::try_from(self.table.host_sockets(&r.url))
+                        .unwrap_or(u16::MAX),
+                }),
+            };
+        }
         let at = system_time(at_ms);
         let coordination = &self.coordination;
         let read = async {
-            let relay = coordination.measured(r.id).await?;
+            let relay = match self.counts.is_some_and(|c| c.relay == r.id) {
+                true => coordination.in_any_state(r.id).await?,
+                false => coordination.measured(r.id).await?,
+            };
             Ok::<_, bigbrotr_store::Error>((relay, coordination.host(r.host, at).await?))
         };
         let (status, host) = match read.await {
@@ -1470,6 +1578,9 @@ impl<R: Resolve + Sync> Net<R> {
     /// Tells both roles of `refusal`, the answer of `relay` at `url` to a check of `at_ms`: `pause`, the pause of its
     /// host in the table, and its count in the day of the relay.
     pub(crate) async fn refusal(&self, relay: RelayId, at_ms: i64, pause: Pause, refusal: Refusal) {
+        if relay == NO_ROW {
+            return;
+        }
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
         let (at, until) = (system_time(at_ms), system_time(pause.until_ms));
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
@@ -1479,16 +1590,17 @@ impl<R: Resolve + Sync> Net<R> {
     }
 
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
-    /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`); and whether the
-    /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
-    /// into the `open` row only. `None`: no connection, as the dial would wait for one (`Turn::open`).
+    /// socket: the check of a relay, and the random path of step 1 of the alias test (`alias`). `of`: the URL, and the
+    /// relay whose day counts the `REQ`, at that time; it counts as it goes out, so also when the read has no end here (a
+    /// stop). The turn ends with the open: the read holds no other open back. `host_sockets` goes into the `open` row
+    /// only. `None`: no connection, as the dial would wait for one (`Turn::open`).
     pub(crate) async fn open_read(
         &self,
         turn: Turn,
-        url: &RelayUrl,
+        of: (&RelayUrl, Option<(RelayId, i64)>),
         host_sockets: u16,
-    ) -> Option<(Open, Option<Read>, bool)> {
-        self.open_read_on(turn, &self.resolver, url, host_sockets)
+    ) -> Option<(Open, Option<Read>)> {
+        self.open_read_on(turn, &self.resolver, of, host_sockets)
             .await
     }
 
@@ -1497,10 +1609,15 @@ impl<R: Resolve + Sync> Net<R> {
         &self,
         turn: Turn,
         resolver: &impl Resolve,
-        url: &RelayUrl,
+        (url, counts): (&RelayUrl, Option<(RelayId, i64)>),
         host_sockets: u16,
-    ) -> Option<(Open, Option<Read>, bool)> {
+    ) -> Option<(Open, Option<Read>)> {
         let net = self;
+        let sent = || {
+            if let Some((relay, at_ms)) = counts.filter(|(relay, _)| *relay != NO_ROW) {
+                net.asks.request(relay, at_ms);
+            }
+        };
         let dialed = turn.open(dial::dial(
             url,
             &net.guard,
@@ -1523,13 +1640,13 @@ impl<R: Resolve + Sync> Net<R> {
                     cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
-                (open, None, false)
+                (open, None)
             }
             Ok(dialed) => {
                 let peer: Option<IpAddr> = dialed.socket.peer.map(|p| p.ip());
                 let mut socket = dialed.socket;
-                let ((read, requested), families) = tokio::join!(
-                    read(&mut socket, &net.table, url),
+                let (read, families) = tokio::join!(
+                    read(&mut socket, &net.table, url, sent),
                     dialed.families.settled()
                 );
                 let _ = tokio::time::timeout(CLOSE_WAIT, socket.ws.close(None)).await;
@@ -1546,7 +1663,7 @@ impl<R: Resolve + Sync> Net<R> {
                     cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };
-                (open, Some(read), requested)
+                (open, Some(read))
             }
         })
     }
@@ -1608,24 +1725,25 @@ pub(crate) fn document(fetched: Result<Fetched, Fail>) -> Result<(Document, Stri
     Ok((document, body))
 }
 
-/// The `REQ` of `Filter::newest(1)` with a request slot of the host, then its answer until `READ_TIMEOUT` after the send;
-/// and whether the `REQ` went out.
-async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl) -> (Read, bool) {
+/// The `REQ` of `Filter::newest(1)` with a request slot of the host, then its answer until `READ_TIMEOUT` after the send.
+/// `sent` runs once the `REQ` went out.
+async fn read(socket: &mut Socket, table: &Table, url: &RelayUrl, sent: impl FnOnce()) -> Read {
     let mut reader = Reader::default();
     let Ok(slot) = table.request(url).await else {
-        return (reader.read(ReadEnd::Paused), false);
+        return reader.read(ReadEnd::Paused);
     };
-    ask(socket, slot, Filter::newest(1), &mut reader).await
+    ask(socket, slot, Filter::newest(1), &mut reader, sent).await
 }
 
-/// The `REQ` of `filter` with the request `slot`, then its answer until `READ_TIMEOUT` after the send, through `reader`;
-/// and whether the `REQ` went out.
+/// The `REQ` of `filter` with the request `slot`, then its answer until `READ_TIMEOUT` after the send, through `reader`.
+/// `went_out` runs once the `REQ` went out.
 pub(crate) async fn ask(
     socket: &mut Socket,
     slot: RequestSlot,
     filter: Filter,
     reader: &mut Reader,
-) -> (Read, bool) {
+    went_out: impl FnOnce(),
+) -> Read {
     let req = ClientMsg::Req {
         sub: reader.sub().to_owned(),
         filter,
@@ -1633,8 +1751,9 @@ pub(crate) async fn ask(
     let sent = tokio::time::timeout(SEND_WAIT, socket.ws.send(Message::text(req.encode()))).await;
     drop(slot);
     if !matches!(sent, Ok(Ok(()))) {
-        return (reader.read(ReadEnd::Broken), false);
+        return reader.read(ReadEnd::Broken);
     }
+    went_out();
     let start = Instant::now();
     let deadline = start + READ_TIMEOUT;
     loop {
@@ -1652,7 +1771,7 @@ pub(crate) async fn ask(
             Ok(Some(Err(_)) | None) => reader.broken(),
             Err(_) => reader.timed_out(),
         };
-        return (reader.read(end), true);
+        return reader.read(end);
     }
 }
 

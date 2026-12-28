@@ -16,13 +16,13 @@ mod stats_summary;
 mod stats_zaps;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Only, Period, Reference};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{Kind, Level, unix_ms};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
@@ -3323,9 +3323,153 @@ async fn the_first_day() {
                 let wait = first["in_s"].as_i64().unwrap();
                 assert!(wait <= (counted - began) / 1_000, "{first}");
             }
+            assert_eq!(first["period"], "day", "{first}");
             assert_eq!(first["meanwhile"], "bigbrotr query '{}' --count --by kind");
         }
         assert_eq!(problem["retry_after_s"], problem["first_count"]["in_s"]);
+    }
+}
+
+// the_first_month. Property: a question of whole months, where days are counted and none of the months that it asks for is,
+// waits for the first run of the job that can have one, at the hour that maintain gives: with rows of one that ended the
+// run after the last counted day; with none and no history the one after the first day of the next month; with history
+// the next one. It does so while the first rebuild runs and after it, which gives each table its day also when no month
+// had ended (the state of `rebuild::a_first_month_after_the_first_rebuild`, which the jobs write). A month before 2020
+// makes nothing due and is `not_measured`. Once a month had its run, one that found nothing to write too, its list is
+// empty, while a later month waits; the parts of the document of one relay have `not_yet` until then. Source of truth:
+// docs/spec/api.md#first-count, docs/spec/statistics.md#monthly; the hours by hand, `date -u -d '2039-02-28 03:00' +%s`.
+#[tokio::test]
+async fn the_first_month() {
+    // 2039-02-27
+    const CUT: u16 = 25_259;
+    let db = world().await;
+    let q = query(&db).await;
+    let of_days = [
+        "derived_state",
+        "relay_day",
+        "kind_day",
+        "replication",
+        "config_log",
+    ];
+    for table in of_days.iter().chain(&MONTHLY) {
+        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    close(&db, &DAILY, CUT).await;
+    let today = unix_ms(SystemTime::now()) / 86_400_000 * 86_400;
+    let next = json!([{ "job": "backup", "at_ms": 0 }, { "job": "monthly", "at_ms": (today + 10_800) * 1_000 }]);
+    let sql = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+         ('maintain', now(), 'running', now(), jsonb_build_object('next', '{next}'::jsonb))"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let history = |at: u32, since: u64| {
+        let db = &db;
+        async move {
+            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}', {since}");
+            let columns = "at, config_hash, provenance, levels, since";
+            insert(db, "config_log", columns, &[&row]).await;
+        }
+    };
+    let pairs = async |month: u32| {
+        let row = format!("{month}, 1, 1, 25255, 1");
+        insert(&db, "replication", "month, kind, k, ins, delta", &[&row]).await;
+    };
+    let events = async |day: u16| {
+        let row = format!("{day}, 1, 25255, 1");
+        insert(&db, "kind_day", "day, kind, ins, n", &[&row]).await;
+    };
+    let first = async |command: &str| {
+        let problem = refused(ask(&db, &q, command, WHOLE).await).1;
+        let first = &problem["first_count"];
+        assert_eq!(first["period"], "month", "{command}");
+        assert_eq!(problem["retry_after_s"], first["in_s"], "{command}");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.starts_with("a month is counted after its end, at the earliest at "));
+        first["at_ms"].as_i64().unwrap() / 1_000
+    };
+    let monthly = [
+        "overlap",
+        "replication --count-by content_groups",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+    ];
+    let (due, next_month) = (2_182_474_800, 2_182_647_600);
+    history(1, u64::MAX).await;
+    // the month of the last counted day, which has not ended
+    pairs(203_902).await;
+    events(25_252).await;
+    for (day, state) in [(0, "rebuilding"), (CUT, "ok")] {
+        for table in MONTHLY {
+            done(&db, table, day, state).await;
+        }
+        for command in monthly.into_iter().chain(["author-volume"]) {
+            assert_eq!(first(command).await, next_month, "{command} {state}");
+        }
+    }
+    let missing = async |command: &str, field: &str| {
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(doc[field], Value::Null, "{command} {field}: {doc}");
+        doc["missing"][field].clone()
+    };
+    // 2019-04-14
+    pairs(201_904).await;
+    events(18_000).await;
+    for command in monthly.into_iter().chain(["author-volume"]) {
+        let all = format!("{command} --since all");
+        assert_eq!(first(&all).await, next_month, "{command}");
+        let old = format!("{command} --month 2019-04");
+        assert_eq!(missing(&old, "items").await, "not_measured", "{command}");
+    }
+    history(2, 0).await;
+    for command in ["overlap", "author-volume"] {
+        let tomorrow = first(command).await;
+        let ends = [today + 97_200, today + 183_600];
+        assert!(ends.contains(&tomorrow), "{command}: {tomorrow}");
+    }
+    // 2039-01-20
+    pairs(203_901).await;
+    events(25_221).await;
+    // also where collect does not run and an import brought the events
+    let collect = Collect {
+        runs: false,
+        own_hosts: Default::default(),
+        relays: Relays::Discovered,
+    };
+    let imports = query_of(&db, collect).await;
+    for command in monthly.into_iter().chain(["author-volume"]) {
+        assert_eq!(first(command).await, due, "{command}");
+        let problem = refused(ask(&db, &imports, command, WHOLE).await).1;
+        assert_eq!(problem["first_count"]["period"], "month", "{command}");
+    }
+
+    let relay = "relay wss://b.example.com";
+    for part in ["overlap", "seen_on_no_other"] {
+        assert_eq!(missing(relay, part).await, "not_yet", "{part}");
+    }
+    // January had its run, and nothing to write
+    let runs = MONTHLY.map(|table| format!("('monthly:{table}', 'done', '{{\"203901\": {CUT}}}')"));
+    let sql = format!(
+        "INSERT INTO job (name, state, checkpoint) VALUES {}",
+        runs.join(", ")
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    close(&db, &MONTHLY, CUT).await;
+    for command in monthly.into_iter().chain(["author-volume"]) {
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(
+            (&doc["items"], &doc["missing"]["items"]),
+            (&json!([]), &Value::Null),
+            "{command}"
+        );
+        let february = format!("{command} --month 2039-02");
+        assert_eq!(first(&february).await, next_month, "{command}");
+        // a month with no event has no run, and its list is empty
+        let none = whole(&db, &q, &format!("{command} --month 2038-07")).await;
+        assert_eq!(none["items"], json!([]), "{command}");
+    }
+    for part in ["overlap", "seen_on_no_other"] {
+        assert_eq!(whole(&db, &q, relay).await[part], json!([]), "{part}");
     }
 }
 
