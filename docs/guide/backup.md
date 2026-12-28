@@ -40,14 +40,13 @@ the backups before it. So a daily backup is small, and the first is as large as 
 | the relays, their checks and their history | the lookup tables: they are built again after a restore |
 | `bigbrotr.toml` and your lines of `.env`, as the last `config env` read them | `secrets/`, `compose.override.yaml`, `local/` |
 
-**The keys.** `secrets/identity_key` is the name of the installation, and no backup has it. Copy it once to a place that is
-not this host, and that only you can read. Not to the disk of the backups: who takes that disk then has both. Copy
-`secrets/probe_key` too when you made one for the write probe, and the file of `key_file` when you set it. Here a USB stick,
-which you then take away:
+**The keys.** `secrets/identity_key` is the name of the installation, and no backup has it. The same is true of `probe_key` and
+`nip85_key` when you made one, and of the file of `key_file`. Copy them to a place that is not this host, and that only you can
+read. Not to the disk of the backups: who takes that disk then has both. Here a USB stick, which you then take away:
 
 <!-- test: run:install -->
 ```sh
-install -m 600 secrets/identity_key /mnt/stick/identity_key
+install -m 600 secrets/identity_key /mnt/stick/
 ```
 
 ## How long backups stay

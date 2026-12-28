@@ -3,9 +3,12 @@ Collect keeps up: a new event is stored 1.9 s after it arrives. History is as
 fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
 STAGE     IN FLIGHT         OLDEST  RATE              USE
-sockets   1,744 live        —       10.2 MB/s         read pauses 0 s in 10 min
+sockets   1,744 live        —       10.2 MB/s         at most 1,812
+                                                      read pauses 0 s in 10 min
                                                       0 relays out of live
-          214 requests      —       59.8 MB/s         █████████▁ 99 % of 60MB/s
+          397 history       —       59.8 MB/s         at most 400
+                                                      214 requests
+                                                      █████████▁ 99 % of 60MB/s
 hosts     3 paused          —       —                 11 of 1,240 hosts
                                                       refused in 24 h
                                                       0 hold a due request
@@ -18,6 +21,7 @@ dedupe    waiting 1,204     41 ms   —                 █▁▁▁▁▁▁▁
                                                       map 6,120,334 ids
 writer    —                 1.2 s   —                 cold 41 MB
                                                       █▁▁▁▁▁▁▁▁▁ 8 % of 512 MB
+                                                      a relay at most 9.5 MB
 chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
           history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s
 engine    parts 87          —       —                 slow above 300 parts,

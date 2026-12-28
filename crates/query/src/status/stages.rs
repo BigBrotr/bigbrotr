@@ -2,6 +2,7 @@
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
 use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft, every_key_required};
+use bigbrotr_core::path::Opens;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -35,13 +36,35 @@ pub struct Collect {
     /// The offset of the clock of the host that keeps collect from answering an AUTH, seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_clock_off_s: Option<i64>,
+    /// The counts of its dials, which the census reads (docs/spec/collect.md#learned-pace).
+    #[serde(default)]
+    pub opens: Opens,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub lag: Lag,
     /// The cgroup reading and limit of collect.
     pub memory: Memory,
     pub history: History,
+    pub sizes: Sizes,
     pub stages: Stages,
+}
+
+// docs/spec/flow.md#permits.
+/// The connections that collect may have now, and the memory that they leave: they follow the relays that it has found.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = part_schema)]
+pub struct Sizes {
+    /// The most relays with a live connection.
+    pub live_connections: u32,
+    /// The most connections for history.
+    pub history_connections: u32,
+    /// The memory for live messages, in bytes.
+    pub live_pool_bytes: u64,
+    /// The most rows that wait in memory for an old month, in bytes.
+    pub cold_quota_bytes: u64,
+    /// The part of them that one relay may hold in each lane, live and history.
+    pub cold_per_relay_bytes: u64,
 }
 
 /// The sample that gives each relay its seen-on-no-other share (docs/spec/flow.md#seen-on-no-other). With neither
@@ -173,6 +196,8 @@ pub struct Sockets {
     pub read_pause_s: f64,
     /// Relays with no live socket: the live budget, the per-address cap or the traffic limit.
     pub out_of_live: u32,
+    /// The connections for history that are open or on their way.
+    pub history: u32,
     /// The history requests that are open.
     pub history_requests: u32,
     /// The bytes that history receives in a second.
@@ -300,6 +325,14 @@ impl Collect {
                 r.history_done, r.history
             ));
             r.history_done = r.history;
+        }
+        let left = r.history - r.history_done;
+        if r.history_begun > left {
+            wrong.push(format!(
+                "relays.history_begun {} is above the {left} relays with history left",
+                r.history_begun
+            ));
+            r.history_begun = left;
         }
         let (ingest, lag, stages) = (&mut self.ingest, &mut self.lag, &mut self.stages);
         let shares = [
@@ -996,6 +1029,8 @@ mod tests {
             sockets: 1,
             credit: 0,
             own_fault: 1,
+            own_fault_clock: 0,
+            own_fault_path: 0,
         };
         let of = |change: fn(&mut HistoryWaits)| {
             let mut i = Inputs { waits, ..calm() };

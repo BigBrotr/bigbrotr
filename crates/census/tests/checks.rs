@@ -615,6 +615,51 @@ mod counters {
             assert_eq!((row.get(1), row.get(2)), (takes, takes), "{id:?}");
         }
     }
+
+    // Property: a check of a relay that was up counts among the dials by which the census knows a path that works: one
+    // that the relay answers and one whose port is closed passed. One that made no connection does not count, and neither
+    // does the check of a relay that was down or that nobody checked yet. Source of truth:
+    // docs/spec/collect.md#learned-pace ("The counts"), by hand.
+    #[tokio::test]
+    async fn the_checks_of_relays_that_were_up_are_counted() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        net.kill(1).await;
+        let mut hosts = Fixed::default();
+        for (name, i, health) in [
+            ("answers", 0, "up"),
+            ("closed", 1, "up"),
+            ("nowhere", 0, "up"),
+            ("down", 0, "down"),
+            ("new", 0, "unknown"),
+        ] {
+            let host = format!("{name}.test");
+            let url = format!("ws://{host}:{}", net.addr(i).port());
+            if name != "nowhere" {
+                hosts.0.insert(host, vec![net.addr(i).ip()]);
+            }
+            relay(&db, &url, "active", health).await;
+        }
+        let census = Manual::new(T0);
+        let clock: Arc<dyn Clock> = Arc::new(Virtual::new(&census));
+        let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+        let dialer = Net::new(
+            Guard::default(),
+            hosts,
+            table.clone(),
+            clock,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::from_millis(200),
+        );
+        let store = db.store_as("census").await;
+        let checked = Checks::new(&dialer, STILL, None)
+            .round(&store, &Going(&census), T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        assert_eq!(by_relay(&checked).len(), 5);
+        let fresh = table.opens().fresh;
+        assert_eq!((fresh.asked, fresh.passed), (2, 2));
+    }
 }
 
 /// When a relay is due (docs/spec/census.md#cadence).
@@ -708,6 +753,57 @@ mod cadence {
         assert_eq!(opens(&round(&mut census, later[1]).await), [unknown.0]);
         let upgrades = |i: usize| net.counters(i).upgrades.len();
         assert_eq!((upgrades(0), upgrades(1)), (4, 0));
+    }
+
+    // Property: a relay that a user unblocks while a round is open is checked in that round, before the clock comes to its
+    // end, once, whether it was `active` or `dormant` before its block; one that stays blocked is not asked. Source of
+    // truth: docs/spec/census.md#life-cycle (`relay unblock`); the clock of the test, which stands still until both checks
+    // reached their relays, the upgrades that the replay relays counted, and the rows of the round.
+    #[tokio::test]
+    async fn unblocked_in_the_open_round() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(3, Vec::new())).await.unwrap();
+        let clock = Manual::new(T0);
+        let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+        // the clock of the person: the block was before the round
+        let hand = Manual::new(T0 - SLICE);
+        let (mut hosts, mut relays) = (Fixed::default(), Vec::new());
+        for (i, state) in [(0, "active"), (1, "dormant"), (2, "active")] {
+            let name = format!("b{i}.test");
+            let here = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+            hosts.0.insert(name.clone(), here);
+            let url = format!("ws://{name}:{}", net.addr(i).port());
+            let id = relay(&db, &url, state, "unknown").await;
+            let url = bigbrotr_core::url::canonical(&url).unwrap();
+            user.relay_block(&url, &hand).await.unwrap();
+            relays.push((id, url));
+        }
+        let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
+        let census = Checks::new(&dialer, STILL, None);
+        let mut census = census.with_unblocked(Duration::from_millis(50));
+        let store = db.store_as("census").await;
+        let end = T0 + SLICE;
+        let person = async {
+            // The round read the registry: it has nothing to check, and waits for its end.
+            let mut asked = clock.deadline();
+            asked.wait_for(|at| *at == Some(end)).await.unwrap();
+            hand.set(T0 + 1_000);
+            for (_, url) in &relays[..2] {
+                user.relay_unblock(url, &hand).await.unwrap();
+            }
+            while (0..2).any(|i| net.counters(i).reqs.is_empty()) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            clock.set(end);
+        };
+        let round = census.round(&store, &clock, T0, end);
+        let both = async { tokio::join!(round, person) };
+        let (checked, ()) = tokio::time::timeout(DEADLINE, both).await.unwrap();
+        let mut want = [relays[0].0.0, relays[1].0.0];
+        want.sort_unstable();
+        assert_eq!(opens(&checked.unwrap()), want);
+        let upgrades: Vec<usize> = (0..3).map(|i| net.counters(i).upgrades.len()).collect();
+        assert_eq!(upgrades, [1, 1, 0]);
     }
 
     // Property: an `active` `unknown` relay whose host is paused after a refusal gets `skip` rows with reason `monitor`
@@ -1351,9 +1447,9 @@ mod cycle {
             .await
             .unwrap();
         let mut pools = Pools::new(&[], &[]);
-        let beside = status::beside(&store, &read, &mut pools, &status::Outward::default(), T0)
-            .await
-            .unwrap();
+        let off = (&status::Outward::default(), &Relays::Discovered);
+        let beside = status::beside(&store, &read, &mut pools, off, T0).await;
+        let beside = beside.unwrap();
         let doc = status::document(&read, &beside, true, Some(Verdict::ok()), T0);
         assert_eq!(doc.registry.relays, 9);
         assert_eq!((doc.active.addresses, doc.active.addresses_cdn), (2, 1));

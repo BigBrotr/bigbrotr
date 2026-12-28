@@ -30,7 +30,7 @@ census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done · at least 9 days left
+history   1,211 of 1,812 relays done, 598 begun · at least 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
 notify    on
@@ -65,12 +65,15 @@ starts it:
 
 ```sh
 docker version --format '{{.Server.Version}}'
-mkdir bigbrotr && cd bigbrotr
+mkdir bigbrotr && cd bigbrotr && \
 docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 docker compose up -d
 ./bigbrotr status
 ```
+
+From the first release on, `curl -fsSL https://bigbrotr.com/install | sh` does the first two: it checks Docker, makes the
+folder and asks the questions.
 
 Right after the start, for up to two minutes, `status` says `starting`: type it again.
 `./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the

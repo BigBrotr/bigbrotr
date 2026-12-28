@@ -635,7 +635,6 @@ async fn collect_runs_governor() {
     let mut g = Governor::new(
         pool.credit(),
         Limits {
-            max: GB,
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },

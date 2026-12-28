@@ -342,6 +342,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | no holder left | events that no audited holder still returns | `stats.no_holder_left` | "no audited holder still has it" | `stats no-holder-left` | A C W S | "lost from Nostr" |
 | selective absence | expected events of some authors that a relay does not return, with the other explanations | `stats.selective_absence`; `explanations` | the label of [web.md#stats](web.md#stats) | `stats selective-absence` | A C W S | "censorship", "evidence" |
 | relay reach | per relay: reachable, unreachable and unknown time, and latency, from this installation | `stats.relay_reach`; `reach` | "Reachable, 30 d" | `stats relay-reach` | A C W S | "uptime report", one score |
+| relay census | how many relays there were on an ended day, or have one value of a fact: of those that answered a check, or of every known one | `stats.relay_census`; `params.by`, `params.scope`; `relays`, `counted` | "Relays that answered" | `stats relay-census` | A C W S | "online relays", "market share" |
+| one group | the events whose every relay, among those on which this installation saw them, has one host, address, autonomous system, country, network, operator or software in common | `stats.one_group`; `params.by`; `on_one_relay`, `not_known` | "Seen on one group of relays alone" | `stats one-group` | A C W S | "centralised", "at risk" |
 | zap receipt amounts | amounts that zap receipts state, unverified; a whole number of millisatoshi in a document, sats on a terminal and a page | `stats.zaps`; `msat`, `p50_msat`, `receipts` | "Receipt amounts (unverified)" | `stats zaps` | A C W S | "zaps sent", "volume" |
 | rank | the scaled value (0 to 100) of a key in the newest converged run | `rank`, `score`, `position`, `run`; `bigbrotr.rank/1`, `bigbrotr.rank_estimate/1` | "rank 25 · run 412 of 2026-12-09" | `rank [<key>]`, `rank --from` | A C W S X | "reputation", "trust score" |
 
@@ -385,7 +387,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | bottleneck | the one resource that limits collect now | `roles.collect.bottleneck` | "bottleneck now: history bandwidth" | `status collect -v` | A C | "limit", "problem" |
 | what holds history | the limit that keeps history from going faster: one that holds all of it, else what most relays with history left wait for ([flow.md#history-limit](flow.md#history-limit)) | `roles.collect.history.held_by`: `disk`, `transfer`, `memory`, `bandwidth`, `database`, `processor`, `credit`, `answers`, `host_pace`, `hourly_connections`, `relay_wait`, `sockets`, `own_fault`; `waits` | "History is as fast as the relays answer." | `status collect`, `status history` | A C | "idle"; "bottleneck" (the stage of collect) |
 | wanted | Ids announced by NIP-77 whose body is not fetched yet. | `governor.wanted` | "12,408 ids wanted" | `status collect -v` | A C | "pending", "queue" |
-| history done | the relays whose history is read to the configured `since` | `relays.history_done` | "1,211 of 1,812 relays done · at least 9 days left" | the line `history` | A C W | "synced", "complete" |
+| history done | the relays of which history has nothing left to ask, of all collected relays | `relays.history_done`, `relays.history_begun` | "1,211 of 1,812 relays done, 598 begun · at least 9 days left" | the line `history` | A C W | "synced", "complete" |
+| history of a relay | how far back the past of one relay is read, and whether that goes on | `history {state, state_ms, t_from, uncovered_s, oldest_event}` | "back to 2025-10, still asking"; "all of it, from 2021-03" | the line `history` of `relay show`, the line under each relay of `coverage` | A C W | "history covered", a share of what was asked without the word "asked" |
 | traffic | the bytes of this calendar month against `transfer_per_month` | `traffic {month_bytes, cap_bytes, cap_reached}` | "traffic" | the line `traffic` | A C | "bandwidth" (a rate, another key), "usage" |
 | doctor finding · invariant | one line of `doctor` · a count that must be 0 in a correct record | `bigbrotr.doctor/1`; `invariants` | "✓ engines …" | `doctor [--full] [--strict]` | A C | "check" (the census has checks), "test" |
 | mark (on a screen) | one of thirteen signs with one meaning each: four state marks, three message marks, and `·`, `→`, `…`, `—`, `█`, `▁` | — | `●` `◐` `○` `◌`, `✓` `!` `✗` | first on its line | C W | colour alone; a sign with two meanings |
@@ -446,6 +449,7 @@ client accepts a value that it does not know.
 | health | `health` | `up`, `down`, `unknown` | no |
 | round outcome | `round_outcome` | `answered`, `limited`, `failed`, `refused`, `unknown` | yes |
 | relay class | `class` | `nip77`, `paged`, `live` | yes |
+| history state | `history.state` | `asking`, `stopped`, `done`, `refused_age`, `refused_auth`, `refused_size`, `depth_limit`, `not_asked` | yes |
 | network | `network` | `clearnet`, `tor`, `i2p`, `loki`, `import` | yes |
 | socket state | `live.socket` | `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit` | yes |
 | check type | `type` | `open`, `read`, `write`, `stored`, `retained`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, `live` | yes |
@@ -466,6 +470,9 @@ client accepts a value that it does not know.
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
+| fact of the census | `params.by` of `relay-census` | `all`, `state`, `health`, `network`, `source`, `country`, `asn`, `cdn`, `ipv6`, `software`, `version`, `nip_declared`, `nip_tested`, `requires`, `retention_declared`, `read`, `write`, `tls_verify`, `tls_issuer`, `operator` | yes |
+| scope of the census | `params.scope` of `relay-census` | `answered`, `known` | no |
+| property in common | `by` of `one-group`, `params.by` | `host`, `address`, `asn`, `country`, `network`, `operator`, `software` | yes |
 | axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day`, `asked_at`, `census_day` | yes |
 | counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
 | earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |

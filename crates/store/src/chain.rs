@@ -10,6 +10,7 @@ pub(crate) mod queue;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
@@ -98,13 +99,31 @@ impl Clock for Wall {
     }
 }
 
+/// The cold quota of a writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the collector share
+/// (docs/spec/flow.md#permits). Clones share it: the rest changes with the relays that collect finds.
+#[derive(Clone, Debug)]
+pub struct Quota(Arc<AtomicU64>);
+
+impl Quota {
+    pub fn new(bytes: u64) -> Quota {
+        Quota(Arc::new(AtomicU64::new(bytes)))
+    }
+
+    /// From the next cold row on. The rows that wait stay: past a smaller quota the total holds until they went out.
+    pub fn set(&self, bytes: u64) {
+        self.0.store(bytes, Ordering::Relaxed);
+    }
+
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// What the chain reads besides the rows (`Writer::with_inputs`).
 #[derive(Clone)]
 pub struct Inputs {
     pub hot: Hot,
-    /// The cold quota of the writer in bytes: one half of the total cold quota, which is 1/8 of the rest of the
-    /// collector share (docs/spec/flow.md#permits).
-    pub cold_quota: u64,
+    pub cold_quota: Quota,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -113,7 +132,7 @@ impl Default for Inputs {
     fn default() -> Inputs {
         Inputs {
             hot: Hot::Every,
-            cold_quota: COLD_QUOTA_MAX,
+            cold_quota: Quota::new(COLD_QUOTA_MAX),
             clock: Arc::new(Wall),
         }
     }

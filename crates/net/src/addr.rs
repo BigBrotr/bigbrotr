@@ -19,7 +19,7 @@
 //! (`Table::new_connections`). With neither, the table is the budget of its process alone.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -29,12 +29,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
+use bigbrotr_core::path::{Opens, Path};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::unix_ms;
-use bigbrotr_core::url::{RelayUrl, reached};
+use bigbrotr_core::url::{Network, RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
+use crate::dial::{DialError, Outcomes, Tcp};
 use crate::metrics::{AnswerLabel, NetMetrics};
+use crate::way::Way;
 
 mod cdn;
 pub use cdn::{CdnError, CdnRanges};
@@ -45,7 +48,7 @@ pub const OPENS_PER_SECOND: usize = 4;
 /// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
 /// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
 /// (`DECISIONS.md`, the row of the key).
-pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
+pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
@@ -173,8 +176,8 @@ pub enum Reach {
     Open,
     /// On a new connection: the relay has one left, and its host this many for the history of all its relays, at least 1.
     Dial(usize),
-    /// It would wait: the relay has no history socket, and it or its host has no new connection left for one, or its dial
-    /// waits already, for a connection or for a place on an address.
+    /// It would wait: the relay has no history socket, and it or its host has no new connection left for one, its dial
+    /// waits already, for a connection or for a place on an address, or the network takes no new connection.
     Wait,
 }
 
@@ -562,6 +565,12 @@ struct State {
     pool: Pool,
     /// Where each new connection goes (`Table::new_connections`); `None`: nowhere.
     counted: Option<mpsc::UnboundedSender<NewConnection>>,
+    /// What the dials did since the start (`Table::opens`).
+    done: Opens,
+    /// The last probe of the path that the table was told, with its time.
+    probed: (i64, Path),
+    /// The relays that their last direct dial reached over IPv6: a break of IPv4 alone is none for them.
+    over_v6: HashSet<String>,
 }
 
 /// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
@@ -574,6 +583,10 @@ fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize
 }
 
 impl State {
+    fn has_way(&self, relay: &RelayUrl) -> bool {
+        self.probed.1 == Path::BrokenV4 && self.over_v6.contains(relay.as_str())
+    }
+
     /// A new connection of `relay` goes at `unix_ms`, or with `back` one that never reached it comes back.
     fn changed(&mut self, relay: &RelayUrl, unix_ms: i64, back: bool) {
         let of_relay = self.relays.entry(relay.as_str().to_owned()).or_default();
@@ -610,6 +623,7 @@ impl State {
         if let Some(ip) = ip {
             self.opens.entry(reached(ip)).or_default().take(now);
         }
+        self.done.turns += 1;
         Ok(())
     }
 
@@ -682,16 +696,34 @@ impl State {
 struct Turns {
     /// The place of each relay, by its URL (`Table::order`); a relay with none comes after them.
     order: HashMap<String, usize>,
-    /// By the place of the relay, then by arrival.
-    waiting: BTreeMap<(usize, u64), Arc<Notify>>,
+    /// The first one goes next.
+    waiting: BTreeMap<Place, Waiting>,
     next: u64,
+}
+
+/// The place of an open among those that wait for the pace: what it is for, then the place of its relay, then its
+/// arrival.
+type Place = (For, usize, u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum For {
+    /// `Table::ahead`.
+    Probe,
+    Live,
+    Other,
+}
+
+struct Waiting {
+    relay: String,
+    /// Woken when this open comes to the head of the queue.
+    head: Arc<Notify>,
 }
 
 /// One open that waits for its turn. It leaves the queue when it drops, so a cancelled one frees its turn.
 struct Turn<'a> {
     table: &'a Table,
-    key: (usize, u64),
-    /// Woken when this open comes to the head of the queue.
+    relay: &'a RelayUrl,
+    key: Place,
     head: Arc<Notify>,
 }
 
@@ -706,7 +738,10 @@ impl Turn<'_> {
         }
         if let Some(gap) = state.pace {
             let waiting = &mut state.turns.waiting;
-            waiting.entry(self.key).or_insert(Arc::clone(&self.head));
+            waiting.entry(self.key).or_insert_with(|| Waiting {
+                relay: self.relay.as_str().to_owned(),
+                head: Arc::clone(&self.head),
+            });
             let before = u32::try_from(waiting.range(..self.key).count()).unwrap_or(u32::MAX);
             if before > 0 {
                 let next = state.all_opens.room(now, gap, 1).err().unwrap_or_default();
@@ -722,9 +757,9 @@ impl Turn<'_> {
     fn leave(&self, state: &mut State) {
         let waiting = &mut state.turns.waiting;
         if waiting.remove(&self.key).is_some()
-            && let Some((_, head)) = waiting.first_key_value()
+            && let Some((_, first)) = waiting.first_key_value()
         {
-            head.notify_one();
+            first.head.notify_one();
         }
     }
 }
@@ -752,6 +787,8 @@ struct Inner {
     clock: Arc<dyn Clock>,
     metrics: NetMetrics,
     cdn: CdnRanges,
+    /// The path of the network that takes the new connections (`Table::path`).
+    path: Way,
 }
 
 impl Inner {
@@ -765,6 +802,7 @@ impl Inner {
 #[derive(Clone)]
 pub struct Table {
     inner: Arc<Inner>,
+    ahead: bool,
 }
 
 impl fmt::Debug for Table {
@@ -788,7 +826,9 @@ impl Table {
                 clock,
                 metrics: metrics.clone(),
                 cdn,
+                path: Way::default(),
             }),
+            ahead: false,
         }
     }
 
@@ -801,13 +841,126 @@ impl Table {
         self.inner.state().pace = (!gap.is_zero()).then_some(gap);
     }
 
-    /// From now on an open that waits for the pace goes before those of the relays after it in `relays`; a relay that is
-    /// not here goes after them all, and two opens of one place go as they came. An open that waits already keeps its
-    /// place. With no such call the turns go by arrival.
+    /// The same table for the probes of the canary: an open through it goes before all others that wait for the pace, as
+    /// what it finds decides whether those can pass at all.
+    #[must_use]
+    pub fn ahead(&self) -> Table {
+        Table {
+            ahead: true,
+            ..self.clone()
+        }
+    }
+
+    /// From now on an open that waits for the pace goes before those of its kind of the relays after it in `relays`; a
+    /// relay that is not here goes after them all, and two opens of one place go as they came. An open that waits already
+    /// keeps its place. With no such call the turns of one kind go by arrival. The live sockets go before the others.
     pub fn order<'a>(&self, relays: impl IntoIterator<Item = &'a RelayUrl>) {
         let name = |(place, relay): (usize, &RelayUrl)| (relay.as_str().to_owned(), place);
         let order = relays.into_iter().enumerate().map(name).collect();
         self.inner.state().turns.order = order;
+    }
+
+    /// What the dials of the process did since its start, for the pace that the census learns
+    /// (docs/spec/collect.md#learned-pace). Its `live` is 0: the table does not know which sockets are connected.
+    pub fn opens(&self) -> Opens {
+        self.inner.state().done
+    }
+
+    /// What the last probe of the census said of the path that the new connections take, with its time; `None`: it
+    /// passed. While the path is broken no relay is judged by a dial that fails, and one relay at a time tries it, until a
+    /// dial or a later probe passes (docs/spec/collect.md#own-fault). A probe that the table knows already changes
+    /// nothing.
+    pub fn path(&self, probed: Option<(i64, Path)>) {
+        let mut state = self.inner.state();
+        let known = state.probed;
+        let probed = probed.unwrap_or((known.0, Path::Works));
+        if probed == known {
+            return;
+        }
+        state.probed = probed;
+        match probed.1 {
+            Path::Works => self.inner.path.works(),
+            Path::Broken | Path::BrokenV4 => self.inner.path.failed(),
+        }
+    }
+
+    /// The path of the network to `relay`; `None` behind a proxy, and at a host of the user, whose machines need none.
+    pub(crate) fn path_to(&self, relay: &RelayUrl) -> Option<Way> {
+        self.on_path(relay).then(|| self.inner.path.clone())
+    }
+
+    /// Whether the new connections to `relay` take the path of the network (`path_to`).
+    pub fn on_path(&self, relay: &RelayUrl) -> bool {
+        relay.network() == Network::Clearnet && !self.is_own_host(relay)
+    }
+
+    /// The gap of the pace now; zero with none.
+    pub fn gap(&self) -> Duration {
+        self.inner.state().pace.unwrap_or_default()
+    }
+
+    /// Whether the path that is down is up for `relay`: IPv4 alone broke, and its last dial reached it over IPv6.
+    pub(crate) fn has_way(&self, relay: &RelayUrl) -> bool {
+        self.inner.state().has_way(relay)
+    }
+
+    /// The race of a dial to the addresses of `relay` ended with `outcomes`; of a race that was won, that of the winner
+    /// alone, as the loser can still run. A host of the user says nothing of the path.
+    pub(crate) fn raced(&self, relay: &RelayUrl, outcomes: Outcomes) {
+        if self.is_own_host(relay) {
+            return;
+        }
+        let passed = |tcp| matches!(tcp, Tcp::Ok | Tcp::PortClosed);
+        let mut state = self.inner.state();
+        if self.inner.path.is_down() {
+            let [v4, v6] = [outcomes.v4, outcomes.v6].map(|tcp| tcp.is_some_and(passed));
+            match (v4, v6) {
+                // It says nothing of IPv4.
+                (false, true) if state.probed.1 == Path::BrokenV4 => {}
+                (false, false) => self.inner.path.failed(),
+                _ => self.inner.path.works(),
+            }
+        }
+        match outcomes.v6 {
+            Some(Tcp::Ok) => _ = state.over_v6.insert(relay.as_str().to_owned()),
+            _ => _ = state.over_v6.remove(relay.as_str()),
+        }
+        let done = &mut state.done;
+        if let Some(tcp) = outcomes.v4.filter(|tcp| *tcp != Tcp::NotTried) {
+            done.v4.add(passed(tcp));
+        }
+        // A host with no IPv6 says nothing of its path.
+        if let Some(tcp) = (outcomes.v6).filter(|tcp| !matches!(tcp, Tcp::NotTried | Tcp::Monitor))
+        {
+            done.v6.add(passed(tcp));
+        }
+    }
+
+    /// A dial to `relay`, whose dial before did not fail, ended with this failure or with none. One that did not go out,
+    /// or that takes another way, says nothing of the path.
+    pub fn fresh(&self, relay: &RelayUrl, failed: Option<DialError>) {
+        let passed = match failed {
+            Some(
+                DialError::NotApplicable
+                | DialError::ProxyUnreachable
+                | DialError::Dns(_)
+                | DialError::Blocked { .. }
+                | DialError::Revisit
+                | DialError::Paused(_),
+            ) => return,
+            Some(DialError::Timeout | DialError::Unreachable | DialError::Monitor) => false,
+            None
+            | Some(
+                DialError::PortClosed
+                | DialError::Tls(_)
+                | DialError::Http(_)
+                | DialError::Closed
+                | DialError::Protocol,
+            ) => true,
+        };
+        if self.on_path(relay) {
+            self.inner.state().done.fresh.add(passed);
+        }
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
@@ -880,7 +1033,10 @@ impl Table {
                 Reach::Open
             };
         }
-        let waits = state.undialled.contains_key(name);
+        let own = state.own.hold(relay);
+        let direct = relay.network() == Network::Clearnet && !own;
+        let is_cut = direct && self.inner.path.waits() && !state.has_way(relay);
+        let waits = state.undialled.contains_key(name) || is_cut;
         let kind = Kind::Other;
         let (of_relay, part) = state.pool.leaves(kind);
         let full_ms = state.relays.get(name).map_or(0, |b| b.full_ms);
@@ -889,12 +1045,10 @@ impl Table {
         }
         let host = state.hosts.entry(relay.host().to_owned()).or_default();
         let kept = host.live_waiting.max(part);
-        let own = state.own.hold(relay);
         host_room(own, host.connections.full_ms, unix_ms, kept).map_or(Reach::Wait, Reach::Dial)
     }
 
-    /// The history sockets that hold a place of the pool now, for the tests of the pool.
-    #[cfg(feature = "testkit")]
+    /// The history sockets that hold a place of the pool now: open, or in their dial.
     pub fn history_sockets(&self) -> usize {
         self.inner.state().pool.held
     }
@@ -990,24 +1144,37 @@ impl Table {
 
     /// Waits until `ip`, an address of `relay`, has room for one more open and the turn of the relay in the global pace
     /// has come (`order`), and counts it. At a host of the user the address has no limit.
-    pub async fn open(&self, relay: &RelayUrl, ip: IpAddr) {
-        self.open_in_turn(relay, (!self.is_own_host(relay)).then_some(ip))
-            .await;
+    pub async fn open(&self, relay: &RelayUrl, ip: IpAddr, kind: Kind) {
+        let ip = (!self.is_own_host(relay)).then_some(ip);
+        self.open_in_turn(relay, ip, kind).await;
     }
 
     /// `open` for a connection through a proxy, whose address at the relay's end is not known: the global pace alone.
-    pub(crate) async fn open_proxied(&self, relay: &RelayUrl) {
-        self.open_in_turn(relay, None).await;
+    pub(crate) async fn open_proxied(&self, relay: &RelayUrl, kind: Kind) {
+        self.open_in_turn(relay, None, kind).await;
     }
 
-    async fn open_in_turn(&self, relay: &RelayUrl, ip: Option<IpAddr>) {
+    /// Whether an open of `relay` waits for its turn in the pace now.
+    pub fn in_line(&self, relay: &RelayUrl) -> bool {
+        let state = self.inner.state();
+        let mut waiting = state.turns.waiting.values();
+        waiting.any(|w| w.relay == relay.as_str())
+    }
+
+    async fn open_in_turn(&self, relay: &RelayUrl, ip: Option<IpAddr>, kind: Kind) {
+        let what = match kind {
+            _ if self.ahead => For::Probe,
+            Kind::Live => For::Live,
+            Kind::Other => For::Other,
+        };
         let turn = {
             let turns = &mut self.inner.state().turns;
             turns.next += 1;
             let place = turns.order.get(relay.as_str()).copied();
             Turn {
                 table: self,
-                key: (place.unwrap_or(usize::MAX), turns.next),
+                relay,
+                key: (what, place.unwrap_or(usize::MAX), turns.next),
                 head: Arc::default(),
             }
         };
@@ -1681,6 +1848,7 @@ mod tests {
     // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::path::Tried;
     use bigbrotr_core::refusal::RateWord;
 
     use super::*;
@@ -1717,6 +1885,109 @@ mod tests {
                 (url.unwrap(), [SocketAddr::from(([192, 0, 2, n], 443))])
             })
             .collect()
+    }
+
+    /// Property: the counts of the dials hold each turn, and the end of each race by family: a relay that refuses its
+    /// port was reached, a family that the race did not try counts nothing, and neither does IPv6 with no route on this
+    /// host. Source of truth: docs/spec/collect.md#learned-pace, "The counts", each case by hand.
+    #[test]
+    fn dials_are_counted() {
+        let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+        assert_eq!(table.opens(), Opens::default());
+        for n in 0..3 {
+            table.try_open(IpAddr::from([192, 0, 2, n])).unwrap();
+        }
+        let relay = &others(1)[0].0;
+        let race = |v4, v6| table.raced(relay, Outcomes { v4, v6 });
+        race(Some(Tcp::Ok), Some(Tcp::Timeout));
+        race(Some(Tcp::NotTried), Some(Tcp::Ok));
+        race(Some(Tcp::PortClosed), None);
+        race(Some(Tcp::Timeout), Some(Tcp::Monitor));
+        race(Some(Tcp::Unreachable), Some(Tcp::Unreachable));
+        race(Some(Tcp::Monitor), None);
+        for failed in [
+            None,
+            Some(DialError::Timeout),
+            Some(DialError::Dns(crate::dial::Dns::NoName)),
+        ] {
+            table.fresh(relay, failed);
+        }
+        let tor = format!("ws://{}d.onion", "c".repeat(55));
+        table.fresh(&bigbrotr_core::url::canonical(&tor).unwrap(), None);
+        let tried = |asked, passed| Tried { asked, passed };
+        let want = Opens {
+            turns: 3,
+            v4: tried(5, 2),
+            v6: tried(3, 1),
+            fresh: tried(2, 1),
+            live: 0,
+        };
+        assert_eq!(table.opens(), want);
+    }
+
+    /// Property: from a probe that finds the path broken a relay is asked on the socket that it has and on no new one,
+    /// until a dial or a later probe passes; an IPv6 that passes ends no break of IPv4, a probe that was told before
+    /// changes nothing, and a relay behind the proxy or at a host of the user has no part in it. Source of truth:
+    /// docs/spec/collect.md#own-fault, the cases by hand.
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_path_takes_no_new_connection() {
+        let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+        table.history_pool(4);
+        let url = |u: &str| bigbrotr_core::url::canonical(u).unwrap();
+        let own = url("ws://box.lan:7777");
+        table.own_hosts(OwnHosts::new(["box.lan".to_owned()]));
+        let relays = others(2);
+        let (a, open) = (&relays[0].0, &relays[1].0);
+        let _socket = table.try_admit(open, &relays[1].1, Kind::Other).unwrap();
+        let onion = url(&format!("ws://{}.onion", "a".repeat(56)));
+        let waits = |relay: &RelayUrl| table.reach(relay) == Reach::Wait;
+        let way = table.path_to(a).unwrap();
+        assert!(!waits(a) && !way.is_down());
+
+        table.path(Some((10, Path::Broken)));
+        assert!(waits(a) && !waits(open) && !waits(&own) && !waits(&onion));
+        assert!(table.path_to(&own).is_none() && table.path_to(&onion).is_none());
+        let race = |v4, v6| table.raced(a, Outcomes { v4, v6 });
+        race(Some(Tcp::Timeout), None);
+        assert!(waits(a));
+        table.raced(
+            &own,
+            Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: None,
+            },
+        );
+        assert!(waits(a), "a host of the user passes no path");
+        race(None, Some(Tcp::Ok));
+        assert!(!waits(a) && !way.is_down());
+        table.path(Some((10, Path::Broken)));
+        assert!(!way.is_down(), "the probe of before");
+
+        // IPv4 alone broke: a relay that answered over IPv6 is asked, until it answers there no more; the others wait.
+        let b = &url("wss://b.example.com");
+        table.path(Some((11, Path::BrokenV4)));
+        assert!(!waits(a) && waits(b));
+        race(None, Some(Tcp::Ok));
+        assert!(!waits(a) && waits(b) && way.is_down());
+        race(None, Some(Tcp::Timeout));
+        assert!(waits(a));
+        race(Some(Tcp::PortClosed), None);
+        assert!(!waits(a) && !waits(b));
+        // The clock of the census was set back meanwhile.
+        table.path(Some((9, Path::Broken)));
+        assert!(waits(a));
+        table.path(Some((12, Path::Broken)));
+        table.path(Some((13, Path::Works)));
+        assert!(!waits(a));
+        table.path(Some((14, Path::Broken)));
+        table.path(None);
+        assert!(!waits(a));
+        // One try is due after a while, of whoever asks then.
+        table.path(Some((15, Path::Broken)));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(!waits(a) && way.is_down());
+        race(Some(Tcp::Timeout), None);
+        assert!(waits(a));
     }
 
     /// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a

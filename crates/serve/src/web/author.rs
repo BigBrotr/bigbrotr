@@ -8,8 +8,9 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, EventsDoc, FollowsChange, FoundOn,
-    KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile, Stored,
+    AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, DeletionRequests, EventsDoc,
+    FollowsChange, FoundOn, KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile,
+    RelaysBucket, RelaysPerEvent, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
@@ -18,7 +19,7 @@ use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title};
+use super::blocks::{Answer, First, Source, Title, more_in};
 use super::chart::{
     self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
     Whole,
@@ -27,21 +28,25 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
+use super::question::{Bars, NEWEST, TWO_FORMS};
 use super::state;
-use super::{about, event, events, fmt, relay};
+use super::{about, events, fmt, relay};
 use crate::http::api::authors::key;
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/authors/{pubkey}";
-/// The relays of the list that the page has: one kind 10002 can name 25,000.
-const DECLARED: usize = 100;
-/// The relays of "Where the events are", the most events first.
+/// The most rows of the lists of the page, whose document has them all: a kind 10002 alone can name 25,000 relays.
+const DECLARED: usize = 20;
 const RELAYS: usize = 10;
+const TARGETS: usize = 10;
+const SEEDS: usize = 20;
 const LATEST: u16 = 10;
 /// The months of the chart, to the month of the data: an author can write any date.
 const MONTHS: i64 = 120;
+/// The bytes that the page has of a target that this installation does not store: a tag can hold any text.
+const TARGET: usize = 24;
 /// The bytes of the text of a profile that the page has.
 const ABOUT: usize = 2_000;
 
@@ -116,7 +121,24 @@ struct Kept {
 /// The chart of the months, and the events outside it.
 struct Activity {
     chart: Chart,
+    /// The months of the document before those that the table has.
+    older: usize,
     outside: u64,
+}
+
+/// What a deletion request names, and the relays since the request.
+#[derive(Clone)]
+struct Asked {
+    /// The request: its day and its page.
+    at: String,
+    request: String,
+    /// The event that it names.
+    event: Option<String>,
+    kind: Option<u16>,
+    /// `None`: the request is stored without its tags.
+    target: Option<String>,
+    /// Those that did not return it, that still served it, that still announced it, and of which that is not known.
+    relays: Option<[u64; 4]>,
 }
 
 #[derive(Template)]
@@ -127,12 +149,20 @@ struct AuthorPage<'a> {
     answer: Option<Html>,
     doc: &'a AuthorDoc,
     person: Person,
-    declared: Vec<Declared>,
-    found: Vec<(&'a FoundOn, Html, Option<String>)>,
+    declared: First<Declared>,
+    found: First<(&'a FoundOn, Html, Option<String>)>,
     kinds: Vec<Kept>,
     /// The kinds as a ranked list, the most events first.
     ranked: Html,
     activity: Option<Activity>,
+    /// The events of 90 days by the number of relays that held them.
+    held: Option<Chart>,
+    /// The targets of the deletion requests, the newest first.
+    asked: First<Asked>,
+    /// The seeds of the rank.
+    seeds: First<&'a String>,
+    /// The document of the page, where this serve answers it.
+    json: Option<String>,
     /// What this page has nothing of, in sentences.
     absent: Vec<String>,
     latest: Html,
@@ -160,8 +190,14 @@ impl<'a> AuthorPage<'a> {
         // a list cannot be asked for by a relay whose path is hidden
         let seen_on = |relay: &str| relay::whole(relay).map(|_| address(&[("relay", relay)]));
         let list = doc.relay_list.as_deref().unwrap_or_default();
+        // the document has them by URL: many relays to read from would leave no row to one that has an answer
+        let mut list: Vec<&DeclaredRelay> = list.iter().collect();
+        list.sort_by_key(|item| !is_write(item));
+        let list = list
+            .into_iter()
+            .map(|item| declared(&context, item, seen_on(&item.relay)));
         let found_on = doc.found_on.as_deref().unwrap_or_default();
-        let found = found_on.iter().take(RELAYS).map(|found| {
+        let found = found_on.iter().map(|found| {
             (
                 found,
                 relay::link(&context, &found.relay),
@@ -179,15 +215,27 @@ impl<'a> AuthorPage<'a> {
             .collect();
         let months = doc.months.as_deref();
         let activity = months.and_then(|months| activity(months, doc.as_of_ms));
+        let held = doc.relays_per_event.as_ref();
+        let held = held.and_then(|held| relays_per_event(&held.buckets));
+        let seeds = doc.rank.as_ref().map(|rank| rank.run.seeds.as_slice());
+        let seeds = seeds.unwrap_or_default();
+        let asked: Vec<Asked> = doc.deletions.iter().flat_map(asked).collect();
+        let of_months = activity.iter().flat_map(|activity| {
+            let older = more_in(activity.older, &["month", "months"], json.as_deref());
+            [activity.chart.numbers.clone(), older]
+        });
+        let numbers = of_months
+            .chain(held.iter().map(|held| held.numbers.clone()))
+            .collect();
         AuthorPage {
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Events),
                 tables,
-                numbers: activity.iter().map(|a| a.chart.numbers.clone()).collect(),
+                numbers,
                 method: method(doc),
                 sources: vec![Source {
-                    json,
+                    json: json.clone(),
                     ..Source::new(&["bigbrotr.author/1"], doc.as_of_ms)
                 }],
                 share: Some(Share {
@@ -203,16 +251,18 @@ impl<'a> AuthorPage<'a> {
             }
             .into(),
             answer: answer(doc),
-            declared: list
-                .iter()
-                .take(DECLARED)
-                .map(|item| declared(&context, item, seen_on(&item.relay)))
-                .collect(),
-            found: found.collect(),
+            declared: First::of(list, DECLARED, Declared::bytes),
+            found: First::of(found, RELAYS, |(_, relay, events)| {
+                relay.as_str().len() + events.as_ref().map_or(0, String::len)
+            }),
             absent: absent(doc, activity.is_some()),
             ranked: ranked(&context, &kinds),
             kinds,
             activity,
+            held,
+            asked: First::of(asked.into_iter(), TARGETS, |_| 0),
+            seeds: First::of(seeds.iter(), SEEDS, |_| 0),
+            json,
             has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
             latest: events::latest(&context, latest.items.as_deref().unwrap_or_default()),
             all_events: address(&[]),
@@ -228,11 +278,6 @@ impl<'a> AuthorPage<'a> {
         state::word("relay_list", &self.doc.missing).map(MissingWord::label)
     }
 
-    /// The relays of the list.
-    fn listed(&self) -> usize {
-        self.doc.relay_list.as_ref().map_or(0, Vec::len)
-    }
-
     fn at(&self, seconds: &u64) -> Html {
         fmt::created_at(*seconds)
     }
@@ -241,6 +286,37 @@ impl<'a> AuthorPage<'a> {
     fn declared_share(&self, found: &FoundOn) -> Html {
         let unknown = || self.unknown("not counted yet");
         found.declared_share.map_or_else(unknown, fmt::share)
+    }
+
+    /// The events of 90 days with the relays that held them, for the lines beside the chart.
+    fn per_event(&self) -> Option<&RelaysPerEvent> {
+        self.doc.relays_per_event.as_ref()
+    }
+
+    /// Of them, those on no declared relay, and those with one.
+    fn elsewhere(&self) -> Option<(u64, u64)> {
+        self.per_event().and_then(on_no_declared)
+    }
+
+    /// The deletion requests that the document leaves out, when it does: "the newest 20 of 31 requests".
+    fn newest_requests(&self) -> String {
+        let of = self.doc.deletions.as_ref();
+        let of = of.map(|of| (of.items.len(), of.requests));
+        match of.filter(|(shown, all)| usize::try_from(*all).map_or(true, |all| all > *shown)) {
+            Some((shown, all)) => format!("the newest {shown} of {} requests", fmt::count(all)),
+            None => "the newest first".to_owned(),
+        }
+    }
+
+    /// The targets that the requests name after the ten of each that the document has.
+    fn not_looked_up(&self) -> u64 {
+        let items = self.doc.deletions.iter().flat_map(|of| &of.items);
+        items
+            .map(|request| {
+                let read = u64::try_from(request.targets.len()).unwrap_or(u64::MAX);
+                request.named.unwrap_or(0).saturating_sub(read)
+            })
+            .sum()
     }
 
     /// Why a field of the document is null.
@@ -364,6 +440,14 @@ fn has_page(item: &DeclaredRelay) -> bool {
     item.reason != Some(OutboxReason::NotCollected)
 }
 
+impl Declared {
+    /// What its name, its link and its meter need.
+    fn bytes(&self) -> usize {
+        let events = self.events.as_ref().map_or(0, String::len);
+        self.relay.as_str().len() + events + self.meter.as_str().len()
+    }
+}
+
 fn declared(context: &Context, item: &DeclaredRelay, events: Option<String>) -> Declared {
     let counts = counts(item);
     let meter = counts.map(|(seen, expected)| {
@@ -445,7 +529,7 @@ fn ranked(context: &Context, kinds: &[Kept]) -> Html {
         things: "Kind",
         unit: "Events",
         whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
-        rows: 20,
+        rows: 10,
         compared: Compared::Nothing,
     };
     chart::ranked(&frame, &ranking, &rows).figure
@@ -462,6 +546,16 @@ fn absent(doc: &AuthorDoc, has_months: bool) -> Vec<String> {
             doc.found_on.is_some(),
         ),
         ("its events per month", "months", doc.months.is_some()),
+        (
+            "the relays of each of its events",
+            "relays_per_event",
+            doc.relays_per_event.is_some(),
+        ),
+        (
+            "what followed its deletion requests",
+            "deletions",
+            doc.deletions.is_some(),
+        ),
         (
             "its followers and other counts",
             "counts",
@@ -548,13 +642,84 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
             ["write relay declared", "write relays declared"],
         )
     });
+    let held = doc.relays_per_event.as_ref();
+    let held = held.filter(|held| held.events > held.not_recorded);
+    let alone = held.map(|held| {
+        let words = match held.on_one_relay {
+            1 => "event of 90 days on one relay only",
+            _ => "events of 90 days on one relay only",
+        };
+        (fmt::number(held.on_one_relay), words.to_owned())
+    });
+    let elsewhere = held.and_then(on_no_declared).map(|(none, _)| {
+        let words = match none {
+            1 => "event on no relay that it declared",
+            _ => "events on no relay that it declared",
+        };
+        (fmt::number(none), words.to_owned())
+    });
+    let also = had.into_iter().chain(declared);
     let answer = Answer {
         value: fmt::number(events),
         words: Html::text(&words),
         change: None,
-        also: had.into_iter().chain(declared).collect(),
+        also: also.chain(alone).chain(elsewhere).collect(),
     };
     Some(answer.into())
+}
+
+/// The events that were seen on no declared relay, of those with one; none where no event has a declared relay.
+fn on_no_declared(held: &RelaysPerEvent) -> Option<(u64, u64)> {
+    let declared = held.declared.filter(|declared| *declared > 0)?;
+    Some((held.on_no_declared?, declared))
+}
+
+/// The events by the number of their relays; none with no event on a relay.
+fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
+    let bars = Bars::up_to(buckets.iter().map(|b| b.relays_max).max()?, false);
+    let events = bars.events(buckets).into_iter();
+    let values: Vec<Value> = events.map(|n| Value::Whole(fmt::float(n))).collect();
+    let frame = Frame {
+        id: "held",
+        what: "Events by the number of relays that held them",
+        is_narrow: false,
+    };
+    let plot = Plot {
+        x: Axis::Buckets {
+            names: bars.names,
+            log: false,
+            marks: Vec::new(),
+        },
+        period: "Relays",
+        unit: "events",
+    };
+    Some(chart::columns(&frame, &plot, &values))
+}
+
+/// The targets of `requests`, those of the newest request first.
+fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
+    requests.items.iter().flat_map(|request| {
+        let of = Asked {
+            at: created_day(request.created_at),
+            request: request.id.clone(),
+            event: None,
+            kind: None,
+            target: None,
+            relays: None,
+        };
+        let targets = request.targets.iter().map(|target| Asked {
+            event: target.event.clone(),
+            kind: target.kind,
+            target: Some(fmt::first_bytes(&target.target, TARGET)),
+            relays: (|| {
+                let (gone, served) = (target.not_returned?, target.still_served?);
+                Some([gone, served, target.still_announced?, target.not_known?])
+            })(),
+            ..of.clone()
+        });
+        let unread = request.named.is_none().then(|| of.clone());
+        targets.chain(unread).collect::<Vec<_>>()
+    })
 }
 
 /// Days since 1970-01-01, for a `created_at`.
@@ -591,6 +756,22 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
             "By authors who declare it: the share of the events of the relay whose authors name the relay in their \
              own list. A low share says that other people’s clients send the events there, as to a relay that \
              collects from others, or to one that takes replies for its users.",
+        ),
+        (
+            doc.relays_per_event.is_some(),
+            "Relays per event: the events of the last 90 days, the newest 2,000 of them, by how many relays this \
+             installation saw holding each. On no relay that it declared: the author named relays for its events at \
+             that time, and the event was seen on none of them.",
+        ),
+        (
+            doc.deletions
+                .as_ref()
+                .is_some_and(|asked| asked.requests > 0),
+            "Deletion requests: a relay counts as one that did not return the event when this installation asked it for \
+             the event after the request, or when it holds nothing as old as the event any more. A relay may never have \
+             got the request, and one that does not return an event can have dropped it for another reason. Not known: \
+             no copy came since, and no audit says that the event is gone. The question on the deletion requests also \
+             counts what a relay answers when it is asked for the event by its id.",
         ),
         (
             doc.profile.is_some(),
@@ -640,14 +821,15 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
             Value::Whole(events)
         }
     });
-    let values: Vec<Value> = values.collect();
+    let mut values: Vec<Value> = values.collect();
+    let mut older = 0;
     let outside = known.iter().filter(|(month, _)| !is_shown(*month));
     let frame = Frame {
         id: "months",
         what: "Events per month",
-        is_narrow: false,
+        is_narrow: values.len() > TWO_FORMS,
     };
-    let plot = Plot {
+    let plot = |first: i64| Plot {
         x: Axis::Months {
             year: first.div_euclid(12),
             month: first.rem_euclid(12) + 1,
@@ -655,30 +837,41 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
         period: "Month",
         unit: "events",
     };
+    let mut chart = chart::columns(&frame, &plot(first), &values);
+    // the page has no bytes for a row of each month (docs/spec/web.md#speed)
+    if values.len() > TWO_FORMS {
+        let newest = values.split_off(values.len() - NEWEST);
+        let from = first + i64::try_from(values.len()).unwrap_or(0);
+        chart.numbers = chart::columns(&frame, &plot(from), &newest).numbers;
+        older = known.iter().filter(|(month, _)| *month < from).count();
+    }
     Some(Activity {
-        chart: chart::columns(&frame, &plot, &values),
+        chart,
+        older,
         outside: outside.map(|(_, events)| events).sum(),
     })
 }
 
-/// The text `about` of a profile, up to `ABOUT` bytes.
+/// The text `about` of a profile, up to `ABOUT` bytes of the page.
 fn about(profile: &Profile) -> Option<String> {
     let said: Json = serde_json::from_str(profile.content.as_deref()?).ok()?;
     let text = said.get("about")?.as_str()?.trim();
     if text.is_empty() {
         return None;
     }
-    Some(match event::cut(text, ABOUT) {
-        Some(head) => format!("{}…", fmt::visible(head)),
-        None => fmt::visible(text),
-    })
+    Some(fmt::first_bytes(text, ABOUT))
 }
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{Missing, MissingWord, RankState};
+    use bigbrotr_core::doc::{
+        DeclaredRelayFields, KindEvents, Missing, MissingWord, MonthEvents, RankState, Verdict,
+        VerdictState,
+    };
 
+    use super::super::page::Reader;
     use super::*;
+    use crate::http::Mounted;
 
     const DOC: &str = include_str!("../../../core/tests/golden/author-1.json");
     const EVENTS: &str = include_str!("../../../core/tests/golden/events-1.json");
@@ -739,10 +932,39 @@ mod tests {
         let one = doc.relay_list.as_ref().unwrap()[0].clone();
         doc.relay_list = Some(vec![one; 1_100]);
         let page = html(&doc, Some("declared"), Operator::default());
-        assert_eq!(page.matches("<tr><td").count(), 100);
-        says(&doc, "declared", &["1,000 more relays in the JSON."]);
+        assert_eq!(page.matches("<tr><td").count(), 20);
+        says(&doc, "declared", &["1,080 more relays in the JSON."]);
+        doc.relay_list.as_mut().unwrap().truncate(21);
+        says(&doc, "declared", &["1 more relay in the JSON."]);
+        doc.relay_list.as_mut().unwrap().truncate(20);
+        assert!(!text(&doc, Some("declared"), Operator::default()).contains("more relay"));
+        let one = doc.relay_list.as_ref().unwrap()[0].clone();
+        doc.relay_list = Some(vec![one; 1_100]);
         let page = text(&doc, None, Operator::default());
         assert!(page.contains("1,100 write relays declared"), "{page}");
+    }
+
+    // Property: a relay that the author writes to has its row before those that it only reads from, whatever their URLs are:
+    // it is the one that can have an answer. Source of truth: the list written here.
+    #[test]
+    fn a_write_relay_is_among_the_first() {
+        let mut doc = golden();
+        let list = doc.relay_list.take().unwrap();
+        let read = |n: usize| {
+            let relay = format!("wss://a{n:02}.example.org");
+            let fields = DeclaredRelayFields {
+                relay,
+                ..list[1].clone().into()
+            };
+            fields.try_into().unwrap()
+        };
+        let reads = (0..30).map(read);
+        doc.relay_list = Some(reads.chain([list[0].clone()]).collect());
+        says(
+            &doc,
+            "declared",
+            &["relay.damus.io none 2023-01-01 54 of 61"],
+        );
     }
 
     // Property: a key whose every event is dated later than now has no newest event, and its page does not say that none
@@ -762,6 +984,211 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("No event of this key is stored"), "{page}");
+    }
+
+    // Property: the events of 90 days stand by the number of relays that held each, beside the two numbers that say which
+    // of them few relays have; a count that has no relay in the record is named, never drawn as a 0; and with no number
+    // the block is not there, and the page says why. Source of truth: the document of the core.
+    #[test]
+    fn relays_of_each_event() {
+        let mut doc = golden();
+        let all = text(&doc, None, Operator::default());
+        for row in ["1 4 2 9 3 or more 48", "On one relay only: 4"] {
+            assert!(all.contains(row), "{row}: {all}");
+        }
+        says(
+            &doc,
+            "held",
+            &[
+                "on no relay that the author declared: 1 of 61",
+                "to 2026-12-09",
+            ],
+        );
+        let held = doc.relays_per_event.as_mut().unwrap();
+        (held.of_events, held.not_recorded, held.declared) = (3_000, 7, Some(0));
+        says(
+            &doc,
+            "held",
+            &[
+                "The newest 61 of 3,000 events.",
+                "The record names no relay of 7 of them.",
+            ],
+        );
+        assert!(!text(&doc, Some("held"), Operator::default()).contains("declared"));
+
+        doc.relays_per_event = None;
+        let word = ("relays_per_event".to_owned(), MissingWord::OverBudget);
+        doc.missing.0.push(word);
+        let all = text(&doc, None, Operator::default());
+        assert!(!all.contains("Relays per event"), "{all}");
+        assert!(
+            all.contains("Not here: the relays of each of its events ("),
+            "{all}"
+        );
+    }
+
+    // Property: each target of a deletion request stands with its four numbers of relays; one that this installation
+    // does not store has its text and no number, and a request without its tags says so; the page has 10 of them, and
+    // says how many more the document has and how many the requests name after the ten of each that it has.
+    // Source of truth: the document of the core.
+    #[test]
+    fn what_followed_a_deletion_request() {
+        let mut doc = golden();
+        says(
+            &doc,
+            "deletions",
+            &[
+                "the newest first",
+                "2026-12-05 5e1f…1e0f kind 1 3 1 1 1",
+                "2026-12-05 30023:74b5e5ee60b911b3e7… no published event of this author here",
+                "2026-10-03 its tags are not stored",
+            ],
+        );
+        let asked = doc.deletions.as_mut().unwrap();
+        asked.requests = 31;
+        let one = asked.items[0].targets[0].clone();
+        asked.items[0].targets = vec![one; 40];
+        says(
+            &doc,
+            "deletions",
+            &[
+                "the newest 2 of 31 requests",
+                "31 more targets in the JSON.",
+            ],
+        );
+        let page = html(&doc, Some("deletions"), Operator::default());
+        assert_eq!(page.matches("<tr><td").count(), 10);
+
+        let asked = &mut doc.deletions.as_mut().unwrap().items[0];
+        asked.targets.truncate(10);
+        asked.named = Some(25);
+        says(
+            &doc,
+            "deletions",
+            &["The requests name 15 more, after the first ten of each"],
+        );
+
+        doc.deletions.as_mut().unwrap().items.clear();
+        assert!(!text(&doc, None, Operator::default()).contains("Deletion requests and"));
+    }
+
+    // Property: the text of a profile is never cut inside the escape of a character. Source of truth: the text.
+    #[test]
+    fn a_profile_is_cut_between_characters() {
+        let mut profile = golden().profile.unwrap();
+        let text = format!("{}{}", "a".repeat(1_995), "\u{202e}".repeat(9));
+        profile.content = Some(serde_json::json!({ "about": text }).to_string());
+        let said = about(&profile).unwrap();
+        assert_eq!(said, format!("{}…", "a".repeat(1_995)));
+    }
+
+    /// The relay `n` with a host name of 253 characters, the longest that there is.
+    fn longest(n: usize) -> String {
+        let label = "r".repeat(63);
+        format!("wss://{label}.{label}.{label}.{}{n:04}", "r".repeat(57))
+    }
+
+    // Property: with the most rows that each block can have, relays of the longest names, texts of the characters that take
+    // the most bytes in the HTML, and every link, the page is under 100 KB for a visitor and for the operator. Source of
+    // truth: docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_page_has_its_budget() {
+        let hostile = |characters| "\u{1}".repeat(characters);
+        let mut doc = golden();
+        let one = doc.relay_list.as_ref().unwrap()[0].clone();
+        let named = |n| {
+            // the longest path: it alone takes more than the room of the list
+            let relay = match n {
+                1 => format!("wss://a.example/{}", "&".repeat(2_032)),
+                n => longest(n),
+            };
+            let fields = DeclaredRelayFields {
+                relay,
+                ..one.clone().into()
+            };
+            fields.try_into().unwrap()
+        };
+        doc.relay_list = Some((0..1_100).map(named).collect());
+        let one = doc.found_on.as_ref().unwrap()[0].clone();
+        let named = |n| FoundOn {
+            relay: longest(n),
+            ..one.clone()
+        };
+        doc.found_on = Some((0..1_100).map(named).collect());
+        let held = doc.relays_per_event.as_mut().unwrap();
+        held.buckets = (1..=300)
+            .map(|n| RelaysBucket {
+                relays_min: n,
+                relays_max: n,
+                events: 1_000_000,
+            })
+            .collect();
+        let asked = &mut doc.deletions.as_mut().unwrap().items[0];
+        let one = asked.targets[0].clone();
+        let mut none = one.clone();
+        (none.event, none.kind, none.target) = (None, None, hostile(100));
+        asked.targets = [one, none].into_iter().cycle().take(40).collect();
+        asked.named = Some(2_000);
+        let one = doc.kinds.as_ref().unwrap()[0];
+        let levels = [Stored::Full, Stored::Lean, Stored::Meta];
+        let of = |kind: u16| KindEvents {
+            kind,
+            level: Some(levels[usize::from(kind % 3)]),
+            ..one
+        };
+        doc.kinds = Some((0..=u16::MAX).map(of).collect());
+        let month = |n: u64| MonthEvents {
+            month: format!("{}-{:02}", 2007 + n / 12, n % 12 + 1),
+            events: 1_000_000 + n,
+        };
+        doc.months = Some((0..240).map(month).collect());
+        let said = serde_json::json!({
+            "name": hostile(5_000), "nip05": hostile(5_000), "about": hostile(5_000),
+        });
+        doc.profile.as_mut().unwrap().content = Some(said.to_string());
+        let run = &mut doc.rank.as_mut().unwrap().run;
+        run.seeds = vec![run.seeds[0].clone(); 1_000];
+        let mut latest: EventsDoc = serde_json::from_str(EVENTS).unwrap();
+        let one = latest.items.as_ref().unwrap()[0].clone();
+        let named = |kind| {
+            let mut one = one.clone();
+            (one.event.kind, one.event.content) = (kind, Some(hostile(400)));
+            (one.marks.replaced, one.marks.expired) = (true, Some(true));
+            one
+        };
+        latest.items = Some((30_000..30_010).map(named).collect());
+        let operator = Reader::Token {
+            public: true,
+            ops: true,
+        };
+        for reader in [Reader::Visitor, operator] {
+            let base = Page {
+                context: Context {
+                    reader,
+                    name: Some("Example Observatory".to_owned()),
+                    origin: Some("https://observatory.example.org".to_owned()),
+                    config: Some("0".repeat(64)),
+                    verdict: Some(Verdict {
+                        state: VerdictState::Fail,
+                        reason: Some("RoleDown".to_owned()),
+                        value: Some("census".to_owned()),
+                        fix: vec!["docker compose up -d".to_owned()],
+                    }),
+                    mounted: Mounted::of(&["/relays/{relay}", "/kinds/{kind}", "/docs"]),
+                },
+                ..Page::default()
+            };
+            let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
+            let operator = Operator {
+                name: Some("Example Observatory".to_owned()),
+                contact: Some("ops@example.org".to_owned()),
+            };
+            let page = AuthorPage::new(base, &doc, &latest, person, operator, Tables::Closed);
+            let page = Html::of(&page).to_string();
+            assert!(page.contains(r#"<a href="/v1/authors/"#), "{page}");
+            assert!(!page.contains("&#38;&#38;"), "{page}");
+            assert!(page.len() < 100_000, "{reader:?}: {}", page.len());
+        }
     }
 
     // Property (`web::author_rank_counts`): the block prints the counts, then the rank, the position and the score with
@@ -860,7 +1287,8 @@ mod tests {
         let mut doc = golden();
         let page = text(&doc, None, Operator::default());
         let line = "1,840 events seen, 1 January 2023 to 8 December 2026 2 relays had one or more \
-                    2 write relays declared Events per month";
+                    2 write relays declared 4 events of 90 days on one relay only \
+                    1 event on no relay that it declared Events per month";
         let (answer, blocks) = (page.find(line), page.find("Declared relays"));
         assert!(answer.is_some() && answer < blocks, "{page}");
         says(
@@ -961,8 +1389,9 @@ mod tests {
         assert!(kept.contains(wanted), "{kept}");
     }
 
-    // Property: the months run without a hole to the month of the data, at most 120 of them, and the events that an
-    // author dated before or after them are counted apart. Source of truth: by hand (2026-12-09 is the time of the data).
+    // Property: the months run without a hole to the month of the data, at most 120 of them; of more than 60 the table has
+    // the newest 24 and the number of the older ones that the document has; the events that an author dated before or
+    // after them are counted apart. Source of truth: by hand (2026-12-09 is the time of the data).
     #[test]
     fn the_months_end_now() {
         let at = |month: &str, events| MonthEvents {
@@ -974,15 +1403,26 @@ mod tests {
             let numbers = found.chart.numbers.to_string();
             let rows: Vec<&str> = numbers.split("<tr><td>").skip(1).collect();
             let month = |row: &&str| row.split('<').next().unwrap().to_owned();
-            Some((month(rows.first()?), month(rows.last()?), found.outside))
+            let rows = (month(rows.first()?), month(rows.last()?), rows.len());
+            Some((rows, found.older, found.outside))
         };
-        let name = |from: &str, outside| Some((from.to_owned(), "2026-12".to_owned(), outside));
+        let name = |from: &str, rows, older, outside| {
+            Some((
+                (from.to_owned(), "2026-12".to_owned(), rows),
+                older,
+                outside,
+            ))
+        };
         assert_eq!(
             of(&[at("2026-10", 1), at("2026-12", 2)]),
-            name("2026-10", 0)
+            name("2026-10", 3, 0, 0)
         );
         let odd = [at("1970-01", 3), at("2026-11", 1), at("2099-05", 4)];
-        assert_eq!(of(&odd), name("2017-01", 7));
+        assert_eq!(of(&odd), name("2025-01", 24, 1, 7));
+        let edge = [at("2016-12", 5), at("2017-01", 1), at("2024-12", 1)];
+        assert_eq!(of(&edge), name("2025-01", 24, 3, 5));
+        assert_eq!(of(&[at("2022-01", 1)]), name("2022-01", 60, 0, 0));
+        assert_eq!(of(&[at("2021-12", 1)]), name("2025-01", 24, 1, 0));
         assert_eq!(of(&[at("2099-05", 4)]), None);
         assert_eq!(of(&[]), None);
     }

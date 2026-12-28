@@ -444,6 +444,13 @@ async fn waits_and_syncs() {
         text.starts_with("waits     collect needs the machine: import starts when it can\n"),
         "{text}"
     );
+    // each phase says that it runs, the two after the rows too
+    let last = format!(
+        "\nsightings {} rows\nno relay  {} events looked at\ncounts    the sightings of this import\n",
+        rows("sightings"),
+        rows("events")
+    );
+    assert!(text.contains(&last), "{last:?} in {text}");
     drop(collect);
 
     assert_eq!(report.exit_code(), 0);
@@ -2871,7 +2878,10 @@ async fn again_keeps_the_first_report() {
     let e = &report.events;
     assert_eq!((e.read, e.new, e.too_large, e.rejected), (2, 1, 1, 0));
     assert_eq!((report.ok, report.exit_code()), (true, 0));
-    assert!(text.contains("✓ jsonl:large is import 1 · "), "{text}");
+    assert!(
+        text.contains("\nevents    2 lines\ncounts    the sightings of this import\n✓ jsonl:large is import 1 · "),
+        "{text}"
+    );
     assert!(
         text.contains("\n  too large 1 over max_event_size here: not stored\n"),
         "{text}"
@@ -3768,11 +3778,17 @@ fn prints_the_examples() {
             Said::Plan(&folder),
             progress("relays", 2_310, Some(2_310)),
             progress("events", 17_312_534, Some(41_220_318)),
+            progress("events", 41_220_318, Some(41_220_318)),
+            progress("sightings", 402_881_940, Some(402_881_940)),
+            progress("no relay", 20_108_441, Some(41_220_318)),
+            progress("no relay", 41_220_318, Some(41_220_318)),
+            Said::Counts,
         ],
         vec![Said::NothingToDo(&of_folder)],
         vec![
             Said::Plan(&file),
             progress("events", 9_882_410, None),
+            Said::Counts,
             Said::Done(&of_file),
         ],
     ] {

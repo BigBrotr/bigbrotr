@@ -237,6 +237,10 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         ("/stats/no-holder-left".to_owned(), 200),
         ("/stats/selective-absence".to_owned(), 200),
         ("/stats/relay-reach".to_owned(), 200),
+        ("/stats/relay-census".to_owned(), 200),
+        (format!("/stats/relay-census?by={encoded}"), 400),
+        ("/stats/one-group".to_owned(), 200),
+        (format!("/stats/one-group?by={encoded}"), 400),
         (format!("/kinds?family={encoded}"), 400),
         (format!("/kinds/{encoded}"), 404),
         ("/kinds/1".to_owned(), 200),
@@ -631,6 +635,8 @@ async fn page_semantics() {
         assert!(first.is("skip"), "{target}: {first:?}");
         let to = first.get("href").and_then(|href| href.strip_prefix('#'));
         assert_eq!(to, mains[0].get("id"), "{target}");
+        let wrong = crate::links::out_of_place(&tags);
+        assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         let current: Vec<_> = tags
             .iter()
             .filter(|t| t.name == "a" && t.get("aria-current").is_some())

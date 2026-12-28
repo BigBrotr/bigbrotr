@@ -5,6 +5,7 @@
 use std::io::BufRead;
 
 use bigbrotr_core::doc::CollectRelays;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_net::addr::LIVE_SOCKETS;
 use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
@@ -192,6 +193,7 @@ async fn relay_counts_from_rows() {
             paused: of("refused"),
             refusing: of("refusing"),
             history: 0,
+            history_begun: 0,
             history_done: 0,
         },
         "{rows:?}"
@@ -215,6 +217,14 @@ async fn relay_counts_from_rows() {
     assert_eq!(c.stages.sockets.live, c.relays.live);
     // The gauge of the tick: the one relay beyond the live sockets of the shared address.
     assert_eq!(role.gauges.relays_without_live.get(), 1);
+    // What a full network holds are the live sockets on its path: none at a host of the user.
+    let rows = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let on_path = async || rows.collect_opens().await.unwrap().unwrap().live;
+    assert_eq!(on_path().await, c.relays.live);
+    let own = OwnHosts::new((0..n).map(|i| format!("h{i}.replay.test")));
+    role.shared.table.own_hosts(own);
+    role.tick(at + Duration::from_secs(10)).await;
+    assert_eq!(on_path().await, 0);
     role.stop().await;
     drop(silent);
 }
@@ -384,6 +394,15 @@ async fn in_the_row() {
     assert_eq!(c.at_ms, unix_ms(at));
     assert!((before..=started).contains(&c.since_ms), "{c:?}");
     assert_eq!(c.relays.live, 1);
+    // One dial, which passed, for the pace that the census learns.
+    let one = bigbrotr_core::path::Tried {
+        asked: 1,
+        passed: 1,
+    };
+    assert_eq!(
+        (c.opens.turns, c.opens.v4, c.opens.fresh, c.opens.live),
+        (1, one, one, 1)
+    );
     // Each copy was acknowledged after it was sent.
     assert!(c.lag.live_p95_s >= c.lag.admit_s, "{c:?}");
     // Every copy brought a new body.
@@ -397,8 +416,8 @@ async fn in_the_row() {
 
     // A job's tick: the row moves on, its `collect` part stays.
     let mut job = Governor::new(
-        Pool::new(0, calm().max, 0).credit(),
-        calm(),
+        Pool::new(0, calm().cap, 0).credit(),
+        calm().governor,
         bigbrotr_store::transfer::Received::default(),
         watch::channel(governor::ChainTimes::default()).1,
         watch::channel(None).1,
@@ -575,11 +594,11 @@ async fn rule_values_from_state() {
         table: Some((table.clone(), clock)),
     };
     // One calm tick gives a credit of 50 MB, far above the page of the walk.
-    let limits = governor::Limits {
-        max: 1 << 30,
+    let limits = Governed {
+        cap: 1 << 30,
         ..calm()
     };
-    let credit = limits.max / 20;
+    let credit = limits.cap / 20;
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
@@ -624,10 +643,11 @@ async fn rule_values_from_state() {
     .await;
     assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
 
-    // Checks of 5 ms from four callers for each thread: a copy always waits for one.
+    // Checks of 5 ms from 64 callers for each thread: those that wait last 0.3 s, longer than a loaded host takes to wake
+    // the callers, so a copy always waits for a thread.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let verify = role.shared.verify.clone();
-    let callers: Vec<_> = (0..4 * verify.threads())
+    let callers: Vec<_> = (0..64 * verify.threads())
         .map(|_| {
             let (busy, verify) = (Arc::clone(&busy), verify.clone());
             tokio::spawn(async move {
@@ -680,9 +700,9 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
         checks: false,
         table: Some((table.clone(), clock)),
     };
-    // One calm tick gives a credit far above the page of the walk.
-    let limits = governor::Limits {
-        max: 1 << 30,
+    // The page of the walk is above the cap of `calm`.
+    let limits = Governed {
+        cap: 1 << 30,
         ..calm()
     };
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
@@ -690,6 +710,8 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
     role.live(relay, Status::Open).await;
     let mut at = SystemTime::now() + Duration::from_secs(10);
     role.tick(at).await;
+    // The walk dials with a credit alone, and that tick gives none while other tests load the engine.
+    role.pool.credit().set(64 << 20);
 
     // No new connection for an hour; no request of this minute is taken.
     table.told(&url, now_ms() + 3_600_000, 0);

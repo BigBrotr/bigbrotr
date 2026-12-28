@@ -17,12 +17,13 @@ mod status {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use bigbrotr_core::path::{Opens, Path, Tried};
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::{Class, Method, SessionId, Window};
-    use bigbrotr_net::actor::status::{Outcome, Socket};
-    use bigbrotr_net::actor::{Report, Stop};
+    use bigbrotr_net::actor::status::{Fault, Outcome, Socket};
+    use bigbrotr_net::actor::{OwnFault, Report, Stop};
     use bigbrotr_net::metrics::{NetMetrics, StateLabel};
     use bigbrotr_replay::Hostile;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
@@ -77,6 +78,63 @@ mod status {
         silent_history().await;
     }
 
+    /// Property: while the census says that the network takes no new connection, a relay that no dial reaches has no
+    /// failure of its own: no attempt, no outcome and no run, and its tries are those of the path, 2 s doubling. Once a
+    /// probe passes it is tried at once, and what fails then is its own. Source of truth: the lookups that the resolver
+    /// saw at the paused clock; docs/spec/collect.md#broken-path.
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_path_is_no_failure_of_the_relay() {
+        let mut run = spawn(None, None);
+        run.table.path(Some((1, Path::Broken)));
+        let mut last = run.lookups.recv().await.unwrap();
+        for wait in [2, 4, 8, 16, 32, 60, 60] {
+            let at = run.lookups.recv().await.unwrap();
+            assert_eq!((at - last).as_secs(), wait);
+            last = at;
+        }
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(run.actor.own_fault(), Some(OwnFault::Path));
+        assert!(!run.actor.is_held(), "what is open goes on");
+        assert_eq!(
+            (s.last_error, s.socket),
+            (Some(Fault::Path), Socket::Backoff)
+        );
+        assert_eq!((s.outcome, s.failed_run, s.attempts), (None, 0, 0));
+
+        run.table.path(None);
+        let over = Instant::now();
+        assert!(run.lookups.recv().await.unwrap() - over < Duration::from_secs(1));
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(run.actor.own_fault(), None);
+        assert_eq!((s.failed_run, s.attempts), (1, 1));
+        assert_eq!(s.last_error, Some(CheckReason::NoName.into()));
+    }
+
+    /// Property: the time in which the network takes no new connection is no time of the run of failures: a relay that failed
+    /// once before the probe said so, and once after 2 h of that, waits 4 s, not the hour of a relay that fails for 2 h.
+    /// Source of truth: the ladder of docs/spec/collect.md#backoff (2 s, doubling in the first hour), with its spread of
+    /// 20%, and #own-fault ("it moves no wait of the relay"); the lookups that the resolver saw.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_of_a_broken_path_is_not_that_of_the_relay() {
+        let mut run = spawn(None, None);
+        run.lookups.recv().await.unwrap();
+        settle().await;
+        assert_eq!(run.actor.status().failed_run, 1);
+        run.table.path(Some((1, Path::Broken)));
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(7_200) {
+            run.lookups.recv().await.unwrap();
+        }
+        run.table.path(None);
+        let last = run.lookups.recv().await.unwrap();
+        settle().await;
+        assert_eq!(run.actor.status().failed_run, 2);
+        let wait = run.lookups.recv().await.unwrap() - last;
+        assert!(wait <= Duration::from_millis(4_801), "{wait:?}");
+    }
+
     /// A relay that answers: the socket is `connected`, the outcome `answered`, the bucket full before the first
     /// event, and the live time is the time of its last pushed event (the push log of the replay relay).
     async fn answers() {
@@ -104,6 +162,22 @@ mod status {
         assert_eq!(s.live_event_at_ms, Some(run.clock.unix_ms_at(last)));
         assert_eq!((s.failed_run, s.attempts, s.next_attempt_ms), (0, 0, None));
         assert_eq!(net.counters(0).upgrades.len(), 1);
+        let one = Tried {
+            asked: 1,
+            passed: 1,
+        };
+        let done = run.table.opens();
+        assert_eq!((done.turns, done.v4, done.fresh), (1, one, one));
+        // It goes away: the port refuses each dial after that, and only the first of them is one to a relay whose dial
+        // before did not fail.
+        net.kill(0).await;
+        for _ in 0..3 {
+            run.lookups.recv().await.unwrap();
+        }
+        settle().await;
+        let done = run.table.opens();
+        assert!(done.v4.asked >= 3, "{done:?}");
+        assert_eq!((done.fresh.asked, done.fresh.passed), (2, 2));
     }
 
     /// A name that does not exist: `backoff`; `attempts` is the lookups that the resolver saw, the run of failures
@@ -119,6 +193,7 @@ mod status {
         let s = run.actor.status();
         assert_eq!(s.socket, Socket::Backoff);
         assert_eq!((s.attempts, s.failed_run), (3, 3));
+        assert_eq!(run.table.opens(), Opens::default(), "nothing was dialled");
         assert_eq!(s.outcome, Some(Outcome::Failed(CheckReason::NoName)));
         assert_eq!(s.last_error, Some(CheckReason::NoName.into()));
         let third = run.clock.unix_ms_at(at[2]);

@@ -1769,6 +1769,56 @@ async fn more_sessions_than_the_room() {
     assert_eq!(rooms.0.in_use(PoolKind::History), 0);
 }
 
+/// Property: a room that gets smaller while a session waits for it bounds the lists of that session too: it keeps no more
+/// ids than the room that it got, so an hour with 500 ids beside a room of 300 ends `refused_size`, and no id is in RAM
+/// that the room does not count. Source of truth: docs/spec/flow.md#neg-lists, rules 1 and 4; the counts by hand.
+#[tokio::test(start_paused = true)]
+async fn a_smaller_room_bounds_the_lists() {
+    let hour = Window {
+        t_from: T0,
+        t_to: T0 + HOUR,
+    };
+    let mut small = limits();
+    (small.neg_kept_max, small.neg_set_max) = (1_000, 1_000);
+    let rooms = (history_pool(POOL_BYTES), ListRoom::new(1_000 * ID_BYTES));
+    let mut first = Beside::new(spread(90, hour, 60), Play::pass(), small, &rooms, false).await;
+    first.start(hour, None).await;
+    settle().await;
+    assert_eq!(rooms.1.in_use(), 90, "collect has not read its list");
+    let mut behind = Beside::new(spread(500, hour, 61), Play::pass(), small, &rooms, false).await;
+    behind.start(hour, None).await;
+    settle().await;
+    assert_eq!(behind.opened(), 0);
+    rooms.1.resize(300 * ID_BYTES * 8);
+    drop(first.run.until_end().await);
+    let (reports, end) = behind.run.until_end().await;
+    let ids: usize = reports
+        .iter()
+        .map(|r| match r {
+            Report::Need { ids, .. } => ids.len(),
+            _ => 0,
+        })
+        .sum();
+    assert_eq!((ids, end.status), (0, Status::RefusedSize));
+    drop(reports);
+    assert_eq!(rooms.1.in_use(), 0);
+}
+
+/// Property: a request of the whole pool beside the reservation of the samples, which no pool of that size can hold, ends
+/// the session `no_credit`; it does not ask for ever. Source of truth: docs/spec/flow.md#permits, item 3.
+#[tokio::test(start_paused = true)]
+async fn a_pool_below_one_answer_and_the_samples_ends() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let rooms = (history_pool(1 << 20), ListRoom::new(POOL_BYTES));
+    let mut one = Beside::new(spread(90, w, 62), Play::pass(), limits(), &rooms, true).await;
+    one.start(w, None).await;
+    let (_, end) = one.run.until_end().await;
+    assert_eq!(end.status, Status::NoCredit);
+}
+
 /// Property: a relay that lost its events: the have ids count in the room of the lists beside the need ids, so 1,000
 /// local ids that the relay does not have cut a window whose `COUNT` of 100 fits the room of 300. The session names all
 /// of them and the 50 new ids, and covers its window. Source of truth: the two sets, 1,000 ids spread evenly over the

@@ -707,11 +707,14 @@ fn the_cli_reads_the_owner_at_the_mount_of_the_target() {
 
 // Property: a block that lost a mark or its lines comes back whole: Compose starts nothing in such a folder, not the cli
 // either, and the command of the refusal, which needs no Compose, writes the same `.env` again. The row of
-// docs/spec/deploy.md#troubleshooting has the same command. Sources of truth: `.env` before the damage, the refusal of
-// Compose, the text of the specification.
+// docs/spec/deploy.md#troubleshooting has the same command. It finds the keys too: the file has a value that needs one.
+// Sources of truth: `.env` before the damage, the refusal of Compose, the text of the specification.
 #[test]
 fn a_lost_block_comes_back() {
     let stack = Stack::new();
+    stack.install.secret("probe_key", &"1".repeat(64));
+    stack.install.census("write_probe = true");
+    stack.install.config_env();
     let dir = &stack.install.dir;
     let env = || fs::read_to_string(dir.join(".env")).unwrap();
     let whole = env();

@@ -33,6 +33,8 @@ import    run 65535 of export:widewidewidewidewidewidewidewidewidewidewidewid…
 history   stopped: the disk is almost full !
 traffic   998.9 of 999TB this month
           the cap is reached, and collect waits for the next month !
+network   opens 2 connections/s, set to 20 · 20/s broke it 58 d 4 h ago
+          it rises by itself, to 20/s with the next round that passes
 disk      999 TB used · 41 GB free of 999 TB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago

@@ -7,15 +7,14 @@
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
 //! - a relay at its part of the cold total (`ChainOut::cold_per_relay`) is not read until its cold rows go out;
-//! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
-//!   seen-on-no-other value at `no_other_closed`; each opens again, with its gap asked as `req`, when the state allows
-//!   it.
+//! - the live state `closed` of the governor closes every live subscription; each opens again, with its gap asked as
+//!   `req`, when the state allows it.
 //!
 //! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
 //! governor row that carries it: the summary counts the socket states that those rows hold.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Deref;
@@ -29,10 +28,11 @@ use bigbrotr_core::permit::{Credit, Pool, PoolKind};
 use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
+use bigbrotr_net::addr::Table;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
+use bigbrotr_store::chain::Quota;
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
-use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
@@ -42,9 +42,9 @@ use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
-use super::admit::SharedMap;
-use super::memory::{self, Account, Guard};
+use super::memory::{self, Guard};
 use super::rows::{Seen, Writing};
+use super::share::Share;
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
 use crate::date::unix_ms;
@@ -75,11 +75,9 @@ pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
     )
 }
 
-/// The governor's limits from the configuration: the cap of the history pool, `disk_free_min` and
-/// `transfer_per_month` (0: no limit).
+/// The governor's limits from the configuration: `disk_free_min` and `transfer_per_month` (0: no limit).
 pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governor::Limits {
     governor::Limits {
-        max: d.collect.history_cap,
         disk_free_min: disk_free_min.of_store(),
         transfer_per_month: d.transfer_per_month.unwrap_or(0),
     }
@@ -222,16 +220,6 @@ impl Shares {
                 s.read(id, *stored);
             }
         }
-    }
-
-    /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
-    pub(super) fn above(&self, share: f64, now_ms: i64) -> HashSet<RelayId> {
-        self.of(now_ms)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|&(_, s)| s > share)
-            .map(|(relay, _)| relay)
-            .collect()
     }
 
     /// What the part of collect says of the sample at `now_ms`.
@@ -457,9 +445,8 @@ pub(super) struct Steer {
     /// Wakes the history runner (`Steer::credit`).
     pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
-    pub(super) shares: Shares,
     /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
-    cold_per_relay: u64,
+    cold_per_relay: Quota,
     live: Live,
 }
 
@@ -469,15 +456,13 @@ impl Steer {
         wanted: Credit,
         wake: watch::Sender<()>,
         actors: Actors,
-        shares: Shares,
-        cold_per_relay: u64,
+        cold_per_relay: Quota,
     ) -> Steer {
         Steer {
             credit,
             wanted,
             wake,
             actors,
-            shares,
             cold_per_relay,
             live: Live::Reading,
         }
@@ -495,11 +480,9 @@ impl Steer {
 
     /// Each relay at `cold_per_relay` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
     pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes) {
+        let most = self.cold_per_relay.get();
         for (relay, actor) in read_actors(&self.actors).iter() {
-            let over = cold
-                .relays
-                .get(relay)
-                .is_some_and(|&b| b >= self.cold_per_relay);
+            let over = cold.relays.get(relay).is_some_and(|&b| b >= most);
             if over != actor.held.of(lane).swap(over, Ordering::Relaxed) {
                 match lane {
                     Lane::Live => actor.hold_reads(over),
@@ -509,17 +492,12 @@ impl Steer {
         }
     }
 
-    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `no_other_closed` those of
-    /// the relays above `SEEN_ON_NO_OTHER_HIGH`, `reading` none. A subscription that the state no longer closes opens
-    /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
-    pub(super) fn live(&mut self, live: Live, now_ms: i64) {
-        let no_other = match live {
-            Live::Reading | Live::Closed => HashSet::new(),
-            Live::NoOtherClosed => self.shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms),
-        };
+    /// The live state of the governor: `closed` closes every live subscription, `reading` none. A subscription that the
+    /// state no longer closes opens again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
+    pub(super) fn live(&mut self, live: Live) {
+        let close = live == Live::Closed;
         let mut closed = 0;
-        for (relay, actor) in read_actors(&self.actors).iter() {
-            let close = live == Live::Closed || no_other.contains(relay);
+        for actor in read_actors(&self.actors).values() {
             if close != actor.closed.swap(close, Ordering::Relaxed) {
                 actor.live(if close { LiveSub::Close } else { LiveSub::Open });
             }
@@ -544,11 +522,11 @@ pub(super) struct ChainOut {
     pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
     /// The most cold bytes that one relay may hold in a lane before the work of that lane stops for it.
-    pub(super) cold_per_relay: u64,
+    pub(super) cold_per_relay: Quota,
 }
 
 impl ChainOut {
-    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: u64) -> ChainOut {
+    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: Quota) -> ChainOut {
         ChainOut {
             cold: Lanes::each(|lane| writers.of(lane).cold()),
             times: writers.bulk.chain_times(),
@@ -572,15 +550,13 @@ pub(super) async fn changed<T: Clone>(of: &mut Lanes<watch::Receiver<T>>) -> (La
     }
 }
 
-/// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
-/// pools of the actors, the counters of their sockets and the dedupe map; and the gauges that it sets from the summary.
+/// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the parts
+/// that hold the memory, the sockets of the actors and their counters; and the gauges that it sets from the summary.
 pub(super) struct Summary {
     pub(super) tally: Tally,
-    pub(super) pool: Pool,
+    pub(super) share: Share,
+    pub(super) table: Table,
     pub(super) net: NetMetrics,
-    pub(super) map: SharedMap,
-    /// The memory of history, which the stage and the runner fill.
-    pub(super) account: Account,
     pub(super) gauges: CollectMetrics,
     /// The pool that checks the copies of the actors.
     pub(super) verify: Verify,
@@ -996,7 +972,7 @@ impl Flow {
         }
         self.transfer.count(&self.summary.net);
         match self.governor.tick(store, at).await {
-            Ok(state) => self.steer.live(state.live, unix_ms(at)),
+            Ok(state) => self.steer.live(state.live),
             Err(e) => {
                 tracing::warn!(error = %e, "governor row not written; the next tick writes it");
             }
@@ -1007,14 +983,16 @@ impl Flow {
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
     /// the chain, the sockets, the memory, the ids of the dedupe map and the verify pool now.
     fn reading(&mut self, seen: Seen) -> Reading {
-        let entries = super::admit::read_map(&self.summary.map).len();
+        let entries = super::admit::read_map(&self.summary.share.map).len();
         let entries = u64::try_from(entries).unwrap_or(u64::MAX);
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
         Reading {
             seen,
-            live_bytes: self.summary.pool.in_use(PoolKind::Live),
-            history_bytes: self.summary.pool.in_use(PoolKind::History),
+            sizes: self.summary.share.sizes(),
+            history: self.summary.table.history_sockets(),
+            live_bytes: self.summary.share.pool.in_use(PoolKind::Live),
+            history_bytes: self.summary.share.pool.in_use(PoolKind::History),
             cold_bytes: self.cold.both().iter().map(|c| c.borrow().total).sum(),
             cold_holds: self.cold_holds(),
             pinned_ms: self.cold.live.borrow().pinned.values().min().copied(),
@@ -1031,6 +1009,8 @@ impl Flow {
             memory_hold: self.memory.held(),
             map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
+            opens: self.summary.table.opens(),
+            gap: self.summary.table.gap(),
         }
     }
 }

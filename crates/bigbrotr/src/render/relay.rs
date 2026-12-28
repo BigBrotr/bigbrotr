@@ -184,7 +184,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
 }
 
 /// The end of a list of relays on a terminal: `… N more`, then `matching` and `counts`. False when nothing follows the
-/// rows: in a pipe, and before the last page.
+/// rows: in a pipe, and before the last page. With `-v` the addresses, and the counts that are 0.
 fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> bool {
     if !style.tty || listing.more {
         return false;
@@ -195,28 +195,28 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
     }
     let c = &doc.counts;
     let addresses = c.addresses.collected.zip(c.addresses.collected_cdn);
-    let addresses = addresses.map_or_else(
-        || "on addresses that are not checked yet".to_owned(),
-        |(addresses, cdn)| on_addresses(style, addresses, cdn),
-    );
+    let addresses = || match addresses {
+        None => " on addresses that are not checked yet".to_owned(),
+        Some((addresses, cdn)) => format!(" {}", on_addresses(style, addresses, cdn)),
+    };
+    let addresses = style.detail.then(addresses).unwrap_or_default();
+    let some = |what: &str, n: u64, flags: &str| {
+        (style.detail || n > 0).then(|| format!("{what} {}{flags}", thousands(n)))
+    };
+    let collected = format!("collected {}{addresses}", thousands(c.collected));
     for facts in [
-        vec![format!("{} matching", thousands(doc.matching))],
+        vec![Some(format!("{} matching", thousands(doc.matching)))],
+        vec![Some(collected), some("known", c.known, "")],
         vec![
-            format!("collected {} {addresses}", thousands(c.collected)),
-            format!("known {}", thousands(c.known)),
+            some("wait (rate limit)", c.paused, ""),
+            some("refuse this installation", c.refusing, ""),
         ],
         vec![
-            format!("wait (rate limit) {}", thousands(c.paused)),
-            format!("refuse this installation {}", thousands(c.refusing)),
-        ],
-        vec![
-            format!("candidates {} (--candidates)", thousands(c.candidates)),
-            format!(
-                "aliases {} (--scope known --state alias)",
-                thousands(c.aliases)
-            ),
+            some("candidates", c.candidates, " (--candidates)"),
+            some("aliases", c.aliases, " (--scope known --state alias)"),
         ],
     ] {
+        let facts: Vec<String> = facts.into_iter().flatten().collect();
         for line in wrap(&facts, DOT, WIDTH) {
             let _ = writeln!(s, "{line}");
         }
@@ -357,6 +357,8 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
 /// `bigbrotr.relay/1` that v0.3 fills (docs/spec/cli.md#relay, the table of lines), and with `-v` what its sockets do.
 pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     let doc = &shown.relay;
+    // A row with nothing in it is in the detail and in a pipe, where a reader counts the records.
+    let has_every_row = style.detail || !style.tty;
     let mut s = Screen::new(style, LABEL);
     let (answer, fix) = answer(shown);
     s.answer(&answer, &fix);
@@ -409,54 +411,66 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     if let Some(now) = shown.now.as_ref().filter(|_| style.detail) {
         sockets_now(&mut s, now, style);
     }
-    s.row("received", &received(style, &doc.received));
+    let c = &doc.received;
+    let all = [c.total, c.announced.total, c.rejected, c.open_sessions];
+    if has_every_row || all.into_iter().any(|n| n > 0) {
+        s.row("received", &received(style, &doc.received));
+    }
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
-        s.row(
-            "history",
-            &[
-                vec![
-                    format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
-                    format!(
-                        "{} of the window covered",
-                        or_dash(h.covered_share, percent)
-                    ),
-                ],
-                vec![format!("last history session {}", word(&h.last_status))],
-            ],
-        );
+        let (read, next) = h.reach.words();
+        let last = h.last_status.as_ref();
+        let last = last.map(|status| vec![format!("last history session {}", word(status))]);
+        let facts: Vec<Vec<String>> = [
+            Some([Some(read), next].into_iter().flatten().collect()),
+            last,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        s.row("history", &facts);
     }
     for (label, facts) in relay_facts::lines(style, doc) {
         s.row(label, &facts);
     }
-    s.row("checks", &latest(style, doc));
+    let latest = latest(style, doc);
+    if has_every_row || latest.is_some() {
+        s.row(
+            "checks",
+            &latest.unwrap_or_else(|| vec![vec!["none yet".to_owned()]]),
+        );
+    }
     let l = &doc.latency;
-    s.row(
-        "latency",
-        &[
-            vec![
-                format!("{} median from this installation", window(&l.last)),
-                format!("{} checks", count(style, l.checks)),
+    if has_every_row || l.checks > 0 {
+        s.row(
+            "latency",
+            &[
+                vec![
+                    format!("{} median from this installation", window(&l.last)),
+                    counted(style, l.checks, "check", "checks"),
+                ],
+                vec![
+                    format!("open {}", or_dash(l.open_p50_ms, |ms| format!("{ms} ms"))),
+                    format!("read {}", or_dash(l.read_p50_ms, |ms| format!("{ms} ms"))),
+                ],
             ],
-            vec![
-                format!("open {}", or_dash(l.open_p50_ms, |ms| format!("{ms} ms"))),
-                format!("read {}", or_dash(l.read_p50_ms, |ms| format!("{ms} ms"))),
-            ],
-        ],
-    );
+        );
+    }
     let o = &doc.open_success;
-    s.row(
-        "rounds",
-        &[vec![
-            format!("{}: {} ok", window(&o.last), count(style, o.ok)),
-            format!("{} limited", count(style, o.limited)),
-            format!("{} refused", count(style, o.refused)),
-            format!(
-                "{} unknown of {}",
-                count(style, o.unknown),
-                count(style, o.attempted)
-            ),
-        ]],
-    );
+    if has_every_row || o.attempted > 0 {
+        s.row(
+            "rounds",
+            &[vec![
+                format!("{}: {} ok", window(&o.last), count(style, o.ok)),
+                format!("{} limited", count(style, o.limited)),
+                format!("{} refused", count(style, o.refused)),
+                format!(
+                    "{} unknown of {}",
+                    count(style, o.unknown),
+                    count(style, o.attempted)
+                ),
+            ]],
+        );
+    }
     if let Some(a) = &doc.asked {
         s.row("asked", &[asked(style, a)]);
     }
@@ -472,10 +486,12 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
             )]
         })
         .collect();
-    if alerts.is_empty() {
+    if has_every_row && alerts.is_empty() {
         alerts.push(vec!["none".to_owned()]);
     }
-    s.row("alerts", &alerts);
+    if !alerts.is_empty() {
+        s.row("alerts", &alerts);
+    }
     if style.tty {
         // a command that goes on in the next line is no command that a person can copy
         let relay = inert(&shell_word(&doc.url));
@@ -746,6 +762,29 @@ fn asks(filter: &str) -> String {
     }
 }
 
+/// The words of a fault of a socket (`relay_status.last_error`): a reason of `checks`, or another text with a space for
+/// each `-`.
+fn fault(error: &str) -> String {
+    let words = match error {
+        "timeout" => "no answer in time",
+        "no-name" => "its name does not exist",
+        "dns" => "the resolver of this host gave no answer",
+        "port-closed" => "its port is closed",
+        "unreachable" => "no way to its address",
+        "tls" => "TLS failed",
+        "http" => "an HTTP answer in place of a WebSocket",
+        "protocol" => "it broke the protocol",
+        "auth-required" => "it asks for a login",
+        "payment-required" => "it asks for a payment",
+        "restricted" => "it serves only some readers",
+        "blocked" => "it blocks this reader",
+        "rate-limited" => "it limits the rate",
+        "blocked-address" => "its address is one that this installation does not dial",
+        other => return inert_line(&other.replace('-', " ")),
+    };
+    words.to_owned()
+}
+
 /// What collect does with the relay: its socket and session, then what comes in now, and why nothing does.
 fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
     let Some(l) = &shown.relay.live else {
@@ -800,10 +839,16 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
         );
         lines.push(wait);
     }
+    // A socket that is connected again keeps its last error, which says nothing about now.
+    let error = now.last_error.as_deref();
+    let error = error.filter(|_| l.socket != "connected" || !style.tty);
     lines.push(
-        now.last_error
+        error
             .iter()
-            .map(|e| format!("last error: {}", inert_line(e)))
+            .map(|e| match style.tty {
+                true => format!("last error: {}", fault(e)),
+                false => format!("last error: {}", inert_line(e)),
+            })
             .collect(),
     );
     lines.push(
@@ -941,7 +986,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             format!(
                 "{} (live and history at most {} each)",
                 size(now.cold_bytes),
-                bytes(now.cold_per_relay_bytes)
+                or_dash(now.cold_per_relay_bytes, bytes)
             ),
             format!(
                 "oldest unconfirmed {}",
@@ -980,12 +1025,10 @@ fn form(style: &Style) -> relay_lines::Form {
     }
 }
 
-/// `14:05 UTC · open 187 ms ok · v4`, its phases, then `read 243 ms ok`.
-fn latest(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
+/// `14:05 UTC · open 187 ms ok · v4`, its phases, then `read 243 ms ok`; `None` before the first check.
+fn latest(style: &Style, doc: &RelayDoc) -> Option<Vec<Vec<String>>> {
     let (open, read) = (doc.latest.open.as_ref(), doc.latest.read.as_ref());
-    let Some(at) = open.map(|o| o.at_ms).or(read.map(|r| r.at_ms)) else {
-        return vec![vec!["none yet".to_owned()]];
-    };
+    let at = open.map(|o| o.at_ms).or(read.map(|r| r.at_ms))?;
     let mut lines = vec![vec![format!("{} UTC", hour_minute(at))]];
     if let Some(o) = open {
         let (status, reason) = (o.status, o.reason.as_deref());
@@ -999,7 +1042,7 @@ fn latest(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
         let text = result(style, r.ms, status, reason, r.reason_text.as_deref());
         lines.push(vec![format!("read {text}")]);
     }
-    lines
+    Some(lines)
 }
 
 /// `dns 18 · tcp 61 · tls 72 · upgrade 54`; nothing for a check that measured none.

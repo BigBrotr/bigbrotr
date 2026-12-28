@@ -397,7 +397,7 @@ async fn declared<R: Resolve + Sync>(
             return None;
         }
         let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));
-        match turn.open(step).await?.ok()? {
+        match turn.open(step).await.ok()?.ok()? {
             Step::Redirect { to, .. } => get = to,
             Step::Done(got) => {
                 let (_, body) = document(Ok(got)).ok()?;
@@ -678,7 +678,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
             Budget::Late => return Err(late()),
         }
         let opened = publish::open(self.url, Kind::Live, &net.guard, &net.resolver, &net.table);
-        match turn.open(opened).await.ok_or_else(late)? {
+        match turn.open(opened).await.map_err(|_| late())? {
             Ok(opened) => Ok(opened),
             Err(Answer::Paused(pause)) => Err(Shut::Until(pause.until_ms)),
             Err(answer) => {

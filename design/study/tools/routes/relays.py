@@ -128,11 +128,11 @@ def removals_cell(r):
 
 
 def history_cell(r):
-    frm, ratio, last = r["history"]
-    if any((r["url"], m) in COV.BANDS for m in ("req", "neg")):          # the same numbers as the coverage page; the last status is the one of
-        frm, ratio = COV.history_of(r["url"])   # the latest closed history session (history.last_status)
-    out = f'{W.pct(ratio)}' + under(f'from {W.day(frm)}' + (f'{SEP}last {W.lens("session_status", last)}' if last != "ok" else ""))
-    return out
+    """How far back the relay is and whether that goes on, in the words of the coverage page where it has the relay."""
+    frm, ratio, _ = r["history"]
+    if any((r["url"], m) in COV.BANDS for m in ("req", "neg")):
+        return COV.history_words(r["url"])
+    return f"all of it, from {W.day(frm)}" if ratio == 1 else f"back to {W.day(frm)}, still asking"
 
 
 def age(s):
@@ -333,8 +333,8 @@ def columns_count(reach=True, offers=True, view="directory"):
                 ("Gone with no cause", f"The events of {d(S.MONTH)} that the relay did not return when an audit asked again, with no "
                                        "removal cause in the record, as a share of the ids that the audit compared there. Removals "
                                        "for the causes that the NIPs allow are on the relay page."),
-                ("History covered", "The share of the time since the first window that a closed history session covers. It "
-                                    "sums up the sessions, not the presence of events."),
+                ("History", "How far back the past of the relay is read, by the date of the events, and whether that goes on. "
+                            "All of it is all that the relay gave: a relay can drop old events and not say so."),
                 ("Last check", "The age of the latest census check that ran, and its reason when it failed.")]
     else:
         rows = [("Health", HEALTH_RULE + ".")]
@@ -422,7 +422,7 @@ COLS = [C("Relay", "key"),
           "num", k="events seen, 30 d"),
         C(f"On no other relay, {d(S.MONTH)},<br>among {n(S.RELAYS_COVERED)} covering", "num", k=f"on no other relay, {S.MONTH}"),
         C(a(SORT_UNEXPLAINED, f"Gone with no cause,<br>{d(S.MONTH)}"), "num", k=f"gone with no cause, {S.MONTH}"),
-        C("History covered", "num", k="history covered"),
+        C("History", "words", k="history"),
         C("Last check", "words", k="last check", cls="lc")]
 
 

@@ -127,12 +127,11 @@ critical issue), "since" (its last review comment or commit, else its creation: 
      as a run of dev alone. Still running: the tool reads it until those jobs or the run end, and never cancels it.
      No verdict from it (it waits for the push run before it, it was cancelled, no end in LIMIT seconds) or no such run: dev alone gets a run of
      its own, which always has release-build (ci.yml, job changed). The gate line says "(dev alone, its push run)".
-   - The runner jobs. A run holds 7 runner jobs at a time (6 shares and checks) and the plan runs 20 (GitHub Free).
-     With dev alone read, the round of a train of 2 PRs is 2 runs, 14 jobs: nothing waits. A larger train has a round
-     of up to RUNS runs, 42 jobs, and GitHub gives runners to the jobs in the order of their runs. The
+   - The runner jobs. A run holds 9 runner jobs at a time (8 shares and checks) and the plan runs 20 (GitHub Free).
+     With dev alone read, the round of a train of 2 PRs is 2 runs, 18 jobs: nothing waits. A larger train has a round
+     of up to RUNS runs, 54 jobs, and GitHub gives runners to the jobs in the order of their runs. The
      tool does not make that round smaller: a round of 3 groups names the group of the bad PR, not the PR, and the
-     next round costs the time of one more run. By a model of 20 free runners (docs/spec/code.md#round-cost): a round
-     of 6 runs takes 676 to 746 s, two rounds of 3 runs 746 s. Not measured on a real round.
+     next round costs the time of one more run (docs/spec/code.md#round-cost). Not measured on a real round.
    - The train without the last group starts first, and so on to the train without the first: of two trains that
      pass, the one with the older PRs merges, so the first runs to get runners are the ones that decide.
    - The round ends when it is decided (settled): no verdict of the runs that are left can change the train that
@@ -213,7 +212,7 @@ MERGE_WAIT = (3, 6, 12, 24, 45)  # seconds before each new try of a merge that G
                           # a green train of 1,060 s merged nothing)
 RETRY = (60, 180, 600)    # seconds before each new run of a commit whose hosted run gave no verdict (the owner, 2026-12-19)
 RUNS = 6                  # the trains of one round of a red train, beside dev alone (the owner, 2026-12-19). A run holds
-                          # 7 runner jobs and the plan runs 20 jobs at once (GitHub Free): 2 runs fit, and GitHub queues the
+                          # 9 runner jobs and the plan runs 20 jobs at once (GitHub Free): 2 runs fit, and GitHub queues the
                           # jobs of the others in the order of their runs. Not fewer runs for a larger train: a round that
                           # does not name the PR needs one more round, the time of one more run (docstring, step 3)
 SELF = os.path.abspath(__file__)

@@ -20,7 +20,7 @@ const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
 /// 2026-12-03 00:00:00 UTC: the week of recipes 6 and 8 starts here, the week of recipe 14 ends here.
 const X: u64 = 1_796_256_000;
-/// The start of "the last 30 days" of recipe 5.
+/// The start of the range of recipe 5.
 const T30: u64 = X + 2 * DAY;
 /// The start of the range of recipe 10.
 const R10: u64 = X + DAY;
@@ -30,8 +30,10 @@ const RESTRICTED: [u16; 4] = [4, 78, 1059, 30078];
 const SEAL_MS: i64 = 1_797_000_000_000;
 
 /// The example values of the page, and the values of the fixture that the test puts in their place. Each number has
-/// one meaning in the fixture: 1796083200 ends the week of recipe 14 and starts the week of recipes 6 and 8.
-fn table(f: &Fixture) -> Vec<(&'static str, String)> {
+/// one meaning in the fixture: 1796083200 ends the week of recipe 14 and starts the week of recipes 6 and 8, and 1793491200
+/// starts the week of recipe 14 and the range of recipe 5.
+fn table(f: &Fixture, n: u32) -> Vec<(&'static str, String)> {
+    let start = if n == 5 { T30 } else { X - WEEK };
     vec![
         (
             "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b",
@@ -41,10 +43,9 @@ fn table(f: &Fixture) -> Vec<(&'static str, String)> {
             "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742",
             hex::encode(PA.0),
         ),
-        ("toUnixTimestamp(now() - INTERVAL 30 DAY)", T30.to_string()),
         ("1796083200", X.to_string()),
         ("1796774400", (X + WEEK).to_string()),
-        ("1793491200", (X - WEEK).to_string()),
+        ("1793491200", start.to_string()),
         ("1790812800", R10.to_string()),
     ]
 }
@@ -601,7 +602,7 @@ fn recipe(db: &TempDb, f: &Fixture, n: u32) -> String {
         reads_threads: 1,
     }
     .statement(text);
-    for (example, value) in table(f) {
+    for (example, value) in table(f, n) {
         sql = sql.replace(example, &value);
     }
     sql.trim_end().trim_end_matches(';').to_owned()
@@ -718,22 +719,26 @@ fn answer_2(f: &Fixture) -> Vec<Vec<String>> {
     rows.into_iter().take(6).map(|(_, r)| r).collect()
 }
 
-/// Recipe 4 by its definition: the events of PA, by its whole key.
+/// Recipe 4 by its definition: the events of PA by kind, by its whole key, the most first.
 fn answer_4(f: &Fixture) -> Vec<Vec<String>> {
-    let of: Vec<&Event> = f
-        .events
-        .iter()
-        .map(|e| &e.event)
-        .filter(|e| e.pubkey == PA)
-        .collect();
-    let kinds: BTreeSet<u16> = of.iter().map(|e| e.kind.0).collect();
-    let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
-    vec![row(&[
-        &of.len(),
-        &day_of(of.iter().map(|e| e.created_at).min().unwrap()),
-        &day_of(of.iter().map(|e| e.created_at).max().unwrap()),
-        &format!("[{}]", kinds.join(",")),
-    ])]
+    let mut by_kind: BTreeMap<u16, Vec<u64>> = BTreeMap::new();
+    for e in f.events.iter().map(|e| &e.event) {
+        if e.pubkey == PA {
+            by_kind.entry(e.kind.0).or_default().push(e.created_at);
+        }
+    }
+    let mut rows: Vec<_> = by_kind.into_iter().collect();
+    rows.sort_by_key(|(_, at)| std::cmp::Reverse(at.len()));
+    rows.iter()
+        .map(|(kind, at)| {
+            row(&[
+                kind,
+                &at.len(),
+                at.iter().min().unwrap(),
+                at.iter().max().unwrap(),
+            ])
+        })
+        .collect()
 }
 
 /// Recipe 5 by its definition: the events since T30 with the tag `p` = PA, by kind, the most first.
@@ -877,14 +882,14 @@ async fn check(n: u32, answer: fn(&Fixture) -> Vec<Vec<String>>) {
     assert_eq!(run(&db, &recipe(&db, &f, n)).await, want, "recipe {n}");
 }
 
-// Property: the page holds exactly the fifteen recipes, each a fenced sql block that starts with its `-- N.` line, and
+// Property: the page holds exactly the eighteen recipes, each a fenced sql block that starts with its `-- N.` line, and
 // the fixture holds 200 events on 6 relays. Those of v0.4 run in the tests of the export, whose record the jobs have
 // filled. Source of truth: docs/spec/api.md#sql-recipes.
 #[test]
 fn page_holds_the_recipes() {
     assert_eq!(
         page().into_keys().collect::<Vec<_>>(),
-        Vec::from_iter(1..=15)
+        Vec::from_iter(1..=18)
     );
     let f = Fixture::new();
     assert_eq!((f.events.len(), f.relays.len()), (200, 6));
@@ -911,13 +916,18 @@ async fn recipe_2() {
     check(2, answer_2).await;
 }
 
-// Property: recipe 4 gives the count, the first and the last day and the kinds of the author, not of the author whose
-// key shares its first 8 bytes. Source of truth: the events of the fixture.
+// Property: recipe 4 gives the events of each kind of the author with their first and last time, not those of the author
+// whose key shares its first 8 bytes. Source of truth: the events of the fixture.
 #[tokio::test]
 async fn recipe_4() {
     assert_eq!(
         answer_4(&Fixture::new()),
-        [row(&[&4, &"2026-11-23", &"2026-12-05", &"[0,1,3,7]"])]
+        [
+            row(&[&0, &1, &(X - 10 * DAY), &(X - 10 * DAY)]),
+            row(&[&1, &1, &(X - 3_600), &(X - 3_600)]),
+            row(&[&3, &1, &(X - 5 * DAY), &(X - 5 * DAY)]),
+            row(&[&7, &1, &(X + 2 * DAY), &(X + 2 * DAY)]),
+        ]
     );
     check(4, answer_4).await;
 }

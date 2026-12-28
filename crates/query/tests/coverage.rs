@@ -7,7 +7,8 @@ mod common;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, MonthRelayCounts, Network, RelayCoverage, RelayState, Window,
+    CoverageDoc, CoverageItems, HistoryReach, MonthRelayCounts, Network, RelayCoverage, RelayState,
+    Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
@@ -407,7 +408,7 @@ fn named(item: &RelayCoverage) -> String {
 // Property: an item joins the rows of every method and access of a relay, and has those of each method inside, `neg` first;
 // a relay that one method read whole is covered, whatever came of the other one. A second is `ok` when a row covers it,
 // `saturated` when it is only a hole, and else has the status of the sessions that asked it in vain; the share counts
-// the `ok` time from the start that history asks for to the end of the last closed day. The filters and the pages take
+// the `ok` time over the time of all windows, up to the end of the last closed day. The filters and the pages take
 // the items by relay; with a method an item is what that one gave. Source of truth: the windows by hand from the rows
 // written here.
 #[tokio::test]
@@ -485,7 +486,7 @@ async fn one_row_per_relay() {
     };
     // the whole range by one method: no word of what the other one missed
     assert_eq!(
-        (one.relay.as_str(), one.covered_share, one.refused),
+        (one.relay.as_str(), one.covered_of_asked, one.refused),
         ("wss://r1.example", Some(1.0), 2)
     );
     assert_eq!(windows(&one.windows), [(start(99), END, "ok")]);
@@ -503,16 +504,16 @@ async fn one_row_per_relay() {
             (start(90), start(70), "refused_age"),
         ]
     );
-    // 49 days less a second, of 100
+    // 49 days less a second, of the 89 that a session asked for
     let days = |n: u32| f64::from(n) * 86_400.0;
-    assert_eq!(req.covered_share, Some((days(49) - 1.0) / days(100)));
+    assert_eq!(req.covered_of_asked, Some((days(49) - 1.0) / days(89)));
     assert_eq!((neg.method, neg.refused), (Method::Neg, 0));
     assert_eq!(windows(&neg.windows), windows(&one.windows));
     assert_eq!(
-        (neg.covered_share, five.covered_share),
-        (Some(1.0), Some(0.5))
+        (neg.covered_of_asked, five.covered_of_asked),
+        (Some(1.0), Some(1.0))
     );
-    assert_eq!((two.covered_share, two.refused), (Some(0.0), 1));
+    assert_eq!((two.covered_of_asked, two.refused), (Some(0.0), 1));
     assert_eq!(doc.page.next, None);
 
     let one = async |f: CoverageFilter| -> Vec<String> {
@@ -609,7 +610,7 @@ async fn one_row_per_relay() {
         windows(&req.windows).last(),
         Some(&(start(59), start(50), "interrupted"))
     );
-    assert_eq!(req.covered_share, Some((days(41) - 1.0) / days(50)));
+    assert_eq!(req.covered_of_asked, Some((days(41) - 1.0) / days(50)));
 
     // pages of one item, which a filter by status may leave out between two others
     let ok = CoverageFilter {
@@ -634,6 +635,100 @@ async fn one_row_per_relay() {
         ..CoverageFilter::default()
     };
     assert_eq!(refused(&q, By::Relay, live).await, ["method", "status"]);
+}
+
+// Property: a window that the operator asked (`"sync":true`) apart from the history of a relay is among its windows and in
+// their share, as a session asked it, and the `history` of the item does not start there. Source of truth:
+// docs/spec/api.md#res-coverage and #history, the days by hand.
+#[tokio::test]
+async fn a_window_of_the_operator_starts_no_history() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, 0).await;
+    let own = (start(50), start(10));
+    let apart = (start(90), start(89));
+    spans(&db, "1, 'anon', 'req'", &[apart, own], &[], "").await;
+    let failed = format!("({}, {}, 'interrupted')", start(95), apart.0);
+    spans(&db, "1, 'anon', 'neg'", &[apart], &[], &failed).await;
+    let at = u64::from(D) * DAY;
+    for (id, method, sync, asked, covered) in [
+        (1, "req", false, own.0, own),
+        // it asked nine days more and covered nothing
+        (2, "req", false, start(59), (own.0, own.0)),
+        (3, "req", true, apart.0, apart),
+        (4, "neg", true, apart.0, apart),
+        (5, "neg", true, start(95), (apart.0, apart.0)),
+    ] {
+        let until = covered.1 - 1;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({id}, 1, 'anon', '{method}', '{{\"since\":{asked},\"until\":{until},\"sync\":{sync}}}', {}, {}, {at}, {at}, 'ok')",
+                covered.0, covered.1
+            ),
+        )
+        .await;
+    }
+    close(&db).await;
+    let q = query(&db).await;
+    let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
+    let [one] = items(&doc) else {
+        panic!("{doc:?}");
+    };
+    let [neg, req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    let history = HistoryReach {
+        t_from: Some(own.0),
+        uncovered_s: Some(0),
+        ..HistoryReach::default()
+    };
+    assert_eq!(one.history, history);
+    assert_eq!(
+        windows(&one.windows),
+        [
+            (own.0, own.1, "ok"),
+            (apart.0, apart.1, "ok"),
+            (start(95), apart.0, "interrupted")
+        ]
+    );
+    assert_eq!(one.covered_of_asked, Some(41.0 / 46.0));
+    let of_methods = (req.covered_of_asked, neg.covered_of_asked);
+    assert_eq!(of_methods, (Some(1.0), Some(1.0 / 6.0)));
+}
+
+// Property: the share of a relay under a `method` filter is that of the method, as its item has the windows of that method
+// alone: what the other method asked in vain further back is not in it. Source of truth:
+// docs/spec/api.md#res-coverage, the days by hand.
+#[tokio::test]
+async fn a_method_filter_gives_the_share_of_its_method() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, 0).await;
+    let own = (start(50), start(10));
+    spans(&db, "1, 'anon', 'req'", &[own], &[], "").await;
+    // it asked thirty days further back and covered nothing
+    let failed = format!("({}, {}, 'interrupted')", start(80), own.0);
+    spans(&db, "1, 'anon', 'neg'", &[], &[], &failed).await;
+    close(&db).await;
+    let q = query(&db).await;
+    let f = CoverageFilter {
+        method: Some(Method::Req),
+        ..CoverageFilter::default()
+    };
+    let doc = page(&q, By::Relay, &f, 10, None).await;
+    let [one] = items(&doc) else {
+        panic!("{doc:?}");
+    };
+    let [req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    let want = Some(1.0);
+    assert_eq!((req.covered_of_asked, one.covered_of_asked), (want, want));
+    let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
+    let both: Vec<_> = items(&doc).iter().map(|of| of.covered_of_asked).collect();
+    assert_eq!(both, [Some(40.0 / 70.0)]);
 }
 
 // Property (the race: the day closes between two reads): while the job writes the rows of the next day, the checkpoint
@@ -692,6 +787,6 @@ async fn day_closes_beside_the_page() {
     let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
     for item in items(&doc) {
         assert_eq!(windows(&item.windows), [(NOVEMBER * DAY, END, "ok")]);
-        assert_eq!(item.covered_share, Some(1.0));
+        assert_eq!(item.covered_of_asked, Some(1.0));
     }
 }

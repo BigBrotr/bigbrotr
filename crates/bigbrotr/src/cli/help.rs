@@ -213,6 +213,20 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("relay check", &[("relay check nos.lol", "")]),
     (
+        "relay sync",
+        &[
+            (
+                "relay sync nos.lol --month 2026-11 --dry-run",
+                "what the month would bring",
+            ),
+            (
+                "relay sync nos.lol --month 2026-11",
+                "collect asks it before other history",
+            ),
+            ("relay sync nos.lol --since 2023-01 --until 2023-03", ""),
+        ],
+    ),
+    (
         "relay normalize",
         &[("relay normalize WSS://Nos.lol:443/", "")],
     ),
@@ -354,6 +368,23 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("stats relay-reach", "the last 30 days"),
             ("stats relay-reach --days 7 --network tor", ""),
+        ],
+    ),
+    (
+        "stats relay-census",
+        &[
+            ("stats relay-census", "each of the last 30 days"),
+            ("stats relay-census --by software --month 2026-11", ""),
+        ],
+    ),
+    (
+        "stats one-group",
+        &[
+            ("stats one-group", "each of the last 12 months"),
+            (
+                "stats one-group --month 2026-11 --by country",
+                "the countries of a month",
+            ),
         ],
     ),
     (

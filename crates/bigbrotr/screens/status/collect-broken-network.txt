@@ -1,0 +1,15 @@
+$ bigbrotr status collect
+The network of this host takes no new connection over IPv4 now. What is open
+goes on, and collect opens the rest as soon as it can. Nothing to do.
+collect   ● running   up 6 d 3 h · last tick 3 s ago
+relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
+          9 wait · 3 refuse
+open      1,744 of 1,812 connections for live · 397 of 400 for history
+network   takes no new connection over IPv4 now !
+          one relay at a time tries it
+          opens 1 connection/s, set to 20 · 20/s broke it 2 h ago
+          it rises by itself, to 20/s in 22 h
+events    34.7 stored/s · 336.0 received/s
+traffic   live 10.2 MB/s · history 59.8 MB/s
+memory    collect 2.1 of 2.48 GB
+more      bigbrotr status collect -v

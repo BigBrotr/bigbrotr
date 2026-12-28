@@ -137,7 +137,7 @@ fn no_flip_at_the_edge() {
             240,
             State {
                 credit: 0,
-                live: Live::NoOtherClosed,
+                live: Live::Reading,
                 bulk: Bulk::Pause,
                 disk: Disk::History,
             },
@@ -180,7 +180,6 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
     let mut g = Governor::new(
         pool.credit(),
         Limits {
-            max: GB,
             disk_free_min: min,
             transfer_per_month: 0,
         },
@@ -278,6 +277,7 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
         table: table.to_owned(),
         partition: "202603".to_owned(),
         parts: 1,
+        rows: 1,
         bytes,
         record,
     }
@@ -384,7 +384,7 @@ async fn stopped_table(ch: &clickhouse::Client, name: &str, partition: &str, pol
         .unwrap();
 }
 
-// Property: the partitions that the governor reads at each tick give the parts and the bytes of each partition and mark
+// Property: the partitions that the governor reads at each tick give the parts, the rows and the bytes of each partition and mark
 // those of record tables (the policy `record` and a partition key); 1 MB of random bytes inserted grows the partition
 // by at least 1 MB at the next read. With `"auto"` a tick sets `bb_store_disk_free_min_bytes` to the value of those
 // partitions: the 10 GB floor on a test database. Source of truth: the insert blocks (one part each, merges stopped),
@@ -418,7 +418,7 @@ async fn partitions_on_real_engine() {
     };
     let before = disk::partitions(db.store()).await.unwrap();
     let even = find(&before, "grow", "0");
-    assert_eq!((even.parts, even.record), (3, true));
+    assert_eq!((even.parts, even.rows, even.record), (3, 3, true));
     assert_eq!(find(&before, "grow", "1").parts, 1);
     assert!(!find(&before, "side", "0").record);
     assert!(!find(&before, "flat", "tuple()").record);
@@ -429,7 +429,11 @@ async fn partitions_on_real_engine() {
         .unwrap();
     let after = disk::partitions(db.store()).await.unwrap();
     let grown = find(&after, "grow", "0");
-    assert_eq!(grown.parts, 4);
+    assert_eq!((grown.parts, grown.rows), (4, 1_003));
+    // a table is the sum of its partitions, and the largest is the first
+    let (name, rows, bytes) = disk::tables(&after).swap_remove(0);
+    let odd = find(&after, "grow", "1").bytes;
+    assert_eq!((&*name, rows, bytes), ("grow", 1_004, grown.bytes + odd));
     assert!(
         grown.bytes >= even.bytes + 1_000_000,
         "{} after {}",

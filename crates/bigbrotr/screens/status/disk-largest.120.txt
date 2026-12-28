@@ -1,0 +1,50 @@
+$ bigbrotr status disk
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
+The disk is almost full. Nothing was deleted, and nothing stored was lost. Make
+room: the ways are below. Collect does not run: nothing new is stored.
+fix: docker compose up -d --no-recreate collect
+disk      41 GB free of 466 GB ✗
+collect   ○ stale     last tick 115740740 d 17 h ago
+used by   clickhouse 412 GB (88 %) · other files 13 GB (3 %)
+growth    clickhouse +1.4 GB/day over 7 days · about 11,758,980 years left
+guard     disk_free_min = auto: 1.2 × the largest record partition
+          (events/202705, 26 GB), 10 GB at least = 31 GB
+
+  when free space is   what stops                           now
+    below 62 GB        nothing yet: the alert fires         firing
+    below 52 GB        history, audit, imports, rebuilds,   stopped
+                       compaction, ranking, monthly
+                       statistics
+    below 41 GB        every live subscription, daily       stopped
+                       statistics
+    below 31 GB        ClickHouse refuses inserts           10 GB above it
+
+whole months that prune --before can drop at once
+  2026-11      events 22 GB · sightings 4.9 GB
+  2026-12      events 23 GB · sightings 5.2 GB
+  2027-01      events 23 GB · sightings 5.1 GB
+  9,999,999,999,996 more  events 70 GB · sightings 16 GB
+
+  TABLE                                     ROWS               SIZE       EACH ROW
+  a_table_with_a_name_of_forty_characters_  9,999,999,999,999  999.00 TB    99.9 B
+  sightings                                     8,301,557,004   71.39 GB     8.6 B
+  id_index                                        857,204,118   41.15 GB    48.0 B
+  by_author                                       857,204,118   21.43 GB    25.0 B
+  tags                                          2,144,010,295   19.30 GB     9.0 B
+  by_arrival                                      857,204,118   13.72 GB    16.0 B
+  by_time                                         857,204,118   12.86 GB    15.0 B
+  sessions                                         88,120,411     617 MB     7.0 B
+  4 more                                                           99 MB
+
+ways forward
+    free space on this file system, or grow it
+                      nothing resumes until collect runs again
+    bigbrotr prune --before 2027-02 --dry-run
+                      what dropping the months before 2027-02 frees (move since
+                      forward first); the other prune forms free space only
+                      above the history guard
+    a lower level in [collect.kinds]
+                      keep less from now on, after
+                      bigbrotr config env && docker compose up -d
+    move the data to a bigger disk
+                      https://bigbrotr.com/docs/0.5/disk#move

@@ -72,7 +72,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[resources] disk_free_min` | `"auto"`: max(10 GB, 1.2 × the largest record partition), computed again at each governor tick | compaction needs about one partition of free space; a share of the disk leaves terabytes idle on a large disk and too little on a small one | start value |
 | `[resources] bandwidth` | `"5MB/s"` | the history of the whole network in about 20 to 33 days: the request budget of the largest hosts sets the end, not bandwidth (`"20MB/s"` ends it 5 to 15% sooner, [deploy.md#history-days](deploy.md#history-days)); 40 Mbit/s fits a common home line | start value; days estimate ([deploy.md#history-days](deploy.md#history-days)) |
 | `[resources] transfer_per_month` | `"0"` (no limit) | the project instance has no cap; `init` and `config check` print the expected live traffic next to this key | — |
-| `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
+| `[resources] new_connections_per_second` | `20` | not a measured limit: through a tunnel to a rented server the development host carried 600 of 600 new connections at 20 a second and 1,500 of 1,500 at 50; through the carrier-grade NAT of its ISP its path broke at 20 and at 5 a second and held 1 for an hour (measured, [DECISIONS.md](../../DECISIONS.md)); there the census learns a lower pace ([collect.md#learned-pace](collect.md#learned-pace)). At 20 collect opens the live sockets of the example in about 2.6 min and the census part holds about 5,740 relays ([resources](#resources)) | start value |
 | `[resources] requests_per_minute` | `60` | the most that the pace of one relay host grows to, from 18 at the start ([collect.md#pace](collect.md#pace)): four relays gave 42 of 42 answers at one request a second for 42 s (measured, 2026-12-23) | start value |
 | `[resources] page_max` | `5000` | the largest answer that 8 of 36 relays gave to one request (measured, 2026-12-23); each relay gets the page that it gives ([collect.md#page](collect.md#page)) | start value |
 | `[resources] own_hosts` | `[]` | the program cannot know which machines are the user's, and everywhere else the limits of a host keep it polite | — |
@@ -542,7 +542,7 @@ Release: v0.10
 <a id="resources"></a>
 ## [resources]
 
-The keys are limits, not targets, but `quiet_hour`. When one bites, the program gives up work always in the same order: history, audit, rebuilds, live reads of the relays above the seen-on-no-other value, then live reads of every relay. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
+The keys are limits, not targets, but `quiet_hour`. When one bites, the program gives up work always in the same order: history, audit, rebuilds, then live reads, of every relay at once. Live is last because it is the only data that cannot be fetched again with the same arrival time. The governor applies the order every 10 s ([flow.md#give-up-order](flow.md#give-up-order)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
@@ -552,7 +552,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
 | `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)), and live is on as many relays as the limit holds ([flow.md#live-cap](flow.md#live-cap)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
-| `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
+| `new_connections_per_second` | a whole number from 1 to 1,000 | the most new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 | `requests_per_minute` | a whole number from 1 to 120 | the most requests of collect to one relay host in any minute; each host gets the pace that its answers show ([collect.md#pace](collect.md#pace)) | v0.3 |
 | `page_max` | a whole number from 500 to 10,000 | the most events that one request of history asks for; each relay gets the page that it gives, and a small memory gives less ([collect.md#page](collect.md#page)) | v0.3 |
 | `own_hosts` | array of host names, each as in the URLs of its relays, with no port | the machines of the user, where the limits of a host and of its address do not hold ([below](#own-hosts)) | v0.6 |
@@ -598,7 +598,7 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 | census | 1/4 | ⌈4,000 / value⌉ ms | 200 ms | 4,000 ms |
 | `relay add` of more than one URL | the census gap, beside the two roles | ⌈4,000 / value⌉ ms | 200 ms | 4,000 ms |
 
-So the two roles together open at most the value a second on average, and at most the value + 1 in any one second (each part rounds up; the value itself when it is a multiple of 4). While a `relay add` of a list runs, the host can pass the value by a quarter. A command that dials one relay opens a few connections, outside the pace. A dial of a host name with both address families takes two turns, one for each family: 30.8% of the URLs of the test corpus that opened have both (measured), so a dial costs 1.31 turns on average. `config check` prints both gaps on the row of the key; it refuses 0, which opens nothing, and a value above 1,000, which paces nothing (the 2,212 sockets of the [example](#example-default) open in about 6 s). The pace does not adapt to failed connects: it would learn only after the path broke.
+So the two roles together open at most the value a second on average, and at most the value + 1 in any one second (each part rounds up; the value itself when it is a multiple of 4). While a `relay add` of a list runs, the host can pass the value by a quarter. A command that dials one relay opens a few connections, outside the pace. A dial of a host name with both address families takes two turns, one for each family: 30.8% of the URLs of the test corpus that opened have both (measured), so a dial costs 1.31 turns on average. `config check` prints both gaps on the row of the key; it refuses 0, which opens nothing, and a value above 1,000, which paces nothing (the 2,212 sockets of the [example](#example-default) open in about 6 s). The value is the most: where the network carries less, both roles open at the lower pace that the census learns, and `status` says so ([collect.md#learned-pace](collect.md#learned-pace)).
 
 What a value costs (estimates, at 1.31 turns a dial):
 
@@ -606,7 +606,7 @@ What a value costs (estimates, at 1.31 turns a dial):
 - the census part holds the checks of about 287 `active` relays for each unit of the value, 5,740 at 20, with the daily re-check of the dormant relays ([census.md#costs](census.md#costs)); about 188 for each unit if the v0.5 checks open through the same table. Above that the checks come late ([census.md#pace](census.md#pace)).
 - at a first start with `"discovered"` the census validates the seed list at its part, and collect reads a relay only after its validation: a seed list of 1,812 URLs takes about 8 min at 20, 40 min at 4 and 2.6 h at 1.
 
-Which value: a line behind a carrier-grade NAT like the one below writes 1; a server with a direct path can write more than 20. The two paths of the development host: through the NAT of its ISP every connect failed after about 320 opens at 20 a second and after about 150 at 5 a second, and 1.22 a second held for an hour; through a tunnel to a rented server 1,500 of 1,500 passed at 50 a second ([DECISIONS.md](../../DECISIONS.md), the row of this key).
+Which value: the default is right for most, because a line that carries less is found and held to what it carries. A person who knows that a line carries little writes that number, 1 for a carrier-grade NAT like the one below: then nothing breaks while the census learns it. A server with a direct path can write more than 20. The two paths of the development host: through the NAT of its ISP every connect failed after about 320 opens at 20 a second and after about 150 at 5 a second, and 1.22 a second held for an hour; through a tunnel to a rented server 1,500 of 1,500 passed at 50 a second ([DECISIONS.md](../../DECISIONS.md), the row of this key).
 
 `connections = "auto"`: one live socket per active relay first, then the history pool, at least the history floor of 20 sockets, capped by what the collect share holds ([Shares](#shares)); `config check` prints the number and its parts. An integer caps the sockets lower, and the cap takes from the history pool first, down to the history floor, then from live; an integer that the collect share cannot hold is an error that names the largest valid value.
 
@@ -688,9 +688,10 @@ working memory  = 0.5 GB
 pool floor      = 0.2 GB                # the least rest: the map, the pools, the lists (flow.md#permits)
 history floor   = 20 sockets
 socket room     = (collect part − message pool − working memory − pool floor) ÷ R
-live sockets    = min(active relays in networks with at most 32 per non-CDN address,
+live sockets    = min(active relays in networks with at most 32 per non-CDN address
+                      that `transfer_per_month` leaves live,
                       socket room − history floor)
-history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
+history pool    = min(active relays, max(80 per MB/s of bandwidth, history floor),
                       socket room − live sockets)                                   # 400 at 5MB/s
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
@@ -698,7 +699,7 @@ computed need   = needs + (what (active relays + min(relays, max(80 per MB/s, hi
                    + message pool + working memory + pool floor is above 786 MB) ÷ 0.31
 ```
 
-The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. With `"discovered"` and more active relays in the registry than on the seed list, `config check` names the `memory` for the registry, or the `collect` by hand where the most of collect does not hold them (test `check::memory_follows_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
+The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. Where `config check` reads the registry, it counts its active relays in place of those of the list, as collect does ([flow.md#sizes-follow](flow.md#sizes-follow)); what its warning says to write gives each of them a live socket and history its full pool (test `check::the_connections_follow_the_registry`); where that is above [the most of collect](#collect-most), it is `collect` by hand and the `memory` for it. A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
 
 The events a day do not change the need: what the rest holds of the dedupe map is a part of the memory, and an id that it lost costs a read of the record ([collect.md#dedupe-map](collect.md#dedupe-map)).
 

@@ -2,6 +2,7 @@
 //! keeps what the record cannot give again, and runs for each of its triggers.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,10 @@ use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, NoHolderLeftAsk, OverlapAsk, Paging, SelectiveAbsenceAsk,
 };
 use bigbrotr_store::governor::Turns;
+use bigbrotr_store::ops::backup::{self, ConfigFile, Run};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
+use bigbrotr_store::ops::restore::{self, Restore};
+use bigbrotr_store::testkit::TempDb;
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
@@ -24,6 +28,7 @@ use crate::overlap::{START, monthly_rows};
 use crate::query::{ANSWER, query};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::{during, killed};
+use crate::s3;
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
 pub(crate) const MONTHLY: [&str; 8] = [
@@ -637,6 +642,89 @@ pub(crate) async fn prune_before(rig: &Rig, month: &str) {
         .await
         .unwrap();
     rig.locate().await;
+}
+
+// Property: the statistics of a month that `keep` removed go the whole way: into the record, into a backup, onto an empty
+// pair of engines, and there the rebuild that maintain starts by itself gives each table the rows of that month as they
+// were. The restore brings no statistics table. Source of truth: the rows of the jobs before the removal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removed_month_through_a_backup_and_a_restore() {
+    let a = rig().await;
+    let author = hex32(0xa1, 1);
+    // `keep` leaves the three newest months of the record alone: October, November and December here.
+    let september = START - 35 * DAY;
+    let note = |at: u64, n: u64| Ev::new(1, &author, at, &hex32(1, n), D);
+    a.write(&[
+        note(september, 1).seen(2, "req", T, D),
+        note(september + 1, 2),
+        note(START - 5 * DAY, 3),
+        note(START, 4),
+        note(T, 5),
+        Ev::new(1_059, &author, september, &hex32(3, 1), D),
+    ])
+    .await;
+    a.run(D).await;
+    months(&a).await;
+    let before = of_month(&a, 202_609).await;
+    let november = of_month(&a, 202_611).await;
+    assert!(
+        before.len() > 40 && november.len() > 20,
+        "{before:#?} {november:#?}"
+    );
+    prune::keep(a.db.store(), Month::parse("2026-09").unwrap())
+        .await
+        .unwrap();
+
+    let target = s3::target(&s3::url(&format!("month-{}", a.db.name()))).await;
+    // An hour ahead, so each part is older than the minute of the backup.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let backup = Run {
+        at: i64::try_from(now.as_secs()).unwrap() + 3_600,
+        tag: None,
+        config: vec![ConfigFile {
+            name: "bigbrotr.toml",
+            bytes: b"[collect]\n".to_vec(),
+        }],
+        keep_days: None,
+        take_over: false,
+        lock_wait: Duration::from_secs(5),
+        daily: false,
+        s3_tries: 12,
+    };
+    let id = backup::run(a.db.store(), &target, backup).await.unwrap().id;
+    let b = TempDb::new().await;
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{}.restored", b.name()));
+    let restored = Restore {
+        id: &id,
+        from: None,
+        confirm: Some(&id),
+        secrets: Path::new("/nonexistent"),
+        users: &[],
+        config_out: &out,
+        lock_wait: Duration::from_secs(5),
+        s3_tries: 12,
+        sample: 100,
+    };
+    let doc = restore::run(b.store(), &target, &restored).await.unwrap();
+    // `ok` is false: the ids of these events are numbers, not their hashes, and the sample check says so.
+    assert!(
+        doc.damaged.is_empty() && doc.scrub.bad_id == doc.scrub.checked,
+        "{doc:?}"
+    );
+    for folder in ["backups", "pieces"] {
+        target.remove(folder).await.unwrap();
+    }
+    target.delete("INSTALLATION.json").await.unwrap();
+
+    let b = Rig::over(b).await;
+    assert_eq!(of_month(&b, 202_609).await, Vec::<String>::new());
+    let events = "SELECT toYYYYMM(toDateTime(created_at, 'UTC')), count() FROM events FINAL GROUP BY 1 ORDER BY 1";
+    assert_eq!(b.read(events).await, ["202610 1", "202611 1", "202612 1"]);
+    let report = trigger(&b, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    months(&b).await;
+    assert_eq!(of_month(&b, 202_609).await, before);
+    assert_eq!(of_month(&b, 202_611).await, november);
 }
 
 // Property: for each table, the months and the rows that `leaving` names are those that a rebuild without these months

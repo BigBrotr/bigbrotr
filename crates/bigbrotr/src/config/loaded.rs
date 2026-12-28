@@ -143,7 +143,11 @@ fn collect_plan(config: &Config, derived: &Derived) -> CollectPlan {
     let k = &derived.collect;
     CollectPlan {
         discovered: matches!(config.relays, Relays::Discovered),
-        relays: derived.load.relays,
+        relays: if derived.collects {
+            derived.reads
+        } else {
+            derived.load.relays
+        },
         need_bytes: derived.need,
         seeds_date: derived.seeds_date.clone(),
         sockets: k.sockets(),

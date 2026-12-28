@@ -23,8 +23,7 @@ use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_said};
 use crate::web::html::Html;
-use crate::web::person::Person;
-use crate::web::{author, relay_cells as cells, state};
+use crate::web::{relay_cells as cells, state};
 
 /// The authors of the table; the document has more.
 const AUTHORS: usize = 25;
@@ -355,13 +354,7 @@ pub(super) fn authors(
         ])
         .collect();
     let row = |cell: &&AuthorCell| {
-        let author = match Person::of(&cell.author, None) {
-            Some(person) => {
-                let href = context.leads(author::PATH).then(|| person.path());
-                Cell::name(&person.short(), href)
-            }
-            None => Cell::name(&cell.author, None),
-        };
+        let author = Cell::author(context, &cell.author);
         let place = own.map(|own| [own.relay_cell(&cell.relay), Cell::name(&cell.month, None)]);
         let missing = cell.refused_or_never;
         let missing = missing.saturating_add(cell.removed.unwrap_or_default());

@@ -143,6 +143,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(crate::probe::tests::references());
     all.extend(crate::relay::alias::tests::references());
     all.extend(crate::relay::discover::tests::references());
+    all.extend(crate::relay::sync::tests::references());
     all.extend(crate::upgrade::tests::references());
     all
 }
@@ -485,9 +486,9 @@ fn a_fix_changes_something() {
     assert!(looks > 20 && steps > 20, "{looks} looks, {steps} steps");
 }
 
-// Property (`render::no_empty_row`): no screen of `status` or of a part has a row whose every fact is none, zero or
-// absent; the same screen with `-v` has the rows that go. Source of truth: docs/spec/cli.md#first-screen, rule 6; the
-// words of a value that is not there, by hand.
+// Property (`render::no_empty_row`): no screen of a terminal has a row whose every fact is none, zero or absent, and the
+// record of `status` and of a part in a pipe has none either; the same screen with `-v` has the rows that go. Source of
+// truth: docs/spec/cli.md#first-screen, rule 6; the words of a value that is not there, by hand.
 #[test]
 fn no_empty_row() {
     let is_empty = |fact: &str| ["none", "none yet", "0", "\u{2014}", "0 relays"].contains(&fact);
@@ -503,10 +504,16 @@ fn no_empty_row() {
     let mut wrong = Vec::new();
     let mut under_v = BTreeSet::new();
     for screen in all() {
+        let asked = screen.typed.ends_with(" -v");
+        // a key that is not there is what `key show` tells
+        if !asked && !screen.typed.starts_with("bigbrotr key") {
+            let rows = empty_rows(&screen.text(&TTY));
+            let rows = rows.into_iter();
+            wrong.extend(rows.map(|row| format!("{}: {row}", screen.name)));
+        }
         if !screen.typed.starts_with("bigbrotr status") {
             continue;
         }
-        let asked = screen.typed.ends_with(" -v");
         if !asked {
             let rows = screen
                 .in_a_pipe()
@@ -532,16 +539,89 @@ fn no_empty_row() {
     }
 }
 
-// Property (`render::a_problem_is_named_once`): no command stands twice on a screen of `status` or of one of its parts,
-// and the alert that the verdict names has no second line. Source of truth: docs/spec/cli.md#first-screen, rule 4.
+// Property: what the first screen of a terminal leaves out stands there with `-v`: the counts of 0, the addresses, and
+// what a disk with room does not need. Source of truth: docs/spec/cli.md#first-screen, rules 5 and 6; the words by hand.
+#[test]
+fn what_moved_is_under_v() {
+    let moved: [(&str, &[&str]); 4] = [
+        (
+            "doctor/doctor",
+            &[
+                "sightings without event 0",
+                "sessions beyond data 0",
+                "relays missing in clickhouse 0",
+                "broken or unexpected parts of record tables 0",
+            ],
+        ),
+        (
+            "reconcile/nothing",
+            &["cursors ", "0 copied to clickhouse", "numbers "],
+        ),
+        (
+            "status/disk-room",
+            &[
+                "disk_free_min = auto",
+                "ClickHouse refuses inserts",
+                "whole months that prune --before",
+                "ways forward",
+            ],
+        ),
+        ("relay/list", &["on 1,103 addresses and 58 CDN addresses"]),
+    ];
+    let all = all();
+    for (name, rows) in moved {
+        let screen = all.iter().find(|s| s.name == name).unwrap();
+        let (first, detail) = (screen.text(&TTY), screen.text(&DETAIL));
+        for row in rows {
+            assert!(!first.contains(row), "{name}: {row}: {first}");
+            assert!(detail.contains(row), "{name}: {row}: {detail}");
+        }
+    }
+}
+
+/// The rows of a text of `TTY` with no fact that says something. A line whose first word had no room in the line before it
+/// is the end of a sentence, not a row.
+fn empty_rows(text: &str) -> Vec<String> {
+    let mut before = 0;
+    let rows = text.lines().filter(|line| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        let goes_on = line.starts_with(' ') && before + 1 + width(word) > TTY.width;
+        before = width(line);
+        !goes_on && says_nothing(line)
+    });
+    rows.map(str::to_owned).collect()
+}
+
+/// A row of a terminal, `label  fact · fact`, or a line that goes on under one, with no fact that says something.
+fn says_nothing(line: &str) -> bool {
+    let line = line.trim_start_matches(['\u{2713}', '\u{2717}', '!']);
+    let label = line.trim_start().split("  ").next().unwrap_or_default();
+    let indent = line.len() - line.trim_start().len();
+    let of_a_row = indent <= 2 && label.starts_with(|c: char| c.is_ascii_lowercase());
+    let facts = match () {
+        () if of_a_row => &line[indent + label.len()..],
+        // a deeper line is of a way forward
+        () if (8..=14).contains(&indent) => line,
+        () => return false,
+    };
+    let facts = facts.trim();
+    let none = |fact: &str| {
+        let is_zero = fact.ends_with(" 0") || of_a_row && fact.starts_with("0 ");
+        let is_zero = is_zero && !fact.contains(|c: char| ('1'..='9').contains(&c));
+        is_zero || ["none", "none yet", "0", "\u{2014}"].contains(&fact)
+    };
+    !facts.is_empty() && facts.split(" \u{b7} ").all(none)
+}
+
+// Property (`render::a_problem_is_named_once`): no command stands twice on a screen, and the alert that the verdict of
+// `status` or of one of its parts names has no second line. Source of truth: docs/spec/cli.md#first-screen, rule 4.
 #[test]
 fn a_problem_is_named_once() {
     let mut fixes = 0;
-    for screen in all()
-        .iter()
-        .filter(|s| s.typed.starts_with("bigbrotr status"))
-    {
-        let text = screen.in_a_pipe().unwrap();
+    for screen in all() {
+        let Some(text) = screen.in_a_pipe() else {
+            continue;
+        };
         let mut given = BTreeSet::new();
         for line in text.lines() {
             let (head, command) = line.split_once('\t').unwrap_or((line, ""));
@@ -549,6 +629,9 @@ fn a_problem_is_named_once() {
                 assert!(given.insert(command), "{}: {line}", screen.name);
                 fixes += 1;
             }
+        }
+        if !screen.typed.starts_with("bigbrotr status") {
+            continue;
         }
         let verdict = text.lines().find_map(|line| line.strip_prefix("verdict\t"));
         let reason = verdict.and_then(|facts| facts.split(['\t', ':']).nth(1));
@@ -886,6 +969,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/as_of",
     ),
     (
+        "bigbrotr.stats.one_group/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.overlap/1",
         "the citation has the oldest day of the rows, `/docs/methods#overlap` the rule of a group",
         "/groups/group_containment /groups/group_min_shared /items/*/as_of /items/*/form",
@@ -966,6 +1054,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/view",
     ),
     (
+        "bigbrotr.relay.sync/1",
+        "the text of a plan says that it is one",
+        "/dry_run",
+    ),
+    (
         "bigbrotr.prune/1",
         "the text has the sums and what maintain does next, `--json` the parts, the jobs and the ids of the log",
         "/dry_run /id /kinds/*/id /kinds/*/bytes /kinds/*/months",
@@ -1022,7 +1115,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.event_relays/1",
         "the proof has the session, the instant and the cause; `--json` what led to it",
         "/items/*/first_seen_ms /items/*/sightings/*/session /items/*/transitions \
-         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/retention/access \
+         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/transition/method \
+         /items/*/proof/retention/access \
          /items/*/proof/retention/t_from",
     ),
     (
@@ -1215,7 +1309,13 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/present \
          /collect/history/reached \
          /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
-         /collect/relays/history /collect/relays/history_done",
+         /collect/relays/history /collect/relays/history_done \
+         /collect/relays/history_begun",
+    ),
+    (
+        "bigbrotr.coverage/1",
+        "the words have the day of a collect that is stopped",
+        "/items/*/history/state_ms",
     ),
     (
         "bigbrotr.status.collect/1",
@@ -1266,7 +1366,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "`status` prints it",
-        "/relays/history /relays/history_done",
+        "/relays/history /relays/history_done /relays/history_begun",
     ),
     (
         "bigbrotr.status/1",

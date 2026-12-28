@@ -354,8 +354,8 @@ fn planned(env: &[(&str, String)]) -> [f64; 3] {
 }
 
 // flow::pool_gauges_show_derived_sizes. Property: the first scrape of collect that lists a pool shows the size of
-// each pool that the configuration gives (docs/spec/flow.md#permits), and no pool above it: the process builds its
-// pools once, with the handles of the served registry. The actors may read already, so the bytes in use can be above
+// each pool that the configuration gives for the relays that it names (docs/spec/flow.md#permits), and no pool above it: the
+// process builds its pools once, with the handles of the served registry, and the registry has the same two relays. The actors may read already, so the bytes in use can be above
 // 0. Twice: at the memory of the role tests (8 GB) and at a smaller one (6 GB, restricted), whose history cap is
 // smaller. Race: a scrape during the start, before the pools exist, lists none of them, never a size of 0. Source of truth: the plan of `bigbrotr config check --json` for the same
 // file (docs/spec/config.md#config-check); the message pool is 64 MiB (docs/spec/flow.md#permits, item 5).
@@ -734,9 +734,10 @@ fn status(env: &[(&str, String)], args: &[&str]) -> String {
 }
 
 /// Collect with history on a `paged` relay that serves `corpus` and, with `hostile`, a second one of that kind, with
-/// `bandwidth` in its file and a tick of 1 s; waits until `status collect -v` ends with `want`. While it does,
-/// `relays.history_done` of `status --json` is `done`, and so is the count by SQL.
-async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done: u64) {
+/// `bandwidth` in its file and a tick of 1 s; waits until `bottleneck` of `status --json` is `want` and the last line of
+/// `status collect -v` is `line`. While they are, `relays.history_done` of that document is `done`, and so is the count
+/// by SQL.
+async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, line: &str, done: u64) {
     let db = TempDb::new().await;
     let relays = 1 + hostile.len();
     let config = Config {
@@ -768,14 +769,15 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
     // `since` is the start of a day, which can end while the test runs.
     let oldest = newest - 39 * 86_400;
     let c = Collect::spawn(&env, &[], Stdio::null());
-    wait_until(want, &c, || async {
+    wait_until(&format!("{want}: {line}"), &c, || async {
         let text = status(&env, &["collect", "-v"]);
         let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
-        let relays_of = &doc["roles"]["collect"]["relays"];
+        let of = &doc["roles"]["collect"];
         let by_sql = covered(&db, &ids, oldest, newest).await;
-        text.trim_end().ends_with(want)
-            && relays_of["history"] == relays
-            && relays_of["history_done"] == done
+        of["bottleneck"] == want
+            && text.lines().last() == Some(line)
+            && of["relays"]["history"] == relays
+            && of["relays"]["history_done"] == done
             && by_sql == done
     })
     .await;
@@ -784,9 +786,10 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
 }
 
 // flow::rule_values_from_state (#1874). Property: `status` names what limits history from the state of a collect that
-// runs: `history bandwidth` while the pages of the one relay come at `bandwidth`; `sockets` while the only relay with
-// work left is inside a slow request; `hosts` while the pause of a host holds the only history that is due. Each relay
-// has events in two months. The one beside a hostile relay ends its windows, and `relays.history_done` counts it alone.
+// runs: `sockets`, and `history bandwidth` on the screen, while the pages of the one relay come at `bandwidth`; `sockets`
+// while the only relay with work left is inside a slow request; `hosts` while the pause of a host holds the only history
+// that is due. These two are no stage at its limit, so the screen names no bottleneck. Each relay has events in two
+// months. The one beside a hostile relay ends its windows, and `relays.history_done` counts it alone.
 // Hostile: a relay that writes 4 bytes a second, and one that refuses each request with `rate-limited:`. Restricted: a
 // `bandwidth` of 20 kB a second, which the 3 MB of the relay fill for 150 s; the rule needs 54 s of them. Source of
 // truth: docs/spec/flow.md#status (the bottleneck rule); `sessions` by SQL (`covered`); the relays of this test.
@@ -795,20 +798,23 @@ async fn rule_values_from_state() {
     let months = [now_s() - 2 * 86_400, now_s() - 35 * 86_400];
     let large = months.map(|at| (0..750).map(move |i| sized_at(2_000, at + i)));
     let few = months.map(|at| synthetic_at(CORPUS, at)).concat();
+    let calm = "no bottleneck now: no stage is at its limit.";
     let refuses = Hostile::Refuse(Refusal::RateLimited { per_minute: 0 });
     tokio::join!(
         limits_now(
             large.into_iter().flatten().collect(),
             Vec::new(),
-            "history bandwidth (20KB/s).",
+            "sockets",
+            "bottleneck now: history bandwidth (20KB/s).",
             0
         ),
         limits_now(
             few.clone(),
             vec![Hostile::Slow { bytes_per_s: 4 }],
-            "sockets.",
+            "sockets",
+            calm,
             1
         ),
-        limits_now(few, vec![refuses], "hosts.", 1),
+        limits_now(few, vec![refuses], "hosts", calm, 1),
     );
 }

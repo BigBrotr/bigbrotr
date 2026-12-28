@@ -4,27 +4,22 @@
 //! a fault of the proxy is a local fault, never evidence about a relay (docs/spec/census.md#networks).
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::retry;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_socks::Error;
 use tokio_socks::tcp::Socks5Stream;
 use url::{Host, Url};
 
 use crate::dial::{DialError, tcp};
+use crate::way::Way;
 
 /// The bytes of the proxy's answer to the greeting: the version and the method (RFC 1928, 3).
 const GREETING: u64 = 2;
 /// The longest name that a `CONNECT` can carry: its length is one byte (RFC 1928, 5).
 const NAME_MAX: usize = 255;
-/// The longest time between two tries of a proxy that is down (docs/spec/collect.md#tor, "Proxy down"): a try costs no
-/// relay anything.
-const TRY_MOST: Duration = Duration::from_secs(60);
 
 /// The SOCKS5 proxy of an overlay network: the value of `BIGBROTR_TOR_PROXY`, `socks5h://<host>:<port>`. It holds no
 /// secret: a URL with a user or a password is refused.
@@ -85,31 +80,15 @@ impl Proxy {
 #[derive(Clone, Debug)]
 pub(crate) struct Route {
     proxy: Proxy,
-    down: Arc<watch::Sender<Option<Down>>>,
-}
-
-/// A proxy whose last dial failed by its own fault (`DialError::ProxyUnreachable`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Down {
-    /// The tries that failed in a row, and the one that is out.
-    tries: u32,
-    next: Instant,
-}
-
-impl Down {
-    fn after(tries: u32) -> Self {
-        let wait = retry::failure(tries, Duration::ZERO, 0).min(TRY_MOST);
-        Self {
-            tries,
-            next: Instant::now() + wait,
-        }
-    }
+    way: Way,
 }
 
 impl Route {
     pub(crate) fn new(proxy: Proxy) -> Self {
-        let down = Arc::new(watch::Sender::new(None));
-        Self { proxy, down }
+        Self {
+            proxy,
+            way: Way::default(),
+        }
     }
 
     /// `connect` through the proxy, whose fault or answer every clone hears.
@@ -123,53 +102,15 @@ impl Route {
             return Err(DialError::Unreachable);
         }
         let asked = connect(&self.proxy, host, port, deadline).await;
-        self.down.send_if_modified(|down| {
-            if !matches!(asked, Err(DialError::ProxyUnreachable)) {
-                return down.take().is_some();
-            }
-            // One of several dials that were out together counts.
-            let is_new = down.is_none_or(|d| d.next <= Instant::now());
-            if is_new {
-                *down = Some(Down::after(down.map_or(0, |d| d.tries) + 1));
-            }
-            is_new
-        });
+        match asked {
+            Err(DialError::ProxyUnreachable) => self.way.failed(),
+            _ => self.way.works(),
+        }
         asked
     }
 
-    pub(crate) fn is_down(&self) -> bool {
-        self.down.borrow().is_some()
-    }
-
-    /// The proxy is down, and no try of it is due.
-    pub(crate) fn waits(&self) -> bool {
-        self.down.borrow().is_some_and(|d| d.next > Instant::now())
-    }
-
-    /// Ends when the proxy works again, for every relay at once, or when it is the turn of this one to try it: one
-    /// relay at a time, so thousands that wait make one connection.
-    pub(crate) async fn turn(&self) {
-        let mut heard = self.down.subscribe();
-        loop {
-            let Some(down) = *heard.borrow_and_update() else {
-                return;
-            };
-            tokio::select! {
-                // The sender is in `self`.
-                _ = heard.changed() => continue,
-                () = tokio::time::sleep_until(down.next) => {}
-            }
-            let mine = self.down.send_if_modified(|now| {
-                let mine = *now == Some(down);
-                if mine {
-                    *now = Some(Down::after(down.tries + 1));
-                }
-                mine
-            });
-            if mine {
-                return;
-            }
-        }
+    pub(crate) fn way(&self) -> &Way {
+        &self.way
     }
 }
 

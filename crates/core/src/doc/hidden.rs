@@ -1,10 +1,11 @@
 //! The documents for a reader who sees no secret relay path (docs/spec/api.md#access): every caller of serve without an
 //! `ops` token. What an event holds stays as its author signed it.
 
+use super::stats::Items;
 use super::{
     AuthorDoc, ChecksDoc, CoverageItems, DeletionComplianceDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OverlapDoc, RelayDoc, RelayReachDoc, RelaysDoc,
-    SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
+    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OneGroupItem, OverlapDoc, RelayDoc,
+    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 
@@ -172,5 +173,16 @@ impl NamesRelays for SelectiveAbsenceDoc {
 impl NamesRelays for RelayReachDoc {
     fn hide_paths(&mut self) {
         hide_all(self.relays_mut());
+    }
+}
+
+/// A relay of which the property is not known is a group of its own, under its URL.
+impl NamesRelays for OneGroupDoc {
+    fn hide_paths(&mut self) {
+        let items = self.items.iter_mut().flat_map(Items::iter_mut);
+        hide_all(items.filter_map(|item| match item {
+            OneGroupItem::Counted(group) => group.name.as_mut(),
+            OneGroupItem::NotRecorded(_) => None,
+        }));
     }
 }

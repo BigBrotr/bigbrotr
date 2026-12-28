@@ -1,9 +1,9 @@
 $ bigbrotr status history
-History is as fast as its places allow: 1,490 relays wait for one. More
-bandwidth or memory in bigbrotr.toml gives it more places, or collect under
-[resources.memory_parts], or a higher connections where the file sets it.
-Nothing to do.
-history   0 of 1,812 relays done
+History is as fast as its connections allow: 397 of 400 are open, and 1,490
+relays wait for one. More bandwidth or memory in bigbrotr.toml gives it more, or
+collect under [resources.memory_parts], or a higher connections where the file
+sets it. Nothing to do.
+history   0 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2027-05-18
 end       not known yet: collect has run for less than an hour

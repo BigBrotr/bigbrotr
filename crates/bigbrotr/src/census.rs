@@ -17,6 +17,7 @@ use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Verdict;
+use bigbrotr_core::path::census_gap;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -43,11 +44,11 @@ use crate::login::User;
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
-/// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
-/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). It finds
-/// new candidates in both cases, and asks relays itself when the file stores no kind that names relays. Its
-/// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`, and a start
-/// ends that word first of all (`host::starts`).
+/// census gap of the file, which its start line logs, or of what the path carried (docs/spec/collect.md#learned-pace),
+/// enters the seed list of this release, and with `relays = "discovered"` validates the candidates; with a list it
+/// enters the listed URLs (docs/spec/census.md#scope). It finds new candidates in both cases, and asks relays itself
+/// when the file stores no kind that names relays. Its `role_status` row is written beside the rounds (`Heartbeat`):
+/// exit 0 and exit 130 leave it `stopped`, and a start ends that word first of all (`host::starts`).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
@@ -66,7 +67,8 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
     let ranks = ranks(&config);
-    let gap = config::census_gap(config.new_connections_per_second);
+    let key = config.new_connections_per_second;
+    let gap = census_gap(key);
     let validate = matches!(config.relays, Relays::Discovered);
     let places = places(&config);
     let directories = config.census.directories.iter();
@@ -155,6 +157,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
                 .in_role(config.collects())
                 .with_own_hosts(config.own_hosts.clone())
+                .with_learned_pace(key)
                 .with_probe(probe)
                 .with_publication(monitor)
                 .with_ranks(ranks);
@@ -318,7 +321,7 @@ pub(crate) async fn document(
         .census_status(measured, SystemTime::now(), false)
         .await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, &outward, as_of).await?;
+    let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;
     let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
     Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))
 }

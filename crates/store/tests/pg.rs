@@ -925,7 +925,6 @@ async fn reopens_after_terminate() {
     let mut governor = Governor::new(
         pool.credit(),
         Limits {
-            max: 1 << 30,
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },
@@ -1171,7 +1170,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 /// connection, the requests and refusals of a role, and those of the tick of collect.
 const COUNT_CONNECTION: &[u8] = b"attempts, conns_full, day";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
-const COUNT_TICK: &[u8] = b"open_found, day, requests_day";
+const COUNT_TICK: &[u8] = b"history, open_found, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
@@ -1483,7 +1482,6 @@ async fn governor_row_carries_the_commit_limit() {
     let mut g = Governor::new(
         pool.credit(),
         Limits {
-            max: 1_000_000_000,
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },

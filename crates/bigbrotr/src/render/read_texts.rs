@@ -4,9 +4,9 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
-    NoHolderLeftDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
-    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
+    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -185,24 +185,58 @@ fn text_renders_from_document() {
         &golden::<RelayReachDoc>("stats.relay_reach"),
         page,
     );
+    same(
+        "stats relay-census",
+        &golden::<RelayCensusDoc>("stats.relay_census"),
+        page,
+    );
+    same(
+        "stats one-group",
+        &golden::<OneGroupDoc>("stats.one_group"),
+        page,
+    );
     same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
+}
+
+/// How far back history is on a relay whose oldest event is of 2021-03.
+fn reach(state: &str, t_from: u64) -> Value {
+    json!({ "state": state, "state_ms": 1_796_812_930_000_i64, "t_from": t_from, "uncovered_s": 0,
+            "oldest_event": 1_614_556_800 })
 }
 
 fn by_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
-        let of = |relay: &str, method: &str, share: Value, refused: u64, windows: Value| {
-            json!({ "relay": relay, "covered_share": share, "windows": windows, "refused": refused,
-                    "methods": [{ "method": method, "covered_share": share, "windows": windows, "refused": refused }] })
+        let of = |relay: &str,
+                  method: &str,
+                  history: Value,
+                  share: Value,
+                  refused: u64,
+                  windows: Value| {
+            json!({ "relay": relay, "history": history, "covered_of_asked": share,
+                    "windows": windows, "refused": refused,
+                    "methods": [{ "method": method, "covered_of_asked": share, "windows": windows, "refused": refused }] })
         };
         let windows = json!([
             window(1_704_067_200, 1_796_083_200, "ok"),
             window(1_688_169_600, 1_704_067_200, "interrupted"),
         ]);
         let long = format!("wss://{}.example", "a".repeat(200));
+        let mut nothing = reach("refused_auth", 0);
+        for key in ["t_from", "uncovered_s", "oldest_event"] {
+            nothing[key] = Value::Null;
+        }
+        let asking = reach("asking", 1_688_169_600);
         doc["items"] = json!([
-            of("wss://relay.nostr.bg", "req", 0.846_581.into(), 0, windows),
-            of(&long, "neg", Value::Null, 3, json!([])),
+            of(
+                "wss://relay.nostr.bg",
+                "req",
+                asking,
+                0.846_581.into(),
+                0,
+                windows
+            ),
+            of(&long, "neg", nothing, Value::Null, 3, json!([])),
         ]);
     })
 }
@@ -212,10 +246,10 @@ fn of_one_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |status: &str| json!([{ "t_from": 1_704_067_200, "t_to": 1_796_860_800, "status": status }]);
         doc["items"] = json!([{
-            "relay": "wss://relay.nostr.bg", "covered_share": 1.0, "windows": window("ok"), "refused": 4,
+            "relay": "wss://relay.nostr.bg", "history": reach("done", 0), "covered_of_asked": 1.0, "windows": window("ok"), "refused": 4,
             "methods": [
-                { "method": "neg", "covered_share": 0.0, "windows": window("refused"), "refused": 4 },
-                { "method": "req", "covered_share": 1.0, "windows": window("ok"), "refused": 0 },
+                { "method": "neg", "covered_of_asked": 0.0, "windows": window("refused"), "refused": 4 },
+                { "method": "req", "covered_of_asked": 1.0, "windows": window("ok"), "refused": 0 },
             ],
         }]);
     })
@@ -538,14 +572,17 @@ pub(crate) fn references() -> Vec<Reference> {
             "follows",
             "relay_list",
             "found_on",
+            "relays_per_event",
         ] {
             doc[key] = Value::Null;
         }
+        doc["deletions"] = json!({ "requests": 0, "items": [] });
         (doc["rank"], doc["rank_state"]) = (Value::Null, "not_in_graph".into());
         (doc["follows_change"], doc["one_time_key"]) = (Value::Null, true.into());
         let unknown = "not_measured";
-        doc["missing"] =
-            json!({ "found_on": unknown, "counts": unknown, "follows_change": unknown });
+        doc["missing"] = json!({
+            "found_on": unknown, "counts": unknown, "follows_change": unknown, "relays_per_event": unknown,
+        });
     });
     // the budget ended after one event
     let mut short = events_page();
@@ -612,6 +649,42 @@ pub(crate) fn references() -> Vec<Reference> {
         let cite = doc["cite"].as_str().unwrap();
         let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
         doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
+    });
+    let every_relay: RelayCensusDoc = changed("stats.relay_census", |doc| {
+        doc["params"]["by"] = "all".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.dedup_by_key(|item| item["day"].clone());
+        for item in items {
+            item["value"] = Value::Null;
+            (item["relays"], item["share"]) = (item["counted"].clone(), json!(1.0));
+        }
+        let cite = doc["cite"]
+            .as_str()
+            .unwrap()
+            .replace("by software", "by all");
+        doc["cite"] = cite.replace(" --by software", "").into();
+    });
+    let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
+        doc["params"]["by"] = "country".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["month"] == "2026-11" && item["by"] == "country");
+        let mut unknown = items[0].clone();
+        items[0]["name"] = "US".into();
+        items[0]["not_known"] = 0.into();
+        unknown["name"] = "wss://relay.example.com".into();
+        for field in ["events", "notes", "on_one_relay", "not_known"] {
+            unknown[field] = 3.into();
+        }
+        unknown["share"] = json!(0.0000024);
+        items.push(unknown);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace(
+            "--since 2026-10 --until 2026-11",
+            "--month 2026-11 --by country",
+        );
+        doc["cite"] = cite
+            .replace("2026-10..2026-11", "2026-11, by country")
+            .into();
     });
     let asked = "kinds 1,445,20001";
     let events: StatsEventsDoc = with_kinds("stats.events", "kinds 1,20001", &[20_001], &[]);
@@ -894,6 +967,28 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/relay-reach",
             "stats relay-reach --network clearnet",
             "stats.relay_reach",
+        ),
+        of::<RelayCensusDoc>(
+            "stats/relay-census",
+            "stats relay-census --since 2026-12-08 --until 2026-12-09 --by software",
+            "stats.relay_census",
+        ),
+        Reference::new(
+            "stats/relay-census-all",
+            "bigbrotr stats relay-census --since 2026-12-08",
+            &every_relay,
+            page,
+        ),
+        of::<OneGroupDoc>(
+            "stats/one-group",
+            "stats one-group --since 2026-10 --until 2026-11",
+            "stats.one_group",
+        ),
+        Reference::new(
+            "stats/one-group-country",
+            "bigbrotr stats one-group --month 2026-11 --by country",
+            &one_country,
+            page,
         ),
         Reference::new(
             "stats/reach-not-measured",

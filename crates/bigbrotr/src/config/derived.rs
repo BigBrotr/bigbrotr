@@ -2,10 +2,6 @@
 //! docs/spec/flow.md#permits). Pure functions of their inputs, so a case table can give them any rate of events, also
 //! one that the file cannot name.
 
-use std::time::Duration;
-
-use bigbrotr_net::walk::{EVENT_BYTES_START, PAGE_START};
-
 use super::estimate::index_need;
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
@@ -40,24 +36,6 @@ const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 pub(super) const COPY_BYTES: u64 = 2_500;
 pub(super) const DAYS_A_MONTH_X10: u64 = 304;
-
-/// The gap between two opens of collect over all its addresses: 3/4 of `[resources] new_connections_per_second`
-/// (docs/spec/config.md#resources).
-pub(crate) fn collect_gap(per_second: usize) -> Duration {
-    gap(per_second, 3)
-}
-
-/// The gap between two opens of the census, and of a `relay add` of more than one URL: 1/4 of the key.
-pub(crate) fn census_gap(per_second: usize) -> Duration {
-    gap(per_second, 1)
-}
-
-/// ⌈4,000 / (`quarters` × `per_second`)⌉ ms. Whole milliseconds, rounded up: 66.67 ms cut to whole nanoseconds lets
-/// 16 opens into one second where the part is 15. The load check keeps `per_second` from 1 to 1,000.
-fn gap(per_second: usize, quarters: u64) -> Duration {
-    let per_second = u64::try_from(per_second).unwrap_or(u64::MAX);
-    Duration::from_millis(4_000_u64.div_ceil(quarters.saturating_mul(per_second)))
-}
 
 /// How the sockets are counted: one live socket per listed relay first, then the history pool, or a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,13 +192,47 @@ impl DiskFreeMin {
     }
 }
 
-/// What the collect share holds (docs/spec/flow.md#permits).
+/// The part of `memory` that collect has, and the keys that say what its connections may be: the same as long as the file
+/// is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CollectShare {
+    pub(crate) bytes: u64,
+    /// Bytes a second, `None` for no limit.
+    pub(crate) bandwidth: Option<u64>,
+    pub(crate) connections: Connections,
+}
+
+/// The relays that the connections are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Demand {
+    /// The active relays that can have a live connection.
+    pub(crate) live: u64,
+    /// The live places in use: none is taken back.
+    pub(crate) live_held: u64,
+    /// The active relays with history to ask, the daily revisit included.
+    pub(crate) history: u64,
+}
+
+impl Demand {
+    /// `relays` active relays with both, and no connection yet.
+    pub(crate) fn of(relays: u64) -> Demand {
+        Demand {
+            live: relays,
+            live_held: 0,
+            history: relays,
+        }
+    }
+}
+
+/// What the collect share holds for the relays of now (docs/spec/flow.md#permits).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Collect {
     /// The sockets the share holds after the message pool, working memory and the pool floor.
     pub(crate) socket_room: u64,
     pub(crate) live: u64,
     pub(crate) history_pool: u64,
+    /// The most of both together: `socket_room`, or `connections` when that is fewer.
+    pub(crate) most: u64,
     /// The share less the sockets, the message pool and working memory, in eighths (docs/spec/flow.md#permits): the
     /// dedupe map 1, the live pool 1, the history cap 2, the cold buffers 1, the lists of the reconciliations 1
     /// (`net::neg::ListRoom`) and those of the history sessions 2.
@@ -236,42 +248,27 @@ pub(crate) struct Collect {
     pub(crate) cold_per_relay: u64,
 }
 
-impl Collect {
-    /// The largest page of a walk, with `most` as the key `page_max`: the room that a page reserves is at most 1/16 of the
-    /// history cap, so 16 relays with the largest page read beside each other at every memory.
-    pub(crate) fn page_max(&self, most: usize) -> usize {
-        let part = usize::try_from(self.history_cap / 16).unwrap_or(usize::MAX);
-        (part / EVENT_BYTES_START).clamp(PAGE_START, most.max(PAGE_START))
-    }
-
-    pub(crate) fn sockets(&self) -> u64 {
-        self.live + self.history_pool
-    }
-
-    /// `share`: the collect share; `bandwidth`: bytes a second, `None` for no limit.
-    pub(crate) fn of(
-        share: u64,
-        relays: u64,
-        bandwidth: Option<u64>,
-        connections: Connections,
-    ) -> Collect {
-        let socket_room = room(share);
-        let mut live = relays.min(socket_room.saturating_sub(HISTORY_FLOOR));
-        let mut history_pool = relays
-            .min(history_wanted(bandwidth))
-            .min(socket_room - live);
-        // A cap takes from the history pool first, down to the floor, then from live.
-        if let Connections::Fixed(n) = connections
-            && n < live + history_pool
-        {
-            let cut = live + history_pool - n;
-            history_pool = history_pool
-                .saturating_sub(cut)
-                .max(history_pool.min(HISTORY_FLOOR))
-                .min(n);
-            live = n - history_pool;
-        }
-        let rest = share
+impl CollectShare {
+    /// The one place of the split: `config check` and `init` ask it for the relays of the seed list or of the registry,
+    /// and collect at each read of the registry. Live comes first; the floor keeps the history of the relays going, and
+    /// goes to it also where `connections` leaves no live socket beside it.
+    pub(crate) fn split(&self, relays: Demand) -> Collect {
+        let socket_room = room(self.bytes);
+        let most = match self.connections {
+            Connections::Auto => socket_room,
+            Connections::Fixed(n) => n.min(socket_room),
+        };
+        let floor = HISTORY_FLOOR.min(relays.history).min(most);
+        let live = relays
+            .live
+            .min(most - floor)
+            .max(relays.live_held.min(most));
+        let history_pool = relays
+            .history
+            .min(history_wanted(self.bandwidth))
+            .min(most - live);
+        let rest = self
+            .bytes
             .saturating_sub((live + history_pool).saturating_mul(SOCKET))
             .saturating_sub(MESSAGE_POOL + WORKING_MEMORY);
         let cold_total = rest / 8;
@@ -279,6 +276,7 @@ impl Collect {
             socket_room,
             live,
             history_pool,
+            most,
             rest,
             map_bytes: rest / 8,
             live_bytes: rest / 8,
@@ -287,6 +285,18 @@ impl Collect {
             lists: rest / 4,
             cold_per_relay: (cold_total / 16).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),
         }
+    }
+}
+
+impl Collect {
+    pub(crate) fn sockets(&self) -> u64 {
+        self.live + self.history_pool
+    }
+
+    /// The live places that may be in use while `history` connections of history are open: those that a smaller history
+    /// pool leaves to live come as its sessions end.
+    pub(crate) fn live_beside(&self, history: u64) -> u64 {
+        self.live.min(self.most.saturating_sub(history))
     }
 }
 
@@ -455,11 +465,6 @@ impl Layout {
             .map(Part::weight)
             .sum();
         (part.weight() * 100).checked_div(all).unwrap_or(0)
-    }
-
-    /// The most that the part of collect is at any `memory`: that of the file, or `most`.
-    pub(crate) fn most_of_collect(&self) -> u64 {
-        self.set(Part::Collect).unwrap_or(self.most)
     }
 
     /// What collect can take beyond its need.
@@ -742,8 +747,12 @@ pub(crate) fn by_hand(sockets: u64, layout: &Layout) -> Option<(u64, u64)> {
 /// The memory whose collect part holds `sockets` beside the fixed parts (docs/spec/config.md#shares, "computed need");
 /// `None` where no `memory` does: the file sets the part of collect below it, or it is above the most of collect.
 pub(crate) fn need(sockets: u64, layout: &Layout) -> Option<u64> {
-    let collect = sockets.checked_mul(SOCKET)?.checked_add(FIXED_PARTS)?;
-    layout.holding(0, collect)
+    layout.holding(0, part_for(sockets))
+}
+
+/// The collect share that holds `sockets` beside the fixed parts.
+pub(crate) fn part_for(sockets: u64) -> u64 {
+    sockets.saturating_mul(SOCKET).saturating_add(FIXED_PARTS)
 }
 
 /// `need` in whole GB, rounded up: the `memory` that a fix names.
@@ -815,10 +824,11 @@ mod tests {
         })
     }
 
-    // config::parts_fit_the_share. Property: from 6 to 512 GB, with every layout, count of relays, `bandwidth` and
+    // config::parts_fit_the_share. Property: from 3 to 512 GB, with every layout, count of relays, `bandwidth` and
     // `connections`, what collect may hold at once is at most its share: the memory of its sockets, the pool of the
-    // messages, the working memory, and the parts of the rest with the lists of the running reconciliations. Source of
-    // truth: the rows of docs/spec/flow.md#permits and #neg-lists, added here by hand.
+    // messages, the working memory, and the parts of the rest with the lists of the running reconciliations; the rest
+    // keeps the pool floor, however many relays the registry has. Source of truth: the rows of
+    // docs/spec/flow.md#permits and #neg-lists, added here by hand.
     #[test]
     fn parts_fit_the_share() {
         let bandwidths = [None, Some(100_000), Some(10_000_000), Some(1_000_000_000)];
@@ -828,13 +838,18 @@ mod tests {
             Connections::Fixed(500),
             Connections::Fixed(50_000),
         ];
-        for memory in [6, 7, 8, 12, 16, 24, 32, 64, 128, 256, 512].map(|gb| gb * GB) {
+        for memory in [3, 5, 6, 7, 8, 12, 16, 24, 32, 64, 128, 256, 512].map(|gb| gb * GB) {
             for layout in layouts().filter(|l| l.collects && l.least() <= memory) {
                 let share = Split::of(memory, &layout).collect;
-                for relays in [0, 1, 20, 400, 1_812, 5_000, 50_000] {
+                for relays in [0, 1, 20, 400, 1_812, 5_000, 100_000] {
                     for bandwidth in bandwidths {
                         for connections in connections {
-                            let c = Collect::of(share, relays, bandwidth, connections);
+                            let of = CollectShare {
+                                bytes: share,
+                                bandwidth,
+                                connections,
+                            };
+                            let c = of.split(Demand::of(relays));
                             let neg_lists = c.rest / 8;
                             let of_rest = c.map_bytes
                                 + c.live_bytes
@@ -845,7 +860,7 @@ mod tests {
                             let all =
                                 c.sockets() * SOCKET + MESSAGE_POOL + WORKING_MEMORY + of_rest;
                             assert!(
-                                all <= share,
+                                all <= share && c.rest >= POOL_FLOOR && c.sockets() <= c.most,
                                 "{all} of {share}: {memory} {relays} {bandwidth:?} {connections:?} {layout:?}"
                             );
                         }
@@ -932,16 +947,94 @@ mod tests {
         assert_eq!(by_hand(Part::Serve, 64 * MIB).sessions(), 0);
     }
 
+    /// A share with room for `sockets`, the bandwidth of the default file and `connections`.
+    fn room_for(sockets: u64, connections: Connections) -> CollectShare {
+        CollectShare {
+            bytes: part_for(sockets),
+            bandwidth: Some(5 * MB),
+            connections,
+        }
+    }
+
+    // Property (#2955): the connections follow the active relays of now up to the room of the share, not up to what the
+    // relays of the file or of the seed list took of it: live has every relay that the room holds beside the history
+    // floor, history the rest, at most one for each relay and the number for the bandwidth. `connections` bounds both
+    // together. Source of truth: docs/spec/flow.md#permits, "Sockets are computed"; the numbers by hand. Hostile: a
+    // registry of 100,000 relays. Restricted: a room of 60, and `connections = 1`.
+    #[test]
+    fn sockets_follow_the_registry() {
+        let auto = |room, relays| {
+            let c = room_for(room, Connections::Auto).split(Demand::of(relays));
+            assert_eq!(c.socket_room, room);
+            (c.live, c.history_pool)
+        };
+        assert_eq!(auto(300, 0), (0, 0));
+        assert_eq!(auto(300, 10), (10, 10));
+        assert_eq!(auto(300, 100), (100, 100));
+        assert_eq!(auto(300, 200), (200, 100));
+        assert_eq!(auto(300, 280), (280, 20));
+        assert_eq!(auto(300, 100_000), (280, 20));
+        assert_eq!(auto(4_694, 1_560), (1_560, 400));
+        for relays in [41, 100, 100_000] {
+            assert_eq!(auto(60, relays), (40, 20));
+        }
+        assert_eq!(auto(60, 25), (25, 25));
+        let fixed = |n, relays| {
+            let share = room_for(300, Connections::Fixed(n));
+            let c = share.split(Demand::of(relays));
+            (c.live, c.history_pool)
+        };
+        assert_eq!(fixed(1, 100_000), (0, 1));
+        assert_eq!(fixed(12, 100), (0, 12));
+        assert_eq!(fixed(150, 100), (100, 50));
+        assert_eq!(fixed(150, 1_000), (130, 20));
+        assert_eq!(fixed(290, 100), (100, 100));
+        // Relays with no live connection by rule take no place.
+        let some = Demand {
+            live: 40,
+            ..Demand::of(100)
+        };
+        let c = room_for(300, Connections::Auto).split(some);
+        assert_eq!((c.live, c.history_pool), (40, 100));
+    }
+
+    // Property (#2955): a registry that grows takes no live place back, also where a small `connections` gives the
+    // history floor more with each relay; and live gets the places of a smaller history pool only as its connections end,
+    // so both never pass the most. Source of truth: docs/spec/flow.md#sizes-follow.
+    #[test]
+    fn a_growth_closes_no_live_socket() {
+        for connections in [1, 15, 30, 60, 300].map(Connections::Fixed) {
+            let share = room_for(300, connections);
+            let (mut live, mut history) = (0, 0);
+            for relays in (0..60).chain([100, 250, 1_000, 100_000]) {
+                let c = share.split(Demand {
+                    live_held: live,
+                    ..Demand::of(relays)
+                });
+                assert!(c.live >= live, "{connections:?} {relays}: {c:?}");
+                let now = c.live_beside(history).max(live);
+                assert!(now + history <= c.most, "{connections:?} {relays}: {c:?}");
+                // The sessions end later: then live has all of its places.
+                assert_eq!(c.live_beside(c.history_pool), c.live);
+                (live, history) = (now, c.history_pool.max(history));
+                if relays % 2 == 0 {
+                    history = c.history_pool;
+                    live = c.live;
+                }
+            }
+        }
+    }
+
     // Property (#2774): the memory of a computed need gives collect the sockets that it was computed for, and 1 MB less
     // does not; where the file sets the part of collect below them, or they are above its most, no memory does. Source of
-    // truth: `Collect::of`, which opens the sockets.
+    // truth: `room`, which holds the sockets.
     #[test]
     fn need_holds_the_sockets() {
         for layout in layouts().filter(|l| l.collects) {
             for sockets in [2, 200, 1_400, 2_214] {
                 let room = |memory: u64| room(Split::of(memory, &layout).collect);
                 let Some(memory) = need(sockets, &layout) else {
-                    let end = layout.most_of_collect();
+                    let end = layout.set(Part::Collect).unwrap_or(layout.most);
                     assert!(room(1_000 * GB) < sockets && end < sockets * SOCKET + FIXED_PARTS);
                     continue;
                 };
@@ -1063,28 +1156,5 @@ mod tests {
         let rate = |url: &str| Load::listed(&seeds, [url]).events_per_day;
         assert_eq!(rate("wss://a.example.com"), 7_000);
         assert_eq!(rate("wss://other.example.com"), 178_000);
-    }
-
-    // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
-    // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
-    // unpaced (`Table::pace` reads a zero gap as no pace). Source of truth: the formula of
-    // docs/spec/config.md#resources, checked by the definition of the ceiling: the smallest whole m with m × parts >=
-    // 4,000.
-    #[test]
-    fn gaps_never_zero() {
-        let ceiling = |m: u128, parts: u128| m * parts >= 4_000 && (m - 1) * parts < 4_000;
-        for value in 1..=1_000_u128 {
-            let per_second = usize::try_from(value).unwrap_or(usize::MAX);
-            let census = census_gap(per_second).as_millis();
-            let collect = collect_gap(per_second).as_millis();
-            assert!(census > 0 && ceiling(census, value), "{value}: {census} ms");
-            assert!(
-                collect > 0 && ceiling(collect, 3 * value),
-                "{value}: {collect} ms"
-            );
-        }
-        assert_eq!(census_gap(1), Duration::from_secs(4));
-        assert_eq!(census_gap(5), Duration::from_millis(800));
-        assert_eq!(census_gap(1_000), Duration::from_millis(4));
     }
 }

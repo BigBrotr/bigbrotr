@@ -259,21 +259,21 @@ fn decide_worked_example() {
     }
 }
 
-// Property: past the history guard live is `no_other_closed`, the credit 0 and bulk `days` on a calm engine; at the
-// collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
-// margin, and is then left in the give-up order (collection, then history, then none).
-// Source of truth: the rule and the live and bulk states of docs/spec/flow.md#governor, the threshold table and
-// the resume margin of docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
+// Property: past the history guard live goes on for every relay, the credit is 0 and bulk `days` on a calm engine; at
+// the collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
+// margin, and is then left in the give-up order (collection, then history, then none). Source of truth: the rule and
+// the live and bulk states of docs/spec/flow.md#governor, the threshold table and the resume margin of
+// docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
 #[test]
-fn no_other_closes_first() {
+fn live_goes_on_until_the_collection_guard() {
     let free = |gb: u64| Signals {
         disk_free: gb * GB,
         ..sig(100, 0.5, 0.1)
     };
     let full = state(MAX, Bulk::MayStart);
     // (free GB, the guard before, the state after)
-    let no_other = State {
-        live: Live::NoOtherClosed,
+    let history = State {
+        live: Live::Reading,
         disk: Disk::History,
         ..state(0, Bulk::Days)
     };
@@ -283,14 +283,14 @@ fn no_other_closes_first() {
         ..state(0, Bulk::Stop)
     };
     let cases = [
-        (299, full, no_other),
+        (299, full, history),
         (300, full, full),
-        (311, no_other, no_other),
-        (312, no_other, state(50 * MB, Bulk::MayStart)),
-        (239, no_other, closed),
+        (311, history, history),
+        (312, history, state(50 * MB, Bulk::MayStart)),
+        (239, history, closed),
         (239, full, closed),
         (251, closed, closed),
-        (252, closed, no_other),
+        (252, closed, history),
         (400, closed, state(50 * MB, Bulk::MayStart)),
     ];
     for (gb, now, want) in cases {
@@ -308,7 +308,7 @@ fn no_other_closes_first() {
     assert_eq!(gov::decide(&flood, &full, MAX, &GUARDS), closed);
     let reason = step(&free(299), &full, MAX, &GUARDS, false).reason.unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &no_other, MAX, &GUARDS, false)
+    let reason = step(&free(239), &history, MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
@@ -337,7 +337,6 @@ fn transfer_governor(
     m: metrics::StoreMetrics,
 ) -> (Governor, Writer) {
     let limits = Limits {
-        max: MAX,
         disk_free_min: DiskFreeMin::Bytes(0),
         transfer_per_month,
     };
@@ -767,7 +766,6 @@ async fn fed_governor(
         ..Inputs::default()
     });
     let limits = Limits {
-        max: MAX,
         disk_free_min: DiskFreeMin::Bytes(0),
         transfer_per_month: 0,
     };
@@ -1010,7 +1008,7 @@ fn bulk_go_ahead() {
     }
     // A change under the guard says which jobs it holds; no change says nothing.
     let held = State {
-        live: Live::NoOtherClosed,
+        live: Live::Reading,
         disk: Disk::History,
         ..state(0, Bulk::Days)
     };
@@ -1352,7 +1350,6 @@ async fn go_ahead_alone_equals_collect_tick() {
             let a = row::read(db.postgres()).await.unwrap().unwrap();
             let pool = Pool::new(MB, MAX, MB);
             let limits = Limits {
-                max: MAX,
                 disk_free_min: min,
                 transfer_per_month: 0,
             };
@@ -1509,7 +1506,6 @@ async fn row_carries_disk_free_min() {
     let largest = serde_json::json!({"table": "grow", "partition": "1", "bytes": bytes});
     let governor = |disk_free_min| {
         let limits = Limits {
-            max: MAX,
             disk_free_min,
             transfer_per_month: 0,
         };
@@ -1694,6 +1690,7 @@ async fn transfer_survives_a_restart() {
     assert_eq!(zero_since_of_row(&db).await, Some(t));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(r.reason.contains("transfer_per_month"), "{}", r.reason);
+    assert_eq!(r.stages["store"]["quota_used"], true);
     assert_eq!(month_of_row(&db).await.used, 107 * MB);
 
     // A restart: a new governor and new counters on the same row.
@@ -1735,6 +1732,8 @@ async fn transfer_survives_a_restart() {
         (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
     );
     assert_eq!(zero_since_of_row(&db).await, None);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.stages["store"].get("quota_used"), None);
 }
 
 /// The `stages` column of the governor row as JSON text by SQL, parsed here, or `None` when the column is NULL.
@@ -1807,6 +1806,14 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     assert!(events > 0 && tables > events, "{events} {tables}");
+    let of_each: Vec<(String, u64, u64)> = ch
+        .query(
+            "SELECT table, sum(rows), sum(bytes_on_disk) AS bytes FROM system.parts \
+             WHERE database = currentDatabase() AND active GROUP BY table ORDER BY bytes DESC, table",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
     let volume: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
@@ -1828,7 +1835,7 @@ async fn row_carries_collect_part() {
     assert_eq!(
         s["store"],
         serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
-            "most_parts": {"table": "tags", "partition": "0"},
+            "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})
     );

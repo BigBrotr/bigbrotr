@@ -4,7 +4,7 @@ GB. It goes on by itself; a higher memory under [resources] or collect under
 [resources.memory_parts] in bigbrotr.toml gives it more, once the file is
 applied.
 fix: bigbrotr config env && docker compose up -d
-history   1,211 of 1,812 relays done
+history   1,211 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2024-03-01
 end       at least 6 days left · memory sets the end

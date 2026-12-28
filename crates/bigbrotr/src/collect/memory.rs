@@ -54,7 +54,7 @@ pub(super) struct Account(Arc<Counts>);
 #[derive(Debug)]
 struct Counts {
     /// The room of the lists of the sessions (`config::Collect::lists`).
-    room: u64,
+    room: AtomicU64,
     /// The sums of the living charges.
     walks: AtomicU64,
     neg: AtomicU64,
@@ -72,11 +72,17 @@ impl Default for Account {
 impl Account {
     pub(super) fn new(room: u64) -> Account {
         Account(Arc::new(Counts {
-            room,
+            room: AtomicU64::new(room),
             walks: AtomicU64::new(0),
             neg: AtomicU64::new(0),
             held: AtomicBool::new(false),
         }))
+    }
+
+    /// From now on the lists have `room` bytes. Those of the running sessions stay to their ends: under a smaller room no
+    /// session starts until they fit.
+    pub(super) fn resize(&self, room: u64) {
+        self.0.room.store(room, Ordering::Relaxed);
     }
 
     /// A list of a session of `of`, empty until its holder sets it.
@@ -102,7 +108,7 @@ impl Account {
     /// The part of the room of the sessions that those of `of` may hold now: what the others leave, but the walks from
     /// a quarter to a half of the room, and the NIP-77 sessions from a half to three quarters.
     fn part(&self, of: Lists) -> u64 {
-        let room = self.0.room;
+        let room = self.0.room.load(Ordering::Relaxed);
         let (least, others) = match of {
             Lists::Walks => (room / 4, Lists::Neg),
             Lists::Neg => (room / 2, Lists::Walks),

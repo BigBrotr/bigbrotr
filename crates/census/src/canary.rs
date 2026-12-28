@@ -40,7 +40,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, Turn, system_time};
+use crate::checks::{Net, Turn, system_time};
 use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Open, Read, Subject};
@@ -319,6 +319,11 @@ impl Probe {
         self.relays.passed() && self.dns() != Some(false)
     }
 
+    /// Two relays did not answer.
+    pub(crate) fn failed(&self) -> bool {
+        self.relays.failed()
+    }
+
     /// The relays asked, and those of them that answered.
     pub fn relays(&self) -> (usize, usize) {
         (self.relays.asked, self.relays.answered)
@@ -387,12 +392,16 @@ pub fn unknown(row: &mut CheckRow) {
     }
 }
 
+/// Whether a TCP attempt that ended so is a failure of the relay, unless this host has no way out over the family.
+pub(crate) fn is_failure(tcp: Tcp) -> bool {
+    matches!(tcp, Tcp::Timeout | Tcp::PortClosed | Tcp::Unreachable)
+}
+
 /// The verdict on a census row of a round whose canary lost the family `lost`: a failed TCP attempt over it is a local
 /// fault (`monitor`), and an `open` that no other family failed is `unknown`. An `open` that the other family failed
 /// too keeps its failure, with the reason of that family.
 pub fn without(lost: Family, row: &mut CheckRow) {
-    let failed =
-        |t: Option<Tcp>| matches!(t, Some(Tcp::Timeout | Tcp::PortClosed | Tcp::Unreachable));
+    let failed = |t: Option<Tcp>| t.is_some_and(is_failure);
     let (gone, other) = match lost {
         Family::V4 => (&mut row.tcp_v4, row.tcp_v6),
         Family::V6 => (&mut row.tcp_v6, row.tcp_v4),
@@ -494,20 +503,21 @@ impl<R: Resolve + Sync> Canary<R> {
     /// of IPv4, so then it settles each family: it asks a relay that answered over the other one again, over this one
     /// alone (not in a pool below `TWICE`), and once a relay did not answer over it also the next relays of the pool.
     /// A relay with no connection left in the hour, or that must not be dialled (`allowed`), is not asked, and the next
-    /// one is. The connections are checks of the relays of the registry, with their counts (`Checks::ended`) and their
+    /// one is. The connections are checks of the relays of the registry, with their counts (`Net::ended`) and their
     /// rows. `Err` when the registry, the budget or the counts of the pool cannot be read.
     pub async fn probe(
         &mut self,
-        checks: &Checks<'_, R>,
+        (net, of): (&Net<R>, Installation),
         store: &Store,
         clock: &dyn chain::Clock,
         ended_ms: i64,
+        at_once: bool,
     ) -> Result<Probe, Error> {
         let registry = store.census_relays().await.map_err(Error::Store)?.relays;
         let relay = |url: &RelayUrl| registry.iter().find(|r| r.url == *url);
         let pool = self
             .pools
-            .at(store, &registry, checks.installation(), ended_ms)
+            .at(store, &registry, of, ended_ms)
             .await
             .map_err(Error::Store)?;
         if pool.urls != self.pool {
@@ -523,7 +533,10 @@ impl<R: Resolve + Sync> Canary<R> {
         let mut waiting = pool.turn();
         let pool = pool.len();
         let first = first(pool);
-        let leaves = checks.net().for_census(pool);
+        let how = How {
+            leaves: net.for_census(pool),
+            at_once,
+        };
         let mut probe = Probe::default();
         let mut answers: Vec<Answer> = Vec::new();
         loop {
@@ -541,7 +554,7 @@ impl<R: Resolve + Sync> Canary<R> {
             }
             let asks = batch.iter().map(|url| async {
                 let found = find(resolver, url).await;
-                ask(checks, (url, relay(url)), found, None, (clock, 0), leaves).await
+                ask(net, (url, relay(url)), found, None, (clock, 0), how).await
             });
             for a in join_all(asks).await {
                 if let Some(a) = a? {
@@ -583,7 +596,7 @@ impl<R: Resolve + Sync> Canary<R> {
                     };
                     let of = (&url, relay(&url));
                     let when = (clock, from_ms);
-                    if let Some(a) = ask(checks, of, found, Some(family), when, leaves).await? {
+                    if let Some(a) = ask(net, of, found, Some(family), when, how).await? {
                         a.count(&mut probe);
                         answers.push(a);
                     }
@@ -623,17 +636,28 @@ struct Allowed {
     status: Option<Box<RelayStatus>>,
 }
 
+/// How the canary dials.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct How {
+    /// The new connections that a dial leaves its relay, beside those of its live socket.
+    pub(crate) leaves: usize,
+    /// It waits for no other open of the census to the host.
+    pub(crate) at_once: bool,
+}
+
 /// The dial to `url`, the relay `relay` of the registry or none, once the turn of its host has come, at the time of
 /// `clock` but not before `from_ms`. `None`, with no connection counted: it is blocked or an alias, or its budget, or
-/// the budget or the pause of its host, holds the dial (`validate::budget`). The dial leaves the relay `leaves` new
-/// connections beside those of its live socket.
+/// the budget or the pause of its host, holds the dial (`validate::budget`).
 async fn allowed<R>(
     net: &Net<R>,
     (url, relay): (&RelayUrl, Option<&CensusRelay>),
     (clock, from_ms): (&dyn chain::Clock, i64),
-    leaves: usize,
+    how: How,
 ) -> Result<Option<Allowed>, Error> {
-    let turn = net.turn(url).await;
+    let turn = match how.at_once {
+        true => net.turn_at_once(url),
+        false => net.turn(url).await,
+    };
     let at_ms = clock.now_ms().max(from_ms);
     let lookup = net.coordination.relay(url).await.map_err(Error::Store)?;
     let status = match (relay, lookup) {
@@ -642,7 +666,7 @@ async fn allowed<R>(
         (_, RelayLookup::Row(s)) => Some(s),
         _ => None,
     };
-    let kept = (net.for_live() + leaves, 0);
+    let kept = (net.for_live() + how.leaves, 0);
     let budget = validate::budget_beside(net, url, system_time(at_ms), Share::Outside, kept);
     if budget.await != Budget::Dial {
         return Ok(None);
@@ -789,20 +813,19 @@ fn other(family: Family) -> Family {
 /// with `over`, on those of that family alone. `None`: not asked, with no connection, as `allowed` does not let it, or
 /// as its dial would wait for a new connection (`Turn::open`). `when`: as in `allowed`.
 async fn ask<R: Resolve + Sync>(
-    checks: &Checks<'_, R>,
+    net: &Net<R>,
     of: (&RelayUrl, Option<&CensusRelay>),
     found: Found,
     over: Option<Family>,
     when: (&dyn chain::Clock, i64),
-    leaves: usize,
+    how: How,
 ) -> Result<Option<Answer>, Error> {
-    let net = checks.net();
     let (url, relay) = of;
     let Some(Allowed {
         turn,
         at_ms,
         status,
-    }) = allowed(net, of, when, leaves).await?
+    }) = allowed(net, of, when, how).await?
     else {
         return Ok(None);
     };
@@ -822,7 +845,8 @@ async fn ask<R: Resolve + Sync>(
         .unwrap_or(u16::MAX)
         .saturating_add(u16::from(collect));
     let counts = relay.map(|r| (r.id, at_ms));
-    let dial = Box::pin(net.open_read_on(turn, &given, (url, counts), sockets));
+    let on = (&given, &net.table.ahead());
+    let dial = Box::pin(net.open_read_on(turn, on, (url, counts), sockets));
     let Some((mut open, read)) = dial.await else {
         return Ok(None);
     };
@@ -835,7 +859,7 @@ async fn ask<R: Resolve + Sync>(
     let relay = relay.map(|r| (r.id, r.host));
     if let Some((relay, host)) = relay {
         let s = Subject { relay, host, at_ms };
-        checks.ended(s, url, status, (&open, read.as_ref())).await;
+        net.ended(s, url, status, (&open, read.as_ref())).await;
     } else if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
         // No row counts a relay that the registry does not have; its host is paused for both roles as any other.
         let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);
@@ -863,6 +887,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::time::UNIX_EPOCH;
 
+    use bigbrotr_core::path::Path;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::addr::LIVE_ONLY;
     use bigbrotr_net::dial::{DialError, Outcomes};
@@ -1166,6 +1191,22 @@ mod tests {
             let p = probe(&cases.map(|(v4, v6)| answer(v4, v6)));
             (p.passed(), p.families(), p.lost())
         };
+        // What it says of the path (docs/spec/collect.md#learned-pace): a host with no IPv6, or with one that does not
+        // work, is not broken.
+        let path = |cases: &[(Option<Dialed>, Option<Dialed>)]| {
+            let answers: Vec<Answer> = cases.iter().map(|(v4, v6)| answer(*v4, *v6)).collect();
+            probe(&answers).path()
+        };
+        for (cases, want) in [
+            (vec![(ok, none); 3], Some(Path::Works)),
+            (vec![(ok, no); 3], Some(Path::Works)),
+            (vec![(no, ok); 3], Some(Path::BrokenV4)),
+            (vec![(no, None); 3], Some(Path::Broken)),
+            (vec![(no, None)], None),
+            (vec![], None),
+        ] {
+            assert_eq!(path(&cases), want, "{cases:?}");
+        }
         for (asked, answered, passed, settled) in [
             (0, 0, false, false),
             (1, 0, false, false),

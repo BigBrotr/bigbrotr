@@ -26,6 +26,7 @@ use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::disk;
 use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{self, Live};
+use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{
     self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES,
@@ -148,16 +149,11 @@ async fn relays(
     out
 }
 
-// Property: past the history guard only the relays above the seen-on-no-other value get `CLOSE`; at the collection
-// guard all do; no live socket is held unread meanwhile; on resume each relay subscribes again and asks its gap as
-// `req` from the end of its live coverage − 120 s; every session of the run ends in the record. Source of truth:
-// docs/spec/flow.md#governor (`no_other_closed`, `closed`, `SeenOnNoOtherHigh` 25%), docs/spec/collect.md#live (rule 4,
-// the 120 s margin of the recovery), docs/spec/flow.md#seen-on-no-other; the shares by hand: once both other relays
-// read live, the test publishes the same 100 bodies on each, so each body that one makes new the other also gives, and
-// neither is alone on any (by the first copy, each would hold about 50 of them); the flooding relay pushes bodies of
-// its own at 20/s, so it alone passes 25%. The sample takes every id from 30 ids on, so a test of seconds reaches
-// the floor. Hostile: a relay that floods new bodies. Race: the states change while copies flow. The admission stage
-// reads as the SQL user `collect`.
+// Property: at the collection guard every live subscription gets `CLOSE`, once; no live socket is held unread meanwhile;
+// on resume each relay subscribes again and asks its gap as `req` from the end of its live coverage − 120 s; every
+// session of the run ends in the record. Source of truth: docs/spec/flow.md#governor (`closed`), docs/spec/collect.md#live
+// (rule 4, the 120 s margin of the recovery). Hostile: a relay that floods new bodies. Race: the states change while
+// copies flow. The admission stage reads as the SQL user `collect`.
 #[tokio::test]
 async fn guard_closes_subscriptions() {
     let db = TempDb::new().await;
@@ -175,7 +171,6 @@ async fn guard_closes_subscriptions() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 3).await;
-    let flood = relays[2].0;
 
     let writers = db.writers().await;
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
@@ -183,19 +178,12 @@ async fn guard_closes_subscriptions() {
     });
     let Chains {
         rows: items,
-        mut acks,
+        acks,
         cold,
         run: chain,
         ..
     } = testkit::chains(writers);
     let map = admit::SharedMap::default();
-    let shares = Shares::new(
-        Sample {
-            every: 1,
-            floor: 30,
-        },
-        SAMPLE,
-    );
     let mut registry = Registry::default();
     let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
@@ -204,7 +192,7 @@ async fn guard_closes_subscriptions() {
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map: Arc::clone(&map),
-        shares: shares.clone(),
+        shares: Shares::default(),
         hub: None,
         refused: None,
         board: Board::default(),
@@ -219,7 +207,7 @@ async fn guard_closes_subscriptions() {
     let stage = tokio::spawn(admit::stage(
         Inbox::one(stage_rx, stage_tx.clone()),
         items,
-        acks.clone(),
+        acks,
         admission,
         stopping_rx,
     ));
@@ -280,8 +268,7 @@ async fn guard_closes_subscriptions() {
         Pool::new(0, 1, 0).credit(),
         watch::channel(()).0,
         Arc::clone(&actors),
-        shares.clone(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
 
     let mut live_open = HashSet::new();
@@ -291,63 +278,19 @@ async fn guard_closes_subscriptions() {
             live_open.insert(s.relay);
         }
     }
-    // Each of the 100 bodies goes to both other relays, after both read live.
-    let base = u64::try_from(now_ms() / 1_000).unwrap();
-    for e in synthetic_at(100, base) {
-        net.publish(0, e.clone());
-        net.publish(1, e);
-    }
-    let only_flood: HashSet<RelayId> = [flood].into();
-    // Both other relays have given all 100 bodies, each of them is alone on none, and only the flooding relay is above.
-    let others: HashSet<RelayId> = relays.iter().map(|r| r.0).filter(|r| *r != flood).collect();
-    tokio::time::timeout(DEADLINE, async {
-        loop {
-            let all = {
-                let s = shares.day.lock().unwrap();
-                s.ids.values().filter(|f| others.contains(&f.relay)).count()
-            };
-            let alone = alone(&shares);
-            if all == 100
-                && others.iter().all(|r| !alone.contains_key(r))
-                && shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms()) == only_flood
-            {
-                break;
-            }
-            changed(&mut acks).await;
-        }
-    })
-    .await
-    .expect("the flooding relay never alone gave more than 25% of the new bodies");
-
-    // `no_other_closed`: the flooding relay closes; no live session of another relay ends.
-    let no_other_close_s = now_ms() / 1_000;
-    steer.live(Live::NoOtherClosed, now_ms());
-    let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
-    let ended = until(
-        &mut saw,
-        "no_other_closed",
-        |s| live_end(s) && s.relay == flood,
-        |s| live_end(s) && s.relay != flood,
-    )
-    .await;
-    assert_eq!(ended.status, Status::Interrupted);
-
-    // `closed`: the two others close too; the flooding relay is not closed twice.
     let before_close_s = now_ms() / 1_000;
-    steer.live(Live::Closed, now_ms());
+    steer.live(Live::Closed);
+    let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
     let mut closed = HashSet::new();
-    while closed.len() < 2 {
-        let s = until(&mut saw, "closed", live_end, |s| {
-            live_end(s) && s.relay == flood
-        })
-        .await;
+    while closed.len() < 3 {
+        let s = until(&mut saw, "closed", live_end, |_| false).await;
         assert_eq!(s.status, Status::Interrupted, "{s:?}");
-        closed.insert(s.relay);
+        assert!(closed.insert(s.relay), "closed twice: {s:?}");
     }
     let after_close_s = now_ms() / 1_000 + 1;
 
     // `reading`: each relay asks its gap as `req` and opens a new live session.
-    steer.live(Live::Reading, now_ms());
+    steer.live(Live::Reading);
     let (mut gaps, mut reopened) = (HashMap::new(), HashSet::new());
     while gaps.len() < 3 || reopened.len() < 3 {
         let s = next(&mut saw).await;
@@ -362,18 +305,12 @@ async fn guard_closes_subscriptions() {
             _ => {}
         }
     }
-    for (relay, _) in relays.iter().filter(|(r, _)| *r != flood) {
-        let since = gaps[relay];
+    for (relay, since) in &gaps {
         assert!(
-            (before_close_s - 120..=after_close_s - 120).contains(&since),
+            (before_close_s - 120..=after_close_s - 120).contains(since),
             "relay {relay:?}: the gap is asked from {since}, its live coverage ended in [{before_close_s}, {after_close_s}]"
         );
     }
-    let since = gaps[&flood];
-    assert!(
-        (no_other_close_s - 120..=before_close_s + 1 - 120).contains(&since),
-        "the flooding relay asks from {since}: its live coverage ended in [{no_other_close_s}, {before_close_s}]"
-    );
     assert_eq!(
         net_metrics.read_pause_seconds.get(),
         0.0,
@@ -428,8 +365,7 @@ fn cold_hold_keeps_the_governor_credit() {
         wanted.clone(),
         watch::channel(()).0,
         Arc::default(),
-        Shares::default(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
     wanted.set(800);
     steer.credit(false);
@@ -473,8 +409,7 @@ fn history_is_woken_when_it_may_start_more() {
         wanted.clone(),
         wake,
         Arc::default(),
-        Shares::default(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
     // What comes before the runner looks, each as the governor's credit, and whether the cold total holds; then whether
     // the runner is woken, and the credit that it finds.
@@ -517,6 +452,13 @@ const NEW: New = New {
     unsure: false,
 };
 
+/// The relays whose share in the 24 h before `now_ms` is above the value of the alert.
+fn above(shares: &Shares, now_ms: i64) -> HashSet<RelayId> {
+    let shares = shares.of(now_ms).unwrap_or_default().into_iter();
+    let above = shares.filter(|&(_, s)| s > SEEN_ON_NO_OTHER_HIGH);
+    above.map(|(relay, _)| relay).collect()
+}
+
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
     let s = shares.day.lock().unwrap();
@@ -555,7 +497,7 @@ fn no_other_counts_only_this_relay() {
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
     assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
     assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, now),
+        above(&shares, now),
         [RelayId(3)].into(),
         "only the relay alone on its bodies is above 25%"
     );
@@ -606,7 +548,7 @@ fn no_other_floor_and_key() {
     for n in 0..30_000 {
         shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
-    assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
+    assert!(above(&shares, now).is_empty());
     let few = Shares::new(
         Sample {
             every: 1,
@@ -617,12 +559,9 @@ fn no_other_floor_and_key() {
     for n in 0..9 {
         few.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
-    assert!(
-        few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
-        "9 ids of 10"
-    );
+    assert!(above(&few, now).is_empty(), "9 ids of 10");
     few.copy(RelayId(1), &id(9), Method::Live, Some(NEW), now);
-    assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
+    assert_eq!(above(&few, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
@@ -657,10 +596,7 @@ fn no_other_of_the_last_24_hours() {
         );
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
-    assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, start + hour),
-        [RelayId(1)].into()
-    );
+    assert_eq!(above(&shares, start + hour), [RelayId(1)].into());
     // Since its first copy, however far it is; the floor of this sample is 1 id.
     let sample = |ms: i64| shares.sample(ms);
     let since = |enough| NoOther {
@@ -670,7 +606,7 @@ fn no_other_of_the_last_24_hours() {
     assert_eq!(sample(start + hour), since(true));
     // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, start + 24 * hour),
+        above(&shares, start + 24 * hour),
         [RelayId(2), RelayId(3)].into()
     );
     // A live body of the next hour drops the ids of the first one from the sample.
@@ -695,9 +631,9 @@ fn no_other_of_the_last_24_hours() {
             start,
         );
     }
-    assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    assert!(above(&even, start).is_empty());
     let empty = Shares::default();
-    assert!(empty.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    assert!(above(&empty, start).is_empty());
     // With no copy, since its first tick.
     for now in [start, start + hour] {
         assert_eq!(empty.sample(now), since(false));
@@ -1021,6 +957,35 @@ fn history_on(clock: &Manual) -> Clocks {
     }
 }
 
+/// The limits of the governor, and the history cap that its credit climbs to.
+#[derive(Clone, Copy)]
+struct Governed {
+    cap: u64,
+    governor: governor::Limits,
+}
+
+impl Governed {
+    /// The parts of the role with `pool` and the cold quotas of `wiring`, and no bound of the lists that a test meets.
+    fn share(&self, pool: Pool, wiring: &Wiring) -> Share {
+        let of = config::CollectShare {
+            bytes: config::GB,
+            bandwidth: None,
+            connections: config::Connections::Auto,
+        };
+        let sizes = config::Collect {
+            map_bytes: 1 << 20,
+            live_bytes: pool.size(PoolKind::Live),
+            history_cap: self.cap,
+            lists: 1 << 40,
+            cold_total: 2 * wiring.cold_quota,
+            cold_per_relay: wiring.cold_per_relay,
+            ..of.split(config::Demand::of(1))
+        };
+        let lists = bigbrotr_net::neg::ListRoom::of_rest(1 << 30);
+        Share::new(of, sizes, (pool, lists))
+    }
+}
+
 struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
@@ -1042,7 +1007,7 @@ struct Wiring {
 impl Role {
     /// `hot`: the hot months of the chain; the other months wait as cold rows, those of history until the stop. The
     /// chain has the largest cold quota and, but for that, the wall clock.
-    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
+    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: Governed, hot: Hot) -> Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
@@ -1060,12 +1025,7 @@ impl Role {
         Role::start_with(db, ids, limits, wiring).await
     }
 
-    async fn start_with(
-        db: &TempDb,
-        ids: Arc<dyn Ids>,
-        limits: governor::Limits,
-        wiring: Wiring,
-    ) -> Role {
+    async fn start_with(db: &TempDb, ids: Arc<dyn Ids>, limits: Governed, wiring: Wiring) -> Role {
         Role::start_on(db, &db.postgres_url(), DEADLINE, ids, limits, wiring).await
     }
 
@@ -1075,19 +1035,21 @@ impl Role {
         pg: &str,
         away: Duration,
         ids: Arc<dyn Ids>,
-        limits: governor::Limits,
+        limits: Governed,
         wiring: Wiring,
     ) -> Role {
         let store = Arc::new(db.store_on("collect", pg).await);
+        let pool = Pool::new(64 << 20, limits.cap, 64 << 20);
+        let share = limits.share(pool.clone(), &wiring);
         let inputs = |lane| store_chain::Inputs {
             hot: wiring.hot,
-            cold_quota: wiring.cold_quota,
+            cold_quota: share.cold_quota.clone(),
             clock: Arc::clone(wiring.clock.of(lane)),
         };
         let mut writers = db.writers_on(&store).await;
         writers.live = writers.live.with_inputs(inputs(Lane::Live));
         writers.bulk = writers.bulk.with_inputs(inputs(Lane::Bulk));
-        let out = ChainOut::of(&writers, wiring.cold_per_relay);
+        let out = ChainOut::of(&writers, share.cold_per_relay.clone());
         let Chains {
             rows: items,
             acks,
@@ -1096,7 +1058,7 @@ impl Role {
             ..
         } = testkit::chains(writers);
         let running = out.running.clone();
-        let map = admit::SharedMap::default();
+        let map = Arc::clone(&share.map);
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let board = Board::default();
@@ -1139,7 +1101,6 @@ impl Role {
         let actors: Actors = Arc::default();
         let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
-        let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let lock = SchemaLock::shared(&store, super::ROLE)
             .await
             .unwrap()
@@ -1159,18 +1120,16 @@ impl Role {
         let store_metrics = StoreMetrics::default();
         let gauges = CollectMetrics::default();
         let flow = super::super::governed_flow(
-            (limits, board.clone()),
+            (limits.governor, board.clone()),
             Arc::clone(&actors),
-            shares,
             (out, watch::channel(()).0),
             (rows, refused_rx),
             &store_metrics,
             Summary {
                 tally: tally.clone(),
-                pool: pool.clone(),
+                share,
+                table: shared.table.clone(),
                 net: net.clone(),
-                map: Arc::clone(&map),
-                account: Account::default(),
                 gauges: gauges.clone(),
                 verify: shared.verify.clone(),
             },
@@ -1364,11 +1323,13 @@ impl Role {
 }
 
 /// Governor limits under which every tick of an idle test database is calm: no disk guard, 1 MiB of credit.
-fn calm() -> governor::Limits {
-    governor::Limits {
-        max: 1 << 20,
-        disk_free_min: disk::DiskFreeMin::Bytes(0),
-        transfer_per_month: 0,
+fn calm() -> Governed {
+    Governed {
+        cap: 1 << 20,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
     }
 }
 
@@ -1463,6 +1424,71 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
     ]
 }
 
+// Property: past the history guard, by the free space of the disk of the engine, a relay whose events no other relay has
+// is still read live: its subscription stays open and what it sends after the tick is stored, while history has no
+// credit; and the row gives the word `days`, with which the statistics of the day end in
+// `maintain::jobs::tests::daily_statistics_go_on_past_the_history_guard`. Source of truth: docs/spec/flow.md#disk (4/3 and
+// 5/3 of `disk_free_min`) and #give-up-order; `system.disks`, the row and the events read with the SQL of this test.
+// Hostile: the relay sends new bodies without end.
+#[tokio::test]
+async fn live_goes_on_past_the_history_guard() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(3),
+        relays: 0,
+        rate: Rate::live(0.0),
+        hostile: vec![Hostile::Flood {
+            months: 0,
+            per_s: 20,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let free: u64 = (db.clickhouse())
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let limits = Governed {
+        cap: 1 << 20,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(free / 3 * 2),
+            transfer_per_month: 0,
+        },
+    };
+    let mut role = Role::start(&db, Counter::from(0), limits, Hot::Every).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+    let stored = async || {
+        let sql = "SELECT count() FROM events";
+        db.clickhouse().query(sql).fetch_one::<u64>().await.unwrap()
+    };
+
+    let (_, row) = role.tick_alone(&db, SystemTime::now()).await;
+    assert_eq!(
+        (row.guard, row.live, row.bulk, row.credit),
+        (
+            rows::governor::Guard::History,
+            Live::Reading,
+            rows::governor::Bulk::Days,
+            0
+        ),
+        "{}",
+        row.reason
+    );
+    let before = stored().await;
+    reached("events of after the tick", || async {
+        stored().await >= before + 100
+    })
+    .await;
+    assert_eq!(role.status(*relay).socket, net_status::Socket::Connected);
+    role.stop().await;
+}
+
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
 // after writes the row again. The
@@ -1485,10 +1511,12 @@ async fn governor_row_after_a_postgres_restart() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let limits = governor::Limits {
-        max: 1 << 20,
-        disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
-        transfer_per_month: 0,
+    let limits = Governed {
+        cap: 1 << 20,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
+            transfer_per_month: 0,
+        },
     };
     let mut role = Role::start(&db, Counter::from(0), limits, Hot::Every).await;
     let (relay, url) = &relays[0];
@@ -2124,7 +2152,8 @@ async fn status_rows_tick() {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
-    // A history page of the corpus gives the first relay cold rows; the runner counted 7 ids without a body of it.
+    // A history page of the corpus gives the first relay cold rows; the runner read 7 rows of `refetch` of it. The other
+    // part of the count, the ids of the open pieces, is the stage's: it writes that one each half second.
     role.pool.credit().set(1 << 20);
     read_actors(&role.actors)[&first].history(
         bigbrotr_core::Window {
@@ -2144,21 +2173,25 @@ async fn status_rows_tick() {
             .is_some_and(|&b| b > 0)
     })
     .await;
-    role.board.waiting(HashMap::from([(first, 7)]));
+    role.board.refetches(HashMap::from([(first, 7)]));
 
     // Two ticks between two equal snapshots: the first wrote exactly them, the second had nothing to write. The live
-    // rate of an actor changes with no event, at the end of its span of 10 s, so the pair is tried again until no
-    // change falls into it.
+    // rate of an actor changes with no event, at the end of its span of 10 s, and the stage tells the copies of an open
+    // session up to half a second late, so the pair is tried again until no change falls into it.
+    let held = |role: &Role| {
+        let cold = role.cold.bulk.borrow().clone();
+        (cold, role.board.found_of().clone())
+    };
     let mut s = wall_s();
     let (at, quiet, cold, rows) = loop {
-        let before = (role.snapshots(), role.cold.bulk.borrow().clone());
+        let before = (role.snapshots(), held(&role));
         let at = UNIX_EPOCH + Duration::from_secs(s + 10);
         s += 20;
         role.tick(at).await;
         let rows = status_rows(&db).await;
         role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
-        if (role.snapshots(), role.cold.bulk.borrow().clone()) == before {
-            break (at, before.0, before.1, rows);
+        if (role.snapshots(), held(&role)) == before {
+            break (at, before.0, before.1.0, rows);
         }
         assert!(
             s < wall_s() + 200,
@@ -2401,7 +2434,7 @@ async fn status_rows_pinned_and_invalid() {
     let start_ms = now_ms();
     let first = tokio::time::Instant::now();
     let mut climb = 0;
-    while role.pool.credit().get() < calm().max {
+    while role.pool.credit().get() < calm().cap {
         assert!(
             first.elapsed() < DEADLINE,
             "the credit is not at the cap after {climb} ticks"
@@ -2409,7 +2442,7 @@ async fn status_rows_pinned_and_invalid() {
         climb += 1;
         role.tick(tick_at(start_ms, climb)).await;
     }
-    assert_eq!(role.pool.credit().get(), calm().max);
+    assert_eq!(role.pool.credit().get(), calm().cap);
     let history = |role: &Role, relay: RelayId, session: u64| {
         read_actors(&role.actors)[&relay].history(
             bigbrotr_core::Window {

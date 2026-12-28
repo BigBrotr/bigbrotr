@@ -1381,6 +1381,8 @@ fn network_limits() {
     // network, 2,209 GB: 4.42 GB each. Live and a tenth of the relays out of it take at most 900 GB:
     // 4.42 n + 0.442 (500 − n) ≤ 900 gives n = 170.
     assert_eq!(doc["traffic"]["live_relays"], 170);
+    let sockets = [&doc["collect"]["live"], &doc["collect"]["history_pool"]];
+    assert_eq!(sockets, [170, 400]);
     let message = doc["warnings"][0]["message"].as_str().unwrap();
     let said =
         "about 170 of the 500 relays are live, and the others are read each hour or each day";
@@ -1440,6 +1442,9 @@ fn a_relay_of_the_list_counts_alone() {
             "{message}"
         );
         assert_eq!(message.contains(outside), size.is_empty(), "{message}");
+        // One relay stays live above the limit: there are no others.
+        let others = message.contains("and the others are read");
+        assert_eq!(others, relays.len() > 1, "{message}");
         let words = tty.split_whitespace().collect::<Vec<_>>().join(" ");
         let traffic = words.split(" traffic live ").nth(1).unwrap();
         let traffic = traffic.split(" history ").next().unwrap();
@@ -2313,20 +2318,23 @@ fn estimate_line() {
     assert!(text(&doc, false).contains("\nestimate\tnot read: "));
 }
 
-/// Property: with `"discovered"` and more active relays in the registry than on the seed list the check names the
-/// `memory` for the registry, once, and not the one for the list; at that size, and with `connections` by hand, it does
-/// not. Source of truth: the row of 1,000 relays of docs/guide/requirements.md.
+/// Property (#2955): with a registry the check prints the connections that collect takes for it, more than the seed list or
+/// fewer, and a warning only where they are short; what the warning says to write is true: with it each active relay is in
+/// the live budget and history has its full pool, also where `connections` or a part of `memory` by hand was the limit.
+/// Source of truth: the row of 1,000 relays of docs/guide/requirements.md, and docs/spec/flow.md#permits by hand: 1,000
+/// live, and 400 for history at 5 MB/s. Hostile: a registry of 100,000 relays.
 #[test]
-fn memory_follows_the_registry() {
+fn the_connections_follow_the_registry() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let db = runtime.block_on(async {
-        let db = bigbrotr_store::testkit::TempDb::postgres_only().await;
-        let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
-                   SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
-                   FROM generate_series(1, 1000) g";
-        db.postgres().execute(sql, &[]).await.unwrap();
-        db
-    });
+    let db = runtime.block_on(bigbrotr_store::testkit::TempDb::postgres_only());
+    let grow = |from: u32, to: u32| {
+        let sql = format!(
+            "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+             SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
+             FROM generate_series({from}, {to}) g"
+        );
+        runtime.block_on(db.postgres().batch_execute(&sql)).unwrap();
+    };
     let list = seed_list::text(3_000_000);
     let of = |relays: usize| {
         let lines = list.lines().filter(|l| l.starts_with('#')).chain(
@@ -2336,70 +2344,136 @@ fn memory_follows_the_registry() {
         );
         crate::config::seeds::parse(&lines.collect::<Vec<_>>().join("\n")).unwrap()
     };
-    let rules = |resources: &str, relays: usize, url: Option<String>| -> Vec<(String, String)> {
-        let text = format!(
-            "[collect]\nrelays = \"discovered\"\n[resources]\n{resources}\n[search]\nenabled = false\n"
-        );
-        let path = file("above-the-list", &text);
-        let env = |name: &str| url.clone().filter(|_| name == "BIGBROTR_POSTGRES_URL");
-        let doc = crate::config_check(
-            &path,
-            Some(Ok(of(relays))),
-            env,
-            &large_machine(),
-            true,
-            &[],
-        );
-        let sizes = doc.warnings.into_iter();
-        let sizes = sizes.filter(|w| w.key.starts_with("resources."));
-        sizes.map(|w| (w.rule, w.message)).collect()
-    };
     let url = Some(db.postgres_url());
-    assert_eq!(rules("memory = \"3GB\"", 20, None), []);
-    // 300 relays need more than 3 GB too, so the list has a warning of its own.
-    let of_the_list = rules("memory = \"3GB\"", 300, None);
-    assert!(matches!(&of_the_list[..], [(rule, _)] if rule != "registry-relays"));
+    let check = |resources: &str, relays: usize, url: Option<String>| {
+        let text = format!(
+            "[collect]\nrelays = \"discovered\"\n[search]\nenabled = false\n[resources]\n{resources}\n"
+        );
+        let path = file("the-registry", &text);
+        let env = |name: &str| url.clone().filter(|_| name == "BIGBROTR_POSTGRES_URL");
+        let machine = large_machine();
+        let doc = crate::config_check(&path, Some(Ok(of(relays))), env, &machine, false, &[]);
+        assert_eq!(doc.exit(), 0, "{resources}");
+        let short = doc.warnings.iter();
+        let short = short
+            .filter(|w| ["out-of-live", "history-pool", "transfer"].contains(&w.rule.as_str()));
+        let short: Vec<String> = short.map(|w| w.message.clone()).collect();
+        let doc = serde_json::to_value(&doc).unwrap();
+        let connections = value(&doc, "resources.connections").clone();
+        let plan = &doc["collect"];
+        assert_eq!(connections["live"], plan["live"]);
+        assert_eq!(connections["history"], plan["history_pool"]);
+        let number = |key: &str| plan[key].as_u64().unwrap();
+        (
+            [number("relays"), number("live"), number("history_pool")],
+            short,
+        )
+    };
+
+    // A registry with no relay yet: the list says what comes.
+    assert_eq!(check("memory = \"5GB\"", 20, url.clone()).0, [20, 20, 20]);
+    let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
+    let (limit, whole) = (
+        "memory = \"5GB\"\ntransfer_per_month = \"500GB\"",
+        usize::MAX,
+    );
+    let ([listed, live, _], short) = check(limit, whole, url.clone());
+    let others = format!("about {live} of the 1,812 relays are live, and the others");
+    assert!(
+        listed == 1_812 && (61..1_000).contains(&live) && short.iter().any(|w| w.contains(&others)),
+        "{live}: {short:?}"
+    );
+    // Fewer relays than the limit leaves live of the list: none is out of live.
+    grow(1, 60);
+    let few = check(limit, whole, url.clone());
+    assert_eq!(few, ([60, 60, 60], Vec::new()));
+    grow(61, 1_000);
     let guide = spec("../guide/requirements.md");
     assert!(guide.contains("\n| 1,000 | 5 GB |"));
     for relays in [20, 300] {
-        let named = rules("memory = \"3GB\"", relays, url.clone());
-        let [(rule, message)] = &named[..] else {
-            panic!("{named:?}");
-        };
-        assert_eq!(rule, "registry-relays");
-        let start = format!("the registry has 1,000 active relays and the seed list {relays}: ");
-        assert!(message.starts_with(&start), "{message}");
-        assert!(
-            message.contains(" Write memory = \"5GB\" for every relay live"),
-            "{message}"
-        );
+        let (sizes, short) = check("memory = \"5GB\"", relays, url.clone());
+        assert_eq!((sizes, short), ([1_000, 1_000, 400], Vec::new()));
     }
-    assert_eq!(rules("memory = \"5GB\"", 20, url.clone()), []);
-    let by_hand = rules("memory = \"3GB\"\nconnections = 100", 20, url.clone());
+    for (resources, says, taken) in [
+        (
+            "memory = \"3GB\"",
+            "write memory = \"5GB\" for every relay live",
+            "memory = \"5GB\"",
+        ),
+        (
+            "memory = \"3GB\"\nconnections = 100",
+            "write connections = \"auto\" and memory = \"5GB\" for every relay live",
+            "memory = \"5GB\"\nconnections = \"auto\"",
+        ),
+        (
+            "memory = \"5GB\"\nconnections = 100",
+            "write connections = \"auto\" for every relay live",
+            "memory = \"5GB\"\nconnections = \"auto\"",
+        ),
+        (
+            "memory = \"9GB\"\n[resources.memory_parts]\ncollect = \"1GB\"",
+            "write collect = \"2GB\" in [resources.memory_parts] for every relay live",
+            "memory = \"9GB\"\n[resources.memory_parts]\ncollect = \"2GB\"",
+        ),
+        // The larger part does not fit beside the others in the memory of the file.
+        (
+            "memory = \"4GB\"\n[resources.memory_parts]\ncollect = \"1GB\"",
+            "the collect part needs 1.4 GB: write memory = \"5GB\" and collect = \"2GB\" in [resources.memory_parts] for \
+             every relay live",
+            "memory = \"5GB\"\n[resources.memory_parts]\ncollect = \"2GB\"",
+        ),
+    ] {
+        for relays in [20, 300] {
+            let ([active, live, _], short) = check(resources, relays, url.clone());
+            assert!(active == 1_000 && live < 1_000, "{resources}: {live}");
+            let [message] = &short[..] else {
+                panic!("{resources}: {short:?}");
+            };
+            assert!(message.contains("1,000 active relays"), "{message}");
+            assert!(message.contains(says), "{message}");
+            let after = check(taken, relays, url.clone());
+            assert_eq!(after, ([1_000, 1_000, 400], Vec::new()), "{taken}");
+        }
+    }
+    // Every relay is live, and history has what is left of the room for 1,431: 800 is the number for the bandwidth.
+    let (sizes, short) = check("memory = \"5GB\"\nbandwidth = \"10MB/s\"", 20, url.clone());
+    assert_eq!(sizes, [1_000, 1_000, 431]);
+    let says = "write memory = \"6GB\" for the full speed of history";
+    assert!(short.len() == 1 && short[0].contains(says), "{short:?}");
+    let after = check("memory = \"6GB\"\nbandwidth = \"10MB/s\"", 20, url.clone());
+    assert_eq!(after, ([1_000, 1_000, 800], Vec::new()));
+
+    // The part of the file has room for 1,121.
+    let part = "memory = \"9GB\"\n[resources.memory_parts]\ncollect = \"1.3GB\"";
+    let (sizes, short) = check(part, 20, url.clone());
+    assert_eq!(sizes, [1_000, 1_000, 121]);
+    let says = "is below the 1.4 GB that it needs; write collect = \"2GB\" in [resources.memory_parts] for the full";
+    assert!(short.len() == 1 && short[0].contains(says), "{short:?}");
+
+    // A cap leaves about half of them live: both warnings count the relays of the registry.
+    let ([_, live, _], short) = check(capped, 500, url.clone());
+    let says = "every relay that transfer_per_month leaves live gets a live socket";
+    let counts = format!("about {live} of the 1,000 relays are live");
     assert!(
-        by_hand.iter().all(|(rule, _)| rule != "registry-relays"),
-        "{by_hand:?}"
+        live < 1_000
+            && short.len() == 2
+            && short[0].starts_with(says)
+            && short[1].contains(&counts),
+        "{live}: {short:?}"
     );
 
-    // 12,000 relays: 12,400 sockets of 464 KiB and 0.77 GB beside them are 6.66 GB, and the most of collect is 5.97 GB.
-    runtime.block_on(async {
-        let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
-                   SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
-                   FROM generate_series(1001, 12000) g";
-        db.postgres().execute(sql, &[]).await.unwrap();
-    });
-    let named = rules("memory = \"64GB\"", 20, url.clone());
-    let [(rule, message)] = &named[..] else {
-        panic!("{named:?}");
-    };
-    assert_eq!(rule, "registry-relays");
-    assert!(
-        message.contains("12,000 active relays, and the collect part is 5.97 GB at most, which holds 10,946 sockets")
-            && message.contains(" Write collect = \"7GB\" in [resources.memory_parts], with memory >= \"10GB\""),
-        "{message}"
+    // Their 100,400 sockets need 48.5 GB, above the most of collect: the warning names the part by hand, and the memory
+    // that holds it beside the 2.08 GB of the other services.
+    grow(1_001, 100_000);
+    let ([active, live, history], short) = check("memory = \"5GB\"", 300, url.clone());
+    assert_eq!((active, history), (100_000, 20));
+    let says = "write memory = \"52GB\" and collect = \"49GB\" in [resources.memory_parts] for every relay live";
+    assert!(live < 100_000 && short[0].contains(says), "{short:?}");
+    let written = "memory = \"52GB\"\n[resources.memory_parts]\ncollect = \"49GB\"";
+    assert_eq!(
+        check(written, 300, url),
+        ([100_000, 100_000, 400], Vec::new())
     );
-    let part = "memory = \"64GB\"\nmemory_parts = { collect = \"7GB\" }";
-    assert_eq!(rules(part, 20, url), []);
 }
 
 /// Property: with `clickhouse` by hand the memory that no service takes has a note that says how much it is and which key

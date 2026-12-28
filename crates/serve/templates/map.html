@@ -28,5 +28,9 @@
   {%- endfor -%}
   <tr><td><b><span class="words">all networks</span></b></td><td class="num"><b>{{ fmt::number(networks.total) }}</b></td><td class="num"><b>{{ self.or_dash(networks.addresses) }}</b></td><td class="num"><b>{{ self.or_dash(networks.addresses_cdn) }}</b></td></tr></tbody></table>
 </section>
+<section class="block c-12" id="answered" aria-labelledby="h-answered">
+  <div class="head"><h2 id="h-answered">Relays that answered per day</h2></div>
+  {{ per_day }}
+</section>
 </div>
 {% endblock %}

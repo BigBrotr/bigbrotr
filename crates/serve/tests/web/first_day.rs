@@ -155,6 +155,8 @@ async fn first_hour_has_numbers() {
     let since = status["seen"]["since_ms"].as_i64().unwrap();
     let since = bigbrotr_core::time::created(u64::try_from(since / 1000).unwrap());
     let read = &status["roles"]["collect"]["relays"];
+    // 18 with a live socket, one that connects and one that waits
+    let collected = 20;
     for reader in ["visitor", "operator"] {
         let home = match reader {
             "visitor" => get(addr, "/").await,
@@ -176,9 +178,10 @@ async fn first_hour_has_numbers() {
             "kind 1 (short text note) 2".to_owned(),
             "kind 0 (user metadata) 1".to_owned(),
             format!(
-                "The past: {} of {} relays are done",
+                "The past: {} of {} relays done, {} begun",
                 count(&read["history_done"]),
-                count(&read["history"])
+                collected,
+                count(&read["history_begun"])
             ),
             "not yet numbers of the network".to_owned(),
         ] {
@@ -195,9 +198,9 @@ async fn first_hour_has_numbers() {
     let coverage = tags(coverage.text());
     let text = words(&coverage);
     let done = format!(
-        "has asked {} of {} relays for all that it wants of the past so far",
+        "The past: {} of {collected} relays done, {} begun. This installation asks the others in turn.",
         count(&read["history_done"]),
-        count(&read["history"])
+        count(&read["history_begun"])
     );
     assert!(text.contains(&done), "{text}");
     assert!(
@@ -360,6 +363,43 @@ async fn home_from_the_first_minute() {
     assert!(!text.contains("the last 24 hours"), "{text}");
 }
 
+// Property (`web::a_shared_reason_is_said_once`): before the first count the catalogue says once when that is, and once that
+// the number of a month comes after its end; a row has the word of its case, and no sentence that stands over it. Source of
+// truth: the first count of `/v1/stats` over the same socket, docs/spec/web.md#stats-index.
+#[tokio::test]
+async fn the_catalogue_says_a_shared_reason_once() {
+    let db = first_hour().await;
+    collecting(&db).await;
+    // it began today: the first full day has not ended
+    ch(&db, "TRUNCATE TABLE config_log").await;
+    let began = r#"INSERT INTO config_log (at, provenance, levels, since) VALUES (now64(3), 'all', '{"default":"full"}', 0)"#;
+    ch(&db, began).await;
+    let addr = serve(&db).await;
+    let first = asked(addr, "/v1/stats", OPS).await.ok()["first_count"]["at_ms"].clone();
+    let first =
+        bigbrotr_core::time::created(u64::try_from(first.as_i64().unwrap() / 1000).unwrap());
+    let page = tags(asked(addr, "/stats", OPS).await.text());
+    let text = words(within(&page, "main"));
+    // no number yet, so no table of the numbers
+    assert!(page.iter().all(|tag| tag.get("id") != Some("numbers")));
+    let first = format!("{} {} UTC", &first[..10], &first[11..16]);
+    for once in [
+        &*format!("the first full day is counted at {first}"),
+        "the number of a whole month is counted after the end of the month",
+    ] {
+        assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
+    }
+    assert!(!text.contains("counted once a day"), "{text}");
+    let rows = crate::questions::rows(&page, "questions");
+    let with = |now: &str| {
+        let own = rows.iter().filter_map(|row| row.get(1));
+        own.filter(|own| *own == now).count()
+    };
+    assert!(with("not yet") > 9, "{rows:?}");
+    // an answer of a day, or of one relay
+    assert!(with("not yet: after the next count") > 1, "{rows:?}");
+}
+
 // Property (`web::home_by_shape`): each installation opens with the number of what it does: one that only checks relays with
 // those that are up of all that it knows and their last days, one that holds imports with the events imported, an ordinary
 // one with the events; and no tile says 0 for a thing that the installation does not do. Source of truth: the documents of
@@ -478,8 +518,8 @@ async fn author_of_today_has_a_name() {
         // r3 is a read relay
         "2 write relays declared",
         "7 events seen",
-        "Not here: the kinds of its events, the relays that had its events, its followers and other counts, \
-         the followers that it gained and lost (not yet: after the next count). They",
+        "Not here: the kinds of its events, the relays that had its events, the relays of each of its events, \
+         its followers and other counts, the followers that it gained and lost (not yet: after the next count). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }

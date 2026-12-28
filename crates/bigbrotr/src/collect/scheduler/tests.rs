@@ -105,6 +105,7 @@ async fn overflow_window_covers() {
                 recovered: Vec::new(),
                 range: Range::default(),
                 walks_history: true,
+                sync: None,
             });
         }
         let ways = Ways::open(2, state.iter().map(|r| r.id));

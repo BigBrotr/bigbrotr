@@ -26,8 +26,8 @@ use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
 use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
-    Checked, Config, Connections, DiskFreeMin, Finding, IndexRow, Relays, by_hand, kinds, need,
-    room, size, sockets_of_need, whole_gb,
+    Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
+    kinds, live_above_the_cap, size, sized_values, whole_gb,
 };
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
@@ -73,7 +73,7 @@ pub(crate) fn compare(
         Err(why) => registry_not_read(checked, why),
     };
     if let Some(active) = relays {
-        above_the_seed_list(checked, active);
+        of_the_registry(checked, active);
     }
     // The disk and the parts of the record are in system tables that `reader` has no grant for.
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
@@ -340,53 +340,32 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     Some(count)
 }
 
-/// With `"discovered"` the file is sized for the seed list. Where the registry has more `active` relays and `memory` is
-/// below their computed need, one warning names the size for these, in place of the one that counts the list. Where the
-/// most that collect takes by itself does not hold them, it names the part by hand that does.
-fn above_the_seed_list(checked: &mut Checked, active: u64) {
-    let Some((config, derived)) = checked.valid.as_ref() else {
+/// The connections, their warning and what follows them for the `relays` that collect reads by the registry, as collect
+/// itself sizes them, in place of those of the file or of the seed list. A registry with no relay yet says nothing: the
+/// list says what comes.
+fn of_the_registry(checked: &mut Checked, relays: u64) {
+    let Some((config, derived)) = checked.valid.as_mut() else {
         return;
     };
-    let listed = derived.load.relays;
-    let is_sized = matches!(config.relays, Relays::Discovered)
-        && matches!(config.connections, Connections::Auto)
-        && derived.collects;
-    if !is_sized || active <= listed {
+    if relays == 0 || !derived.collects {
         return;
     }
-    let sockets = sockets_of_need(active, config.bandwidth);
-    let message = match need(sockets, &derived.layout) {
-        Some(need) if need > derived.memory => format!(
-            "the registry has {} active relays and the seed list {}: their computed need is {} GB, and memory is {} \
-             GB. Write memory = \"{}\" for every relay live and the full speed of history",
-            thousands(active),
-            thousands(listed),
-            gb1(need),
-            gb(derived.memory),
-            size::text(whole_gb(need)),
-        ),
-        None => {
-            let Some((part, memory)) = by_hand(sockets, &derived.layout) else {
-                return;
-            };
-            let most = derived.layout.most_of_collect();
-            format!(
-                "the registry has {} active relays, and the collect part is {} GB at most, which holds {} sockets. \
-                 Write collect = \"{}\" in [resources.memory_parts], with memory >= \"{}\", for every relay live",
-                thousands(active),
-                gb(most),
-                thousands(room(most)),
-                size::text(part),
-                size::text(memory),
-            )
+    derived.for_relays(relays);
+    let warnings = [
+        connections_short(config, derived),
+        live_above_the_cap(derived),
+    ];
+    for (key, value) in sized_values(config, derived) {
+        for row in checked.values.iter_mut().filter(|row| row.key == key) {
+            row.value = value.clone();
         }
-        _ => return,
-    };
-    let of_the_list = ["out-of-live", "history-pool"];
+    }
     checked
         .warnings
-        .retain(|w| !of_the_list.contains(&w.rule.as_str()));
-    warn(checked, "resources.memory", "registry-relays", message);
+        .retain(|w| !OF_THE_RELAYS.contains(&w.rule.as_str()));
+    for (key, rule, message) in warnings.into_iter().flatten() {
+        warn(checked, key, rule, message);
+    }
 }
 
 fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {

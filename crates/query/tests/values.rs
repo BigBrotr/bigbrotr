@@ -6,6 +6,7 @@
 
 mod common;
 
+use bigbrotr_core::doc::thousands;
 use bigbrotr_query::Newest;
 use bigbrotr_query::plan::Table;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -100,10 +101,15 @@ async fn refusal_names_fewer() {
         assert_eq!(fix, ["fewer authors", "use SQL for scans"]);
         // the first budget has room for the read and not for the bodies after it, the second for none
         let why = if estimate <= rows {
-            format!("the next read of the plan by_author takes about {estimate} rows, more than")
+            format!(
+                "the next read, of the events of these authors, takes about {} rows, more than",
+                thousands(estimate)
+            )
         } else {
             format!(
-                "the plan by_author would read about {estimate} rows; the budget is {rows} rows"
+                "to read the events of these authors takes about {} rows; the budget is {} rows",
+                thousands(estimate),
+                thousands(rows)
             )
         };
         assert_eq!(estimate <= rows, rows == 90_000, "{estimate}");

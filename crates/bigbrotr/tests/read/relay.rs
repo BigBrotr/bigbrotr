@@ -4,15 +4,17 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::schema::validate;
 use super::common::terminal;
-use super::record::{self, DAY, HOUR, MIN, R};
+use super::record::{self, Chk, DAY, HOUR, MIN, R};
 use super::{bigbrotr, config, env, pages, problem, text};
 
 /// The relays of the host `nos.lol`, each a relay of its own, and one of another host.
@@ -347,16 +349,95 @@ async fn header_names_url_and_number() {
         block,
         "ok wss://nos.lol:8080 · relay 18 · blocked (was active)"
     );
+    // no role runs, so nothing checks it now
     let unblock = first(run(&["relay", "unblock", "18"], &env));
-    assert!(
-        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · active · unblocked, being checked"),
-        "{unblock}"
+    assert_eq!(
+        unblock,
+        "ok wss://nos.lol:8080 · relay 18 · active · unblocked"
     );
     // the relay was active: nothing says that it gave no answer
     let show = run(&["relay", "show", "18"], &env);
     assert!(
         !show.contains("answer for days") && !show.contains("does not answer"),
         "{show}"
+    );
+}
+
+/// Collect ticks now, or gave its last tick two minutes ago.
+async fn collect(db: &TempDb, runs: bool) {
+    let at = record::now_ms() - if runs { 0 } else { 2 * MIN };
+    let row = Governor {
+        at: SystemTime::now(),
+        credit: 1,
+        cap: 1,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 1,
+        wanted: 0,
+        reason: "calm".to_owned(),
+        stages: json!({ "collect": { "at_ms": at } }),
+    };
+    governor::upsert(db.postgres(), &row).await.unwrap();
+}
+
+// Property: `relay unblock` says who asks the relay next, and only what is so: collect where it runs and the relay is
+// active, else the census where it runs; with neither, or with the relay out of the list of `[collect] relays`, that
+// nothing asks it. A relay that is not blocked has no next one. Source of truth: docs/spec/census.md#cadence
+// ("Unblocked") and docs/spec/cli.md#relay; the rows written here.
+#[tokio::test]
+async fn unblock_says_who_asks() {
+    let (db, _) = installed().await;
+    let listed = ["wss://nos.lol:8080", "wss://relay.example.com"];
+    let file = config(&db, "relay-unblock", &listed, None);
+    let env = env(&db, &file).await;
+    let unblocked = async |id: u32, was: &str| {
+        let sql = format!(
+            "UPDATE relay SET state = 'blocked' WHERE id = {id}; \
+             INSERT INTO relay_state_log (relay, at, from_state, to_state, reason) \
+             VALUES ({id}, now(), '{was}', 'blocked', 'relay-block')"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        let doc = document(&["relay", "unblock", &id.to_string()], &env);
+        assert_eq!(
+            (&doc["state"], &doc["changed"]),
+            (&json!(was), &json!(true))
+        );
+        doc["next"].clone()
+    };
+    assert_eq!(unblocked(18, "active").await, "not_running");
+    collect(&db, false).await;
+    assert_eq!(unblocked(18, "active").await, "not_running");
+    collect(&db, true).await;
+    assert_eq!(unblocked(18, "active").await, "collect");
+    // collect reads no dormant relay
+    assert_eq!(unblocked(18, "dormant").await, "not_running");
+    // a census that was killed leaves its row
+    let killed = "INSERT INTO role_status VALUES ('census', now() - interval '1 hour', 'running', now(), '{}')";
+    db.postgres().batch_execute(killed).await.unwrap();
+    assert_eq!(unblocked(18, "dormant").await, "not_running");
+    let runs = "UPDATE role_status SET at = now() WHERE role = 'census'";
+    db.postgres().batch_execute(runs).await.unwrap();
+    assert_eq!(unblocked(18, "dormant").await, "census");
+    assert_eq!(unblocked(20, "active").await, "collect");
+    collect(&db, false).await;
+    assert_eq!(unblocked(20, "active").await, "census");
+    assert_eq!(unblocked(19, "active").await, "not_listed");
+
+    let again = document(&["relay", "unblock", "18"], &env);
+    assert_eq!(
+        (&again["changed"], &again["next"]),
+        (&json!(false), &Value::Null)
+    );
+    let text = pages::printed(&["relay", "unblock", "18"], &env);
+    assert!(
+        text.contains("dormant, not blocked: nothing changed"),
+        "{text}"
     );
 }
 
@@ -425,6 +506,34 @@ async fn show_says_why_a_relay_is_not_read() {
         let asks = format!("Block {of} (no relay of the registry)?");
         assert_eq!(question.lines().next(), Some(asks.as_str()), "{question}");
     }
+}
+
+// Property (`relay::the_rounds_agree`): the rows `limited` and `rounds` count the same rounds, those of the census: a new
+// connection of collect that failed while its live socket got answers is in neither, and one of the census in both.
+// Source of truth: docs/spec/api.md#res-relay (`limited`, `open_success`) and the rows written here.
+#[tokio::test]
+async fn the_rounds_agree() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    let limited = |at: i64, method: u8| {
+        let open = Chk::census("open", 17, 1, at + MIN, "fail").reason("timeout");
+        let live = Chk::live(17, 1, at, at + 4 * MIN);
+        [Chk { method, ..open }, live]
+    };
+    let rows = [
+        limited(now - 9 * HOUR, 128),
+        limited(now - 8 * HOUR, 128),
+        limited(now - 7 * HOUR, 1),
+    ];
+    record::checks(&db, &rows.concat()).await;
+    let doc = document(&["relay", "show", "17"], &env);
+    let counts = |field: &str| doc[field]["limited"].clone();
+    assert_eq!(doc["limited"]["count"], 1, "{}", doc["limited"]);
+    assert_eq!(counts("open_success"), 1, "{}", doc["open_success"]);
+    let shown = text(&bigbrotr(&["relay", "show", "17"], &env, "").stdout);
+    let row = |label: &str| shown.lines().find(|l| l.starts_with(label)).unwrap();
+    assert!(row("limited\t").contains("1 round in 24"), "{shown}");
+    assert!(row("rounds\t").contains("\t1 limited"), "{shown}");
 }
 
 // Property: `relay check` of a replay relay finds its class: the text holds the class, `--json` prints
@@ -948,19 +1057,40 @@ async fn list_all_pages() {
         assert!(row.starts_with(&format!("{url}\tactive\t")), "{row}");
     }
     let args = [&list[..], &["--all"]].concat();
-    let (code, shown) = terminal::run(&args, "", |c| {
-        c.envs(env.iter().map(|(k, v)| (*k, v)));
-    });
-    assert_eq!(code, Some(0), "{shown}");
+    let on_a_terminal = |args: &[&str]| {
+        let (code, shown) = terminal::run(args, "", |c| {
+            c.envs(env.iter().map(|(k, v)| (*k, v)));
+        });
+        assert_eq!(code, Some(0), "{shown}");
+        shown
+    };
+    let shown = on_a_terminal(&args);
     let lines: Vec<&str> = shown.lines().collect();
-    // The header, the rows, and the four lines of the footer.
-    assert_eq!(lines.len(), 255, "{shown}");
+    // The header, the rows, and the footer: no relay waits, refuses, is a candidate or an alias.
+    assert_eq!(lines.len(), 253, "{shown}");
     assert!(lines[0].starts_with("RELAY "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")
             && lines[250].starts_with("wss://r250.example ")
     );
-    assert!(lines[251].starts_with("250 matching"), "{shown}");
+    assert_eq!(
+        lines[251..],
+        ["250 matching", "collected 250 · known 250"],
+        "{shown}"
+    );
+    // With `-v` the counts of 0 and the addresses too: no check of these relays has ended.
+    let shown = on_a_terminal(&[&args[..], &["-v"]].concat());
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 4..],
+        [
+            "250 matching",
+            "collected 250 on addresses that are not checked yet · known 250",
+            "wait (rate limit) 0 · refuse this installation 0",
+            "candidates 0 (--candidates) · aliases 0 (--scope known --state alias)"
+        ],
+        "{shown}"
+    );
 
     let next = walk[0]["next"].as_str().unwrap();
     let out = bigbrotr(&["relay", "list", "--json", "--cursor", next], &env, "");

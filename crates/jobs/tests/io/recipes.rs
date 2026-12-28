@@ -1,6 +1,6 @@
 //! The SQL recipes of v0.4 and the reference analyses (docs/spec/api.md#sql-recipes), run from the pages of the guide,
 //! docs/guide/sql-recipes.md and docs/guide/reference-analyses.md, as the user `reader` over a record that the jobs have
-//! filled; the analyses also in DuckDB over the export of the same record. Each expected answer comes from the events
+//! filled, and in DuckDB over the export of the same record. Each expected answer comes from the events
 //! written here or from a query over the raw tables, never from a view.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,7 @@ use crate::views::{
 const CUT_END: u64 = NEXT + DAY;
 
 /// The fenced `sql` blocks of a page of the guide, by the name in their first line, `-- NAME. ` or `-- NAME: `.
-fn page(name: &str) -> BTreeMap<String, String> {
+pub(crate) fn page(name: &str) -> BTreeMap<String, String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/guide")
         .join(name);
@@ -157,6 +157,17 @@ async fn v04_run() {
         .collect();
     assert!(sizes.is_sorted_by(|a, b| a >= b), "{got:?}");
     assert_eq!(sorted(got), sorted(rig.read(&direct(&requests)).await));
+    // before the first day whose requests are read, a mark is not known, and no 0
+    let new = Rig::new().await;
+    new.write(&all_events()).await;
+    let first_day = read_in_order(&new, &query(&page["11"], &month)).await;
+    assert!(!first_day.is_empty());
+    for row in &first_day {
+        assert_eq!(
+            row.split(' ').skip(1).take(2).collect::<Vec<_>>(),
+            [r"\N"; 2]
+        );
+    }
 
     let authors = |cut: i32| {
         format!(
@@ -208,6 +219,134 @@ async fn one_time_kinds_are_seen() {
     // 161 keys
     let row = |kind: u16| format!("{kind} 40 1 0.2484");
     assert_eq!(got, [row(445), row(1059), row(40_404)]);
+}
+
+/// The cells of a row in the one form of both engines: a time with no zone and no zero at its end, a whole number of a
+/// `Float64` with no `.0`, `NULL`.
+fn cells(row: &str) -> String {
+    let cell = |cell: &str| {
+        let cell = cell.trim_end_matches("+00");
+        let is_time = cell.contains(':') && cell.contains('.');
+        let cell = if is_time {
+            cell.trim_end_matches('0').trim_end_matches('.')
+        } else if cell.parse::<f64>().is_ok() {
+            cell.trim_end_matches(".0")
+        } else {
+            cell
+        };
+        cell.replace("\\N", "NULL")
+    };
+    row.split([' ', ','])
+        .map(cell)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+// Property: every recipe whose first line does not say "ClickHouse only" gives the same rows in the same order as `reader`
+// and in DuckDB over the export of the same record, with `:=` for the `=` of a view there; the others name what a folder
+// lacks. The three that no other test runs give the rows of their question: an article with each relay that had it, once
+// for two addresses of one relay and for two ways in which it gave the copy; what entered after an insert day and no row
+// of that day; one note in 16 by its id. Source of truth: the events written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_on_both_engines() {
+    let a = author(1);
+    let ev = |kind: u16, author: &str, at: u64, id: String| Ev::new(kind, author, at, &id, D);
+    let mut events = all_events();
+    events.extend([
+        ev(1, &a, DEC + 60, id(80)).tag(&["t", "bitcoin"]),
+        ev(1, &a, DEC + DAY + 60, id(81)).tag(&["t", "bitcoin"]),
+        ev(1, &a, DEC + DAY + 61, id(82)).text("about NEGENTROPY"),
+        ev(4, &a, NOV + 95, id(83)).seen(2, "req", T, D),
+        ev(30_023, &a, NOV + 96, id(84))
+            .unseen()
+            .seen(2, "req", T + 2, D)
+            .seen(2, "live", T + 3, D)
+            .seen(1, "req", T + 1, D)
+            .seen(3, "req", T, D),
+        // the ids of the sample, one of them stored without its tags, and one that is just outside of it
+        ev(1, &a, NOV + 97, hex32(0x0f, 85)).tag(&["t", "nostr"]),
+        ev(1, &a, NOV + 98, hex32(0x01, 86)),
+        ev(1, &a, NOV + 99, hex32(0x02, 87)),
+        ev(1, &a, NOV + 100, hex32(0x04, 89)).level("meta"),
+        ev(7, &a, NOV + 99, hex32(0x03, 88)),
+    ]);
+    // the keys of recipe 15, one in 16 of all: each signed one group message, and one of them a note too
+    events.extend((0..30).map(|n| ev(445, &hex32(0x05, n), NOV + n, id(100 + n))));
+    events.push(ev(1, &hex32(0x05, 0), NOV + 40, id(140)));
+    let rig = record_of(&events).await;
+    let dir = Dir::new(&rig.db);
+    let folder = dir.join("whole");
+    let noon = (i64::from(LAST) + 1) * 86_400_000 + 43_200_000;
+    let done = export_at(&rig.db, command(&folder), noon).await.unwrap();
+    assert_eq!(done.0.unwrap().cut.as_of.to_string(), AS_OF);
+
+    let first = id(1);
+    let event = "9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b";
+    let key = "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742";
+    let day = ("'2026-12-01'", "'2026-12-09'");
+    let relays = [("wss://relay.damus.io", A), ("wss://nos.lol", B)];
+    let of_two = [&[day][..], &relays].concat();
+    let values = |n: &str| match n {
+        "1" | "2" => vec![(event, &*first)],
+        "4" | "5" => vec![(key, &*a)],
+        "12" | "17" => vec![day],
+        "13" => of_two.clone(),
+        _ => Vec::new(),
+    };
+    // the ranges of the page are those of the fixture
+    assert_eq!([NOV, DEC], [1_793_491_200, 1_796_083_200]);
+    let month = "created_at >= 1793491200 AND created_at < 1796083200";
+    let articles = format!(
+        "SELECT e.created_at, lower(hex(e.id)) AS i, lower(hex(e.pubkey)), {{url}} AS u, p.fs FROM {{pairs}} AS p \
+         JOIN {{events}} AS e ON e.created_at = p.created_at AND e.id = p.id WHERE e.kind = 30023 AND e.{} \
+         ORDER BY e.created_at, i, u",
+        month.replace("AND ", "AND e.")
+    );
+    let entered = format!(
+        "SELECT toDate(ins), kind, count() FROM {{events}} WHERE {month} AND ins > {D} GROUP BY ins, kind ORDER BY ins, kind"
+    );
+    let want = BTreeMap::from([
+        ("16", rig.read(&direct(&articles)).await),
+        ("17", rig.read(&direct(&entered)).await),
+        ("18", vec!["4 0.3333".to_owned()]),
+    ]);
+    let twice = want["16"].iter().filter(|row| row.contains(&id(84)));
+    assert_eq!(twice.count(), 2, "{want:?}");
+    assert!(want["17"].len() > 1, "{want:?}");
+
+    let page = page("sql-recipes.md");
+    let duck = has_duckdb();
+    let mut only_here = Vec::new();
+    for (n, text) in &page {
+        if text.lines().next().unwrap().ends_with("ClickHouse only") {
+            only_here.push(&**n);
+            continue;
+        }
+        let sql = query(text, &values(n));
+        let here = read_in_order(&rig, &sql).await;
+        let here: Vec<String> = here.iter().map(|row| cells(row)).collect();
+        assert!(!here.is_empty(), "recipe {n}");
+        if let Some(want) = want.get(&**n) {
+            let want: Vec<String> = want.iter().map(|row| cells(row)).collect();
+            assert_eq!(here, want, "recipe {n}");
+        }
+        if duck {
+            // the brackets of a view alone hold a `name = '`
+            let macros = ["id", "author", "name", "value", "kinds"];
+            let there = sql.lines().map(|line| {
+                let is_view = line.starts_with("FROM bb.") && line.contains('(');
+                let names = macros.iter().filter(|_| is_view);
+                names.fold(line.to_owned(), |line, name| {
+                    line.replace(&format!("{name} = "), &format!("{name} := "))
+                })
+            });
+            let there: Vec<String> = there.collect();
+            let got = duckdb(&folder, &there.join("\n"));
+            let got: Vec<String> = got.iter().map(|row| cells(row)).collect();
+            assert_eq!(got, here, "recipe {n} in DuckDB");
+        }
+    }
+    assert_eq!(only_here, ["3", "8", "9"]);
 }
 
 /// The answers of A01 to A08, computed from the events: each row as its cells joined by a space.

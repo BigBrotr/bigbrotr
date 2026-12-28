@@ -107,7 +107,25 @@ impl Rig {
     /// A migrated pair with the relays 1 (`A`), 2 (`B`), 3 (`ALIAS`, an alias of 1) and 4 (the pseudo relay of an
     /// import), each table done up to the day before `D`, and collect stopped cleanly: every day before now is closed.
     pub(crate) async fn new() -> Rig {
-        let db = TempDb::new().await;
+        let rig = Rig::over(TempDb::new().await).await;
+        rig.ch(&format!(
+            "INSERT INTO relays (id, url, network, host) VALUES (1, '{A}', 'clearnet', 1), (2, '{B}', 'clearnet', 2), \
+             (3, '{ALIAS}', 'clearnet', 3), (4, 'import:corpus', 'import', 0)"
+        ))
+        .await;
+        rig.ch("INSERT INTO relay_canon VALUES (3, 1, 7, now64(3), 'alias-test')")
+            .await;
+        rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
+            .await;
+        for table in TABLES.iter().chain(&["deletion_log"]) {
+            rig.checkpoint(table, D - 1, "ok").await;
+        }
+        rig.pg("UPDATE collect_stop SET clean = true").await;
+        rig
+    }
+
+    /// `db` with the user of its dictionary, and with the rows that it has.
+    pub(crate) async fn over(db: TempDb) -> Rig {
         let rig = Rig {
             url: db.postgres_url(),
             db,
@@ -122,19 +140,6 @@ impl Rig {
             rig.db.name()
         ))
         .await;
-        rig.ch(&format!(
-            "INSERT INTO relays (id, url, network, host) VALUES (1, '{A}', 'clearnet', 1), (2, '{B}', 'clearnet', 2), \
-             (3, '{ALIAS}', 'clearnet', 3), (4, 'import:corpus', 'import', 0)"
-        ))
-        .await;
-        rig.ch("INSERT INTO relay_canon VALUES (3, 1, 7, now64(3), 'alias-test')")
-            .await;
-        rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
-            .await;
-        for table in TABLES.iter().chain(&["deletion_log"]) {
-            rig.checkpoint(table, D - 1, "ok").await;
-        }
-        rig.pg("UPDATE collect_stop SET clean = true").await;
         rig
     }
 

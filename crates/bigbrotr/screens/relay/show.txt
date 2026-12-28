@@ -14,7 +14,7 @@ live        socket connected · sockets live 1, history 1
             0.4 % of the new events of the last 24 h came from no other relay
 received    544,918 in the last 24 h · 0 announced
             1,733,207 in all · 9,104,331 announced · 0 rejected
-history     from 2021-01-01 · 98.0 % of the window covered
+history     back to 2021-01, but for 3 d · still asking
             last history session ok
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
             beside 1,294 relays that covered it · 66.2 % declared by the author
@@ -41,6 +41,5 @@ latency     24 h median from this installation · 48 checks
             open 188 ms · read 240 ms
 rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
 asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
-alerts      none
 more:       bigbrotr stats relay wss://relay.example.com
             bigbrotr relay show wss://relay.example.com -v
