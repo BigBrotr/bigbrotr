@@ -280,6 +280,8 @@ pub struct Coverage {
     /// of all of them.
     events: HashMap<RelayId, u64>,
     apart: u64,
+    /// Per relay, what each session of the operator covered, with its events: those inside the range are of its months.
+    syncs: HashMap<RelayId, BTreeMap<SessionId, (Window, u64)>>,
     bytes: u64,
 }
 
@@ -302,7 +304,8 @@ pub struct Received {
     pub bytes: u64,
 }
 
-/// What the sessions of the range of a relay, or of a host, received in a part of the last 24 h (docs/spec/flow.md#history-days).
+/// What the sessions of the range of a relay, or of a host, received in a part of the last 24 h
+/// (docs/spec/flow.md#history-days).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
     pub events: u64,
@@ -338,6 +341,10 @@ impl Coverage {
             };
             *sum = sum.saturating_add(s.found);
             self.bytes = self.bytes.saturating_add(s.bytes);
+            if s.sync {
+                let syncs = self.syncs.entry(s.relay).or_default();
+                syncs.insert(s.id, (s.window, s.found));
+            }
         }
     }
 
@@ -349,9 +356,14 @@ impl Coverage {
         }
     }
 
-    /// The events that the sessions of the range of `relay` received.
-    pub fn events(&self, relay: RelayId) -> u64 {
-        self.events.get(&relay).copied().unwrap_or(0)
+    /// The events that the sessions of `range`, the range of `relay`, received, with those of the operator inside it.
+    pub fn events(&self, relay: RelayId, range: Window) -> u64 {
+        let events = self.events.get(&relay).copied().unwrap_or(0);
+        let syncs = self.syncs.get(&relay).into_iter();
+        syncs
+            .flat_map(BTreeMap::values)
+            .filter(|(w, _)| range.t_from <= w.t_from && w.t_to <= range.t_to)
+            .fold(events, |sum, (_, n)| sum.saturating_add(*n))
     }
 
     /// What history received from each relay since `from_ms`, an instant of the last 24 h, by the end of each session; a

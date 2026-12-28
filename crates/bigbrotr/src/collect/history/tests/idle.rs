@@ -367,3 +367,23 @@ async fn a_probe_goes_before_the_next_range() {
     assert_eq!(runner.probing, HashSet::from([new]));
     assert!(runner.runs.is_empty());
 }
+
+// Property: a relay of class `nip77` whose last probe is over a day old and that asked for a login is probed an hour after
+// it asked first, not at once: a refusal of some minutes would give it the class `paged` or `live` for a week. Source of
+// truth: docs/spec/collect.md#class, the times by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_short_refusal_gives_no_probe() {
+    let db = TempDb::new().await;
+    let net = served_by(1, ReplayClass::Nip77(Nip77::default())).await;
+    let (mut runner, _reports, relays, clock) = runner_of(&db, &net, Class::Nip77).await;
+    let two_days_ago = START_S - 2 * 86_400;
+    super::asks::write_class_at(&db, relays[0], Class::Nip77, two_days_ago).await;
+    // At credit 0 each relay that is due waits for its probe.
+    runner.parts.credit.set(0);
+    runner.logins.insert(relays[0], START_S);
+    for (at, due) in [(3_599, 0), (3_600, 1)] {
+        clock.store(START_S + at, Ordering::SeqCst);
+        runner.step().await;
+        assert_eq!(runner.unprobed.len(), due, "{at} s after the refusal");
+    }
+}

@@ -250,7 +250,7 @@ fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
 /// The range of `relay` for every kind, from `top`, the start of its first history session, down to `since` or to where
 /// the relay stops history (`stop`); empty when these are above `top`. `None`: the relay walks no history
 /// (`Relay::walks_history`).
-fn range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+pub(crate) fn range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     if !relay.walks_history {
         return None;
     }

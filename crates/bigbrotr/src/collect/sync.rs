@@ -13,6 +13,9 @@ use bigbrotr_store::pg::rows::job::SyncRow;
 /// next refusal (docs/spec/collect.md#relay-sync; start value): twice the time in which a relay that asked for a login is
 /// probed again.
 const REFUSED_S: u64 = 2 * 86_400;
+/// A window whose relay asked for a login waits this long at most for the probe (start value), which comes within a day.
+/// Less than `REFUSED_S`, or the refusal after a probe with no result would be a first one each time.
+const WAIT_S: u64 = 36 * 3_600;
 
 #[derive(Debug, Default)]
 pub(super) struct Syncs(BTreeMap<i64, Asked>);
@@ -24,8 +27,8 @@ struct Asked {
     left: Window,
     /// The row says `running`.
     runs: bool,
-    /// The first refusal since a session covered a part of the window, Unix seconds.
-    refused: Option<u64>,
+    /// The first refusal since a session covered a part of the window, and the last one, Unix seconds.
+    refused: Option<(u64, u64)>,
     /// How its last session ended.
     last: Option<Status>,
     /// How it ended, `done` or not, until the row says so.
@@ -45,9 +48,13 @@ pub(super) struct Came {
 }
 
 impl Asked {
-    /// The relay refused it at `at`: whether it is asked again after that.
+    /// The relay refused it at `at`: whether it is asked again after that. A refusal long after the last one is a first one:
+    /// the relay was not asked in between, as at credit 0.
     fn refused_at(&mut self, at: u64) -> bool {
-        at < self.refused.get_or_insert(at).saturating_add(REFUSED_S)
+        let goes_on = |(_, last): &(u64, u64)| at < last.saturating_add(REFUSED_S);
+        let (first, _) = self.refused.filter(goes_on).unwrap_or((at, at));
+        self.refused = Some((first, at));
+        at < first.saturating_add(REFUSED_S)
     }
 }
 
@@ -83,10 +90,10 @@ impl Syncs {
         turns
     }
 
-    /// The relay refused the window of the row `id`, and at `now` that is no reason to end the row yet.
+    /// The relay refused the window of the row `id` so short a time before `now` that the row can still wait for a probe.
     pub(super) fn is_refused(&self, id: i64, now: u64) -> bool {
         let refused = self.0.get(&id).and_then(|a| a.refused);
-        refused.is_some_and(|at| now < at.saturating_add(REFUSED_S))
+        refused.is_some_and(|(_, last)| now < last.saturating_add(WAIT_S))
     }
 
     /// Each row of a relay for which `gives_none` is true ends `failed`.
@@ -279,6 +286,49 @@ mod tests {
         assert!(s.is_empty());
     }
 
+    // Property: a window whose relay asked for a login waits no longer than a day and a half for the probe, and a relay whose
+    // probes give no result ends the row all the same, at the first refusal two days after the first one. Source of truth:
+    // docs/spec/collect.md#relay-sync, the times by hand.
+    #[test]
+    fn a_probe_with_no_result_ends_the_wait() {
+        const HOUR: u64 = 3_600;
+        let mut s = Syncs::default();
+        s.read(vec![row(4, A, w(10, 100))]);
+        for (at, ends) in [(0, 0), (36 * HOUR, 0), (72 * HOUR, 1)] {
+            assert!(!s.is_refused(4, at), "{at}");
+            let came = Came {
+                again: true,
+                at,
+                ..came(Status::RefusedAuth, Window::EMPTY)
+            };
+            s.came(4, came);
+            assert_eq!(s.ends().len(), ends, "{at}");
+            assert!(s.is_refused(4, at + 36 * HOUR - 1));
+        }
+    }
+
+    // Property: a refusal two days or more after the last one is a first one: the relay was not asked in between, as at
+    // credit 0, so it did not refuse each time. Source of truth: docs/spec/collect.md#relay-sync, the times by hand.
+    #[test]
+    fn a_refusal_long_after_the_last_one_ends_no_row() {
+        const DAY: u64 = 86_400;
+        let mut s = Syncs::default();
+        s.read(vec![row(4, A, w(10, 100))]);
+        for (status, at) in [
+            (Status::Refused, 0),
+            (Status::NoCredit, DAY),
+            (Status::Refused, 10 * DAY),
+        ] {
+            let came = Came {
+                again: true,
+                at,
+                ..came(status, Window::EMPTY)
+            };
+            s.came(4, came);
+            assert_eq!(s.ends(), [], "{at}");
+        }
+    }
+
     // Property: a relay that refuses the window each time, with `rate-limited:` or, on NIP-77, for a login, ends the row at
     // the first refusal two days after the first one; each part that a session covers starts the two days again, and what
     // this installation cut or credit 0 does not. Source of truth: docs/spec/collect.md#relay-sync, the times by hand.
@@ -306,10 +356,9 @@ mod tests {
             assert_eq!(end(status, w(60, 100), 3 * DAY), (true, vec![]));
             assert_eq!(end(Status::NoCredit, none, 4 * DAY), (true, vec![]));
             assert_eq!(end(status, none, 5 * DAY - 1), (true, vec![]));
-            // No refusal, so no end, but the relay is asked again.
-            assert_eq!(end(Status::NoCredit, none, 5 * DAY), (false, vec![]));
+            assert_eq!(end(Status::NoCredit, none, 5 * DAY), (true, vec![]));
             let failed = (4, (false, Some(status)));
-            assert_eq!(end(status, none, 6 * DAY), (false, vec![failed]));
+            assert_eq!(end(status, none, 6 * DAY).1, [failed]);
         }
 
         let mut s = Syncs::default();

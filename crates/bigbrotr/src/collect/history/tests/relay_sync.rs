@@ -326,6 +326,33 @@ async fn a_fault_of_this_installation_ends_no_row() {
     }
 }
 
+// Property: a NIP-77 range of two months that the relay refuses for a login says nothing of its months: the row waits for
+// no probe, and the newest month is asked next. A refusal of one month waits. Source of truth:
+// docs/spec/collect.md#ranges ("A failure says nothing of the relay") and #relay-sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_range_of_months_waits_for_no_probe() {
+    let db = TempDb::new().await;
+    for (from, waits) in [(OCT_1, false), (NOV_1, true)] {
+        let (mut runner, id, mut end) = cut_by_us(&db, Class::Nip77).await;
+        let relay = end.relay;
+        runner.runs.get_mut(&end.session).unwrap().range.t_from = from;
+        (end.asked_from, end.asked, end.status) = (from, true, Status::RefusedAuth);
+        runner.ended(end, false).await;
+        assert_eq!(state(&db, id).await, "running");
+        assert!(
+            runner
+                .syncs
+                .is_refused(id, crate::date::unix_s((runner.setup.clock)()))
+        );
+        assert_eq!(runner.logins.contains_key(&relay), waits, "from {from}");
+        runner.syncs.fail(|_| true);
+        runner.end_syncs().await;
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}
+
 // Property: a window that the operator asked is no audit pass of its months: only an audit writes what a relay lost, so a
 // month that is asked again each week would never be audited. Source of truth: docs/spec/collect.md#audit-schedule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -394,6 +421,47 @@ async fn the_recent_window_comes_first() {
     runner.ended(end, false).await;
     whole_step(&mut runner).await;
     assert_eq!(runs(&runner), [(false, Part::Sync(id))]);
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: a relay whose history is done and whose last revisit took two hours, so that the next hourly one is due at its
+// end, gives the window of the operator its turn first; else revisit follows revisit and the row waits without end. Source
+// of truth: docs/spec/collect.md#scheduler ("Revisits and audit": after a revisit history has its turn) and #relay-sync.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_revisits_leave_the_window_its_turn() {
+    let db = TempDb::new().await;
+    let net = net(vec![nip77()]).await;
+    let (mut runner, _reports, relays) = runner_alone(&db, &net, Some(NOV_1)).await;
+    let relay = relays[0];
+    write_class(&db, relay, Class::Nip77).await;
+    let began = START_S - 7_200;
+    let top = began - 600;
+    let done = (top, SessionMethod::Req);
+    covered_by(&db, 1, relay, &[(NOV_1, top)], done).await;
+    let id = queue(&db, relay, (OCT_1, NOV_1)).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(64 << 20);
+    let asked = Window {
+        t_from: top - 48 * 3_600,
+        t_to: top,
+    };
+    let last = Revisited {
+        status: Status::Ok,
+        asked,
+        written: asked,
+        started: began,
+        ended: START_S,
+    };
+    runner.revisited = Some(BTreeMap::from([(relay, last)]));
+    whole_step(&mut runner).await;
+    if runner.runs.is_empty() {
+        whole_step(&mut runner).await;
+    }
+    let runs = runner.runs.values();
+    let runs: Vec<_> = runs.map(|r| (r.revisit.is_some(), r.part)).collect();
+    assert_eq!(runs, [(false, Part::Sync(id))]);
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }

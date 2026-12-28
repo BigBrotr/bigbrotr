@@ -1787,7 +1787,8 @@ fn received_cases() -> Vec<Row> {
 // Property: what history received is, for each relay, the events of its closed history sessions, and the bytes of all of
 // them: an open row alone is out, an open row and its final row count once, a replaced row counts by its final row, a
 // `live` session and a live recovery `req` row are out, a session that covered nothing is in, one of the present state
-// or of the operator is in the sum and in no relay's events or pace, which are those of its range, a sum stops at
+// or of the operator is in the sum and in no relay's events or pace, which are those of its range (but the events of an
+// operator's window inside the range are of its months), a sum stops at
 // `u64::MAX`, and a session that comes once more changes nothing. The events of the last 24 h are those of the sessions that ended
 // since the instant asked. Read as the user `collect`, before and after a merge. Source of truth: the fold above, from the
 // merge rule and the columns of docs/spec/data.md#sessions and the history rule of docs/spec/collect.md#history-asks.
@@ -1804,7 +1805,7 @@ async fn history_received() {
     assert_eq!((events[&RelayId(5)], bytes), (u64::MAX, u64::MAX));
     let read = coverage(&collect).await;
     for (relay, want) in &events {
-        assert_eq!(read.events(*relay), *want, "{relay:?}");
+        assert_eq!(read.events(*relay, Window::EMPTY), *want, "{relay:?}");
     }
     assert_eq!(
         (read.received().events, read.received().bytes),
@@ -1824,6 +1825,13 @@ async fn history_received() {
     assert_eq!(apart, 59 + 60);
     let want = (events[&RelayId(4)] + apart, bytes);
     assert_eq!(sums(&read), want);
+    // The window of the operator, 50, is of the months of the range that holds all of it.
+    let of_range = |t_from, t_to| read.events(RelayId(4), Window { t_from, t_to });
+    let own = events[&RelayId(4)];
+    assert_eq!(
+        [(200, 300), (201, 300), (200, 299)].map(|(from, to)| of_range(from, to)),
+        [own + 60, own, own]
+    );
     let pace = |c: &Coverage, from_ms: i64| {
         let pace = c.pace_since(from_ms).get(&RelayId(4)).copied();
         pace.map(|p| (p.events, p.hours))
@@ -1976,8 +1984,8 @@ async fn revisits_apart() {
     }
     // The events of session 1; the rows of relay 2 are revisits and a live recovery.
     assert_eq!(
-        (coverage.events(RelayId(1)), coverage.events(RelayId(2))),
-        (11, 0)
+        [1, 2].map(|relay| coverage.events(RelayId(relay), Window::EMPTY)),
+        [11, 0]
     );
 
     let since = UNIX_EPOCH + Duration::from_secs(hour(60));

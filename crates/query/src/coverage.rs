@@ -420,7 +420,7 @@ impl Query {
                 covered_share: covered_share(
                     &windows.ok,
                     since,
-                    oldest(&windows, *relay, None),
+                    oldest(&windows, *relay, f.method),
                     range,
                 ),
                 windows: windows.list,

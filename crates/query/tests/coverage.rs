@@ -684,6 +684,50 @@ async fn a_window_of_the_operator_starts_no_share() {
     assert_eq!(windows(&neg.windows), [(apart.0, apart.1, "ok")]);
 }
 
+// Property: the share of a relay under a `method` filter is that of the method, as its item has the windows of that method
+// alone: what the other method asked in vain further back does not move its start. Source of truth:
+// docs/spec/api.md#res-coverage, the days by hand.
+#[tokio::test]
+async fn a_method_filter_gives_the_share_of_its_method() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, 0).await;
+    let own = (start(50), start(10));
+    spans(&db, "1, 'anon', 'req'", &[own], &[], "").await;
+    let at = u64::from(D) * DAY;
+    for (id, method, asked, covered) in [
+        (1, "req", own.0, own),
+        // it asked thirty days further back and covered nothing
+        (2, "neg", start(80), (own.0, own.0)),
+    ] {
+        let until = covered.1 - 1;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({id}, 1, 'anon', '{method}', '{{\"since\":{asked},\"until\":{until}}}', {}, {}, {at}, {at}, 'ok')",
+                covered.0, covered.1
+            ),
+        )
+        .await;
+    }
+    close(&db).await;
+    let q = query(&db).await;
+    let f = CoverageFilter {
+        method: Some(Method::Req),
+        ..CoverageFilter::default()
+    };
+    let doc = page(&q, By::Relay, &f, 10, None).await;
+    let [one] = items(&doc) else {
+        panic!("{doc:?}");
+    };
+    let [req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    let want = Some(40.0 / 51.0);
+    assert_eq!((req.covered_share, one.covered_share), (want, want));
+}
+
 // Property (the race: the day closes between two reads): while the job writes the rows of the next day, the checkpoint
 // still names the day before. The words of a month add up, its denominators are those of the day that the document
 // names, a relay that gained its coverage on the next day is no longer "not asked", and no window goes past the day of
