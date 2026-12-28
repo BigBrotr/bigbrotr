@@ -25,12 +25,12 @@ use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::backup::verify;
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::ops::merged::{self, Synced};
 use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
 use bigbrotr_store::{Error, Store};
-use tokio::task::JoinHandle;
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
@@ -69,8 +69,8 @@ pub(crate) struct Maintain<'a> {
     pub(crate) guards: Option<Guards>,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
-    /// The sync that runs beside the ticks.
-    pub(crate) sync: Option<JoinHandle<Result<Blocks, Error>>>,
+    /// The syncs that run beside the ticks, from the first tick with the schema lock.
+    pub(crate) merged: Option<Synced>,
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
@@ -213,20 +213,10 @@ impl Maintain<'_> {
         self.courier.metrics.verdict.set(verdict);
     }
 
-    /// What the last sync put on the disk (`repair::synced`), at the first tick after its end, which starts the next one.
-    /// On a slow disk one goes on over many ticks, and none waits for it.
-    async fn synced(&mut self) -> Option<Blocks> {
-        if self.sync.as_ref().is_some_and(|runs| !runs.is_finished()) {
-            return None;
-        }
-        let next = tokio::spawn(repair::synced(self.store));
-        match self.sync.replace(next)?.await.ok()? {
-            Ok(blocks) => Some(blocks),
-            Err(e) => {
-                tracing::warn!(error = %e, "the disk did not take what ClickHouse merged; the next sync runs now");
-                None
-            }
-        }
+    /// What the last sync put on the disk, once. On a slow disk one goes on over many ticks, and none waits for it.
+    fn on_disk(&mut self) -> Option<Blocks> {
+        let start = || Synced::start(self.store, governor::TICK, merged::HOLD);
+        self.merged.get_or_insert_with(start).next()
     }
 
     fn proven(&self) -> Result<(), String> {
@@ -274,7 +264,7 @@ impl Maintain<'_> {
             self.ledgers(engine).await;
         }
         let on_disk = match engine.held {
-            None => self.synced().await,
+            None => self.on_disk(),
             Some(_) => None,
         };
         if let Some(boot_id) = &self.boot_id {

@@ -15,7 +15,7 @@ use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::client::{Client, IN_TRANSACTION, Query};
 use crate::disk::DiskFreeMin;
-use crate::disk_sync::EpochSync;
+use crate::disk_sync::{DiskSync, EpochSync};
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
@@ -194,24 +194,19 @@ pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
     Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 
-/// The blocks of now, once they are on the disk. It puts the merges since the last call there too, before ClickHouse
-/// drops their sources (docs/spec/flow.md#one-sync), so maintain makes it all the time, one after the other. It
-/// borrows nothing: a slow disk holds this future and no tick.
-pub fn synced(store: &Store) -> impl Future<Output = Result<Blocks, Error>> + Send + use<> {
-    let (ch, disk) = (store.clickhouse().clone(), store.disk().clone());
-    async move {
-        let since = disk.since();
-        let rows: Vec<(String, i64)> = ch
-            .query(
-                "SELECT table, max(max_block_number) FROM system.parts \
-                 WHERE database = currentDatabase() AND active GROUP BY table",
-            )
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the parts"))?;
-        disk.sync(since).await?;
-        Ok(Blocks(rows.into_iter().collect()))
-    }
+/// The blocks of now, once they are on the disk.
+pub async fn synced(ch: &Client, disk: &DiskSync) -> Result<Blocks, Error> {
+    let since = disk.since();
+    let rows: Vec<(String, i64)> = ch
+        .query(
+            "SELECT table, max(max_block_number) FROM system.parts \
+             WHERE database = currentDatabase() AND active GROUP BY table",
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the parts"))?;
+    disk.sync(since).await?;
+    Ok(Blocks(rows.into_iter().collect()))
 }
 
 /// What one check did.

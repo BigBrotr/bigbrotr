@@ -324,13 +324,16 @@ def write(form, fs, epochs):
             said = syncer.call()
             assert said == "ok", said
 
-    over, gaps = threading.Event(), [0.0]
+    over, hangs, gaps = threading.Event(), threading.Event(), [0.0]
 
     def ticks():
         """maintain, whose tick waits for no epoch and for no merge."""
         begun = time.time()
         while not over.wait(2):
             next_begun = time.time()
+            if hangs.is_set():
+                begun = next_begun
+                continue
             sync()
             gaps.append(time.time() - begun)
             begun = next_begun
@@ -351,9 +354,22 @@ def write(form, fs, epochs):
             journal.acknowledge(n) if journal else sync()
             mark(f"ack-{n}")
             if n % 5 == 0:
-                for table in ("events", "sightings", "id_index", "sessions"):
+                merged = ("events", "sightings", "id_index", "sessions")
+                late = form == "merges" and n % 10 == 0
+                if late:  # no sync ends before the sources can go: maintain has ClickHouse keep them
+                    hangs.set()
+                    for table in merged:
+                        server.ask(f"SYSTEM STOP CLEANUP {table}")
+                for table in merged:
                     server.ask(f"OPTIMIZE TABLE {table} FINAL")
                 mark(f"merged-{n}")
+                if late:
+                    time.sleep(LIFE + 5)
+                    mark(f"late-{n}")
+                    sync()
+                    for table in merged:
+                        server.ask(f"SYSTEM START CLEANUP {table}")
+                    hangs.clear()
                 if form == "merges":
                     time.sleep(LIFE + 5)
                     mark(f"removed-{n}")

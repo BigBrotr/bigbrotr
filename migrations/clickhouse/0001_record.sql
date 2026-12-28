@@ -1626,9 +1626,6 @@ REVOKE INSERT ON relay_reach FROM collect;
 GRANT SELECT ON system.disks TO collect;
 GRANT SELECT ON system.storage_policies TO collect;
 GRANT SELECT ON system.asynchronous_metrics TO collect;
-GRANT SELECT ON system.disks TO census;
-GRANT SELECT ON system.storage_policies TO census;
-GRANT SELECT ON system.asynchronous_metrics TO census;
 
 -- The signals of each governor tick (docs/spec/flow.md#governor): system.parts (P and the "auto" disk thresholds),
 -- system.metrics (M) and system.events (the delayed and rejected inserts). system.parts shows only the parts of
@@ -1683,6 +1680,12 @@ GRANT INSERT ON docs TO census;
 GRANT INSERT ON certs TO census;
 GRANT INSERT ON ip_info TO census;
 GRANT INSERT ON alias_tests TO census;
+
+-- As for collect: the disk that ClickHouse writes, for its one sync (docs/spec/flow.md#one-sync).
+
+GRANT SELECT ON system.disks TO census;
+GRANT SELECT ON system.storage_policies TO census;
+GRANT SELECT ON system.asynchronous_metrics TO census;
 
 -- The read-only SQL surface: the database bb, the CPU workloads, the users reader and reader_public with their
 -- settings profiles, and the views (docs/spec/api.md#sql-limits, docs/spec/data.md#views, docs/spec/data.md#presence).

@@ -1090,8 +1090,8 @@ pub(crate) struct Sent {
 /// times that moved (docs/spec/flow.md#epoch, step 5), the insert days of the skipped locators in `marks`, marked since
 /// the seal of the epoch, the counts of `seen`, the `richer` rows of stored ids that a rebuilt table has not read, and
 /// the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
-/// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last transaction sent before
-/// this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
+/// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
+/// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
 /// its ack): only the journal row, which a send after the ack wrote again, is deleted. Any other `batch` row of this
 /// epoch number, of another writer, makes the INSERT fail: it never confirms this epoch. On both paths a journal row of
 /// this epoch number that this writer did not write is `CollectLocked` (`end_journal`), and the transaction is not

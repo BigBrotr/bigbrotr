@@ -7,6 +7,7 @@ pub mod bulk;
 pub mod compact;
 pub mod doctor;
 pub mod large;
+pub mod merged;
 pub mod page;
 pub mod progress;
 pub mod prune;

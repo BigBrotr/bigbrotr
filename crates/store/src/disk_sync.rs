@@ -166,12 +166,11 @@ impl DiskSync {
         std::thread::Builder::new()
             .name("disk-sync".to_owned())
             .spawn(move || {
-                let mut last: Option<Instant> = None;
+                let mut last = Instant::now();
                 let mut owed = false;
                 loop {
                     let first = if owed {
-                        let wait =
-                            last.map_or(Duration::ZERO, |at| every.saturating_sub(at.elapsed()));
+                        let wait = every.saturating_sub(last.elapsed());
                         match asks.recv_timeout(wait) {
                             Ok(ask) => Some(ask),
                             Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -189,7 +188,7 @@ impl DiskSync {
                     }
                     // All who asked before this call begins have written what it has to cover.
                     let waiting: Vec<Ask> = first.into_iter().chain(asks.try_iter()).collect();
-                    last = Some(Instant::now());
+                    last = Instant::now();
                     owed = false;
                     made.make(&mut call);
                     for ask in waiting {
@@ -435,9 +434,9 @@ impl Table {
 /// The tables of an epoch, `SYNCED` and `NEVER_SYNCED`, as ClickHouse has them now.
 async fn tables(ch: &Client) -> Result<Vec<Table>, Error> {
     ch.query(
-        "SELECT name, match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') AS synced, \
-           (SELECT groupArray((policy_name, disks)) FROM (SELECT policy_name, groupUniqArrayArray(disks) AS disks \
-              FROM system.storage_policies GROUP BY policy_name)) AS policies, \
+        "WITH (SELECT groupArray((policy_name, disks)) FROM (SELECT policy_name, groupUniqArrayArray(disks) AS disks \
+              FROM system.storage_policies GROUP BY policy_name)) AS policies \
+         SELECT name, match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') AS synced, \
            arrayFlatten(arrayMap(p -> p.2, arrayFilter(p -> p.1 = storage_policy, policies))) AS disks \
          FROM system.tables WHERE database = currentDatabase() AND has(?, name) ORDER BY name",
     )

@@ -267,7 +267,8 @@ const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows, 
 
 /// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`. After `sql` it writes
 /// `journal` with the statement `row`, each the name of a lane and the columns of a journal row, under the open number
-/// of that lane: `sql` took it. The second value is `false` when a row of that number and part is there: nothing is committed.
+/// of that lane: `sql` took it. The second value is `false` when a row of that number and part is there: nothing is
+/// committed.
 async fn locked(
     c: &Client,
     first: &str,

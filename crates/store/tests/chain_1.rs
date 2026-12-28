@@ -367,7 +367,8 @@ async fn an_epoch_waits_for_the_disk() {
     let relays = relays(&db, 2).await;
     let epoch = walk(1, &synthetic(60), &relays, 1_000);
     let raw = "SELECT count() FROM sightings";
-    let of_locators = "SELECT (SELECT count() FROM id_index) + (SELECT count() FROM by_arrival)";
+    let of_locators =
+        "SELECT count() FROM (SELECT id8 FROM id_index UNION ALL SELECT id8 FROM by_arrival)";
     let mut w = db.writer().await;
     let told = w.commit(&epoch).await.unwrap_err().to_string();
     assert!(told.contains("a test disk that fails"), "{told}");
