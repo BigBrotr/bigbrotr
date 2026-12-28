@@ -55,6 +55,9 @@ pub(crate) struct Host<'a> {
     pub(crate) gid: u32,
     /// The name of the install folder.
     pub(crate) instance: String,
+    /// The install folder on the host, when the shell of the person is in another one: the script of the short line
+    /// gives it as `BIGBROTR_FOLDER` (docs/spec/deploy.md#one-line).
+    pub(crate) folder: Option<String>,
     /// The quiet hour at the offset of the host from UTC, which the command of the installation gives as `TZ`.
     pub(crate) quiet_hour: QuietHour,
     pub(crate) seeds: &'a Seeds,
@@ -237,6 +240,7 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
             .and_then(|zone| QuietHour::at_offset(&zone))
             .unwrap_or_default(),
         instance: machine::folder_name().unwrap_or_else(|| "bigbrotr".into()),
+        folder: std::env::var_os("BIGBROTR_FOLDER").map(|f| f.to_string_lossy().into_owned()),
         seeds: &seeds,
     };
     let mut terminal = |text: &str, prompt: Option<&str>| match prompt {
@@ -354,6 +358,7 @@ fn document(
             same.push(format!("{flag} {}", shell_word(value)));
         }
     }
+    let here = host.folder.as_deref().map(shell_word);
     let deployed = installed.deployed;
     let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
         .map(str::to_owned)
@@ -418,14 +423,19 @@ fn document(
         folders: deployed.folders,
         not_mounted: deployed.unseen,
         same: (kept.is_none() && !answers.has_secret()).then(|| same.join(" ")),
-        next: deployed
-            .make
-            .into_iter()
+        next: here
+            .iter()
+            .map(|folder| format!("cd {folder}"))
+            .chain(deployed.make)
             // `./bigbrotr` runs as the user of the services, and writes a new `.env` here. The folder was there before.
             .chain(
                 Owner::of(host.uid, host.gid)
                     .is_another()
-                    .then(|| format!("chown {}:{} .", host.uid, host.gid)),
+                    // The whole path: also where the `cd` failed or was left out, no other folder changes its owner.
+                    .then(|| {
+                        let folder = here.as_deref().unwrap_or(".");
+                        format!("chown {}:{} {folder}", host.uid, host.gid)
+                    }),
             )
             .chain(
                 match kept {

@@ -2,7 +2,7 @@
 
 There is no release yet, so no image of BigBrotr is there to download. This page builds the image on your machine and gives
 it the name of the first release, `ghcr.io/bigbrotr/bigbrotr:0.1.0`. From then on every command of these documents works as
-it is written.
+it is written, but one: the short line of [Install](install.md) needs the release, and that page says what to type.
 
 You need `git`, Docker 27 or newer, and about 3 GB of disk for the build (estimate). Docker does all of it, with no Rust on your
 machine:

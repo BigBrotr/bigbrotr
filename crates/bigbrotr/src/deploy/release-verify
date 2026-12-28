@@ -3,8 +3,9 @@
 # The files of a release as a user has them, in DIR (docs/spec/deploy.md#signed-releases): each is there; SHA256SUMS
 # names every other file and fits it; each archive holds a program of its machine; each SBOM lists every crate of the
 # Cargo.lock of this checkout at its version, and names by their checksums the toolchain of its Dockerfile, the binaries
-# that the archives hold and the images. With COMMIT also the origin: GitHub holds an attestation of each file and of the
-# two images that release.yml of this repository signed for that commit. Exit 1 names each thing that does not hold.
+# that the archives hold and the images; install.sh is that of this checkout. With COMMIT also the origin: GitHub holds
+# an attestation of each file and of the two images that release.yml of this repository signed for that commit. Exit 1
+# names each thing that does not hold.
 set -eu
 [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: release-verify DIR VERSION [COMMIT]" >&2; exit 2; }
 version=$2 commit=${3:-} failed=0 root=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -16,7 +17,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 targets="x86_64-linux-musl aarch64-linux-musl"
 image=bigbrotr-$version-image.spdx.json
-files="SHA256SUMS compose.yaml image-digest.txt $image"
+files="SHA256SUMS compose.yaml image-digest.txt install.sh $image"
 for target in $targets; do files="$files bigbrotr-$version-$target.tar.gz bigbrotr-$version-$target.spdx.json"; done
 for file in $files; do [ -s "$file" ] || no "$file is missing"; done
 [ "$failed" = 0 ] || exit 1
@@ -26,6 +27,7 @@ for file in *; do
   [ "$file" != SHA256SUMS ] || continue
   awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' SHA256SUMS || no "SHA256SUMS does not name $file"
 done
+cmp -s install.sh "$root/deploy/install.sh" || no "install.sh is not that of this checkout"
 
 # holds SBOM CHECKSUM WHAT: a package of the SBOM has the checksum.
 holds() { jq -e --arg sum "$2" 'any(.packages[].checksums[]?; .checksumValue == $sum)' "$1" > /dev/null || no "$1 does not name $3"; }
