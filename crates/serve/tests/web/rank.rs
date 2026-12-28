@@ -206,10 +206,8 @@ async fn the_run_stands_over_its_keys() {
 async fn a_served_ranking_names_its_service_key() {
     let db = world_with(&[]).await;
     ranking(412, 20).write(&db).await;
-    let service = format!(
-        "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, now64(3) AS ended) FROM rank_runs"
-    );
-    ch(&db, &service).await;
+    let service = "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, now64(3) AS ended) FROM rank_runs";
+    ch(&db, service).await;
     for ((served, pushed), words) in [
         ((true, false), "where they goserved"),
         (

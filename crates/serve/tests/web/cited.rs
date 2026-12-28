@@ -199,9 +199,9 @@ async fn a_full_list_has_its_budget() {
             "INSERT INTO cited_day (ins, ref, target, authors, ranked, run, replies, quotes, reactions, reposts, zaps) \
              SELECT {D}, 'any', unhex({id}), 1234567 + number, 0, 0, 123456, 123456, 123456, 123456, 123456 FROM numbers(1000, 100)"
         ),
-        format!(
-            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events WHERE pubkey = unhex(repeat('3c', 32))"
-        ),
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+         WHERE pubkey = unhex(repeat('3c', 32))"
+            .to_owned(),
     ] {
         ch(&db, &sql).await;
     }
