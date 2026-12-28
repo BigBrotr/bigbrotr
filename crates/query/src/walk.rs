@@ -1557,11 +1557,11 @@ impl<'q> Reads<'q> {
     }
 
     /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
-    /// neighbours; `TERMS`: one for a month) that fit what is left of the budget together, and the length of their runs. They
-    /// read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate (`is_small`), and
-    /// all count when they are made (`read`). A granule is read once for each run that has a row there: where the runs do
-    /// not fit, the rows of a month are one run. While that does not fit, the first half of the rows, up to the end of a group; then
-    /// `422`.
+    /// neighbours; `TERMS`: one for a month) that fit what is left of the budget together, and the length of their
+    /// runs. They read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate
+    /// (`is_small`), and all count when they are made (`read`). A granule is read once for each run that has a row
+    /// there: where the runs do not fit, the rows of a month are one run. While that does not fit, the first half of
+    /// the rows, up to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
