@@ -339,11 +339,7 @@ async fn a_refused_range_of_months_waits_for_no_probe() {
         (end.asked_from, end.asked, end.status) = (from, true, Status::RefusedAuth);
         runner.ended(end, false).await;
         assert_eq!(state(&db, id).await, "running");
-        assert!(
-            runner
-                .syncs
-                .is_refused(id, crate::date::unix_s((runner.setup.clock)()))
-        );
+        assert!(runner.syncs.is_refused(id, crate::date::unix_s(runner.now)));
         assert_eq!(runner.logins.contains_key(&relay), waits, "from {from}");
         runner.syncs.fail(|_| true);
         runner.end_syncs().await;
