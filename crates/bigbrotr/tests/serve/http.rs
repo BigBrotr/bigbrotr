@@ -170,7 +170,7 @@ async fn csv_equals_cli() {
             walked.push(question.to_owned());
         }
     }
-    assert_eq!(files, 16);
+    assert_eq!(files, 18);
     // a statistic and the registry: the two kinds of cursor
     assert!(
         walked.len() > 1 && walked.iter().any(|question| question == "relays"),

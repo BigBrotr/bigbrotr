@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
@@ -867,8 +868,8 @@ fn unblocked_on_a_network_that_is_off() {
         collect: true,
         census: true,
     };
-    let mut config = crate::config::defaults().clone();
-    let next = |config: &_, state| NextAsk::of(&url, state, config, runs);
+    let mut config = config::Config::default();
+    let next = |config: &config::Config, state| NextAsk::of(&url, state, config, runs);
     for state in [RelayState::Active, RelayState::Dormant] {
         assert_eq!(next(&config, state), NextAsk::NetworkOff);
     }
@@ -1047,8 +1048,6 @@ fn free_port(ip: Ipv4Addr) -> u16 {
 #[test]
 fn an_added_relay_that_the_file_does_not_name() {
     use crate::config::Relays;
-    use bigbrotr_core::doc::RelayState;
-    use bigbrotr_core::url::canonical;
     use std::path::Path;
     let url = |host: &str| format!("wss://{host}.example.com");
     let item = |host: &str, result, state| AddItem {

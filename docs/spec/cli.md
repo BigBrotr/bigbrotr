@@ -510,8 +510,8 @@ Screens: [relay/show.txt](../../crates/bigbrotr/screens/relay/show.txt), [relay/
 
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
-| relay | `url`, `relay_id`, `network`, `class` | v0.3 |
-| state | the sentence of the relay ([census.md#sentence](census.md#sentence)): `state` (with `alias_of` and `alias_at_ms` for an alias), `health`, `failing`, `down_since_ms`, `refused`; for a `down` relay `seen_up_by` | v0.3 |
+| relay | `relay`, `relay_id`, `network`, `class` | v0.3 |
+| state | the sentence of the relay ([census.md#sentence](census.md#sentence)): `state` (with `alias_of` and `alias_at_ms` for an alias), `health`, `failing`, `down_since_ms`, `refused`; for a relay that is down `seen_up_by` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
