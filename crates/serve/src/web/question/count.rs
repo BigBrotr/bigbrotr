@@ -164,7 +164,7 @@ impl<'a> Denominator<'a> {
     pub(super) fn line(&self, context: &Context) -> Html {
         #[derive(Template)]
         #[template(
-            source = r#"{% if is_none %}No relay was collected in {{ month }}{% else %}{{ covered }} of {{ collected }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endif %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low %}: low coverage{% endif %}"#,
+            source = r#"{% if is_none %}No relay was collected in {{ month }}{% else %}{{ covered }} of {{ collected }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% endif %}{% if let Some(kind) = kind %} for kind {{ kind }}{% endif %}{% if is_low && !is_none %}: low coverage{% endif %}"#,
             ext = "html"
         )]
         struct ReadFrom {

@@ -81,6 +81,8 @@ clickhouse = [
   "TRUNCATE TABLE events",
   "TRUNCATE TABLE sightings",
   "TRUNCATE TABLE sessions",
+  "TRUNCATE TABLE collect_span",
+  "TRUNCATE TABLE session_span",
   "TRUNCATE TABLE by_time",
   "TRUNCATE TABLE by_arrival",
   "TRUNCATE TABLE by_author",
@@ -116,7 +118,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it"]
+never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it", "0 relays had it", "served by 0", "saw it on no relay"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -124,6 +126,8 @@ clickhouse = [
   "TRUNCATE TABLE rounds",
   "TRUNCATE TABLE docs",
   "TRUNCATE TABLE sessions",
+  "TRUNCATE TABLE collect_span",
+  "TRUNCATE TABLE session_span",
   "CREATE TABLE kept ENGINE = Memory AS SELECT * FROM sightings",
   "TRUNCATE TABLE sightings",
   "INSERT INTO sightings SELECT * REPLACE ('import' AS method, 1 AS src) FROM kept",
@@ -177,9 +181,9 @@ routes = ["/relays/{relay}", "/v1/relays/{relay}"]
 ask = "/relays/wss/relay.example.com"
 document = "relay"
 [page.on]
-"monitor only" = { missing = ["not_collected"] }
-"census off" = { missing = ["not_measured"] }
-"imported" = { missing = ["not_collected", "not_measured"] }
+"monitor only" = { missing = ["not_collected"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected"] }
+"census off" = { missing = ["not_measured"], says = ["health not measured by this installation", "Health: not measured by this installation"] }
+"imported" = { missing = ["not_collected", "not_measured"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected", "health not measured by this installation"] }
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
@@ -249,8 +253,9 @@ document = "event"
 [page.on]
 "provenance off" = { missing = ["not_recorded"], says = ["Which relays had it: not recorded"] }
 "every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
-"every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)"] }
-"one kind skip" = { missing = ["not_collected"] }
+"every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)", "what cites it: not measured by this installation"] }
+"one kind skip" = { missing = ["not_collected"], says = ["what cites it: not collected"] }
+"imported" = { says = ["Which relays had it: not collected", "never seen live: it came with an import"] }
 "monitor only" = { answers = 404, refused = "not-found" }
 "empty" = { answers = 404, refused = "not-found" }
 
@@ -289,6 +294,9 @@ routes = ["/stats", "/v1/stats"]
 ask = "/stats"
 document = "stats"
 [page.on]
+"provenance off, then on" = { missing = ["not_recorded"] }
+"census off" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_collected", "not_measured"] }
 "provenance off" = { missing = ["not_recorded"] }
 "monitor only" = { missing = ["not_collected"] }
 
@@ -297,6 +305,7 @@ routes = ["/stats/summary", "/v1/stats/summary"]
 ask = "/stats/summary"
 document = "stats.summary"
 [page.on]
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -304,6 +313,7 @@ routes = ["/stats/events", "/v1/stats/events"]
 ask = "/stats/events"
 document = "stats.events"
 [page.on]
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -325,6 +335,9 @@ routes = ["/stats/replication", "/v1/stats/replication"]
 ask = "/stats/replication"
 document = "stats.replication"
 [page.on]
+"provenance off, then on" = { says = ["not recorded"] }
+"provenance off" = { missing = ["not_recorded"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -332,6 +345,8 @@ routes = ["/stats/delay", "/v1/stats/delay"]
 ask = "/stats/delay"
 document = "stats.delay"
 [page.on]
+"provenance off" = { missing = ["not_recorded"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -352,6 +367,8 @@ routes = ["/stats/arrival-spread", "/v1/stats/arrival-spread"]
 ask = "/stats/arrival-spread"
 document = "stats.arrival_spread"
 [page.on]
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -386,6 +403,10 @@ routes = ["/stats/overlap", "/v1/stats/overlap"]
 ask = "/stats/overlap"
 document = "stats.overlap"
 [page.on]
+"provenance off" = { missing = ["not_recorded"] }
+"provenance off, then on" = { missing = ["not_recorded"] }
+"monitor only" = { missing = ["not_collected"] }
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -393,6 +414,9 @@ routes = ["/stats/relay-reach", "/v1/stats/relay-reach"]
 ask = "/stats/relay-reach"
 document = "stats.relay_reach"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
+"census off" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_measured"] }
 "empty" = { refused = "not-found" }
 
 [[page]]
@@ -400,6 +424,8 @@ routes = ["/stats/selective-absence", "/v1/stats/selective-absence"]
 ask = "/stats/selective-absence"
 document = "stats.selective_absence"
 [page.on]
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -407,6 +433,8 @@ routes = ["/stats/spot-checks", "/v1/stats/spot-checks"]
 ask = "/stats/spot-checks"
 document = "stats.spot_checks"
 [page.on]
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
