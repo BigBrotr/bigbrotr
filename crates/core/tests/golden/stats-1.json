@@ -394,6 +394,11 @@
           "values": null
         },
         {
+          "name": "largest",
+          "default": null,
+          "values": null
+        },
+        {
           "name": "group_containment",
           "default": 0.99,
           "values": null
@@ -402,6 +407,14 @@
           "name": "group_min_shared",
           "default": 10000,
           "values": null
+        },
+        {
+          "name": "sort",
+          "default": "start",
+          "values": [
+            "start",
+            "events"
+          ]
         }
       ],
       "denominator": null,

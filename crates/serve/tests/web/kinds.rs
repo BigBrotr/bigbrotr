@@ -8,6 +8,7 @@ use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
+use crate::analytics::filled;
 use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
 use crate::questions::{a_year, count, documents, page, rows};
@@ -434,19 +435,22 @@ async fn a_number_has_the_state_of_its_own_document() {
 // truth: docs/spec/web.md#pages, "Links".
 #[tokio::test]
 async fn kind_links() {
-    let db = a_year().await;
+    let db = filled().await;
     let addr = open(&db).await;
-    for target in [
-        "/stats/events?period=month&by=kind",
-        "/stats/author-volume",
-        "/stats/replication",
-        "/stats/delay",
+    let of_relay = "/relays/wss/r1.example?view=collection";
+    for (target, path) in [
+        ("/stats/events?period=month&by=kind", "/stats/events"),
+        ("/stats/author-volume", "/stats/author-volume"),
+        ("/stats/replication", "/stats/replication"),
+        ("/stats/delay", "/stats/delay"),
+        ("/stats/arrival-spread", "/stats/arrival-spread"),
+        ("/stats/no-holder-left", "/stats/no-holder-left"),
+        (of_relay, "/stats/selective-absence"),
     ] {
         let page = page(addr, target).await;
         let alone = crate::links::kinds_without_a_link(&page);
         assert!(alone.is_empty(), "{target}: {alone:?}");
         let links = links(within(&page, "main"));
-        let path = target.split('?').next().unwrap();
         for kind in ["1", "7"] {
             let own = links.iter().any(|href| {
                 href.starts_with(path)
@@ -458,5 +462,17 @@ async fn kind_links() {
                 "{target}: {kind}"
             );
         }
+    }
+    // a table of relays or months with more than one kind
+    for target in [
+        "/stats/deletion-compliance?kinds=1,7",
+        "/stats/deletion-compliance?kinds=1,7&relay=wss://r1.example",
+        "/stats/selective-absence?kinds=1,7",
+        "/stats/selective-absence?kinds=1,7&relay=wss://r1.example",
+    ] {
+        let page = page(addr, target).await;
+        let alone = crate::links::kinds_without_a_link(&page);
+        assert!(alone.is_empty(), "{target}: {alone:?}");
+        assert!(links(&page).contains(&"/kinds/7"), "{target}");
     }
 }

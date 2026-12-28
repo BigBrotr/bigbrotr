@@ -311,7 +311,7 @@ IDC_HOW = [
     "The checks are those of this installation: another installation asks other ids.",
 ]
 IDC_RELATED = [("Do relays remove what authors delete?", "/stats/deletion-compliance"),
-               ("How many events has no audited holder left?", "/stats/no-holder-left"),
+               ("How many events have no audited holder left?", "/stats/no-holder-left"),
                ("Why did events go from relays?", "/stats/gone")]
 
 
@@ -389,7 +389,7 @@ DC_HOW = [
 ]
 DC_RELATED = [("How many deletions do authors ask for?", "/stats/deletions"),
               ("Do relays serve what they announce?", "/stats/spot-checks"),
-              ("How many events has no audited holder left?", "/stats/no-holder-left")]
+              ("How many events have no audited holder left?", "/stats/no-holder-left")]
 DC_FACTS = [f"targets of {d(S.MONTH)}", f"requests of kinds {d(5)} and {d(62)}", LATEST]
 
 
@@ -473,7 +473,7 @@ def nhl_form():
             W.field("month", "Only one", placeholder="2026-11"), W.field("kinds", "Only these", value="1")]
 
 
-NHL_Q = "How many events has no audited holder left?"
+NHL_Q = "How many events have no audited holder left?"
 NHL_CLI = "no-holder-left --since 2026-06 --until 2026-11 --kinds 1"
 NHL_FACTS = [f"kind {d(1)}", f"{d('2026-06')} to {d(S.MONTH)}", LATEST]
 NHL_HOW = [
@@ -773,7 +773,7 @@ def v08_rows():
          f"asked in {m}: {n(IDC_RELAYS)} relays with spot checks", None, "", None),
         ("removal", "/stats/deletion-compliance", "Do relays remove what authors delete?",
          f"{m}, {host(S.RELAY)}, kind {d(1)}: {n(d11[5])} removed of {n(d11[2])} told", None, "", None),
-        ("removal", "/stats/no-holder-left", "How many events has no audited holder left?",
+        ("removal", "/stats/no-holder-left", "How many events have no audited holder left?",
          f"{m}, kind {d(1)}: {n(NHL[S.MONTH][3])}; not audited {n(NHL[S.MONTH][1])}", None, "", None),
         ("removal", "/stats/selective-absence", "Whose events are missing on a relay?",
          f"{m}: {n(len(SA_AUTH))} author cells pass the thresholds", None, "", None),
