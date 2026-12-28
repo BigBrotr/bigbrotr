@@ -8,9 +8,9 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{
     Against, AnswerRange, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy,
     Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, Late, Missing,
-    MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period, Removals,
-    Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
+    MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
+    RelaysBucket, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
 use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
@@ -426,6 +426,14 @@ const PLAIN: Columns<'static> = Columns {
     cut: None,
 };
 
+/// The numbers of relays of a bucket: `3`, or `5-8`.
+pub(super) fn relays_of(b: &RelaysBucket) -> String {
+    if b.relays_min == b.relays_max {
+        return b.relays_min.to_string();
+    }
+    format!("{}-{}", b.relays_min, b.relays_max)
+}
+
 impl Answer for StatsEventsDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &[])
@@ -510,14 +518,11 @@ impl Answer for ReplicationDoc {
         let mut facts = vec![("counted".into(), vec![of.into()])];
         // The whole distribution of one month and kind; of more of them `--json` has it.
         if let Some([only]) = self.items.as_deref() {
-            let bucket = only.numbers.buckets.iter().map(|b| {
-                let relays = if b.relays_min == b.relays_max {
-                    b.relays_min.to_string()
-                } else {
-                    format!("{}-{}", b.relays_min, b.relays_max)
-                };
-                format!("{relays}: {}", count(style, b.events))
-            });
+            let bucket = only
+                .numbers
+                .buckets
+                .iter()
+                .map(|b| format!("{}: {}", relays_of(b), count(style, b.events)));
             facts.extend(some("events on", bucket.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));

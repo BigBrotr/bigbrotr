@@ -601,6 +601,8 @@ impl Paged for RelayCensusDoc {
         let columns = Columns {
             header: &header,
             right: &right,
+            // a relay states its software itself, at any length
+            cut: has_value.then_some(1),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
@@ -678,6 +680,8 @@ impl Paged for OneGroupDoc {
         let columns = Columns {
             header: &header,
             right: &right,
+            // a group can be a relay, by its URL
+            cut: Some(first - 1),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);

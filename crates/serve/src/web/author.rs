@@ -647,7 +647,7 @@ fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
         }
     }
     let last = bars.iter().rposition(|events| *events > 0)?;
-    let least = [0].iter().chain(&BARS).map(|before| before + 1);
+    let mut least = [0].iter().chain(&BARS).map(|before| before + 1);
     let mut names: Vec<String> = least
         .clone()
         .zip(BARS)
@@ -656,7 +656,7 @@ fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
             false => format!("{least}–{most}"),
         })
         .collect();
-    names.extend(least.last().map(|least| format!("{least} or more")));
+    names.extend(least.next_back().map(|least| format!("{least} or more")));
     names.truncate(last + 1);
     let values = bars.iter().take(last + 1);
     let values: Vec<Value> = values

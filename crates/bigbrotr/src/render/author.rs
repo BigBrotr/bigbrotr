@@ -11,7 +11,7 @@ use super::form::{count, counted, day, or_dash, percent, percent_whole, secs_ms,
 use super::inert::{inert, inert_field, inert_line};
 use super::rank::{graph, score as of_score};
 use super::screen::Screen;
-use super::stats::missing;
+use super::stats::{missing, relays_of};
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.
@@ -205,8 +205,8 @@ fn per_event(held: &RelaysPerEvent, last: &str, style: &Style) -> Vec<Vec<String
         .iter()
         .take(shown)
         .map(|b| {
-            let relays = counted(style, b.relays_max.into(), "relay", "relays");
-            format!("on {relays}: {}", n(b.events))
+            let noun = if b.relays_max == 1 { "relay" } else { "relays" };
+            format!("on {} {noun}: {}", relays_of(b), n(b.events))
         })
         .collect();
     let over = held.buckets.iter().skip(shown).map(|b| b.events);
@@ -233,8 +233,9 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
     let targets = |r: &DeletionRequest| -> Vec<Vec<String>> {
         let at = format!("asked {}", day(secs_ms(r.created_at)));
         if r.named.is_none() {
+            // the request itself is all that there is to look at
             let why = "stored without its tags: what it names is not known";
-            return vec![vec![at, why.to_owned()]];
+            return vec![vec![inert_field(style, &r.id), at, why.to_owned()]];
         }
         let of = r.targets.iter().map(|t| {
             let id = t.event.as_ref().unwrap_or(&t.target);
@@ -260,7 +261,13 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
         true => every.len().min(ASKED),
         false => every.len(),
     };
-    let left = more(every.len() - shown, "things that it asked to delete");
+    // a request can name more than the answer has
+    let over = asked.items.iter().map(|r| {
+        let named = r.named.and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        named.saturating_sub(r.targets.len())
+    });
+    let left = every.len() - shown + over.sum::<usize>();
+    let left = more(left, "that it asked to delete");
     let mut rows = vec![requests];
     rows.extend(every.into_iter().take(shown));
     rows.extend(left.map(|left| vec![left]));

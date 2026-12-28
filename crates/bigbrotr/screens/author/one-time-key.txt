@@ -2,6 +2,17 @@ $ bigbrotr author npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf
 npub       npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
 hex        74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742
 events     none published: a one-time key, of kinds 445 and 1059 alone
+per event  4 of 61 events in 90 d on one relay only
+           1 on no relay that it declared
+           on 1 relay: 4 · on 2 relays: 9 · on 3 relays: 21 · on 5 relays: 27
+deletions  2 requests
+           5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f
+           asked 2026-12-05 · kind 1 · 3 did not return it when asked
+           1 still served it · 2 not known
+           30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e…
+           asked 2026-12-05 · not stored here
+           asked 2026-10-03
+           stored without its tags: what it names is not known
 rank       not in the follow graph
 missing    counts, follows change, found on: not measured by this installation
 complete   to insert day 2026-12-09
