@@ -31,6 +31,11 @@ pub(super) fn name(url: &str) -> Html {
     written(url, None)
 }
 
+/// The same words with a link to another page than that of the relay; none for a URL that hides a secret path.
+pub(super) fn to(url: &str, href: impl FnOnce() -> String) -> Html {
+    written(url, whole(url).map(|_| href()))
+}
+
 fn written(url: &str, href: Option<String>) -> Html {
     #[derive(Template)]
     #[template(
