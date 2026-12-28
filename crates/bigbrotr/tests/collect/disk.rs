@@ -101,7 +101,7 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
         &["-v"],
         Stdio::null(),
     );
-    let probes = "SELECT count() FROM checks WHERE method = 'census'";
+    let probes = "SELECT count() FROM checks WHERE method < 128";
     wait_until("the census has written a check", &census, || async {
         count(&db, probes).await > 0
     })

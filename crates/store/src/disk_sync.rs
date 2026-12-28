@@ -460,7 +460,7 @@ async fn tables(ch: &Client) -> Result<Vec<Table>, Error> {
         "SELECT name, match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') AS synced \
          FROM system.tables WHERE database = currentDatabase() AND has(?, name) ORDER BY name",
     )
-    .bind(SYNCED)
+    .bind(SYNCED.as_slice())
     .fetch_all()
     .await
     .map_err(ch_error("read how the tables of an epoch are synced"))

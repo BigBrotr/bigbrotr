@@ -4,10 +4,8 @@
 
 use std::path::Path;
 
-use bigbrotr_core::url::canonical;
 use bigbrotr_store::disk_sync::{SYNCED, set_form};
-use bigbrotr_store::testkit::{self, OwnClickHouse, TempDb};
-use bigbrotr_store::writer::{Change, CursorMove, whole_journal};
+use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use bigbrotr_store::{Error, Store};
 
 /// The tables of `SYNCED` that ClickHouse syncs at each insert.
@@ -18,7 +16,7 @@ async fn synced(db: &TempDb) -> Vec<String> {
              AND match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') \
              ORDER BY name",
         )
-        .bind(SYNCED)
+        .bind(SYNCED.as_slice())
         .fetch_all()
         .await
         .unwrap()
@@ -63,41 +61,6 @@ async fn a_role_with_no_folder_needs_synced_inserts() {
     assert_eq!(synced(&db).await, all());
 }
 
-// Property: `migrate` refuses while the journal of live holds an epoch that this build cannot read, by its number and the
-// way back, and not one that it can read, nor an empty database. Source of truth: an epoch that the writer of this build
-// left there, and a row of other bytes.
-#[tokio::test]
-async fn an_epoch_of_another_version_stops_migrate() {
-    whole_journal(TempDb::unmigrated().await.store())
-        .await
-        .unwrap();
-    let mut db = TempDb::new().await;
-    let relay = canonical("wss://relay.example").unwrap();
-    let relay = db.store().relay_id(&relay, "operator").await.unwrap();
-    db.sync_with(|| Err("no disk".to_owned()));
-    let mut writer = db.writer().await;
-    let mut epoch = testkit::epoch(1);
-    epoch.push_cursor(CursorMove {
-        relay,
-        pos: Change::Set(5),
-        pinned: Change::Keep,
-    });
-    testkit::commit(&mut writer, &mut epoch).await.unwrap();
-    let held = "SELECT count(*) FROM live_journal";
-    let held: i64 = db.postgres().query_one(held, &[]).await.unwrap().get(0);
-    assert_eq!(held, 1);
-    whole_journal(db.store()).await.unwrap();
-    let other = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
-    db.postgres().batch_execute(other).await.unwrap();
-    match whole_journal(db.store()).await.unwrap_err() {
-        Error::MigrateRefused { reason, fix } => {
-            assert!(reason.contains("epoch 7 "), "{reason}");
-            assert!(fix.contains("compose.yaml.<version>"), "{fix}");
-        }
-        e => panic!("{e}"),
-    }
-}
-
 // Property: on a local disk whose folder the roles see, `migrate` turns the sync of each insert off and collect and the
 // census start, each time that they ask, also beside writes on that disk and right after a start of ClickHouse; a
 // `migrate` that sees no folder turns it on again. Source of truth: the settings in `system.tables`, and
@@ -134,6 +97,11 @@ async fn a_folder_of_the_disk_gives_the_one_call() {
     assert_eq!(synced(&db).await, all());
     own.docker(&["restart", own.name()]);
     own.ready();
-    set_form(&admin().await).await.unwrap();
-    assert_eq!(synced(&db).await, [""; 0], "right after a start");
+    // Docker gives another port. A role with no folder names every table that nothing syncs.
+    let addr = own.url().trim_start_matches("http://").parse().unwrap();
+    let admin = db.store_through("bigbrotr", addr).await;
+    let admin = admin.on_disk(folder).await.unwrap();
+    set_form(&admin).await.unwrap();
+    let role = db.store_through("collect", addr).await;
+    assert_eq!(unsynced(role, None).await, all(), "right after a start");
 }

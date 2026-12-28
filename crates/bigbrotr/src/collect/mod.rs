@@ -696,13 +696,14 @@ impl Inputs<'_> {
         let ended = tokio::select! {
             ended = clean => ended,
             () = late => {
-                not_stored.abort();
-                // A lane that waits for the disk alone has ended its acks.
+                // A lane that waits for the disk alone has ended its acks, as the abort ends those of every lane.
                 let has_all = |lane| acks_rx.of(lane).has_changed().is_err();
-                return Err(match Lane::ALL.into_iter().all(has_all) {
+                let ended = match Lane::ALL.into_iter().all(has_all) {
                     true => Ended::NotSynced,
                     false => Ended::NotStored,
-                });
+                };
+                not_stored.abort();
+                return Err(ended);
             }
         };
         match (ended, signal) {

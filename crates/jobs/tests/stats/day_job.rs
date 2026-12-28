@@ -11,9 +11,10 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::Form;
-use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::day::{self, Failure, Report};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
@@ -22,8 +23,8 @@ use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::Turns;
-use bigbrotr_store::ops::doctor;
 use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::ops::{Hooks, LOCATORS, doctor, repair};
 use bigbrotr_store::pg::rows::role_status::REMOVAL;
 use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
@@ -1128,8 +1129,8 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
-// row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job then
-// counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth:
+// row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job, once
+// the marked locators of D are rebuilt, counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth:
 // docs/spec/statistics.md#clean-stop, the epochs that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
@@ -1170,6 +1171,14 @@ async fn closure() {
     next.bulk.commit(&idle_epoch(4)).await.unwrap();
     cut(&rig, next).await;
     assert_eq!(closed(&rig, D + 1).await, [D]);
+    // The locators can lack rows of the cut epoch, so its day is marked, and a table that asks them waits for maintain.
+    let waits = rig.run_k(D + 1, ONE).await.failed;
+    assert!(
+        matches!(&waits[..], [Failure { table, day: D, error: Error::Waits { .. } }] if *table == "deletion_log"),
+        "{waits:?}"
+    );
+    let rebuilt = repair::rebuild_marked_with(rig.db.store(), None, Hooks::default()).await;
+    assert_eq!(rebuilt.unwrap().len(), LOCATORS.len());
     rig.run(D + 1).await;
     assert_eq!(rig.checkpoints().await, all_at(D));
     let counts = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay)";

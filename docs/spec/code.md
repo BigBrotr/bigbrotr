@@ -1178,6 +1178,15 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 | `none` | 13, 11 | 13, 13 |
 | `each`, before ClickHouse synced its merges | 22, 9: the locators and the tables of the views | 22, 6 |
 
+The same day `tests/load/power-cut/run` itself, with the schema file as it is now, 10 epochs for each form:
+
+| Form | ext4 | XFS |
+|---|---|---|
+| `once` | 20, 0 | 20, 0 |
+| `live` | 30, 0 (24 before the journal was sent again) | 30, 0 (20) |
+| `merges` | 22, 0 | 22, 0 |
+| `merges-bare` | 22, 7 | 22, 6 |
+
 <a id="acceptance"></a>
 ### Acceptance checks
 

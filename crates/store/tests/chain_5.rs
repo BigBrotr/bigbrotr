@@ -985,7 +985,7 @@ mod one_sync {
     use bigbrotr_store::disk_sync;
     use bigbrotr_store::ops::{Hooks, repair};
     use bigbrotr_store::pg::rows::marked_day::Locator;
-    use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow};
+    use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow, whole_journal};
 
     use super::*;
 
@@ -1434,6 +1434,31 @@ mod one_sync {
         commit.await.unwrap();
         assert_eq!(pg_count(&db, BATCHES).await, 2);
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
+    }
+
+    // Property: `migrate` refuses while the journal of live holds an epoch that this build cannot read, by its number and
+    // the way back; not one that it can read, nor an empty database. Source of truth: an epoch that the writer of this
+    // build left there, and a row of other bytes.
+    #[tokio::test]
+    async fn an_epoch_of_another_version_stops_migrate() {
+        let empty = TempDb::unmigrated().await;
+        whole_journal(empty.store()).await.unwrap();
+        let (db, _disk, relays) = setup().await;
+        let mut epoch = walk(0, &synthetic(5), &relays, 1_000);
+        testkit::commit(&mut db.writer().await, &mut epoch)
+            .await
+            .unwrap();
+        assert_eq!(pg_count(&db, EPOCHS).await, 1);
+        whole_journal(db.store()).await.unwrap();
+        let other = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
+        db.postgres().batch_execute(other).await.unwrap();
+        match whole_journal(db.store()).await.unwrap_err() {
+            Error::MigrateRefused { reason, fix } => {
+                assert!(reason.contains("epoch 7 "), "{reason}");
+                assert!(fix.contains("compose.yaml.<version>"), "{fix}");
+            }
+            e => panic!("{e}"),
+        }
     }
 
     // Property: a lane whose rows are all acknowledged ends its acks before it waits for the disk, so a stop that gives up
