@@ -2,6 +2,7 @@
 //! documents, and one table that aligns on a terminal and is tab-separated in a pipe. Every text of the binary takes
 //! its numbers from here.
 
+use bigbrotr_core::num;
 pub(crate) use bigbrotr_core::num::{disk_size, float, whole};
 use std::fmt::Write;
 
@@ -371,10 +372,9 @@ pub(crate) fn window(text: &str) -> String {
     }
 }
 
-/// A ratio 0 to 1 as a percent with one decimal: `98.0 %`; under 1 at most `99.9 %`, so it never reads as the whole.
+/// A ratio 0 to 1 as a percent with one decimal: `98.0 %`; of a part at most `99.9 %` (`num::percent`).
 pub(crate) fn percent(ratio: f64) -> String {
-    let v = ratio * 100.0;
-    format!("{:.1} %", if ratio < 1.0 { v.min(99.9) } else { v })
+    format!("{:.1} %", num::percent(ratio))
 }
 
 /// A share of a counted whole where a tenth says nothing: `16 %`.
@@ -571,8 +571,8 @@ impl Listing {
 mod tests {
     use super::{
         Style, about, about_bytes, age, age_between, between, bytes, disk_size, first_items,
-        first_width, gb, gb_short, gb1, milli, millions, rounded, second, size, span, thousands,
-        window,
+        first_width, gb, gb_short, gb1, milli, millions, percent, rounded, second, size, span,
+        thousands, window,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -596,6 +596,16 @@ mod tests {
         assert_eq!(millions(2_950_000), "3.0 M");
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(999), "999");
+    }
+
+    // Property: a part never reads as the whole, and all of a sum of shares that rounds down does. Source of truth: the
+    // counts, by hand.
+    #[test]
+    fn a_share_of_a_part_is_not_all() {
+        assert_eq!(percent(0.98), "98.0 %");
+        assert_eq!(percent(999_999.0 / 1_000_000.0), "99.9 %");
+        assert_eq!(percent(0.999_999_999_999_999_9), "100.0 %");
+        assert_eq!(percent(1.0), "100.0 %");
     }
 
     // Property: a size on a disk has the digits that a reader needs and no more, and a count of a million or more is

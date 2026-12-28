@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
     CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
     RelayCoverage, StatusDoc, Window,
 };
+use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
 use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
@@ -480,7 +481,7 @@ pub(super) fn relays(
         covered: match &row.history {
             None => row.covered.map(fmt::share),
             Some(history) => {
-                let part = row.covered.filter(|share| *share < 1.0);
+                let part = row.covered.filter(|share| num::is_part(*share));
                 let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
                 Some(cells::how_far(history, part))
             }

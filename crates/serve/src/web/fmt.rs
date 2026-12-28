@@ -2,6 +2,7 @@
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
 use bigbrotr_core::doc::RelaySighting;
+use bigbrotr_core::num;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
 use std::cmp::Ordering;
@@ -203,8 +204,8 @@ pub fn rounded(n: impl Whole) -> Html {
 }
 
 /// A share, from a ratio: one decimal (`97.1 %`); above 0 and under 0.1 % two significant digits (`0.00026 %`), so it
-/// never reads as zero, and under 1 at most 99.9 %, so it never reads as the whole; 0 is `0 %`. A ratio that is no
-/// number is `—`: not known.
+/// never reads as zero, and of a part at most 99.9 % (`num::percent`); 0 is `0 %`. A ratio that is no number is `—`: not
+/// known.
 pub fn share(ratio: f64) -> Html {
     match percent(ratio) {
         Some(value) => quantity(&value, "%"),
@@ -214,7 +215,7 @@ pub fn share(ratio: f64) -> Html {
 
 /// The digits of a share.
 pub(super) fn percent(ratio: f64) -> Option<String> {
-    let v = ratio * 100.0;
+    let v = num::percent(ratio);
     if !v.is_finite() {
         return None;
     }
@@ -222,7 +223,6 @@ pub(super) fn percent(ratio: f64) -> Option<String> {
         return Some("0".to_owned());
     }
     if v.abs() >= 0.1 {
-        let v = if ratio < 1.0 { v.min(99.9) } else { v };
         return Some(format!("{v:.1}"));
     }
     // `3.0e-2` after the rounding to two digits: the exponent says how many decimals show them.
@@ -716,6 +716,23 @@ mod tests {
         ] {
             assert_eq!(lasted(seconds), words);
         }
+    }
+
+    // Property: a share says neither none nor all of what is a part, and all of a sum of shares that rounds down. Source of
+    // truth: the counts, by hand.
+    #[test]
+    fn a_share_of_a_part_is_not_all() {
+        for (ratio, text) in [
+            (0.0, "0"),
+            (0.000_002_6, "0.00026"),
+            (0.971, "97.1"),
+            (999_999.0 / 1_000_000.0, "99.9"),
+            (0.999_999_999_999_999_9, "100.0"),
+            (1.0, "100.0"),
+        ] {
+            assert_eq!(percent(ratio).as_deref(), Some(text), "{ratio}");
+        }
+        assert_eq!(percent(f64::NAN), None);
     }
 
     // Property: the value of a field has no hidden character as it is, and a browser reads the same text back. Source of
