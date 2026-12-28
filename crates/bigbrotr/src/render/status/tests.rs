@@ -845,7 +845,7 @@ fn filling_disk() -> DiskDoc {
     let mut doc = room(false);
     doc.growth_bytes_per_day = Some(300_000_000_000);
     doc.days_to_history_guard = Some(10);
-    doc.alerts = vec![fires("DiskLow", "3190 GB free, full in 10 days")];
+    doc.alerts = vec![fires("DiskLow", "history guard in 10 days at 300 GB/day")];
     doc.verdict = because(&doc.alerts[0]);
     doc
 }

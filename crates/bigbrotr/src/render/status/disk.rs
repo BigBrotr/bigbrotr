@@ -315,7 +315,11 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         (
             doc.alert_bytes,
             "alert DiskLow",
-            room(doc.alert_bytes, doc.free_bytes < doc.alert_bytes, "firing"),
+            room(
+                doc.alert_bytes,
+                doc.free_bytes < doc.alert_bytes || is_low(doc),
+                "firing",
+            ),
         ),
         (
             doc.history_guard_bytes,
@@ -381,7 +385,7 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
             format!("sightings {}", disk_size(sightings)),
         ];
         if style.tty {
-            s.line(&format!("  {name:<13}{}", facts.join(DOT)));
+            s.line(&format!("  {name:<11}  {}", facts.join(DOT)));
         } else {
             s.line(&format!("month\t{name}\t{}", facts.join("\t")));
         }
