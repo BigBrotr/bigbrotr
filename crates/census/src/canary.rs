@@ -392,12 +392,16 @@ pub fn unknown(row: &mut CheckRow) {
     }
 }
 
+/// Whether a TCP attempt that ended so is a failure of the relay, unless this host has no way out over the family.
+pub(crate) fn is_failure(tcp: Tcp) -> bool {
+    matches!(tcp, Tcp::Timeout | Tcp::PortClosed | Tcp::Unreachable)
+}
+
 /// The verdict on a census row of a round whose canary lost the family `lost`: a failed TCP attempt over it is a local
 /// fault (`monitor`), and an `open` that no other family failed is `unknown`. An `open` that the other family failed
 /// too keeps its failure, with the reason of that family.
 pub fn without(lost: Family, row: &mut CheckRow) {
-    let failed =
-        |t: Option<Tcp>| matches!(t, Some(Tcp::Timeout | Tcp::PortClosed | Tcp::Unreachable));
+    let failed = |t: Option<Tcp>| t.is_some_and(is_failure);
     let (gone, other) = match lost {
         Family::V4 => (&mut row.tcp_v4, row.tcp_v6),
         Family::V6 => (&mut row.tcp_v6, row.tcp_v4),

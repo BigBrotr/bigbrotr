@@ -726,6 +726,15 @@ async fn the_catalogue_is_the_list() {
         } else {
             assert!(!row[1].starts_with('0'), "{asks}: {row:?}");
         }
+        // its page, that of each relay, or the command that has the answer
+        let question = item["question"].as_str().unwrap();
+        let path = match item["links"]["self"].is_null() {
+            true => "/relays".to_owned(),
+            false => format!("/stats/{question}"),
+        };
+        let has_page = links(within(&index, "questions")).contains(&&*path);
+        let command = format!("bigbrotr stats {question}");
+        assert!(has_page || row[1].contains(&command), "{asks}: {row:?}");
     }
     // the label of the field, as its schema has it
     let text = words(within(&index, "questions"));
@@ -753,7 +762,8 @@ async fn the_catalogue_is_the_list() {
 
 // Property (`web::stats_index_states`): a question that this installation cannot answer says why in its row, with no number
 // in its place: each one that needs the events where only the census runs, and the deletion requests where the events are
-// stored without their tags. Source of truth: docs/spec/web.md#states and #stats-index.
+// stored without their tags, and what only the census measures where it does not run. Source of truth:
+// docs/spec/web.md#states and #stats-index.
 #[tokio::test]
 async fn the_catalogue_says_why_there_is_no_number() {
     let numbers = async |db: &TempDb, level: Level| -> Vec<(Value, String)> {
@@ -764,10 +774,30 @@ async fn the_catalogue_says_why_there_is_no_number() {
         let index = page(addr, "/stats").await;
         let doc = document(addr, &index, 0).await;
         let shown = rows(&index, "questions");
+        let has_shared = index.iter().any(|tag| tag.get("id") == Some("reasons"));
+        let shared = match has_shared {
+            true => words(within(&index, "reasons")),
+            false => String::new(),
+        };
+        // a row with the word alone has its reason over the table, once
         let row = |item: &Value| {
             let own = shown.iter().find(|row| item["asks"] == row[0]);
-            own.unwrap_or_else(|| panic!("{item}"))[1].clone()
+            let own = own.unwrap_or_else(|| panic!("{item}"))[1].clone();
+            // what stands after the word of a question with no page is no part of its reason
+            let word = own.split("; no page yet").next().unwrap_or_default();
+            match shared.find(&format!("{word}: ")) {
+                Some(at) => shared[at..].to_owned(),
+                None => own,
+            }
         };
+        for own in &shown {
+            let reason = own.get(1).and_then(|now| now.split_once(": "));
+            let of = |row: &&Vec<String>| row.get(1) == own.get(1);
+            let many = shown.iter().filter(of).count();
+            // "no single number: see its page" is no reason
+            let is_reason = reason.is_some_and(|(_, why)| !why.starts_with("see "));
+            assert!(!is_reason || many < 3, "{many}: {own:?}");
+        }
         let items = doc["items"].as_array().unwrap();
         items
             .iter()
@@ -779,12 +809,14 @@ async fn the_catalogue_says_why_there_is_no_number() {
     census.postgres().batch_execute(ROLES).await.unwrap();
     for (question, now) in numbers(&census, Level::Skip).await {
         assert!(!now.starts_with('0'), "{question}: {now}");
-        if question != "relay-reach" {
-            let wanted = "not collected: this installation runs only the census";
-            assert!(now.contains(wanted), "{question}: {now}");
-        }
+        // the two that the census itself answers wait for its first day
+        let of_census = question == "relay-reach" || question == "relay-census";
+        let wanted = "not collected: this installation runs only the census";
+        assert_eq!(now.contains(wanted), !of_census, "{question}: {now}");
     }
     let lean = a_year().await;
+    let no_census = "DELETE FROM role_status WHERE role = 'census'";
+    lean.postgres().batch_execute(no_census).await.unwrap();
     let found = numbers(&lean, Level::Meta).await;
     let (_, now) = found
         .iter()
@@ -798,22 +830,37 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
-    // the first rows of the arrival spread are later than the next count
-    for sql in [
-        "TRUNCATE TABLE arrival_spread".to_owned(),
-        "TRUNCATE TABLE config_log".to_owned(),
-        format!(
-            "INSERT INTO config_log (at, provenance, levels, since) \
-             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
-        ),
-    ] {
-        ch(&lean, &sql).await;
+    for of_census in ["relay-reach", "relay-census"] {
+        let (_, now) = found.iter().find(|(q, _)| q == of_census).unwrap();
+        assert!(
+            now.contains("the census does not run"),
+            "{of_census}: {now}"
+        );
     }
-    let found = numbers(&lean, Level::Full).await;
-    let mut found = found.iter();
-    let spread = found.find(|(question, _)| question == "arrival-spread");
-    let wanted = "not yet: an event has 7 days to arrive on other relays";
-    assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    // the first rows of the arrival spread are later than the next count, but on an old installation that has its table
+    // to build again
+    for table in ["arrival_spread", "config_log"] {
+        ch(&lean, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    ch(
+        &lean,
+        "ALTER TABLE derived_state DELETE WHERE tbl = 'arrival_spread' SETTINGS mutations_sync = 1",
+    )
+    .await;
+    for (days, wanted) in [
+        (1, "not yet: an event has 7 days to arrive on other relays"),
+        (60, "not yet: after the next count"),
+    ] {
+        let start = format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - {days})), 'all', '{{\"default\":\"full\"}}', 0)"
+        );
+        ch(&lean, &start).await;
+        let found = numbers(&lean, Level::Full).await;
+        let mut found = found.iter();
+        let spread = found.find(|(question, _)| question == "arrival-spread");
+        assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    }
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -871,6 +918,12 @@ async fn the_summary_is_the_log() {
         .iter()
         .find(|row| row[0] == "Keys seen for the first time");
     assert_eq!(new.unwrap()[1..], ["not collected"]);
+    // the word of one number is not said of all of them, where the range has no month
+    let before = words(&page(skips, "/stats/summary?until=2025-01").await);
+    assert!(
+        before.contains("The log has no month of this time.") && !before.contains("not collected"),
+        "{before}"
+    );
 
     // the file has the same values
     let csv = links(&summary)
@@ -1373,12 +1426,10 @@ async fn the_first_month_has_its_answer() {
         row.unwrap_or_else(|| panic!("{name}: {shown:?}"))[1].clone()
     };
     for name in ["events", "authors", "author_volume"] {
-        let now = now(name);
-        assert!(
-            now.contains("counted after the end of the month") && !now.contains("00:30"),
-            "{name}: {now}"
-        );
+        assert_eq!(now(name), "not yet", "{name}");
     }
+    let once = "not yet: the number of a whole month is counted after the end of the month";
+    assert_eq!(words(within(&index, "reasons")), once);
 
     // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
     for target in [

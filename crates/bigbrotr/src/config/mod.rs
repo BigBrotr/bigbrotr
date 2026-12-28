@@ -63,14 +63,14 @@ pub(crate) use bigbrotr_core::service::Service;
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
-#[cfg(test)]
-pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::{
-    AS_THE_LARGEST, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout,
-    MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list,
-    need, sockets_of_need, whole_gb,
+    AS_THE_LARGEST, Collect, CollectShare, Connections, Cores, Cpus, Demand, DiskFreeMin,
+    HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split,
+    WORKING_MEMORY, best_list, sockets_of_need, whole_gb,
 };
+#[cfg(test)]
+pub(crate) use derived::{COLD_PER_RELAY, part_for};
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
@@ -79,6 +79,7 @@ pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
+pub(crate) use phase_two::{OF_THE_RELAYS, connections_short, live_above_the_cap, sized_values};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
@@ -142,7 +143,7 @@ pub(crate) struct Config {
     pub(crate) new_connections_per_second: u32,
     /// The most that the pace of a host grows to (`Part::requests_per_minute_max`).
     pub(crate) requests_per_minute: u32,
-    /// The most events that a page of a walk asks for; the memory can lower it (`derived::Collect::page_max`).
+    /// The most events that a page of a walk asks for; the memory can lower it (`net::walk::page_max`).
     pub(crate) page_max: usize,
     /// The hosts of the user, where no limit of a host or of its address holds.
     pub(crate) own_hosts: OwnHosts,
@@ -385,6 +386,7 @@ pub(crate) struct FromKeys {
     pub(crate) memory: u64,
     pub(crate) layout: Layout,
     pub(crate) split: Split,
+    pub(crate) share: CollectShare,
     pub(crate) message_limit: u64,
     /// `Config::collects`.
     pub(crate) collects: bool,
@@ -413,8 +415,12 @@ pub(crate) struct Derived {
     pub(crate) keys: FromKeys,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
-    /// About how many relays `transfer_per_month` leaves live; `None`: every one.
+    /// The relays that `collect` and `need` are for: those of the list, or those that the registry has (`for_relays`);
+    /// 0 where collect does not run.
+    pub(crate) reads: u64,
+    /// About how many of them `transfer_per_month` leaves live; `None`: every one.
     pub(crate) live_relays: Option<u64>,
+    traffic: LiveTraffic,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
     /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
@@ -440,10 +446,16 @@ impl Deref for Derived {
 impl FromKeys {
     fn of(config: &Config, memory: u64, today: Date) -> FromKeys {
         let layout = config.layout();
+        let split = Split::of(memory, &layout);
         FromKeys {
             memory,
             layout,
-            split: Split::of(memory, &layout),
+            split,
+            share: CollectShare {
+                bytes: split.collect,
+                bandwidth: config.bandwidth,
+                connections: config.connections,
+            },
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
             runs_census: config.runs_census(),
@@ -460,13 +472,16 @@ impl FromKeys {
         }
     }
 
-    /// What `status` takes from the file, for the alert rules and for a serve with no seed list. The two pools of
-    /// collect are 0: the seed list sizes them, and the bottleneck rule leaves out a pool of 0.
+    /// The computed need for `relays`: every one live and the full history pool.
+    fn need(&self, relays: u64) -> u64 {
+        let sockets = derived::sockets_of_need(relays, self.bandwidth);
+        derived::need(sockets, &self.layout).unwrap_or_else(|| self.layout.least())
+    }
+
+    /// What `status` takes from the file.
     pub(crate) fn limits(&self) -> Limits {
         Limits {
             bandwidth: self.bandwidth.filter(|b| *b > 0),
-            live_pool: 0,
-            cold_quota: 0,
             transfer_per_month: self.transfer_per_month.filter(|b| *b > 0),
             new_connections_per_second: self.new_connections_per_second,
             collect_memory: self.split.collect,
@@ -502,7 +517,7 @@ impl Derived {
 
     pub(crate) fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let keys = FromKeys::of(config, memory, today);
-        let (split, collects) = (keys.split, keys.collects);
+        let collects = keys.collects;
         let on_networks = seeds.on(&config.networks);
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(&on_networks),
@@ -517,33 +532,45 @@ impl Derived {
                 traffic.live(list.iter().map(|url| on_networks.line_of(url.as_str())))
             }
         };
-        // The relays that collect reads: none where it does not run.
         let reads = if collects { load.relays } else { 0 };
         let text = (config.search.enabled && collects)
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
-        let layout = keys.layout;
         Derived {
-            keys,
+            collect: keys.share.split(Demand {
+                live: live_relays.min(reads),
+                ..Demand::of(reads)
+            }),
             live_relays: (live_relays < load.relays).then_some(live_relays),
+            traffic,
             load,
-            collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
-            need: derived::need(derived::sockets_of_need(reads, config.bandwidth), &layout)
-                .unwrap_or_else(|| layout.least()),
+            reads,
+            need: keys.need(reads),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
             seeds_date: seeds.date.clone(),
+            keys,
         }
     }
 
-    /// What `status` takes from the file, for the command and the serve role.
-    pub(crate) fn limits(&self) -> Limits {
-        Limits {
-            live_pool: self.collect.live_bytes,
-            cold_quota: self.collect.cold_total,
-            ..self.keys.limits()
-        }
+    /// The connections and the computed need for `relays` in place of those of the list: collect sizes itself by the
+    /// registry.
+    pub(crate) fn for_relays(&mut self, relays: u64) {
+        let live = if relays > self.load.relays {
+            // Those past the list count as relays outside it.
+            let lines = 1..=usize::try_from(relays).unwrap_or(usize::MAX);
+            self.traffic.live(lines.map(Some))
+        } else {
+            self.live_relays.unwrap_or(relays).min(relays)
+        };
+        self.reads = relays;
+        self.live_relays = (live < relays).then_some(live);
+        self.collect = self.share.split(Demand {
+            live,
+            ..Demand::of(relays)
+        });
+        self.need = self.keys.need(relays);
     }
 
     /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.
@@ -577,7 +604,7 @@ pub(crate) struct Finding {
     /// A stable name of the rule: `unknown-key`, `later-release`, `type`, `unit`, `event-size`, `smallest-memory`,
     /// `url-rules`, `credentials`, `required`, `alert-target`, `time-window`, `since-future`,
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
-    /// `duplicate-relay`, `out-of-live`, `history-pool`, `registry-relays`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
+    /// `duplicate-relay`, `out-of-live`, `history-pool`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
     /// `relay-state`, `machine-memory`, `keep-floor`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
@@ -686,6 +713,8 @@ impl Checked {
 
 /// The rule of the error of a seed list that is missing or cannot be read.
 const NO_SEEDS: &str = "seeds";
+/// The rule of the error of a file with no `memory`, the one required key.
+pub(crate) const NO_MEMORY: &str = "required";
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
@@ -962,12 +991,15 @@ impl File {
 
     /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
     /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
-    /// serve only shows what it gives.
+    /// serve only shows what it gives. A file with no `memory` has its error already, and no second phase.
     fn derived(
         &mut self,
         config: &Config,
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
+        if !self.errors.is_empty() {
+            return None;
+        }
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
@@ -1149,6 +1181,8 @@ impl File {
                 name => self.other_key("", name, key.span().start, &tables),
             }
         }
+        // before the error of no `memory`, with which the other keys can still be read
+        let kinds = self.kinds(config.kinds.clone());
         if config.memory.is_none()
             && self.reads(&[keys::REQUIRED])
             && self.at(keys::REQUIRED).is_none()
@@ -1156,7 +1190,7 @@ impl File {
             let f = self.finding(
                 keys::REQUIRED,
                 None,
-                "required",
+                NO_MEMORY,
                 format!(
                     "memory in [resources] is the one required key; write memory = \"{}\" or more (bigbrotr init \
                      writes the computed need)",
@@ -1165,7 +1199,7 @@ impl File {
             );
             self.errors.push(f);
         }
-        config.kinds = self.kinds(config.kinds)?;
+        config.kinds = kinds?;
         Some(config)
     }
 
@@ -2314,13 +2348,23 @@ pub(crate) mod tests {
         assert_eq!(Since::Day(day).to_string(), "2025-01-01");
     }
 
+    /// The split of `bytes` with `connections = "auto"`.
+    fn auto(bytes: u64, relays: u64, bandwidth: u64) -> Collect {
+        let share = CollectShare {
+            bytes,
+            bandwidth: Some(bandwidth),
+            connections: Connections::Auto,
+        };
+        share.split(Demand::of(relays))
+    }
+
     /// Property (#1828): the cold quota of one relay in a lane is 1/8 of the half of the cold total that the lane has,
     /// so at a small memory one relay with old months stops below it, never fills it alone; it is at most 32 MB on a
     /// large machine and at least 2 MiB, four events of the largest size, with a rest of nothing. Source of truth: the
     /// row "cold per relay" of docs/spec/flow.md#permits and the per-relay quota of docs/spec/flow.md#cold-quota.
     #[test]
     fn cold_per_relay_is_a_part_of_the_total() {
-        let of = |share: u64| Collect::of(share, 20, Some(BANDWIDTH), Connections::Auto);
+        let of = |share: u64| auto(share, 20, BANDWIDTH);
         let at = |memory: u64| of(Split::of(memory, &Layout::default()).collect);
         for memory in [3, 5, 7] {
             let c = at(memory * GB);
@@ -2353,7 +2397,7 @@ pub(crate) mod tests {
                 ..Layout::default()
             };
             let split = Split::of(layout.least(), &layout);
-            let c = Collect::of(split.collect, 100_000, Some(BANDWIDTH), Connections::Auto);
+            let c = auto(split.collect, 100_000, BANDWIDTH);
             assert!(c.socket_room > HISTORY_FLOOR, "{tor} {rank}: {c:?}");
             assert_eq!(c.history_pool, HISTORY_FLOOR, "{tor} {rank}");
         }
@@ -2378,7 +2422,7 @@ pub(crate) mod tests {
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
             let split = Split::of(memory, &Layout::default());
-            let c = Collect::of(split.collect, relays, Some(bandwidth), Connections::Auto);
+            let c = auto(split.collect, relays, bandwidth);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];
             assert_eq!(
@@ -2427,7 +2471,7 @@ pub(crate) mod tests {
             let memory = (first(&case[1]) * 1e9) as u64;
             let relays = first(&case[2]) as u64;
             let split = Split::of(memory, &Layout::default());
-            let c = Collect::of(split.collect, relays, Some(BANDWIDTH), Connections::Auto);
+            let c = auto(split.collect, relays, BANDWIDTH);
             assert_eq!(c.socket_room, first(&case[3]) as u64, "{}", case[0]);
             let split_cell = case[4].replace(',', "");
             let want = split_cell.split(';').next().unwrap();
@@ -2444,12 +2488,12 @@ pub(crate) mod tests {
         // A cap takes from the history pool first, down to the floor, then from live.
         let split = Split::of(24 * GB, &Layout::default());
         let cap = |n| {
-            let c = Collect::of(
-                split.collect,
-                2000,
-                Some(20 * 1_000_000),
-                Connections::Fixed(n),
-            );
+            let share = CollectShare {
+                bytes: split.collect,
+                bandwidth: Some(20 * 1_000_000),
+                connections: Connections::Fixed(n),
+            };
+            let c = share.split(Demand::of(2_000));
             (c.live, c.history_pool)
         };
         assert_eq!(cap(5000), (2000, 1600));

@@ -611,7 +611,7 @@ async fn refusal_words() {
 // answered round; a round of a slice stored `unknown` is `unknown`; a refused upgrade is `refused`. A round of
 // collect alone, a slice answered only by a `live` row, a skipped check and a round older than 7 days are no census
 // round. With no failed round the four counts add up to `attempted`; the failed rounds are the rest of it. `limited`
-// counts the limited rounds of 24 h with the answer of the last. Source of truth: docs/spec/api.md#res-relay
+// counts the limited ones of the last 24 h with the answer of the last. Source of truth: docs/spec/api.md#res-relay
 // (`open_success`, `limited`) and docs/spec/census.md#health-evidence, against the rows below.
 #[tokio::test]
 async fn open_success_counts() {
@@ -654,6 +654,10 @@ async fn open_success_counts() {
     rows.push(Chk::census("open", 1, 1, e, "fail").reason("timeout"));
     rows.push(Chk::census("read", 1, 1, e, "skip").reason("dependency"));
     rows.push(Chk::live(1, 1, NOW - 10 * HOUR, NOW - 10 * HOUR + 4 * MIN));
+    // limited too, 8 h ago, but a round of collect alone: its new connection failed while its live socket got answers
+    let c = NOW - 8 * HOUR;
+    rows.push(Chk::collect("open", 1, 1, c + MIN, "fail").reason("timeout"));
+    rows.push(Chk::live(1, 1, c, c + 4 * MIN));
     // a slice answered by the live socket alone, 5 h ago
     rows.push(Chk::live(1, 1, NOW - 5 * HOUR, NOW - 5 * HOUR + 4 * MIN));
     // relay 2: answered 3 days ago (outside the unknown slice), then two failed rounds
@@ -674,6 +678,7 @@ async fn open_success_counts() {
         (6, 2, 2, 1, 1)
     );
     assert_eq!(s.ok + s.limited + s.unknown + s.refused, s.attempted);
+    // one of the two of the week: both counts are of the rounds of the census
     assert_eq!(doc.limited.count, 1);
     let answer = doc.limited.answer.as_ref().unwrap();
     assert_eq!(

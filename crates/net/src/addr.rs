@@ -1048,8 +1048,7 @@ impl Table {
         host_room(own, host.connections.full_ms, unix_ms, kept).map_or(Reach::Wait, Reach::Dial)
     }
 
-    /// The history sockets that hold a place of the pool now, for the tests of the pool.
-    #[cfg(feature = "testkit")]
+    /// The history sockets that hold a place of the pool now: open, or in their dial.
     pub fn history_sockets(&self) -> usize {
         self.inner.state().pool.held
     }

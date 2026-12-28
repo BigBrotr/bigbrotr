@@ -342,6 +342,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | no holder left | events that no audited holder still returns | `stats.no_holder_left` | "no audited holder still has it" | `stats no-holder-left` | A C W S | "lost from Nostr" |
 | selective absence | expected events of some authors that a relay does not return, with the other explanations | `stats.selective_absence`; `explanations` | the label of [web.md#stats](web.md#stats) | `stats selective-absence` | A C W S | "censorship", "evidence" |
 | relay reach | per relay: reachable, unreachable and unknown time, and latency, from this installation | `stats.relay_reach`; `reach` | "Reachable, 30 d" | `stats relay-reach` | A C W S | "uptime report", one score |
+| relay census | how many relays there were on an ended day, or have one value of a fact: of those that answered a check, or of every known one | `stats.relay_census`; `params.by`, `params.scope`; `relays`, `counted` | "Relays that answered" | `stats relay-census` | A C W S | "online relays", "market share" |
+| one group | the events whose every relay, among those on which this installation saw them, has one host, address, autonomous system, country, network, operator or software in common | `stats.one_group`; `params.by`; `on_one_relay`, `not_known` | "Seen on one group of relays alone" | `stats one-group` | A C W S | "centralised", "at risk" |
 | zap receipt amounts | amounts that zap receipts state, unverified; a whole number of millisatoshi in a document, sats on a terminal and a page | `stats.zaps`; `msat`, `p50_msat`, `receipts` | "Receipt amounts (unverified)" | `stats zaps` | A C W S | "zaps sent", "volume" |
 | rank | the scaled value (0 to 100) of a key in the newest converged run | `rank`, `score`, `position`, `run`; `bigbrotr.rank/1`, `bigbrotr.rank_estimate/1` | "rank 25 · run 412 of 2026-12-09" | `rank [<key>]`, `rank --from` | A C W S X | "reputation", "trust score" |
 
@@ -359,7 +361,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | cost | what one answer took: the rows that ClickHouse read for it and the time of its reads | `cost {rows, ms}` | — | `-v` | A C | "budget" (the limit), "price" |
 | budget | the read limit of one request: rows, time, memory | `budget {max_rows_to_read, max_time_ms}` | "over the budget of one request" | exit 2 | A C W | "quota" (per minute), "timeout" |
 | quota | the rows that a token or an address may read in a minute | the third field of a token; the RateLimit headers | "rate limit" | `token new --rows-per-minute` | A C | "budget", "throttle" |
-| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `restricted_kind`, `not_scanned` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next count", `not_read` "unknown: ClickHouse did not give it", `not_scanned` "not read: a scan gives the event only" | the same | A C W | a sentence as a value; a page that works the case out |
+| missing word | the known cause of a `null`: `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | `missing.<path>` | the token with spaces ("not recorded"); `not_measured` reads "not measured by this installation", `not_yet` "not yet: after the next count", `not_read` "unknown: ClickHouse did not give it", `no_login` "unknown: no login for ClickHouse here", `not_scanned` "not read: a scan gives the event only" | the same | A C W | a sentence as a value; a page that works the case out |
 | links | paths to the documents that a client would else build by hand | `links {self, …}` | "JSON" | — | A W | "hrefs", `_links` |
 | problem | an error, as one document with a stable type | `bigbrotr.problem/1`; `type`, `title`, `status`, `detail`, `fix`, `request_id` | the title, then the ways forward | `error:` on stderr; the exit code | A C W | "error" as the document name, "exception" |
 | fix | the commands or steps to go on, the most likely first | `fix[]` | after `fix:`, on its own line | the same | A C W L | "hint", "suggestion", "remediation" |
@@ -457,7 +459,7 @@ client accepts a value that it does not know.
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
 | outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet` | yes |
-| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `restricted_kind`, `not_scanned` | yes |
+| missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
 | period | `params.period` | `day`, `week`, `month` | no |
@@ -466,6 +468,9 @@ client accepts a value that it does not know.
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
+| fact of the census | `params.by` of `relay-census` | `all`, `state`, `health`, `network`, `source`, `country`, `asn`, `cdn`, `ipv6`, `software`, `version`, `nip_declared`, `nip_tested`, `requires`, `retention_declared`, `read`, `write`, `tls_verify`, `tls_issuer`, `operator` | yes |
+| scope of the census | `params.scope` of `relay-census` | `answered`, `known` | no |
+| property in common | `by` of `one-group`, `params.by` | `host`, `address`, `asn`, `country`, `network`, `operator`, `software` | yes |
 | axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day`, `asked_at`, `census_day` | yes |
 | counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
 | earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |

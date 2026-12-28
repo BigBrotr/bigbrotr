@@ -31,6 +31,7 @@ use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
+use bigbrotr_store::chain::Quota;
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
@@ -41,9 +42,9 @@ use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
-use super::admit::SharedMap;
-use super::memory::{self, Account, Guard};
+use super::memory::{self, Guard};
 use super::rows::{Seen, Writing};
+use super::share::Share;
 use super::stages::{self, Reading, Tally};
 use crate::config::{self, Derived};
 use crate::date::unix_ms;
@@ -74,11 +75,9 @@ pub(super) fn pools(d: &Derived, metrics: &PermitMetrics) -> Pool {
     )
 }
 
-/// The governor's limits from the configuration: the cap of the history pool, `disk_free_min` and
-/// `transfer_per_month` (0: no limit).
+/// The governor's limits from the configuration: `disk_free_min` and `transfer_per_month` (0: no limit).
 pub(super) fn limits(d: &Derived, disk_free_min: config::DiskFreeMin) -> governor::Limits {
     governor::Limits {
-        max: d.collect.history_cap,
         disk_free_min: disk_free_min.of_store(),
         transfer_per_month: d.transfer_per_month.unwrap_or(0),
     }
@@ -447,7 +446,7 @@ pub(super) struct Steer {
     pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
     /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
-    cold_per_relay: u64,
+    cold_per_relay: Quota,
     live: Live,
 }
 
@@ -457,7 +456,7 @@ impl Steer {
         wanted: Credit,
         wake: watch::Sender<()>,
         actors: Actors,
-        cold_per_relay: u64,
+        cold_per_relay: Quota,
     ) -> Steer {
         Steer {
             credit,
@@ -481,11 +480,9 @@ impl Steer {
 
     /// Each relay at `cold_per_relay` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
     pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes) {
+        let most = self.cold_per_relay.get();
         for (relay, actor) in read_actors(&self.actors).iter() {
-            let over = cold
-                .relays
-                .get(relay)
-                .is_some_and(|&b| b >= self.cold_per_relay);
+            let over = cold.relays.get(relay).is_some_and(|&b| b >= most);
             if over != actor.held.of(lane).swap(over, Ordering::Relaxed) {
                 match lane {
                     Lane::Live => actor.hold_reads(over),
@@ -525,11 +522,11 @@ pub(super) struct ChainOut {
     pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: Lanes<watch::Receiver<Option<SystemTime>>>,
     /// The most cold bytes that one relay may hold in a lane before the work of that lane stops for it.
-    pub(super) cold_per_relay: u64,
+    pub(super) cold_per_relay: Quota,
 }
 
 impl ChainOut {
-    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: u64) -> ChainOut {
+    pub(super) fn of(writers: &Lanes<Writer>, cold_per_relay: Quota) -> ChainOut {
         ChainOut {
             cold: Lanes::each(|lane| writers.of(lane).cold()),
             times: writers.bulk.chain_times(),
@@ -553,17 +550,13 @@ pub(super) async fn changed<T: Clone>(of: &mut Lanes<watch::Receiver<T>>) -> (La
     }
 }
 
-/// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the
-/// pools of the actors, the counters of their sockets and the dedupe map; and the gauges that it sets from the summary.
+/// What the tick reads for the stage summary beside the rows: the tally that the other parts of collect feed, the parts
+/// that hold the memory, the sockets of the actors and their counters; and the gauges that it sets from the summary.
 pub(super) struct Summary {
     pub(super) tally: Tally,
-    pub(super) pool: Pool,
-    pub(super) net: NetMetrics,
-    /// Its counts of the dials go into the row, for the pace that the census learns.
+    pub(super) share: Share,
     pub(super) table: Table,
-    pub(super) map: SharedMap,
-    /// The memory of history, which the stage and the runner fill.
-    pub(super) account: Account,
+    pub(super) net: NetMetrics,
     pub(super) gauges: CollectMetrics,
     /// The pool that checks the copies of the actors.
     pub(super) verify: Verify,
@@ -990,14 +983,16 @@ impl Flow {
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
     /// the chain, the sockets, the memory, the ids of the dedupe map and the verify pool now.
     fn reading(&mut self, seen: Seen) -> Reading {
-        let entries = super::admit::read_map(&self.summary.map).len();
+        let entries = super::admit::read_map(&self.summary.share.map).len();
         let entries = u64::try_from(entries).unwrap_or(u64::MAX);
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
         Reading {
             seen,
-            live_bytes: self.summary.pool.in_use(PoolKind::Live),
-            history_bytes: self.summary.pool.in_use(PoolKind::History),
+            sizes: self.summary.share.sizes(),
+            history: self.summary.table.history_sockets(),
+            live_bytes: self.summary.share.pool.in_use(PoolKind::Live),
+            history_bytes: self.summary.share.pool.in_use(PoolKind::History),
             cold_bytes: self.cold.both().iter().map(|c| c.borrow().total).sum(),
             cold_holds: self.cold_holds(),
             pinned_ms: self.cold.live.borrow().pinned.values().min().copied(),

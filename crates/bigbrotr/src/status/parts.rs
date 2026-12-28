@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::stages::{
-    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
+    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Sizes, Stages, above, wanted_full,
 };
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
@@ -51,6 +51,8 @@ pub(crate) struct CollectDoc {
     pub(crate) limits: StageLimits,
     /// `network` of `bigbrotr.status/1`.
     pub(crate) network: Option<NetworkPace>,
+    /// Null before the first tick of collect.
+    pub(crate) sizes: Option<Sizes>,
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
 
@@ -61,10 +63,6 @@ format_word!(CollectFormat, "bigbrotr.status.collect/1");
 pub(crate) struct StageLimits {
     /// Null for no limit.
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
-    /// The memory for live messages, in bytes.
-    pub(crate) live_pool_bytes: u64,
-    /// The most rows that wait in memory for an old month, in bytes.
-    pub(crate) cold_quota_bytes: u64,
     /// The most new connections in a second.
     pub(crate) new_connections_per_s: u64,
     /// The most ids that wait for their body, by the memory that history has for them now.
@@ -133,10 +131,14 @@ pub(crate) struct HistoryDoc {
     pub(crate) disk_free_bytes: u64,
     /// The free space under which history stops, in bytes.
     pub(crate) history_guard_bytes: u64,
+    /// The connections for history that are open or on their way; null without its part of the row.
+    pub(crate) connections: Option<u32>,
+    /// The most of them for the relays that collect has found; null as `connections`.
+    pub(crate) connections_max: Option<u32>,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
     pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes, half of them for live and half for history.
-    pub(crate) cold_quota_bytes: u64,
+    /// The most such bytes, half of them for live and half for history; null as `cold_bytes`.
+    pub(crate) cold_quota_bytes: Option<u64>,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
 }
@@ -306,12 +308,11 @@ impl Parts for View {
             marked_days: self.marked_days,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
-                live_pool_bytes: self.limits.live_pool,
-                cold_quota_bytes: self.limits.cold_quota,
                 new_connections_per_s: self.limits.new_connections_per_second.into(),
                 wanted_max: g.wanted_max,
             },
             network: self.doc.network,
+            sizes: self.collect.as_ref().map(|c| c.sizes),
         })
     }
 
@@ -380,8 +381,10 @@ impl Parts for View {
             wanted_max: g.wanted_max,
             disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
+            connections: c.map(|c| c.stages.sockets.history),
+            connections_max: c.map(|c| c.sizes.history_connections),
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
-            cold_quota_bytes: self.limits.cold_quota,
+            cold_quota_bytes: c.map(|c| c.sizes.cold_quota_bytes),
             transfer,
         })
     }

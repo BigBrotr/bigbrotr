@@ -4,9 +4,9 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
-    NoHolderLeftDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
-    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayCensusDoc,
+    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -183,6 +183,16 @@ fn text_renders_from_document() {
     same(
         "stats relay-reach",
         &golden::<RelayReachDoc>("stats.relay_reach"),
+        page,
+    );
+    same(
+        "stats relay-census",
+        &golden::<RelayCensusDoc>("stats.relay_census"),
+        page,
+    );
+    same(
+        "stats one-group",
+        &golden::<OneGroupDoc>("stats.one_group"),
         page,
     );
     same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
@@ -440,6 +450,15 @@ pub(crate) fn references() -> Vec<Reference> {
                 (true.into(), Value::Null, Value::Null);
             item["complete_to"] = "2026-11-14".into();
         }
+        let items = doc["items"].as_array_mut().unwrap();
+        let mut spread = items[0].clone();
+        (spread["question"], spread["asks"]) = (
+            "arrival-spread".into(),
+            "How long until an event is on more relays?".into(),
+        );
+        (spread["available"], spread["first_day"]) = (false.into(), "2026-11-22".into());
+        items.push(spread);
+        missing["arrival-spread"] = "not_yet".into();
         doc["missing"] = missing;
     });
     // 11 h 20 min before the first count
@@ -529,14 +548,17 @@ pub(crate) fn references() -> Vec<Reference> {
             "follows",
             "relay_list",
             "found_on",
+            "relays_per_event",
         ] {
             doc[key] = Value::Null;
         }
+        doc["deletions"] = json!({ "requests": 0, "items": [] });
         (doc["rank"], doc["rank_state"]) = (Value::Null, "not_in_graph".into());
         (doc["follows_change"], doc["one_time_key"]) = (Value::Null, true.into());
         let unknown = "not_measured";
-        doc["missing"] =
-            json!({ "found_on": unknown, "counts": unknown, "follows_change": unknown });
+        doc["missing"] = json!({
+            "found_on": unknown, "counts": unknown, "follows_change": unknown, "relays_per_event": unknown,
+        });
     });
     // the budget ended after one event
     let mut short = events_page();
@@ -603,6 +625,42 @@ pub(crate) fn references() -> Vec<Reference> {
         let cite = doc["cite"].as_str().unwrap();
         let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
         doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
+    });
+    let every_relay: RelayCensusDoc = changed("stats.relay_census", |doc| {
+        doc["params"]["by"] = "all".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.dedup_by_key(|item| item["day"].clone());
+        for item in items {
+            item["value"] = Value::Null;
+            (item["relays"], item["share"]) = (item["counted"].clone(), json!(1.0));
+        }
+        let cite = doc["cite"]
+            .as_str()
+            .unwrap()
+            .replace("by software", "by all");
+        doc["cite"] = cite.replace(" --by software", "").into();
+    });
+    let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
+        doc["params"]["by"] = "country".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["month"] == "2026-11" && item["by"] == "country");
+        let mut unknown = items[0].clone();
+        items[0]["name"] = "US".into();
+        items[0]["not_known"] = 0.into();
+        unknown["name"] = "wss://relay.example.com".into();
+        for field in ["events", "notes", "on_one_relay", "not_known"] {
+            unknown[field] = 3.into();
+        }
+        unknown["share"] = json!(0.0000024);
+        items.push(unknown);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace(
+            "--since 2026-10 --until 2026-11",
+            "--month 2026-11 --by country",
+        );
+        doc["cite"] = cite
+            .replace("2026-10..2026-11", "2026-11, by country")
+            .into();
     });
     let asked = "kinds 1,445,20001";
     let events: StatsEventsDoc = with_kinds("stats.events", "kinds 1,20001", &[20_001], &[]);
@@ -885,6 +943,28 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/relay-reach",
             "stats relay-reach --network clearnet",
             "stats.relay_reach",
+        ),
+        of::<RelayCensusDoc>(
+            "stats/relay-census",
+            "stats relay-census --since 2026-12-08 --until 2026-12-09 --by software",
+            "stats.relay_census",
+        ),
+        Reference::new(
+            "stats/relay-census-all",
+            "bigbrotr stats relay-census --since 2026-12-08",
+            &every_relay,
+            page,
+        ),
+        of::<OneGroupDoc>(
+            "stats/one-group",
+            "stats one-group --since 2026-10 --until 2026-11",
+            "stats.one_group",
+        ),
+        Reference::new(
+            "stats/one-group-country",
+            "bigbrotr stats one-group --month 2026-11 --by country",
+            &one_country,
+            page,
         ),
         Reference::new(
             "stats/reach-not-measured",

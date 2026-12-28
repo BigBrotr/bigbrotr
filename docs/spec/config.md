@@ -672,9 +672,10 @@ working memory  = 0.5 GB
 pool floor      = 0.2 GB                # the least rest: the map, the pools, the lists (flow.md#permits)
 history floor   = 20 sockets
 socket room     = (collect part − message pool − working memory − pool floor) ÷ R
-live sockets    = min(active relays in networks with at most 32 per non-CDN address,
+live sockets    = min(active relays in networks with at most 32 per non-CDN address
+                      that `transfer_per_month` leaves live,
                       socket room − history floor)
-history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
+history pool    = min(active relays, max(80 per MB/s of bandwidth, history floor),
                       socket room − live sockets)                                   # 400 at 5MB/s
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
@@ -682,7 +683,7 @@ computed need   = needs + (what (active relays + min(relays, max(80 per MB/s, hi
                    + message pool + working memory + pool floor is above 786 MB) ÷ 0.31
 ```
 
-The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. With `"discovered"` and more active relays in the registry than on the seed list, `config check` names the `memory` for the registry (test `check::memory_follows_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
+The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. Where `config check` reads the registry, it counts its active relays in place of those of the list, as collect does ([flow.md#sizes-follow](flow.md#sizes-follow)); what its warning says to write gives each of them a live socket and history its full pool (test `check::the_connections_follow_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
 
 The events a day do not change the need: what the rest holds of the dedupe map is a part of the memory, and an id that it lost costs a read of the record ([collect.md#dedupe-map](collect.md#dedupe-map)).
 
@@ -1155,7 +1156,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the parts of ClickHouse and collect ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5), serve |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
-| `provenance` | from now on; rows already written stay | collect |
+| `provenance` | from now on; rows already written stay; `status` in the container of each role says that nobody writes the relays down | collect, census, maintain, serve |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`), the parts change ([Shares](#shares)), and maintain writes the `governor` row and does not judge collect while none is to run ([flow.md#governor](flow.md#governor), [flow.md#alerts](flow.md#alerts)); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5), maintain, migrate, serve |
 | `content_max` | for new copies; a content that is stored stays, and one that was left out comes back only with `refetch` ([Large contents](#content-max)) | collect, census, maintain |
 | `max_event_size`, `auth` | from now on | collect |

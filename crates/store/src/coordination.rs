@@ -26,7 +26,9 @@ use bigbrotr_core::path::{Kept, Opens};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
+use crate::applied::STALE_MS;
 use crate::census_reads::{Word, get};
+use crate::coverage::unix_ms;
 use crate::lookup::Relays;
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
@@ -38,7 +40,7 @@ use crate::pg::rows::own_events::{self, Publication};
 use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
-use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
+use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
@@ -74,6 +76,13 @@ pub struct Snapshot {
     pub stored: Option<u64>,
     /// The `path_pace` row with its time (`Kept::at`).
     pub path: Option<(i64, Kept)>,
+}
+
+/// Whether collect and the census run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Askers {
+    pub collect: bool,
+    pub census: bool,
 }
 
 /// What the PostgreSQL ledger `schema_migrations` says (docs/spec/data.md#migrations); nothing with no row.
@@ -228,6 +237,27 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let words = health::words(&c, relays.urls().as_deref(), at).await;
             (c, words)
+        })
+        .await
+    }
+
+    /// The roles that ask relays, those of them that run at `at`.
+    pub async fn askers(&self, at: SystemTime) -> Result<Askers, Error> {
+        self.run(Again::Always, |c| async move {
+            let read = async {
+                let governor = governor::read(&c).await?;
+                let roles = role_status::list(&c).await?;
+                Ok(Askers {
+                    collect: governor.is_some_and(|row| row.collect_runs(at)),
+                    // a role that was killed leaves its last state
+                    census: roles.iter().any(|r| {
+                        let age_ms = unix_ms(at).saturating_sub(unix_ms(r.at));
+                        r.role == Role::Census && r.state != State::Stopped && age_ms <= STALE_MS
+                    }),
+                })
+            };
+            let askers = read.await;
+            (c, askers)
         })
         .await
     }

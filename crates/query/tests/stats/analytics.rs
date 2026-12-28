@@ -709,6 +709,10 @@ async fn arrival_spread_names_its_first_day() {
             (&items, &first_day),
             "{day}"
         );
+        let index = doc_of(stats::index(&q, ANSWER).await);
+        let mut of_index = index["items"].as_array().unwrap().iter();
+        let own = of_index.find(|item| item["question"] == "arrival-spread");
+        assert_eq!(own.unwrap()["first_day"], first_day, "{day}");
     }
 }
 
@@ -851,6 +855,9 @@ async fn secret_paths_are_hidden() {
                 "selective_absence_author VALUES (202611, {id}, unhex(repeat('dd', 32)), 1, 20, 5, 20, 0, 20, {D})"
             ),
             format!("relay_reach VALUES ({id}, {D}, 86000, 400, 0, 0, 6, [80, 90], [120])"),
+            format!(
+                "holder_month VALUES ('2026-11-01', 'no_other_country', 'relay:{id}', 0, 1, 1, 1, {D})"
+            ),
         ] {
             run(&db, &format!("INSERT INTO {sql}")).await;
         }
@@ -862,6 +869,7 @@ async fn secret_paths_are_hidden() {
         "deletion-compliance",
         "selective-absence",
         "relay-reach",
+        "one-group --by country",
     ] {
         let all = whole(&db, &q, command).await.to_string();
         assert!(keys.iter().all(|key| all.contains(key)), "{command}: {all}");
@@ -871,7 +879,12 @@ async fn secret_paths_are_hidden() {
             !keys.iter().any(|key| text.contains(key)),
             "{command}: {text}"
         );
-        let hidden = |i: &&Value| i["relay"] == "wss://paid.example.com/…";
+        let field = if command.starts_with("one-group") {
+            "name"
+        } else {
+            "relay"
+        };
+        let hidden = |i: &&Value| i[field] == "wss://paid.example.com/…";
         let items = shown["items"].as_array().unwrap();
         assert_eq!(items.iter().filter(hidden).count(), 2, "{command}: {text}");
         let pages = walk(&db, &reader, command, 1).await;

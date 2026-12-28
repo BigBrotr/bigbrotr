@@ -8,6 +8,8 @@ use tokio_postgres::GenericClient;
 use super::role_status::UNCLEAN;
 use super::{Json, get, json_text, text_enum};
 use crate::coordination::COLLECT;
+use crate::coverage::unix_ms;
+use crate::governor::ROW_FRESH;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -62,6 +64,17 @@ pub struct Governor {
     /// The stage summary of `status collect`: `transfer` and `store` from the governor, `collect` from the tick of
     /// collect.
     pub stages: serde_json::Value,
+}
+
+impl Governor {
+    /// Whether collect runs at `now`: its part of the row is fresh (docs/spec/flow.md#governor). A collect that stopped
+    /// leaves its last socket states in the rows.
+    pub fn collect_runs(&self, now: SystemTime) -> bool {
+        let part = self.stages.get("collect");
+        let ticked = part.and_then(|part| part.get("at_ms")?.as_i64());
+        let fresh = i64::try_from(ROW_FRESH.as_millis()).unwrap_or(i64::MAX);
+        ticked.is_some_and(|at| unix_ms(now).saturating_sub(at) <= fresh)
+    }
 }
 
 /// Writes the row: the first call inserts it, every later call replaces every column, but for the `collect` part of

@@ -10,11 +10,12 @@ use bigbrotr_replay::fixtures;
 use super::neg::verdicts;
 use super::*;
 use crate::collect::flow::{Sample, Shares};
+use crate::collect::share::Share;
 
 /// `relays = "discovered"` with a live budget of `live` and the history floor.
 fn discovered(live: usize) -> Wiring {
     Wiring {
-        sockets: Sockets { live, history: 20 },
+        follow: Sockets { live, history: 20 }.follow(),
         runner_starts: true,
         discovered: true,
         ..Wiring::default()
@@ -262,10 +263,11 @@ async fn one_history_socket_serves_all() {
     let net = replay(4, synthetic(20), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
     let wiring = Wiring {
-        sockets: Sockets {
+        follow: Sockets {
             live: 4,
             history: 1,
-        },
+        }
+        .follow(),
         ..discovered(4)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
@@ -321,10 +323,11 @@ async fn down_relay_leaves_the_history_pool() {
     net.kill(0).await;
     set_state(&db, up, "dormant").await;
     let wiring = Wiring {
-        sockets: Sockets {
+        follow: Sockets {
             live: 2,
             history: 1,
-        },
+        }
+        .follow(),
         ..discovered(2)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
@@ -375,10 +378,11 @@ async fn spent_budgets_leave_the_refetch_to_the_others() {
     }
     let wiring = Wiring {
         // The relays share one address: the pool, not the cap of the address, makes the idle sockets close.
-        sockets: Sockets {
+        follow: Sockets {
             live: SPENT + 1,
             history: OTHER_SOCKETS / 2,
-        },
+        }
+        .follow(),
         // A row that no relay is asked for goes after an hour of this clock.
         step_s: 1,
         ..discovered(SPENT + 1)
@@ -452,10 +456,11 @@ async fn history_leaves_live_its_connections() {
     let wiring = Wiring {
         step_s: 30,
         plan_net: true,
-        sockets: Sockets {
+        follow: Sockets {
             live: 6,
             history: 2,
-        },
+        }
+        .follow(),
         ..discovered(6)
     };
     let mut role = Role::start_with(&db, &relays, SINCE, wiring).await;
@@ -632,4 +637,167 @@ async fn stored_events_sent_again_have_no_share() {
     })
     .await;
     role.stop().await;
+}
+
+/// A set of host names that no limit per host or address holds for: the relays of a replay server share one address.
+fn own_hosts(relays: &[(RelayId, RelayUrl)]) -> OwnHosts {
+    OwnHosts::new(relays.iter().map(|(_, url)| url.host().to_owned()))
+}
+
+/// The share of collect of a file with room for `sockets`, and its parts at the sizes for `relays` relays.
+fn share_for(sockets: u64, relays: u64) -> Share {
+    let of = config::CollectShare {
+        bytes: config::part_for(sockets),
+        bandwidth: Some(5_000_000),
+        connections: config::Connections::Auto,
+    };
+    let lists = bigbrotr_net::neg::ListRoom::of_rest(0);
+    Share::new(
+        of,
+        of.split(Demand::of(relays)),
+        (Pool::new(0, 0, 0), lists),
+    )
+}
+
+// Property (#2955): the registry grows from 10 to 100 relays while collect runs, and with no restart each of the 100 is
+// live, and history may use one connection for each: the share has room for 300. No live connection of the first ten ends
+// for it, and every queue has the size that the new connections leave. Source of truth: the live subscriptions that the
+// replay relays count, the live sessions by SQL, and the numbers of docs/spec/flow.md#permits by hand: 464 KiB for each
+// of 180 more connections, of which an eighth goes from the live pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn registry_grows_while_collect_runs() {
+    let db = TempDb::new().await;
+    let net = replay(100, synthetic(5), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    for (relay, _) in &relays[10..] {
+        set_state(&db, *relay, "dormant").await;
+    }
+    let share = share_for(300, 10);
+    let at_first = share.sizes();
+    let wiring = Wiring {
+        follow: {
+            let share = share.clone();
+            Box::new(move |relays| share.follow(relays))
+        },
+        own_hosts: own_hosts(&relays),
+        ..discovered(0)
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let live = |of: std::ops::Range<usize>| of.map(|i| net.live_subscriptions(i)).sum::<usize>();
+    role.until("the first ten are live", || async { live(0..10) == 10 })
+        .await;
+    assert_eq!((live(10..100), share.sizes()), (0, at_first));
+    for (relay, _) in &relays[10..] {
+        set_state(&db, *relay, "active").await;
+    }
+    role.until("each of the hundred is live", || async {
+        live(0..100) == 100
+    })
+    .await;
+    // The row of an open session comes with an epoch.
+    for (relay, _) in &relays[..10] {
+        role.until("the row of its live session", || async {
+            !live_sessions(&db, *relay).await.is_empty()
+        })
+        .await;
+        let sessions = live_sessions(&db, *relay).await;
+        assert!(
+            matches!(&sessions[..], [(status, _, 0)] if status == "open"),
+            "{sessions:?}"
+        );
+    }
+    let now = share.sizes();
+    assert_eq!((now.live_connections, now.history_connections), (100, 100));
+    let less = at_first.live_pool_bytes - now.live_pool_bytes;
+    assert!(less.abs_diff(180 * 464 * 1_024 / 8) <= 1, "{less}");
+    assert_eq!(share.pool.size(PoolKind::Live), now.live_pool_bytes);
+    assert_eq!(share.pool.size(PoolKind::History), 2 * now.live_pool_bytes);
+    assert_eq!(share.wanted.credit().cap(), 2 * now.live_pool_bytes);
+    assert_eq!(2 * share.cold_quota.get(), now.cold_quota_bytes);
+    assert_eq!(
+        share.lists.ids(),
+        usize::try_from(now.live_pool_bytes / 40).unwrap()
+    );
+    role.stop().await;
+}
+
+// Property (#2955): a growth in the middle of the work, with a session open on each connection of a pool that gets
+// smaller. No session is cut, no live place is taken back, and live gets the places that the pool leaves only as the
+// sessions end: at no step are more connections in use than the share holds. Source of truth:
+// docs/spec/flow.md#sizes-follow; a share of 6 connections by hand, one of them kept for history. The sessions wait for
+// the answer of their check, which this test gives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_smaller_pool_waits_for_its_sessions() {
+    const MOST: u64 = 6;
+    let db = TempDb::new().await;
+    let net = replay(5, synthetic(5), ReplayClass::Paged).await;
+    let relays = relays(&db, &net).await;
+    for (relay, _) in &relays {
+        asks::write_class(&db, *relay, Class::Paged).await;
+    }
+    for (relay, _) in &relays[3..] {
+        set_state(&db, *relay, "dormant").await;
+    }
+    let first = &relays[..3];
+    let (mut runner, mut reports) =
+        asks::runner_over(&db, first, Some(OCT_1), Guard::default(), None).await;
+    runner.setup.listed = None;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(CREDIT);
+    let share = share_for(100, 1);
+    runner.parts.follow = Box::new(move |relays| {
+        let live = relays.live.min(MOST - 1).max(relays.live_held);
+        config::Collect {
+            live,
+            history_pool: relays.history.min(MOST - live),
+            most: MOST,
+            ..share.follow(relays)
+        }
+    });
+    runner.step().await;
+    let table = runner.parts.table.clone();
+    let mut checks = BTreeMap::new();
+    while checks.len() < 3 {
+        if let Report::Checkpoint { session, .. } = asks::next_report(&mut reports).await {
+            checks.insert(runner.runs[&session].relay, session);
+        }
+    }
+    assert_eq!((runner.placed.live.len(), table.history_sockets()), (3, 3));
+
+    for (relay, _) in &relays[3..] {
+        set_state(&db, *relay, "active").await;
+    }
+    for ended in 0..3 {
+        runner.step().await;
+        let running: BTreeSet<RelayId> = runner.runs.values().map(|r| r.relay).collect();
+        assert_eq!(
+            running,
+            checks.keys().copied().collect(),
+            "no session is cut"
+        );
+        let live = runner.placed.live.clone();
+        assert_eq!(live.len(), [3, 4, 5][ended], "{ended} sessions ended");
+        assert!(first.iter().all(|(r, _)| live.contains(r)));
+        assert!(u64::try_from(live.len() + table.history_sockets()).unwrap() <= MOST);
+        let left = runner.placed.revisit.values();
+        assert!(left.clone().all(|r| *r == relays::Reason::LiveBudget));
+
+        let (relay, of) = checks.pop_first().unwrap();
+        let answer = || read_actors(&runner.parts.actors)[&relay].check(of, Vec::new());
+        answer();
+        let end = loop {
+            match asks::next_report(&mut reports).await {
+                Report::Checkpoint { session, .. } if session == of => answer(),
+                Report::SessionEnd(e) if e.session == of => break e,
+                _ => {}
+            }
+        };
+        assert_eq!(end.status, Status::Ok);
+        let unserved = false;
+        runner.toward(Toward::End { end, unserved }).await;
+        // The connection of a pool that is too large closes as its work ends; the last one stays in it.
+        while table.history_sockets() > (2 - ended).max(1) {
+            tokio::task::yield_now().await;
+        }
+    }
 }

@@ -354,8 +354,8 @@ fn planned(env: &[(&str, String)]) -> [f64; 3] {
 }
 
 // flow::pool_gauges_show_derived_sizes. Property: the first scrape of collect that lists a pool shows the size of
-// each pool that the configuration gives (docs/spec/flow.md#permits), and no pool above it: the process builds its
-// pools once, with the handles of the served registry. The actors may read already, so the bytes in use can be above
+// each pool that the configuration gives for the relays that it names (docs/spec/flow.md#permits), and no pool above it: the
+// process builds its pools once, with the handles of the served registry, and the registry has the same two relays. The actors may read already, so the bytes in use can be above
 // 0. Twice: at the memory of the role tests (8 GB) and at a smaller one (6 GB, restricted), whose history cap is
 // smaller. Race: a scrape during the start, before the pools exist, lists none of them, never a size of 0. Source of truth: the plan of `bigbrotr config check --json` for the same
 // file (docs/spec/config.md#config-check); the message pool is 64 MiB (docs/spec/flow.md#permits, item 5).

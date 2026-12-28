@@ -9,8 +9,8 @@ use bigbrotr_core::doc::{
     Against, AnswerRange, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy,
     Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, LEFT_OUT, Late,
     Missing, MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
-    Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc,
-    StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
+    RelaysBucket, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
 use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
@@ -461,6 +461,14 @@ const PLAIN: Columns<'static> = Columns {
     cut: None,
 };
 
+/// The numbers of relays of a bucket: `3`, or `5-8`.
+pub(super) fn relays_of(b: &RelaysBucket) -> String {
+    if b.relays_min == b.relays_max {
+        return b.relays_min.to_string();
+    }
+    format!("{}-{}", b.relays_min, b.relays_max)
+}
+
 impl Answer for StatsEventsDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &[])
@@ -545,14 +553,11 @@ impl Answer for ReplicationDoc {
         let mut facts = vec![("counted".into(), vec![of.into()])];
         // The whole distribution of one month and kind; of more of them `--json` has it.
         if let Some([only]) = self.items.as_deref() {
-            let bucket = only.numbers.buckets.iter().map(|b| {
-                let relays = if b.relays_min == b.relays_max {
-                    b.relays_min.to_string()
-                } else {
-                    format!("{}-{}", b.relays_min, b.relays_max)
-                };
-                format!("{relays}: {}", count(style, b.events))
-            });
+            let bucket = only
+                .numbers
+                .buckets
+                .iter()
+                .map(|b| format!("{}: {}", relays_of(b), count(style, b.events)));
             facts.extend(some("events on", bucket.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));
@@ -1237,11 +1242,21 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
 fn unanswered(doc: &StatsIndexDoc) -> Vec<Fact> {
     const NUMBER: &str = ".now";
     let all = doc.missing.0.iter().cloned();
-    let (numbers, questions) = all.partition(|(path, _)| path.ends_with(NUMBER));
+    let (numbers, questions): (Vec<_>, Vec<_>) = all.partition(|(path, _)| path.ends_with(NUMBER));
     let of = |text: String| format!("the number of {}", text.replace(NUMBER, ""));
     let numbers = missing(&Missing(numbers)).into_iter();
     let numbers = numbers.map(|(label, facts)| (label, facts.into_iter().map(of).collect()));
+    // one that waits for its first day has a longer wait than the word says
+    let waits = |i: &IndexItem| Some((i.question.clone(), i.first_day.clone()?));
+    let waits: Vec<(String, String)> = doc.items.iter().filter_map(waits).collect();
+    let is_said = |(question, _): &(String, _)| waits.iter().any(|(of, _)| of == question);
+    let questions = questions.into_iter().filter(|of| !is_said(of)).collect();
     let mut facts = missing(&Missing(questions));
+    facts.extend(waits.iter().map(|(question, day)| {
+        let why = analytics::first_rows(day);
+        let why = format!("{}: {why}", inert_line(question));
+        ("missing".into(), vec![why])
+    }));
     facts.extend(numbers);
     facts
 }

@@ -70,6 +70,9 @@ pub const SLICE_MS: i64 = 300_000;
 pub const EVIDENCE_WAIT_MS: i64 = 60_000;
 /// How often the loop looks whether the clock was set back.
 const BACK_EVERY: Duration = Duration::from_secs(1);
+/// An open round looks this often for the relays that a user unblocked (start value): as often as collect reads the
+/// registry (docs/spec/collect.md#relays).
+const UNBLOCKED_EVERY: Duration = Duration::from_secs(30);
 /// How long the own events of a round wait beside the checks of the next one for the chain to commit it: an epoch of up
 /// to 10 s and the engine. With a chain that stands still they wait for the next judgement, and the round and its probe
 /// keep their times.
@@ -586,7 +589,8 @@ pub async fn run<R: Resolve + Sync>(
 ) -> Result<(), Error> {
     tokio::pin!(stop);
     let measured = listed.map_or(Relays::Discovered, |l| Relays::List(l.to_vec()));
-    let mut checks = Checks::new(net, held.of, listed).with_places(places);
+    let checks = Checks::new(net, held.of, listed).with_places(places);
+    let mut checks = checks.with_unblocked(UNBLOCKED_EVERY);
     // Kept over a pause, as the checks are: the waits of the tests with no result.
     let tester = Tester::new(net);
     let discoverer = Discoverer {
