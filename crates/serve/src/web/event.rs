@@ -20,7 +20,7 @@ use bigbrotr_query::missing::{self, Part as Origin, Reason};
 use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
-use super::blocks::{Answer, Notice, Source, Title};
+use super::blocks::{Answer, First, Notice, Source, Title};
 use super::chart::{self, Arrival, Frame, Part, Share as Of, Tables};
 use super::fmt::{self, To};
 use super::head::{Context, Share, Visit};
@@ -40,8 +40,8 @@ pub(super) const PATH: &str = "/events/{id}";
 const CUT: usize = 4_096;
 /// The rows of one table of the page; `presence=` lists them all.
 const ROWS: usize = 100;
-/// The tags on the page of an event that has more; the document has them all.
-const TAGS: usize = 100;
+/// The most tags on the page; the document has them all.
+const TAGS: usize = 20;
 /// The values of one tag on the page: a tag can have as many as the event has bytes.
 const VALUES: usize = 20;
 /// The longest signed event that stands on the page without `content=all`.
@@ -555,10 +555,10 @@ struct Tag {
     more: usize,
 }
 
-fn tags(tags: &[Vec<String>]) -> Vec<Tag> {
+fn tags(tags: &[Vec<String>]) -> First<Tag> {
     let one = |(at, tag): (usize, &Vec<String>)| Tag {
         at,
-        name: fmt::visible(tag.first().map_or("", String::as_str)),
+        name: tag_name(tag),
         values: tag
             .iter()
             .skip(1)
@@ -567,7 +567,9 @@ fn tags(tags: &[Vec<String>]) -> Vec<Tag> {
             .collect(),
         more: tag.len().saturating_sub(1 + VALUES),
     };
-    tags.iter().enumerate().take(TAGS).map(one).collect()
+    First::of(tags.iter().enumerate().map(one), TAGS, |tag| {
+        tag.values.iter().map(|value| value.as_str().len()).sum()
+    })
 }
 
 /// A value of a tag: an id in its two halves, a long text cut.
@@ -589,17 +591,21 @@ pub(super) fn cut(text: &str, bytes: usize) -> Option<&str> {
         .flatten()
 }
 
+/// The name of a tag, a long one cut.
+fn tag_name(tag: &[String]) -> String {
+    let name = tag.first().map_or("", String::as_str);
+    match cut(name, 32) {
+        Some(head) => format!("{}…", fmt::visible(head)),
+        None => fmt::visible(name),
+    }
+}
+
 /// `t ×2`, the names of the tags of an event and how often each stands there.
 fn tag_names(tags: &[Vec<String>]) -> Vec<(String, u64)> {
     let mut names: Vec<(String, u64)> = Vec::new();
     let mut places: HashMap<String, usize> = HashMap::new();
     for tag in tags {
-        let name = tag.first().map_or("", String::as_str);
-        let name = match cut(name, 32) {
-            Some(head) => format!("{}…", fmt::visible(head)),
-            None => fmt::visible(name),
-        };
-        let place = *places.entry(name).or_insert_with_key(|name| {
+        let place = *places.entry(tag_name(tag)).or_insert_with_key(|name| {
             names.push((name.clone(), 0));
             names.len() - 1
         });
@@ -747,11 +753,13 @@ struct EventPage<'a> {
     came: Option<FirstLive>,
     requests: Vec<Request>,
     content: Content,
-    tags: Vec<Tag>,
+    tags: First<Tag>,
     tag_names: Vec<(String, u64)>,
     timeline: Option<Html>,
     sighted: Vec<Sighted>,
     gone: Vec<Gone>,
+    /// The document of the event, where this serve answers it.
+    json: Option<String>,
     /// The relays of `presence.gone`, also those that `gone` does not have.
     gone_count: u64,
     /// Empty when it is long and the reader did not ask for all of it.
@@ -868,6 +876,7 @@ impl<'a> EventPage<'a> {
             came,
             requests: requests(doc, seen, known.is_all),
             tags: tags(event_tags),
+            json,
             tag_names: tag_names(event_tags),
             timeline: timeline.map(|timeline| timeline.figure),
             sighted: sighted(&context, seen),
@@ -991,11 +1000,6 @@ impl<'a> EventPage<'a> {
 
     fn is_gone_cut(&self) -> bool {
         u64::try_from(self.gone_shown().len()).is_ok_and(|shown| shown < self.gone_count)
-    }
-
-    fn tags_left(&self) -> usize {
-        let all = self.doc.event.tags.as_ref().map_or(0, Vec::len);
-        all.saturating_sub(self.tags.len())
     }
 
     fn is_valid(&self) -> bool {
@@ -1541,9 +1545,39 @@ mod tests {
     // Property: a tag of many values shows the first ones and how many more it has. Source of truth: the tag.
     #[test]
     fn a_tag_of_many_values_is_cut() {
-        let of = |n: usize| tags(&[vec!["a".to_owned(); n + 1]]).remove(0);
+        let of = |n: usize| tags(&[vec!["a".to_owned(); n + 1]]).rows.remove(0);
         assert_eq!((of(20).values.len(), of(20).more), (20, 0));
         assert_eq!((of(21).values.len(), of(21).more), (20, 1));
-        assert_eq!(tags(&[Vec::new()]).remove(0).more, 0);
+        assert_eq!(tags(&[Vec::new()]).rows.remove(0).more, 0);
+    }
+
+    // Property: the page of an event with the most and the longest tags, of characters that take the most bytes in the
+    // HTML, is under 100 KB: with one that leaves no room to a second, and with some that have no room at all, which are
+    // counted. Source of truth: docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_tags_have_their_budget() {
+        let doc = include_str!("../../../core/tests/golden/event-1.json");
+        let mut doc: EventDoc = serde_json::from_str(doc).unwrap();
+        for (characters, values, left) in [(90, 20, "999"), (256, 40, "1,000")] {
+            doc.event.tags = Some(vec![vec!["\u{1}".repeat(characters); values]; 1_000]);
+            let known = Beside {
+                seen: &[],
+                is_all: true,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Closed,
+            };
+            let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+            let page = page.as_str();
+            let line = format!("{left}</span> more tags in the JSON.");
+            assert!(page.contains(&line), "{line}: {page}");
+            assert!(page.len() < 100_000, "{}", page.len());
+        }
     }
 }
