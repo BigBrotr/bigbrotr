@@ -14,7 +14,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
   <a class="brand" href="{{ path_to_root }}@UP@index.html"><img src="{{ path_to_root }}assets/mark/small.svg" width="24" height="24" alt="">BigBrotr</a>
-  <nav aria-label="Site"><a href="{{ path_to_root }}@DOCS@">Documents</a>{{!-- blog --}}<a href="{{ path_to_root }}@UP@blog/index.html">Blog</a>{{!-- end --}}<a href="{{ path_to_root }}@UP@operators/index.html">Relay operators</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
+  <nav aria-label="Site"><a href="{{ path_to_root }}@DOCS@">Guide</a>{{!-- blog --}}<a href="{{ path_to_root }}@UP@blog/index.html">Blog</a>{{!-- end --}}<a href="{{ path_to_root }}@UP@operators/index.html">Relay operators</a><a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></nav>
   <span class="end">@LABEL@</span>
 </div></header>
 
@@ -24,12 +24,14 @@
   <summary><span><b>Pages</b> <span class="where">{{ chapter_title }}</span></span><span class="open"></span></summary>
   <nav aria-label="Pages">@NAV@</nav>
 </details>
+<!-- heads -->
 {{!-- end --}}
 
 <article class="dbody" id="main">
 {{{ content }}}
 
 {{!-- book --}}
+<!-- source -->
 <nav class="pn" aria-label="Previous and next page">
 {{#if previous}}<a class="prev" href="{{ path_to_root }}{{ previous.link }}"><span>Previous</span><b>{{ previous.title }}</b></a>{{/if}}
 {{#if next}}<a class="next" href="{{ path_to_root }}{{ next.link }}"><span>Next</span><b>{{ next.title }}</b></a>{{/if}}
@@ -39,7 +41,8 @@
 </main>
 
 <footer class="foot-web"><div class="wrap">
-  <p>BigBrotr, @LABEL@&nbsp;· built from <code>docs/guide/</code> at <span class="d">@COMMIT@</span>&nbsp;· MIT or Apache-2.0&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr">GitHub</a></p>
+  <nav aria-label="Foot"><a href="{{ path_to_root }}@DOCS@">Guide</a>{{!-- blog --}}<a href="{{ path_to_root }}@UP@blog/index.html">Blog</a><a href="{{ path_to_root }}@UP@blog/atom.xml">Feed</a>{{!-- end --}}<a href="{{ path_to_root }}@UP@operators/index.html">Relay operators</a><a href="https://github.com/BigBrotr/bigbrotr">Source</a><a href="@SECURITY@">Security</a><a href="{{ path_to_root }}@UP@privacy/index.html">Privacy</a><a href="{{ path_to_root }}@UP@index.html#project">Contact</a></nav>
+  <p>BigBrotr, @LABEL@&nbsp;· built from <code>docs/guide/</code> at <span class="d">@COMMIT@</span>&nbsp;· <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/LICENSE-MIT">MIT</a> or <a href="https://github.com/BigBrotr/bigbrotr/blob/dev/LICENSE-APACHE">Apache-2.0</a></p>
 </div></footer>
 </body>
 </html>

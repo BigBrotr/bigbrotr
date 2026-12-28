@@ -22,10 +22,12 @@ ROOT = GUIDE.parent.parent
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version. An installation signs
 # the addresses of the last three into its events, so they never move.
 SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md",
-              "nip66.md": "nip66/index.md", "nip66-bigbrotr-1.md": "nip66/bigbrotr-1/index.md",
+              "privacy.md": "privacy/index.md", "nip66.md": "nip66/index.md", "nip66-bigbrotr-1.md": "nip66/bigbrotr-1/index.md",
               "nip85-1.md": "nip85/1/index.md"}
 # The address of the site: every text of the project names it.
 URL = "https://bigbrotr.com/"
+# Where a person reports a weakness: the foot of each page and /.well-known/security.txt name it.
+SECURITY = "https://github.com/BigBrotr/bigbrotr/security/advisories/new"
 # Not pages: the theme and the fixtures of docs/guide/test.
 NOT_PAGES = ("theme", "tests")
 # A command of the binary takes at most this long to print its help: a hang guard, never a wait.
@@ -676,6 +678,7 @@ def theme(guide, dst, up, docs, label, commit, summary=None):
         if not there:
             text = re.sub(r"\{\{!-- %s --\}\}.*?\{\{!-- end --\}\}\n?" % part, "", text, flags=re.S)
     for key, value in (("@UP@", up), ("@DOCS@", docs), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
+                       ("@SECURITY@", SECURITY),
                        ("@SHAPE@", "front" if summary is None else "dsite"), ("@NAV@", nav(summary or ""))):
         text = text.replace(key, value)
     (dst / "index.hbs").write_text(text, encoding="utf-8")
@@ -761,6 +764,20 @@ def plain(text):
     return NOT_PLAIN.sub(part, text)
 
 
+def beside(book, guide):
+    """What only a built page can say: the list of its heads, when it has more than one, and the source of a page that is
+    written by hand."""
+    for file in book.rglob("*.html"):
+        text = file.read_text(encoding="utf-8")
+        heads = re.findall(r'<h2 id="([^"]+)"><a class="header" href="[^"]*">(.*?)</a></h2>', text)
+        page = file.relative_to(book).with_suffix(".md")
+        listed = '<nav class="otp" aria-label="On this page"><h2>On this page</h2><ol>%s</ol></nav>' % "".join(
+            '<li><a href="#%s">%s</a></li>' % head for head in heads) if len(heads) > 1 else ""
+        edit = ('<p class="edit"><a href="https://github.com/BigBrotr/bigbrotr/edit/dev/docs/guide/%s">Edit this page</a></p>'
+                % page.as_posix()) if (guide / page).is_file() else ""
+        file.write_text(text.replace("<!-- heads -->", listed).replace("<!-- source -->", edit), encoding="utf-8")
+
+
 def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. `before`: the
     binary of the tag before, a path with no file where it is not at hand, None for the first one. A tag keeps this
@@ -792,6 +809,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     theme(guide, work / "theme", "../../", "index.html" if label == "dev" and before is None else "../../docs/index.html",
           "documents for " + label, commit, (guide / "SUMMARY.md").read_text(encoding="utf-8"))
     mdbook(src, out, "BigBrotr %s documents" % label, mdbook_bin)
+    beside(out, guide)
     for page in src.rglob("*.md"):
         path = page.relative_to(src)
         if path.parts[0] != "assets":
