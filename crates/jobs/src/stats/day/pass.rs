@@ -16,7 +16,7 @@ use crate::Error;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, each_sliced,
+    self, Cell, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Sliced, copied, count, each_sliced,
     pieces, removed, slices,
 };
 use crate::stats::sql;
@@ -86,6 +86,9 @@ pub(in crate::stats) const KNOWN_SLICES: u64 = 8;
 /// The statements of the pairs, of the events and of the new events read their tables in the order of the keys, and hold
 /// 8 bytes of an id at most (docs/spec/statistics.md#streams): so they take this many slices at once (start value).
 const STREAMED_SLICES: u64 = 4;
+/// The rows of their first slice: they write most of the bytes of a pass, so one of all their rows can take minutes
+/// (docs/spec/statistics.md#slice-time, start value).
+const FIRST: u64 = 500_000;
 
 /// What the working tables hold since the pass of the days that filled them last (docs/spec/statistics.md#pass-kept). It
 /// is the position of the job `day_pass`.
@@ -137,7 +140,7 @@ async fn rows_held(job: Job<'_>) -> Result<Vec<(String, u64)>, Error> {
     .await
 }
 
-/// The slices of a pass that ended for `days` and filled all of `wanted`, when the working tables still hold it: a step
+/// The cells of a pass that ended for `days` and filled all of `wanted`, when the working tables still hold it: a step
 /// that failed there, or that a stop kept from its turn, needs no second one.
 pub(super) async fn kept(
     job: Job<'_>,
@@ -145,7 +148,7 @@ pub(super) async fn kept(
     wanted: &[&str],
     days: (u16, u16),
     k: u64,
-) -> Result<Option<Vec<Slice>>, Error> {
+) -> Result<Option<Vec<Cell>>, Error> {
     let held = session.position(LOCK).await?;
     // The position of another version of the program says nothing.
     let held = held.and_then(|held| serde_json::from_value::<Held>(held).ok());
@@ -158,10 +161,10 @@ pub(super) async fn kept(
     }
     let counted = Source::RECORD.counted();
     let counts = count(job, of_pass(&counted, wanted), days, 0..=u64::MAX, k).await?;
-    Ok(Some(slices(&counts, k)))
+    Ok(Some(counts.cells(k)))
 }
 
-/// Those of the tables `counted` whose rows the slices of a pass that fills `wanted` count.
+/// Those of the tables `counted` whose rows the cells of a pass that fills `wanted` count.
 fn of_pass<'a>(counted: &'a [&'a str; 2], wanted: &[&str]) -> &'a [&'a str] {
     if wanted.contains(&PAIRS) || wanted.contains(&FAULTS) {
         counted
@@ -171,21 +174,21 @@ fn of_pass<'a>(counted: &'a [&'a str; 2], wanted: &[&str]) -> &'a [&'a str] {
 }
 
 /// Makes the working tables new and fills those of `wanted` (`Step::pass`) with the insert days `d1` to `d2`, one slice
-/// of at most `k` rows of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
+/// of those days at a time, and returns the cells that the slices are made of. `session` holds the job lock `day_pass`.
 pub async fn pass(
     job: Job<'_>,
     session: &Session,
     wanted: &[&str],
     days: (u16, u16),
     k: u64,
-) -> Result<Vec<Slice>, Error> {
+) -> Result<Vec<Cell>, Error> {
     let by = Made::now(job).await?;
     let tables = Wanted {
         tables: wanted,
         kinds: &[],
         source: Source::RECORD,
     };
-    let slices = fill(job, session, tables, days, 0..=u64::MAX, k).await?;
+    let cells = fill(job, session, tables, days, 0..=u64::MAX, k).await?;
     // With a removal or another map meanwhile the rows are of two states of the record.
     if by.removal.is_some() && by == Made::now(job).await? {
         let held = Held {
@@ -197,14 +200,15 @@ pub async fn pass(
         let held = serde_json::to_value(held).map_err(Error::Json)?;
         session.set_position(LOCK, &held).await?;
     }
-    Ok(slices)
+    Ok(cells)
 }
 
 /// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
 /// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys that
 /// the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is the end
 /// of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content gives a facet,
-/// then every other kind, whose content it does not read. Returns the slices of at most `k` rows, which hold every row.
+/// then every other kind, whose content it does not read. Returns the cells, which hold every row: one with more than `k`
+/// is one second.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
@@ -212,7 +216,7 @@ pub(in crate::stats) async fn fill(
     days: (u16, u16),
     range: RangeInclusive<u64>,
     k: u64,
-) -> Result<Vec<Slice>, Error> {
+) -> Result<Vec<Cell>, Error> {
     session.set_position(LOCK, &Value::Null).await?;
     for table in TABLES {
         session.prove().await?;
@@ -262,9 +266,9 @@ pub(in crate::stats) async fn fill(
         };
         copied(job, session, fill, &pieces).await?;
     }
-    let counts = count(job, tables, days, range, k).await?;
+    let cells = count(job, tables, days, range, k).await?.cells(k);
     let into = |file, table| {
-        Ok(Sliced {
+        Ok::<_, Error>(Sliced {
             target: Target::Working(table),
             sql: sql::load(file)?,
             params: &params,
@@ -273,29 +277,36 @@ pub(in crate::stats) async fn fill(
         })
     };
     if days.0 > 0 {
+        // It reads the whole month whatever its slice, so it begins with all the rows that fit.
         let known = k.saturating_mul(KNOWN_SLICES);
-        let slices = slices(&counts, known);
-        each_sliced(job, session, &[into(KNOWN, BODIES)?], &slices, known).await?;
+        let fill = into(KNOWN, BODIES)?;
+        each_sliced(job, session, fill, &cells, (known, known)).await?;
     }
-    for (tables, rows) in [
-        (&[PAIRS, EVENTS, NEW][..], k.saturating_mul(STREAMED_SLICES)),
-        (&[TAGS, FAULTS], k),
+    let streamed = (k.saturating_mul(STREAMED_SLICES), FIRST);
+    for (table, sizes) in [
+        (PAIRS, streamed),
+        (EVENTS, streamed),
+        (NEW, streamed),
+        (TAGS, (k, k)),
+        (FAULTS, (k, k)),
     ] {
-        let wanted = tables.iter().filter(|&&table| wants(table));
-        let fills = wanted.map(|&table| into(table, table));
-        let fills = fills.collect::<Result<Vec<_>, Error>>()?;
-        each_sliced(job, session, &fills, &slices(&counts, rows), rows).await?;
+        if wants(table) {
+            let fill = into(table, table)?;
+            each_sliced(job, session, fill, &cells, sizes).await?;
+        }
     }
-    Ok(slices(&counts, k))
+    Ok(cells)
 }
 
-/// How many events break an invariant on an insert day `d1` to `d2` of the pass that filled `day_faults` in `slices`
+/// How many events break an invariant on an insert day `d1` to `d2` of the pass that filled `day_faults`, whose rows are in `cells`,
+/// in slices of at most `k`
 /// (docs/spec/data.md#write-chain); more than one row can count one day, and a day with no row has none. The record is
 /// read again only for the events of `day_faults`, and most days leave none there.
 pub(super) async fn faults(
     job: Job<'_>,
     days: (u16, u16),
-    slices: &[Slice],
+    cells: &[Cell],
+    k: u64,
 ) -> Result<Vec<(Day, Invariant, u64)>, Error> {
     const FILE: &str = "day_faults_left";
     let mut faults = Vec::new();
@@ -303,7 +314,7 @@ pub(super) async fn faults(
     if left == [0] {
         return Ok(faults);
     }
-    for slice in slices {
+    for slice in slices(cells, k) {
         let params = [
             ("d1", days.0.into()),
             ("d2", days.1.into()),

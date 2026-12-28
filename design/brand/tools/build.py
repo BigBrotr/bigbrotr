@@ -21,6 +21,7 @@ SVG = ["mark.svg", "mark-white.svg", "mark-night.svg", "glyph.svg",
        "wordmark.svg", "lockup.svg", "lockup-dark.svg", "lockup-stacked.svg", "lockup-stacked-dark.svg"]
 FILES = {MARK / name: ROOT / "svg" / name for name in SVG}
 FILES[MARK / "share.png"] = ROOT / "png" / "social-card.png"
+FILES[MARK / "mark.png"] = ROOT / "png" / "mark.png"
 
 
 def main(check):
