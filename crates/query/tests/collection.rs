@@ -1247,7 +1247,7 @@ async fn facts_of_a_choice() {
         let far = value(items.iter().find(|i| i.url == DORMANT).unwrap());
         assert_eq!(far["removals"], Value::Null);
         assert_eq!(far["missing"]["removals.deleted"], Value::Null);
-        assert_eq!(far["missing"]["removals"], "not_audited");
+        assert_eq!(far["missing"]["removals"], "not_collected");
     }
 
     // before the first run of the statistics, and with no collect, each says which

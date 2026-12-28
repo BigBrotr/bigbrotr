@@ -686,13 +686,7 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
     let mut at = SystemTime::now() + Duration::from_secs(10);
     role.tick(at).await;
     // The walk dials with a credit alone, and that tick gives none while other tests load the engine.
-    role.pool
-        .credit()
-        .set(if std::env::var_os("BB_TRIAL_HOT").is_some() {
-            0
-        } else {
-            64 << 20
-        });
+    role.pool.credit().set(64 << 20);
 
     // No new connection for an hour; no request of this minute is taken.
     table.told(&url, now_ms() + 3_600_000, 0);
