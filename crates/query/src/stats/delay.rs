@@ -87,7 +87,7 @@ pub async fn delay(
             params: NoParams {},
             range: frame.range(),
             not_recorded: frame.months_not_recorded(),
-            items: frame.known(q, items, ("items", &kinds), &mut missing),
+            items: frame.known(q, items, ("items", &kinds), &mut missing)?,
             missing,
             complete: frame.complete(),
             citation: frame.citation(Denominator::None),

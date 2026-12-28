@@ -23,8 +23,6 @@ HTTP, or in files that you export.
 ```text
 $ bigbrotr status
 verdict   ok · it works; its setup has a part left
-setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
-bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
 collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
                       9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
@@ -35,8 +33,9 @@ stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · at least 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
-alerts    none · ended in the last 24 h: none
-notify    on · heartbeat off
+notify    on
+bigbrotr 0.5.0 · up 6 d 3 h · 2027-05-18 07:40 UTC
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 more      bigbrotr status collect|history|relays|census|disk|backup
 ```
 

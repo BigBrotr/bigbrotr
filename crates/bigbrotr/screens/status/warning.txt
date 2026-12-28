@@ -1,9 +1,7 @@
 $ bigbrotr status
-verdict   warn · PartsHigh: parts 312
-          fix: bigbrotr status collect -v
-               bigbrotr status history
-setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
-bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
+verdict   warn · PartsHigh: parts 312 · since 07:25 UTC
+          more: bigbrotr status collect -v
+                bigbrotr status history
 collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
                       9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
@@ -16,9 +14,7 @@ disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
 rank      run 413 of 2027-05-17 · 256 passes · converged: false
           run 412 in force
-alerts    none · ended in the last 24 h: none
-warnings  PartsHigh · warn · since 07:25 UTC
-            fix: bigbrotr status collect -v
-                 bigbrotr status history
-notify    on · heartbeat off
+notify    on
+bigbrotr 0.5.0 · up 6 d 3 h · 2027-05-18 07:40 UTC
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 more      bigbrotr status collect|history|relays|census|disk|backup

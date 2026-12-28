@@ -9,6 +9,7 @@ use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use bigbrotr_core::doc::{GroupBy, ProblemField};
+use bigbrotr_core::near::near;
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reference};
@@ -115,6 +116,8 @@ impl<S: Sync> FromRequestParts<S> for Counted {
 pub struct Params {
     asked: AsFile,
     pairs: Vec<(String, String)>,
+    /// The names that the route takes.
+    known: Vec<String>,
     errors: Vec<ProblemField>,
 }
 
@@ -143,6 +146,7 @@ impl Params {
         Ok(Params {
             asked,
             pairs,
+            known: Vec::new(),
             errors: Vec::new(),
         })
     }
@@ -248,14 +252,18 @@ impl Params {
     /// `done` for a page that keeps its form beside what is wrong.
     pub fn read(self) -> Result<(), ReadError> {
         let Params {
-            pairs, mut errors, ..
+            pairs,
+            known,
+            mut errors,
+            ..
         } = self;
         for (name, _) in pairs {
             if !errors.iter().any(|e| e.field == name) {
-                errors.push(ProblemField::new(
-                    &name,
-                    "not a parameter of this route".to_owned(),
-                ));
+                let mut reason = "not a parameter of this route".to_owned();
+                if let Some(meant) = near(&name, known.iter().map(String::as_str)) {
+                    reason += &format!("; did you mean {meant}?");
+                }
+                errors.push(ProblemField::new(&name, reason));
             }
         }
         if errors.is_empty() {
@@ -266,6 +274,7 @@ impl Params {
     }
 
     fn take(&mut self, name: &str) -> Vec<String> {
+        self.known.push(name.to_owned());
         let taken = self.pairs.extract_if(.., |(n, _)| n == name);
         taken.map(|(_, value)| value).collect()
     }

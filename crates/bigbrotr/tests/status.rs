@@ -287,7 +287,8 @@ async fn document_from_rows() {
     assert_eq!(census["relays"]["up"], 0);
     assert_eq!(doc["backup"]["target"], "s3");
     let quiet = stdout(&bigbrotr(&["status", "-q"], &env));
-    assert_eq!(quiet, "verdict\twarn\tBackupLate: last backup 31 h ago\n");
+    let since = quiet.strip_prefix("verdict\twarn\tBackupLate: last backup 31 h ago\tsince ");
+    assert!(since.is_some_and(|at| at.ends_with(" UTC\n")), "{quiet}");
 
     rows(&db, now, ms(now) - 31_000).await;
     let doc: Value = serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
@@ -441,11 +442,12 @@ async fn relays_and_backup_parts() {
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
-        text.contains(
-            "\ndaily\tnone\nwaiting\tnone\nspent\tnone\nbackoff\twss://down.example.net\t"
-        ),
+        text.contains("\nbackoff\twss://down.example.net\t"),
         "{text}"
     );
+    for none in ["\ndaily\t", "\nwaiting\t", "\nspent\t"] {
+        assert!(!text.contains(none), "{none}: {text}");
+    }
 
     let doc = document("backup");
     assert_eq!(doc["target"], "s3");
@@ -1102,7 +1104,7 @@ async fn late_is_ready() {
 }
 
 // Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
-// starts it stands under the verdict and under its line; the mark of the start repair (`collect_stop`) changes nothing,
+// starts it stands once, under the verdict; the mark of the start repair (`collect_stop`) changes nothing,
 // because it stays while each start after a clean stop fails (a wrong file, another schema). Source of truth: docs/spec/flow.md#status ("older
 // than 3 ticks (30 s) is stale") and docs/spec/code.md#errors ("the alert fires", for a fatal error at start).
 #[tokio::test]
@@ -1124,7 +1126,7 @@ async fn a_collect_that_does_not_come_back() {
         let text = stdout(&bigbrotr(&["status"], &env));
         assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
         let fix = "\nfix\tdocker compose up -d --no-recreate collect\n";
-        assert_eq!(text.matches(fix).count(), 2, "{text}");
+        assert_eq!(text.matches(fix).count(), 1, "{text}");
     }
 }
 
@@ -1497,7 +1499,7 @@ async fn not_read_is_null() {
     let history = |db: &TempDb| -> String {
         let pg = db.postgres_url();
         stdout(&bigbrotr(
-            &["status", "history"],
+            &["status", "history", "-v"],
             &[("BIGBROTR_POSTGRES_URL", pg.as_str())],
         ))
     };
@@ -1748,7 +1750,7 @@ async fn schema_and_memory_keys() {
 
 // Property: the delayed inserts of the last governor tick are null when `stages.store` has no `delayed_inserts` key
 // (the first tick of a governor, a tick that could not read the counter) and when the value is no count, never a
-// false 0: `status collect` prints `delayed inserts —`, `status history` "not read", `--json` has
+// false 0: `status collect -v` prints `delayed inserts —`, `status history -v` "not read", `--json` has
 // `roles.collect.governor.delayed_inserts` null (the key stays: the committed schema refuses the document without it),
 // and its bottleneck is not `engine` for them. The key 0 prints 0, and the key 3 prints 3, is 3 in `--json` and makes
 // the engine the bottleneck. The rows are
@@ -1804,19 +1806,19 @@ async fn delayed_inserts_not_read_without_key() {
         set(value).await;
         let engine = line(&["status", "collect", "-v"], "engine");
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
-        let delayed = line(&["status", "history"], "slowed");
+        let delayed = line(&["status", "history", "-v"], "slowed");
         assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
         assert_eq!(json(), (json!("hosts"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 0"));
-    assert!(line(&["status", "history"], "slowed").contains("0 writes in the last tick"));
+    assert!(line(&["status", "history", "-v"], "slowed").contains("0 writes in the last tick"));
     assert_eq!(json(), (json!("hosts"), json!(0)));
 
     set(Some("3")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 3"));
-    assert!(line(&["status", "history"], "slowed").contains("3 writes in the last tick"));
+    assert!(line(&["status", "history", "-v"], "slowed").contains("3 writes in the last tick"));
     assert_eq!(json(), (json!("engine"), json!(3)));
 }
 

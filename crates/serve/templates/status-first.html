@@ -8,7 +8,7 @@
   <dt>{% if line.state.is_some() %}<code>{{ line.label }}</code>{% else %}{{ crate::web::status::fact(line.label) }}{% endif %}</dt><dd class="w{% if line.state.is_some() %} role{% endif %}">
   {%- if let Some(state) = line.state %}<span class="st">{{ crate::web::status::shown_state(state) }}</span>{% endif -%}
   <ul>{% for group in line.groups %}<li>{% for fact in group %}{% if !loop.first %}&nbsp;· {% endif %}{{ crate::web::status::fact(fact) }}{% endfor %}</li>{% endfor -%}
-  {%- for fix in line.fix %}<li>fix: <code class="sel">{{ fix }}</code></li>{% endfor -%}</ul></dd>
+  {%- for fix in line.fix %}<li>{{ bigbrotr_core::service::way(fix) }}: <code class="sel">{{ fix }}</code></li>{% endfor -%}</ul></dd>
   {%- endfor -%}
   {%- if !first.tries.is_empty() -%}
   <dt>try</dt><dd class="w"><ul>{% for command in first.tries %}<li><code class="sel">{{ command }}</code></li>{% endfor %}</ul></dd>

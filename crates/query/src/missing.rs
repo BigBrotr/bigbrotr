@@ -100,7 +100,12 @@ impl Query {
     /// Whether collect stores no event of `kinds`, none for all of them, so that an empty answer says nothing about the
     /// network: every one of them is at `skip`, or collect does not run here.
     pub(crate) fn never_collects(&self, kinds: &[u16]) -> bool {
+        !self.collect.runs || self.skips(kinds)
+    }
+
+    /// Whether no event of `kinds` is stored, one of an import neither: each of them is at `skip`. No kind: of all.
+    pub(crate) fn skips(&self, kinds: &[u16]) -> bool {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
-        !self.collect.runs || !kinds.is_empty() && kinds.iter().all(is_skipped)
+        !kinds.is_empty() && kinds.iter().all(is_skipped)
     }
 }

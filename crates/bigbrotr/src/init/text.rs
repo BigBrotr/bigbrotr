@@ -128,7 +128,8 @@ pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, first: bool, style: &Sty
         text.push_str(&to_restore(doc, kept, style));
         return text;
     }
-    text.push_str(&summary(doc, host, style));
+    // after the questions a person knows the answers: what they cost together, and what was not asked
+    text.push_str(&summary(doc, host, first || !style.tty, style));
     text.push_str(&written(doc, host, style));
     text
 }
@@ -194,7 +195,8 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
     s.end()
 }
 
-fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
+/// What the installation costs. `with_answers`: with the relays and what is stored of an event too.
+fn summary(doc: &InitDoc, host: &Host<'_>, with_answers: bool, style: &Style) -> String {
     let mut s = Screen::new(style, SUMMARY);
     if style.tty {
         s.line("summary");
@@ -228,7 +230,9 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             super::share_text(of)
         )));
     }
-    row("relays", &relays);
+    if with_answers {
+        row("relays", &relays);
+    }
 
     let collects = estimate.collects;
     let mut store = vec![answers.store.clone()];
@@ -263,7 +267,9 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             "collect does not run".to_owned(),
         ]];
     }
-    row("store", &store);
+    if with_answers {
+        row("store", &store);
+    }
 
     let history = match (estimate.once(), estimate.monthly()) {
         _ if !collects => vec!["none".to_owned()],
@@ -389,6 +395,55 @@ fn unknown(estimate: &EstimateDoc) -> String {
 
 fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let mut s = Screen::new(style, FILES);
+    if style.tty && !style.detail {
+        let folder = host.data.trim_start_matches("./");
+        let names = format!(
+            "wrote compose.yaml, bigbrotr.toml, .env, secrets/, deploy/, {}/, bigbrotr, README",
+            inert(folder)
+        );
+        s.text(&format!("{} ", style.ok()), &names);
+    } else {
+        each_file(&mut s, doc, host, style);
+    }
+    for folder in &doc.not_mounted {
+        let head = format!("{} ", style.attention());
+        let what = "is not mounted here, so it was neither made nor checked";
+        s.text(&head, &format!("{} {what}", inert(folder)));
+    }
+    match &doc.same {
+        Some(command) => {
+            block(
+                &mut s,
+                style,
+                "same result without questions:",
+                std::slice::from_ref(command),
+            );
+        }
+        None => s.line("a relay has a secret path, so no command shows the answers"),
+    }
+    let mut note = |text: &str| match style.tty {
+        true => s.text(&format!("{} ", style.attention()), text),
+        false => s.line(&format!("note\t{text}")),
+    };
+    if Owner::of(host.uid, host.gid).is_another() {
+        note(&format!(
+            "init ran as root: what it made belongs to uid {}, the user of the services",
+            host.uid
+        ));
+    }
+    note("keep a copy of secrets/identity_key off this host: no backup holds it");
+    block(&mut s, style, "next:", &doc.next);
+    if style.tty {
+        let check = ["./bigbrotr config check".to_owned()];
+        block(&mut s, style, "after an edit of bigbrotr.toml:", &check);
+        let link = ["sudo ln -s \"$PWD/bigbrotr\" /usr/local/bin/bigbrotr".to_owned()];
+        block(&mut s, style, "to type bigbrotr in any folder:", &link);
+    }
+    s.end()
+}
+
+/// Each file that `init` wrote, with what is in it.
+fn each_file(s: &mut Screen<'_>, doc: &InitDoc, host: &Host<'_>, style: &Style) {
     let ok = style.ok();
     let sep = if style.tty { " " } else { "\t" };
     let row = |s: &mut Screen<'_>, did: &str, name: &str, facts: &[Vec<String>]| {
@@ -401,7 +456,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     };
     let one = |text: String| vec![text];
     row(
-        &mut s,
+        s,
         "wrote",
         "compose.yaml",
         &[one(format!(
@@ -412,7 +467,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let keys = doc.active.len();
     let active = format!("{keys} active lines ({})", doc.active.join(", "));
     row(
-        &mut s,
+        s,
         "wrote",
         "bigbrotr.toml",
         &[
@@ -421,7 +476,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         ],
     );
     row(
-        &mut s,
+        s,
         "wrote",
         ".env",
         &[vec![
@@ -434,7 +489,7 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let engine = |f: &&String| f.starts_with("secrets/ch_") || f.starts_with("secrets/pg_");
     let passwords = doc.files.iter().filter(engine).count();
     row(
-        &mut s,
+        s,
         "wrote",
         "secrets/",
         &[
@@ -444,22 +499,8 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             one("the token and the cookie key of serve".to_owned()),
         ],
     );
-    let mut note = |text: &str| {
-        s.line(&if style.tty {
-            format!("  {text}")
-        } else {
-            format!("note\t{text}")
-        });
-    };
-    note("keep a copy of secrets/identity_key off this host: no backup holds it");
-    if Owner::of(host.uid, host.gid).is_another() {
-        note(&format!(
-            "init ran as root: what it made belongs to uid {}, the user of the services",
-            host.uid
-        ));
-    }
     row(
-        &mut s,
+        s,
         "wrote",
         "deploy/",
         &[vec![
@@ -480,33 +521,9 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         .collect();
     if !made.is_empty() {
         let folder = host.data.trim_start_matches("./");
-        row(&mut s, "made", &format!("{}/", inert(folder)), &[made]);
-    }
-    for folder in &doc.not_mounted {
-        let head = format!("{} ", style.attention());
-        let what = "is not mounted here, so it was neither made nor checked";
-        s.text(&head, &format!("{} {what}", inert(folder)));
+        row(s, "made", &format!("{}/", inert(folder)), &[made]);
     }
     s.line(&format!("{ok}{sep}wrote{sep}bigbrotr, README"));
-    match &doc.same {
-        Some(command) => {
-            block(
-                &mut s,
-                style,
-                "same result without questions:",
-                std::slice::from_ref(command),
-            );
-        }
-        None => s.line("a relay has a secret path, so no command shows the answers"),
-    }
-    block(&mut s, style, "next:", &doc.next);
-    if style.tty {
-        let check = ["./bigbrotr config check".to_owned()];
-        block(&mut s, style, "after an edit of bigbrotr.toml:", &check);
-        let link = ["sudo ln -s \"$PWD/bigbrotr\" /usr/local/bin/bigbrotr".to_owned()];
-        block(&mut s, style, "to type bigbrotr in any folder:", &link);
-    }
-    s.end()
 }
 
 /// A title and its commands. A command longer than a line goes on after a `\`, so it works as pasted.

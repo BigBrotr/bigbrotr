@@ -82,6 +82,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "near_name"
+path = "fuzz_targets/near_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "software_name"
 path = "fuzz_targets/software_name.rs"
 test = false

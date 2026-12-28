@@ -344,15 +344,14 @@ async fn apply_line_is_the_one_way() {
     f.runs(&f.load("")).await;
     let text = shown();
     assert!(
-        !text.contains("\napply") && !text.contains("not applied: "),
+        !text.contains("\napply") && !text.contains("not applied"),
         "{text}"
     );
     let since = TOML.replace("[resources]", "since = \"3 days\"\n\n[resources]");
     f.write("bigbrotr.toml", &since);
     f.config_env();
     let text = shown();
-    let file = text.lines().find(|l| l.starts_with("file "));
-    assert!(file.unwrap().ends_with(" · not applied: collect"), "{text}");
+    assert!(text.contains(" It is not applied yet."), "{text}");
     let apply = format!(
         "\napply       {WAY}\n            it restarts collect: live sockets close for a few seconds, and the\n            \
          gap is fetched again as req\n"
