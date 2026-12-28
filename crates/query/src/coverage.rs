@@ -400,7 +400,7 @@ impl Query {
     }
 
     /// The sessions of each of `relays` and each method that ended with a refusal of the document, up to the insert day
-    /// `day`.
+    /// `day`, but for those of the present state, which no coverage takes (docs/spec/statistics.md#coverage).
     async fn refusals(
         &self,
         relays: impl Iterator<Item = u32>,
@@ -419,6 +419,7 @@ impl Query {
              FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
              WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') \
                AND s.status IN ('refused_auth', 'refused_size', 'refused_age') \
+               AND NOT JSONExtractBool(s.filter, 'present') \
                AND s.ins <= {day} GROUP BY a.canonical, method",
             ids.join(", ")
         );

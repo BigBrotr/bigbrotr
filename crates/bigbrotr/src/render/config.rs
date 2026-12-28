@@ -648,9 +648,19 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     }
     let mut lines = vec![doc.apply.join(" && ")];
     let services: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
-    let mut roles = services.clone();
-    let collect = roles.contains(&"collect");
+    let engines = engines(&services);
+    let collect = services.contains(&"collect");
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
+    // Compose stops every role before it makes an engine again, and starts them after it.
+    let mut roles = services;
+    if !engines.is_empty() {
+        roles.clone_from(&engines);
+        roles.push(if stops {
+            "every other role"
+        } else {
+            "every role"
+        });
+    }
     if stops {
         roles.retain(|role| *role != "collect");
         lines.push("it stops collect, so no relay is read".to_owned());
@@ -661,10 +671,12 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             format!("{} and {last}", others.join(", "))
         };
-        // Only collect holds live sockets, and it waits for each engine.
-        let gap = if !engines(&services).is_empty() {
+        // Only collect holds live sockets.
+        let gap = if stops {
+            ""
+        } else if !engines.is_empty() {
             ": no relay is read until the engines answer again, and the gap is fetched again as req"
-        } else if collect && !stops {
+        } else if collect {
             ": live sockets close for a few seconds, and the gap is fetched again as req"
         } else {
             ""
@@ -1205,6 +1217,7 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         (Some(_), Some(month)) => then.push(format!("{month} a month")),
         _ => then.push("size unknown until 24 h of collection".to_owned()),
     }
+    let present = e.present();
     let target = backup_need(e);
     if let Some(months) = e.months_to_history_guard {
         then.push(format!("history guard {}", runway(months)));
@@ -1215,10 +1228,16 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         Some(date) => format!("(estimate; seeds.txt {date})"),
         None => "(this build has no seed list)".to_owned(),
     };
-    [Some(first), Some(then.join(DOT)), target, Some(seeds)]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        Some(first),
+        present,
+        Some(then.join(DOT)),
+        target,
+        Some(seeds),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// What `content_max` saves (docs/spec/config.md#content-max); `at_most`: the events of the estimate are an upper bound.
@@ -1287,7 +1306,8 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
     let mut lines = vec![format!("{} → {first}", k.written)];
     if k.first_kept.is_some() && k.free_at_size_bytes.is_none() {
         // A duration: the first month of a size is the oldest one that the record holds now.
-        lines.push("history asks no month before it, whatever since says".to_owned());
+        lines.push("history asks no month before it, whatever since says,".to_owned());
+        lines.push("but for the newest profiles, contact and relay lists".to_owned());
     }
     match &k.next {
         Some(next) => lines.push(format!(
@@ -1371,6 +1391,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ("month_bytes_low", e.month_bytes_low),
         ("history_bytes", e.history_bytes),
         ("history_bytes_low", e.history_bytes_low),
+        ("history_present_bytes", e.history_present_bytes),
         (
             "large_content.bytes",
             e.large_content.as_ref().map(|l| l.bytes),

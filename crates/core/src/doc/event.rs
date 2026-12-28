@@ -112,7 +112,7 @@ impl EventDoc {
         if said.is_empty() && unknown.is_empty() {
             let to = self.marks_as_of_ms.map(at_second);
             let to = to.map_or(String::new(), |to| format!(" up to {to}"));
-            said.push(format!("no request of its author to delete it{to}"));
+            said.push(format!("no stored request of its author to delete it{to}"));
         }
         said.append(&mut unknown);
         said

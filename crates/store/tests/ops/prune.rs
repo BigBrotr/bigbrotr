@@ -32,6 +32,7 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod marked;
+mod present;
 mod statistics;
 
 use super::doctor::{DAY_MS, within};
@@ -3415,7 +3416,8 @@ async fn doctor_clean(db: &TempDb) {
 // rows of those ids, and nothing else; a dry run gives the counts and changes nothing; each action is one `prune_log`
 // row `done` at step 3 with the rows it removed, no `prune_keys` row is left, every locator is queued for rebuild, the
 // touched partitions of `events`, `sightings` and `transitions` are marked for compaction, and `doctor` exits 0. An id
-// removed already, or never stored, removes nothing and writes no row. Source of truth: docs/spec/config.md#prune (what
+// removed already, or never stored, removes nothing and writes no row; an author never stored has a row with no
+// table and no rows, and one removed already no second row and the time of the first. Source of truth: docs/spec/config.md#prune (what
 // each form deletes), docs/spec/data.md#prune (the steps, the marks, the rebuild of the locators), the fixture's events
 // and `record_rows` before the prunes, and the NIP-19 encodings of the `nostr` crate.
 #[tokio::test]
@@ -3526,6 +3528,39 @@ async fn author_and_id_exact() {
     .await
     .unwrap();
     assert_eq!(none.id, None);
+    let stranger = Action::Author(bigbrotr_core::PubKey([0xab; 32]));
+    let dry = prune::apply(db.store(), stranger.clone(), None, true).await;
+    let dry = dry.unwrap();
+    assert_eq!(
+        (dry.id, dry.events, dry.removed_at_ms),
+        (None, Some(0), None)
+    );
+    let kept_out = confirmed(db.store(), stranger.clone()).await;
+    assert_eq!(
+        (kept_out.id, kept_out.events, kept_out.removed_at_ms),
+        (Some(5), Some(0), None)
+    );
+    assert!(kept_out.rebuilds.is_empty(), "{kept_out:?}");
+    let started = "SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL WHERE id = ?";
+    let at = async |id: u64| -> i64 {
+        let row = db.clickhouse().query(started).bind(id).fetch_one();
+        row.await.unwrap()
+    };
+    for (author, id, again) in [
+        (stranger.clone(), 5, 6),
+        (Action::Author(a0), 1, 7),
+        (stranger, 6, 8),
+    ] {
+        let dry = prune::apply(db.store(), author.clone(), None, true).await;
+        let dry = dry.unwrap();
+        assert_eq!((dry.id, dry.removed_at_ms), (None, Some(at(id).await)));
+        let doc = confirmed(db.store(), author).await;
+        assert_eq!(
+            (doc.id, doc.events, doc.removed_at_ms),
+            (Some(again), Some(0), dry.removed_at_ms)
+        );
+        assert!(at(again).await > at(id).await);
+    }
 
     let author0 = format!("\"{hex0}\"");
     let rows = |w: &str, arg: &str| {
@@ -3537,6 +3572,16 @@ async fn author_and_id_exact() {
             3u8,
         )
     };
+    let of_no_event = |hex: &str| {
+        let arg = format!("\"{hex}\"");
+        (
+            "author".to_owned(),
+            arg,
+            String::new(),
+            "done".to_owned(),
+            3,
+        )
+    };
     assert_eq!(
         forms_logged(&db).await,
         vec![
@@ -3544,11 +3589,15 @@ async fn author_and_id_exact() {
             rows("author", &format!("\"{}\"", hex::encode(a1.0))),
             rows("id", &format!("[\"{hex_id}\"]")),
             rows("id", &format!("[\"{nevent_hex}\"]")),
+            of_no_event(&unknown),
+            of_no_event(&unknown),
+            of_no_event(&hex0),
+            of_no_event(&unknown),
         ]
     );
     assert_eq!(
         log(&db).await.iter().map(|r| r.5).collect::<Vec<_>>(),
-        vec![28, 24, 3, 6]
+        vec![28, 24, 3, 6, 0, 0, 0, 0]
     );
     assert_eq!(keys_left(&db).await, 0);
     assert_eq!(
