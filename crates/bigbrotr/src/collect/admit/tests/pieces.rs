@@ -941,5 +941,6 @@ async fn a_served_target_is_not_gone() {
     assert!(s.take(end).await.is_ok());
     let audited = hub.take_audited(SessionId(n)).unwrap();
     assert_eq!(audited.have, vec![(78, made_up(2))]);
-    assert_eq!(audited.held.oldest, Some(77));
+    let held = audited.held.with_served(ALL, &audited.kinds);
+    assert_eq!(held.oldest, Some(77));
 }

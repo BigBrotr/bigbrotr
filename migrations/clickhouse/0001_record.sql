@@ -4383,7 +4383,7 @@ CREATE OR REPLACE VIEW bb.presence (
 ) AS
 SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
-COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay of bb.presence_of.';
+COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the start of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay of bb.presence_of.';
 
 CREATE OR REPLACE VIEW bb.presence_of (
   id           String                  COMMENT 'Event id, lower-case hex.',

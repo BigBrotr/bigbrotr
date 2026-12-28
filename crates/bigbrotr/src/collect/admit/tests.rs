@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
@@ -16,7 +17,6 @@ use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::testkit::{self, Chains, Manual, TempDb};
-use bigbrotr_store::writer::TransitionState;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
@@ -555,6 +555,8 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
         asked(&mut s, 3, b, false, Status::Interrupted).await,
         Some(7_000)
     );
+    // W passes the ends, so the final rows go.
+    assert!(s.advance(now_ms() + 60_000).await.is_ok());
     drop(s);
     let mut back = Vec::new();
     while let Some(item) = chain.recv().await {

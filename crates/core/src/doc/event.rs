@@ -416,7 +416,7 @@ pub enum Proof {
     Retention(RetentionProof),
 }
 
-/// The session that proves absence at its end.
+/// The session that proves absence as of its start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProofSession {
     /// The number of the session.

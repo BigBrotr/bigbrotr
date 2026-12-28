@@ -1007,7 +1007,7 @@ SELECT relay_b, shared, jaccard, a_in_b FROM bb.overlap WHERE month = '2026-11-0
 
 Lookup view. Parameters: relay String, id String, at DateTime64(3).
 
-Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
+Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the start of the proving session) or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
 
 Answers: Did this relay have this event at this instant, and what proves it?
 

@@ -57,6 +57,16 @@ impl Holds {
         let oldest = self.of_kind.entry(kind).or_insert(created_at);
         *oldest = created_at.min(*oldest);
     }
+
+    /// With the targets of deletion requests that it served, those of `window` and of the kinds that the audit asked.
+    pub(super) fn with_served(mut self, window: Window, kinds: &AskedKinds) -> Holds {
+        for (kind, at) in std::mem::take(&mut self.served) {
+            if window.contains(at) && kinds.claimed(kind) {
+                self.needs(kind, at);
+            }
+        }
+        self
+    }
 }
 
 /// What the reconciliation of an audit gave, until its final row.
@@ -230,12 +240,10 @@ pub(super) async fn gone(
     relay: RelayId,
     window: Window,
     have: &[(u64, EventId)],
-    mut held: Holds,
+    held: Holds,
     (access, kinds, at_ms): (Access, &AskedKinds, i64),
 ) -> Result<Proved, Error> {
-    let mut served = std::mem::take(&mut held.served);
-    served.retain(|(kind, at)| window.contains(*at) && kinds.claimed(*kind));
-    served.iter().for_each(|(kind, at)| held.needs(*kind, *at));
+    let held = held.with_served(window, kinds);
     let mut lost: BTreeMap<Kind, Vec<(u64, EventId)>> = BTreeMap::new();
     for ids in have.chunks(STEP) {
         let mut given = store.given_by(relay, ids, i64::MAX, access).await?;
