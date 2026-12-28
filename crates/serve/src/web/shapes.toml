@@ -39,7 +39,9 @@ clickhouse = [
 
 [[shape]]
 name = "every kind meta"
-collect = 'default = "meta"'
+collect = '''
+default = "meta"
+encrypted = "meta"'''
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"meta\"}')",
   "CREATE TABLE kept ENGINE = Memory AS SELECT * FROM events",
@@ -59,7 +61,9 @@ clickhouse = [
 
 [[shape]]
 name = "monitor only"
-collect = 'default = "skip"'
+collect = '''
+default = "skip"
+encrypted = "skip"'''
 clickhouse = [
   "TRUNCATE TABLE events",
   "TRUNCATE TABLE sightings",
