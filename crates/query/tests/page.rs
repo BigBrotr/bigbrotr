@@ -8,15 +8,17 @@ mod common;
 mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, Missing, MissingWord, SeenOn};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_query::{Cursor, Filter, Newest, Query};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, database, direct, done,
     filter, ids_of, merge, next_of, now, query, query_storing, rebuild, rebuild_day, rows, run,
+    too_broad,
 };
 use serde_json::{Value, json};
 
@@ -323,6 +325,14 @@ async fn a_tag_that_a_kind_can_have_lost() {
                    VALUES ('refetch:7', 'done', to_timestamp(200), to_timestamp(300), '{\"end\":{\"left\":{}}}')";
     db.postgres().batch_execute(refetch).await.unwrap();
     by_a_tag(&full, of_kind, Some(0), json!([])).await;
+    // nothing of the filter makes the look at the periods shorter
+    let no_time = Budget {
+        max_time: Duration::ZERO,
+        ..ANSWER
+    };
+    let refused = full.count(&filter(of_kind), None, no_time).await;
+    let (_, fix) = too_broad(&refused.unwrap_err());
+    assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
 }
 
 /// The page and the count of `f`: `found` events, or the word for `None`, with the kinds `untagged`.

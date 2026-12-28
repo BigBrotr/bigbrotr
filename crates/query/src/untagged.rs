@@ -6,9 +6,10 @@ use std::collections::BTreeSet;
 use bigbrotr_core::doc::{KindRange, Sought};
 use bigbrotr_core::policy::KindRuns;
 use bigbrotr_core::{Kind, Level};
+use bigbrotr_store::lookup::Limit;
 use bigbrotr_store::periods::Time;
 
-use crate::doors::{Rest, refused};
+use crate::doors::{AGAIN, Rest, USE_SQL, refused};
 use crate::{Budget, Filter, Party, Query, ReadError};
 
 impl Query {
@@ -43,8 +44,12 @@ impl Query {
             return Ok(Vec::new());
         }
         let periods = rest.within(self.periods(rest)).await;
-        let periods =
-            periods.map_err(|e| refused(e, Sought::Event, Some(rest.budget), Vec::new()))?;
+        let periods = periods.map_err(|e| {
+            // no field of the filter makes this read smaller
+            let again = matches!(e.limit(), Some(Limit::Time)).then_some(AGAIN);
+            let fix = again.into_iter().chain([USE_SQL]).map(str::to_owned);
+            refused(e, Sought::Event, Some(rest.budget), fix.collect())
+        })?;
         let ms = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
         let time = Time {
             created: ms(f.since.unwrap_or(0).saturating_mul(1_000)),
@@ -56,7 +61,7 @@ impl Query {
         let is_bare = periods.bare(&self.kinds, time);
         let is_lost = |kind: Kind| {
             let mut letters = f.tags.keys();
-            letters.any(|letter| !Level::Meta.keeps(kind, letter.encode_utf8(&mut [0; 4])))
+            letters.any(|letter| !Level::Meta.keeps(kind, *letter))
         };
         let is_untagged = |kind: &Kind| is_open(*kind) && is_bare(kind.0) && is_lost(*kind);
         // a coordinate names the kind of its events

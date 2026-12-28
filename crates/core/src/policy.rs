@@ -88,9 +88,9 @@ impl Level {
             .collect()
     }
 
-    /// Whether an event of `kind` keeps its tag `name` at this level.
-    pub fn keeps(self, kind: Kind, name: &str) -> bool {
-        (self.kept_tags(kind)).is_none_or(|names| names.contains(&name))
+    /// Whether an event of `kind` keeps its tags of the one letter `name` at this level.
+    pub fn keeps(self, kind: Kind, name: char) -> bool {
+        (self.kept_tags(kind)).is_none_or(|names| names.iter().any(|n| n.chars().eq([name])))
     }
 
     /// The names of the tags that stay; `None`: every tag.
