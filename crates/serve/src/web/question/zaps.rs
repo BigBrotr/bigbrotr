@@ -2,7 +2,7 @@
 //! request asks for them (`bigbrotr.stats.zaps/1`). A receipt is a claim of its publisher: the page says so, and who signed
 //! most of them, before the first amount.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use askama::Template;
 use bigbrotr_core::doc::{MissingWord, Period, ZapClass, ZapTarget, Zaps, ZapsDoc, sats};
@@ -178,10 +178,7 @@ impl Asks for Amounts {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(&periods, read),
-            nothing: Some((
-                "No zap receipt that counts".to_owned(),
-                periods.why_none(&self.own, None, span),
-            )),
+            nothing: Some(self.nothing(doc, periods.why_none(&self.own, None, span))),
             silent: state::word("items", &doc.missing),
             notices: vec![claim(doc.top10_signer_share)],
             how: HOW.map(fmt::said).into(),
@@ -346,6 +343,27 @@ impl Amounts {
         every.into_iter().chain(types).chain(one).collect()
     }
 
+    /// In the place of the amount where no month has one. `none`: of a time in which nobody asked for more.
+    fn nothing(&self, doc: &ZapsDoc, none: String) -> (String, String) {
+        let is_known = items(doc).all(|item| item.unknown == 0);
+        let names = match (self.ask.target, is_known) {
+            (None, true) => "",
+            (None, false) => " is known",
+            (Some(Zapped::Key(_)), true) => " names this key",
+            (Some(Zapped::Event(_)), true) => " names this event",
+            (Some(Zapped::Hex(_)), true) => " names this id",
+            (Some(Zapped::Key(_)), false) => " is known to name this key",
+            (Some(Zapped::Event(_)), false) => " is known to name this event",
+            (Some(Zapped::Hex(_)), false) => " is known to name this id",
+        };
+        let why = match is_known {
+            true => none,
+            false => "Receipts of this time are stored without their tags: whom they name and what they state is not known."
+                .to_owned(),
+        };
+        (format!("No zap receipt that counts{names}"), why)
+    }
+
     /// The amount of the month of the answer. A key can be the receiver and the sender: the first of them that has a number.
     fn answer(&self, periods: &Periods<'_>, read: &Read) -> Option<Html> {
         let item = read.of_month().find(|item| item.receipts.is_some())?;
@@ -369,7 +387,11 @@ impl Amounts {
             ),
         );
         let answer = Answer {
-            value: fmt::rounded(msat / 1_000),
+            // less than a sat is no 0
+            value: match msat {
+                1..1_000 => fmt::said(&sats(msat)),
+                _ => fmt::rounded(msat / 1_000),
+            },
             words: fmt::said(&format!(
                 "sats stated in {}{}",
                 month_said(&item.month),
@@ -403,9 +425,22 @@ impl Amounts {
                     }
                     _ => (Value::None(MissingWord::NotMeasured.label()), Vec::new()),
                 };
-                Some(((start, value), (start, cells)))
+                Some((start, (value, cells)))
             });
-            let (values, beside) = points.unzip();
+            let mut points: BTreeMap<i64, (Value, Vec<String>)> = points.collect();
+            // a receipt of the month that is not known can be of this type too
+            let unknown = own().filter(|item| item.unknown > 0);
+            let unknown = unknown.filter_map(|item| Date::parse_day(&first_day(&item.month)));
+            for start in unknown {
+                let not_known = Value::None(MissingWord::NotMeasured.label());
+                points
+                    .entry(start.days())
+                    .or_insert((not_known, Vec::new()));
+            }
+            let points = points.into_iter();
+            let (values, beside) = points
+                .map(|(start, (value, cells))| ((start, value), (start, cells)))
+                .unzip();
             Line {
                 name: target_type.map_or("", |of| words(of).2).to_owned(),
                 kind: None,
@@ -604,7 +639,9 @@ impl Amounts {
                 "SELECT target, receipts, msat, p50_msat\nFROM bb.zap_month\nWHERE target_type = '{}' AND month = '{month}-01'\nORDER BY msat DESC, target\nLIMIT {limit}",
                 target_type.word()
             );
-            sources.push(source(document, Some(sql)));
+            // the statement has the first page of the list
+            let is_first = !self.own.address.has("cursor");
+            sources.push(source(document, is_first.then_some(sql)));
         }
         sources
     }

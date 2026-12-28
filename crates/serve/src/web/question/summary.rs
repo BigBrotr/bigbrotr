@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
+use bigbrotr_query::stats::{self, Range, SummaryAsk, insert_day};
 
 use super::index::{number, with_unit};
 use super::over_time::{Earlier, NEWEST};
@@ -103,11 +103,17 @@ struct Numbers {
     rows: Vec<Row>,
 }
 
+pub(super) struct Read {
+    doc: StatsSummaryDoc,
+    /// The first month of the document and its range, where the request begins before them.
+    newest: Option<(String, Range)>,
+}
+
 impl Asks for Summary {
     const NAME: &'static str = "summary";
     const PATH: &'static str = "/stats/summary";
     const NUMBERS: &'static str = "The headline numbers";
-    type Read = StatsSummaryDoc;
+    type Read = Read;
 
     fn words() -> Words {
         Words {
@@ -143,16 +149,18 @@ impl Asks for Summary {
         &mut self.own
     }
 
-    async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
+    async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let range = self.ask.range;
-        let newest = self.own.newest_months(range, NEWEST);
+        let counted_to = visit.query().counted_to(visit.budget()).await?;
+        let newest = self.own.newest_months(range, NEWEST, counted_to);
         let ask = SummaryAsk {
             names: self.names(),
-            range: newest.map_or(range, |(_, range)| range),
+            range: newest.as_ref().map_or(range, |(_, range)| *range),
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        stats::summary(visit.query(), &ask, paging, visit.budget()).await
+        let doc = stats::summary(visit.query(), &ask, paging, visit.budget()).await?;
+        Ok(Read { doc, newest })
     }
 
     fn question(&self) -> Question {
@@ -168,7 +176,8 @@ impl Asks for Summary {
         }
     }
 
-    fn shown<'a>(&'a self, context: &Context, doc: &'a StatsSummaryDoc) -> (Question, Counted<'a>) {
+    fn shown<'a>(&'a self, context: &Context, read: &'a Read) -> (Question, Counted<'a>) {
+        let Read { doc, newest } = read;
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
@@ -176,7 +185,6 @@ impl Asks for Summary {
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
         let names = names.join(",");
-        let newest = self.own.newest_months(self.ask.range, NEWEST);
         let first = newest.as_ref().map(|(first, _)| ("since", &**first));
         let with = [("name", &*names), ("limit", &*limit)];
         let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();
@@ -184,7 +192,8 @@ impl Asks for Summary {
         let (table, numbers) = self.table(context, doc);
         // with a value in the first month that has room there can be others before it
         let earlier = newest
-            .and_then(|(first, _)| fmt::first_of(&first))
+            .as_ref()
+            .and_then(|(first, _)| fmt::first_of(first))
             .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
         let earlier = earlier.map(|first| Earlier {
             most: format!("{NEWEST} months"),

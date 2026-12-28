@@ -60,7 +60,7 @@ async fn no_chart_reads_raw_events() {
         // five of them are the runs of the questions that a job counts by the month, and three say why a question has no
         // number: the levels of the periods, the first start of collect, and which of these questions have an item
         ("/stats", 12),
-        ("/stats/summary", 4),
+        ("/stats/summary", 5),
         ("/kinds", 26),
         ("/kinds/1", 30),
         ("/stats/authors", 17),

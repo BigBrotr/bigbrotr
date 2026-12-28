@@ -15,6 +15,7 @@ use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::Value;
 
 use crate::common::{HOUR, OPS, access, asked, get, installation, query, start, visitor};
+use crate::links::kinds_without_a_link;
 use crate::markup::{Tag, tags, within};
 use crate::questions::{links, rows, words};
 use crate::recorded::world_with;
@@ -127,6 +128,9 @@ async fn the_run_stands_over_its_keys() {
     let doc = document(addr, &own).await;
     has_items(&own, &doc);
     assert_eq!(rows(&own, "keys").len(), 50);
+    let alone = kinds_without_a_link(&own);
+    assert!(alone.is_empty(), "{alone:?}");
+    assert!(links(&own).contains(&"/kinds/3"));
     assert_eq!(doc["items"][0]["name"], NAME);
     assert!(
         own.iter()
@@ -145,7 +149,7 @@ async fn the_run_stands_over_its_keys() {
         "Run 412counted to 2026-12-09".to_owned(),
         format!("seed{} <b>mara</b> \\u{{202e}}aram", npub(0)),
         format!(
-            "keys in the graph{}{} with a stored follow list, {} following nobody",
+            "keys in the graph{}{} with a stored follow list, {} with no follow that is known here",
             n("nodes"),
             n("listed"),
             n("dangling")

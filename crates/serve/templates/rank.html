@@ -21,7 +21,7 @@
   <li><a href="/authors/{{ seed.npub }}">{{ seed.npub }}</a>{% if let Some(name) = seed.name %} <span class="words" lang="">{{ name }}</span>{% endif %}</li>
   {%- endfor -%}
   </ul>{% if run.more > 0 %}<span class="note">and {{ fmt::number(run.more) }} more, in the JSON</span>{% endif %}</dd>
-  <dt>keys in the graph</dt><dd>{{ fmt::number(doc.nodes) }}<span class="note">{{ fmt::number(doc.listed) }} with a stored follow list, {{ fmt::number(doc.dangling) }} following nobody</span></dd>
+  <dt>keys in the graph</dt><dd>{{ fmt::number(doc.nodes) }}<span class="note">{{ fmt::number(doc.listed) }} with a stored follow list, {{ fmt::number(doc.dangling) }} with no follow that is known here</span></dd>
   <dt>follows</dt><dd>{{ fmt::number(doc.edges) }}</dd>
   <dt>lists older than one year</dt><dd>{{ fmt::number(doc.aged_lists) }}<span class="note">{{ self.part(*doc.aged_lists, *doc.listed) }} of the stored lists</span></dd>
   <dt>over a key at random</dt><dd>{{ fmt::number(doc.floor) }}<span class="note">keys with a larger score than one picked at random</span></dd></dl>

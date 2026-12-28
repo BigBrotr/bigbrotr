@@ -19,6 +19,8 @@ const PROFILE: u16 = 0;
 struct Said {
     pubkey: [u8; 32],
     content: String,
+    /// It is stored without its content, and not because its author asked to delete it.
+    is_bare: bool,
 }
 
 /// The profiles that one part of a read finds together: more of them read the granules between their keys too.
@@ -27,25 +29,29 @@ const TOGETHER: usize = 100;
 /// The declared names of some keys.
 #[derive(Debug, Default)]
 pub(crate) struct Names {
-    of: HashMap<[u8; 32], String>,
+    /// `None`: the profile of the key is stored without its content.
+    of: HashMap<[u8; 32], Option<String>>,
     /// Why a key that is not in `of` can have a name.
     word: Option<MissingWord>,
 }
 
 impl Names {
     pub(crate) fn of(&self, key: &[u8; 32]) -> Option<String> {
-        self.of.get(key).cloned()
+        self.of.get(key).cloned().flatten()
     }
 
-    /// The word of `missing` for `field`, the names of `keys`: only where one of them has none here.
+    /// The word of `missing` for `field`, the names of `keys`: only where one of them can have a name that is not here.
     pub(crate) fn missing<'k>(
         &self,
         field: &str,
         mut keys: impl Iterator<Item = &'k [u8; 32]>,
     ) -> Option<(String, MissingWord)> {
-        let word = self.word?;
-        let lacks = keys.any(|key| !self.of.contains_key(key));
-        lacks.then(|| (field.to_owned(), word))
+        let word = keys.find_map(|key| match self.of.get(key) {
+            Some(Some(_)) => None,
+            Some(None) => self.word.or(Some(MissingWord::NotMeasured)),
+            None => self.word,
+        });
+        word.map(|word| (field.to_owned(), word))
     }
 }
 
@@ -100,7 +106,7 @@ impl Query {
         &self,
         keys: &[[u8; 32]],
         rest: Rest,
-    ) -> Result<Vec<([u8; 32], String)>, LookupError> {
+    ) -> Result<Vec<([u8; 32], Option<String>)>, LookupError> {
         let list: Vec<String> = keys
             .iter()
             .map(|key| format!("unhex('{}')", hex::encode(key)))
@@ -128,20 +134,21 @@ impl Query {
                 format!("({PROFILE}, unhex('{key}'), {at}, unhex('{id}'))")
             });
             format!(
-                "SELECT pubkey, content, ver FROM bigbrotr.events \
+                "SELECT pubkey, content, toBool(level != 'full' AND lowered = 0) AS is_bare, ver FROM bigbrotr.events \
                  PREWHERE (created_at, substring(id, 1, 8)) IN ({}) WHERE (kind, pubkey, created_at, id) IN ({})",
                 Vec::from_iter(ids).join(", "),
                 Vec::from_iter(keys).join(", ")
             )
         });
         let sql = format!(
-            "SELECT pubkey, content FROM ({}) ORDER BY pubkey, ver DESC LIMIT 1 BY pubkey",
+            "SELECT pubkey, content, is_bare FROM ({}) ORDER BY pubkey, ver DESC LIMIT 1 BY pubkey",
             Vec::from_iter(parts).join(" UNION ALL ")
         );
         let profiles: Vec<Said> = self.read(&sql, "names in the profiles", rest).await?;
-        let names = profiles
-            .into_iter()
-            .filter_map(|said| Some((said.pubkey, declared(&said.content, "name")?)));
+        let names = profiles.into_iter().filter_map(|said| {
+            let name = declared(&said.content, "name");
+            (name.is_some() || said.is_bare).then_some((said.pubkey, name))
+        });
         Ok(names.collect())
     }
 }

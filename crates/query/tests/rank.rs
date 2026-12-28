@@ -289,10 +289,10 @@ async fn profile(db: &TempDb, author: [u8; 32], (at, id): (u64, u8), level: &str
 
 // Property: each key has the name of its current profile, the newest one and at one time that with the lowest id, on one
 // line of 64 characters and as its author wrote it, and so have the seeds and the keys of an estimate; a key with no
-// profile, with one that is no JSON object or has no name, and with one stored without its content has none. An author
-// whom a person removes has no name from the start of the removal on, but by a later profile. The word of a name that is
-// not known says why, and a read of the names that does not fit leaves the ranking whole. Source of truth: the profiles
-// written here, docs/spec/api.md#declared-name and docs/spec/data.md#stays-removed.
+// profile, and with one that is no JSON object or has no name, has none; the name in one stored without its content is not
+// known. An author whom a person removes has no name from the start of the removal on, but by a later profile. The word of
+// a name that is not known says why, and a read of the names that does not fit leaves the ranking whole. Source of truth:
+// the profiles written here, docs/spec/api.md#declared-name and docs/spec/data.md#stays-removed.
 #[tokio::test]
 async fn declared_names() {
     let db = database().await;
@@ -348,6 +348,10 @@ async fn declared_names() {
     let not_yet = json!({ "items.name": "not_yet" });
     assert_eq!(names(&q).await, (want(Some("gone")), not_yet));
     done(&db, "current", INS, "ok").await;
+    // the profile of 9 came while the kind was at `lean`: its name is not known, whatever the level is now
+    let bare = json!({ "items.name": "not_measured" });
+    assert_eq!(names(&q).await, (want(Some("gone")), bare));
+    profile(&db, key(9), (T0 + 1, 0x91), "full", r#"{"about":"none"}"#).await;
     assert_eq!(names(&q).await, (want(Some("gone")), json!({})));
 
     let walked = q.walked(ANSWER).await.unwrap()[0];

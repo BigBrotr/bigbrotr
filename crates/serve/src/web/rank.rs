@@ -434,10 +434,11 @@ impl RankPage {
     }
 }
 
-/// Why the names and the followers of the page are not there, a sentence each.
+/// Why the names of the keys and of the seeds and the followers are not there, a sentence each.
 fn unknown(missing: &Missing) -> Vec<Html> {
     let of = [
         ("items.name", "A key with no name can have one"),
+        ("seed_names", "A seed with no name can have one"),
         ("items.followers", "The followers are not known"),
     ];
     of.into_iter()

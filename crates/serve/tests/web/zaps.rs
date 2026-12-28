@@ -174,6 +174,116 @@ async fn the_amounts_are_claims_of_the_document() {
     );
 }
 
+// Property: with no amount the page says what there is none of: no receipt of a time that is known, none that names the key
+// that was asked for, and "not known" where receipts of the time are stored without their tags, never "none" for those.
+// Source of truth: docs/spec/api.md#zaps-unknown, and the rows of the fixture.
+#[tokio::test]
+async fn no_amount_says_what_is_known() {
+    let db = receipts().await;
+    let addr = open(&db).await;
+    let nobody = "77".repeat(32);
+    let bare = "stored without their tags: whom they name and what they state is not known.";
+    for (query, words, is_known) in [
+        (
+            "month=2026-09".to_owned(),
+            "No zap receipt that counts is known",
+            false,
+        ),
+        (
+            "month=2026-08".to_owned(),
+            "No zap receipt that countsNone has a date from 1 August 2026",
+            true,
+        ),
+        (
+            format!("target={nobody}&month=2026-08"),
+            "No zap receipt that counts names this idNone has a date",
+            true,
+        ),
+        (
+            format!("target={nobody}"),
+            "No zap receipt that counts is known to name this id",
+            false,
+        ),
+    ] {
+        let page = page(addr, &format!("/stats/zaps?{query}")).await;
+        let text = self::words(within(&page, "main"));
+        assert!(text.contains(words), "{query}: {text}");
+        assert_eq!(
+            text.contains("None has a date"),
+            is_known,
+            "{query}: {text}"
+        );
+        assert_eq!(text.contains(bare), !is_known, "{query}: {text}");
+    }
+}
+
+// Property: a month with receipts that are not known has no "no receipt seen" on the chart of a type that has no other receipt
+// in it: one of the unknown can be of it. Source of truth: docs/spec/api.md#zaps-unknown, and the rows written here.
+#[tokio::test]
+async fn an_unknown_receipt_can_be_of_each_type() {
+    let db = receipts().await;
+    let zap =
+        "INSERT INTO zap_month (month, target_type, target, ins, receipts, msat, amounts) VALUES";
+    let both = "33".repeat(32);
+    let sql = format!(
+        "{zap} (202610, 'p', unhex('{both}'), {D}, 1, 3000, [3000]), (202611, 'P', unhex('{both}'), {D}, 1, 4000, [4000])"
+    );
+    ch(&db, &sql).await;
+    let addr = open(&db).await;
+    let page = page(addr, &format!("/stats/zaps?target={both}")).await;
+    let shown = rows(&page, "nums-over-time");
+    for (month, number) in [("2026-10", "3"), ("2026-11", "4")] {
+        let row = shown.iter().find(|row| row[0] == month).unwrap();
+        assert!(row.iter().any(|cell| cell == number), "{row:?}");
+        let of = |words: &str| row.iter().filter(|cell| *cell == words).count();
+        assert_eq!(of("not measured by this installation"), 1, "{row:?}");
+        assert_eq!(of("no receipt seen"), 0, "{row:?}");
+    }
+}
+
+// Property: an amount of less than a sat is no 0. Source of truth: the row written here, 500 msat.
+#[tokio::test]
+async fn less_than_a_sat_is_no_zero() {
+    let db = receipts().await;
+    let zap =
+        "INSERT INTO zap_month (month, target_type, target, ins, receipts, msat, amounts) VALUES";
+    let signer = "INSERT INTO zap_signer_month (month, signer, ins, receipts) VALUES";
+    for sql in [
+        format!("{zap} (202608, 'p', unhex(repeat('78', 32)), {D}, 1, 500, [500])"),
+        format!("{signer} (202608, repeat('c', 32), {D}, 1)"),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    let page = page(addr, "/stats/zaps?month=2026-08").await;
+    let text = words(within(&page, "main"));
+    assert!(text.contains("0.500 sats stated in August 2026"), "{text}");
+}
+
+// Property (`web::the_largest_address_has_its_budget`): a list has the 50 largest targets and at most 100 KB, whatever `limit`
+// the reader asks for. Source of truth: docs/spec/web.md#speed.
+#[tokio::test]
+async fn a_full_list_has_its_budget() {
+    let db = receipts().await;
+    let many = format!(
+        "INSERT INTO zap_month (month, target_type, target, ins, receipts, msat, amounts, invalid, repeated, implausible, self_n, \
+                                self_msat, recv_n, recv_msat) \
+         SELECT 202611, 'p', SHA256(toString(number)), {D}, 123456, 1234567890123456, [1234567890123], 123456, 123456, 123456, \
+                123456, 1234567890123, 123456, 1234567890123 FROM numbers(500)"
+    );
+    ch(&db, &many).await;
+    let addr = open(&db).await;
+    let list = page(addr, "/stats/zaps?target_type=p&limit=500").await;
+    assert_eq!(rows(&list, "targets").len(), 50);
+    assert_eq!(
+        document(addr, &list, 1).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        50
+    );
+}
+
 // Property (`web::zaps_page`): where kind 9735 is not collected, or stored without its tags, the page says that word and shows
 // no amount. Source of truth: docs/spec/web.md#states.
 #[tokio::test]

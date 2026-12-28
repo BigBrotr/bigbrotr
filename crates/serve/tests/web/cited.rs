@@ -94,6 +94,9 @@ async fn the_list_of_a_day_is_its_document() {
         .collect();
     let stored = [id(WRITTEN), id(NOTE), id(MESSAGE)].map(|id| format!("/events/{id}"));
     assert_eq!(ways, stored);
+    let kinds = links(list).into_iter();
+    let kinds: Vec<&str> = kinds.filter(|href| href.starts_with("/kinds/")).collect();
+    assert_eq!(kinds, ["/kinds/1", "/kinds/1", "/kinds/4"]);
     for href in links(list) {
         let answer = asked(addr, href, OPS).await;
         assert_eq!(answer.status, 200, "{href}");
@@ -183,21 +186,55 @@ async fn the_ranked_authors_name_their_run() {
     assert!(links(&day).contains(&"/rank"));
 }
 
+// Property: a list with no event says what there is none of: the reference and the events that were asked for, never that no
+// event refers to another one. Source of truth: the rows of the fixture, whose day has references and no quote alone.
+#[tokio::test]
+async fn an_empty_list_says_what_was_asked() {
+    let db = cited(0).await;
+    let left = "DELETE FROM cited_day WHERE ref = 'any' AND target != unhex(repeat('ab', 32))";
+    ch(&db, left).await;
+    let addr = open(&db).await;
+    let day = "that arrived here on 9 December 2026";
+    for (query, words) in [
+        (
+            "reference=quote",
+            format!("No event that others quoteNo published event {day} quotes another one."),
+        ),
+        (
+            "only=stored",
+            format!(
+                "No event in this record that others refer toNo published event {day} refers to an event of this record."
+            ),
+        ),
+    ] {
+        let page = page(addr, &format!("/stats/cited?{query}")).await;
+        let text = self::words(within(&page, "main"));
+        assert!(text.contains(&words), "{query}: {text}");
+    }
+}
+
 // Property (`web::the_largest_address_has_its_budget`): the list of 100 events with the longest first lines is one page of
-// at most 100 KB. Source of truth: docs/spec/web.md#speed.
+// at most 100 KB, whatever `limit` the reader asks for. Source of truth: docs/spec/web.md#speed.
 #[tokio::test]
 async fn a_full_list_has_its_budget() {
-    let db = cited(0).await;
+    let db = cited(41).await;
+    let key = |n: u8| Ranked {
+        pubkey: [n; 32],
+        score: 0.5,
+        rank: 50,
+    };
+    let run = Ranking::of(41, vec![key(1), key(2)], vec![([1; 32], [2; 32])]);
+    run.write(&db).await;
     let id = "concat(leftPad(lower(hex(number)), 16, '0'), leftPad(lower(hex(number)), 48, '0'))";
     for sql in [
         format!(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              SELECT 1, unhex(repeat('3c', 32)), 1795824000 + number, unhex({id}), unhex(repeat('00', 64)), [], \
-                    repeat('\u{1f642}', 400), 1600, 'full', {D} FROM numbers(1000, 100)"
+                    repeat(['\u{1f642}', '&', '\u{202e}'][1 + number % 3], 400), 1600, 'full', {D} FROM numbers(1000, 300)"
         ),
         format!(
             "INSERT INTO cited_day (ins, ref, target, authors, ranked, run, replies, quotes, reactions, reposts, zaps) \
-             SELECT {D}, 'any', unhex({id}), 1234567 + number, 0, 0, 123456, 123456, 123456, 123456, 123456 FROM numbers(1000, 100)"
+             SELECT {D}, 'any', unhex({id}), 1234567 + number, 123456, 41, 123456, 123456, 123456, 123456, 123456 FROM numbers(1000, 300)"
         ),
         "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
          WHERE pubkey = unhex(repeat('3c', 32))"
@@ -205,13 +242,16 @@ async fn a_full_list_has_its_budget() {
     ] {
         ch(&db, &sql).await;
     }
-    let addr = open(&db).await;
-    let day = page(addr, "/stats/cited").await;
-    let shown = rows(&day, "events");
-    assert_eq!(shown.len(), 100);
-    assert!(
-        shown.iter().all(|row| row[6].contains('\u{1f642}')),
-        "{:?}",
-        shown[0]
-    );
+    let pages = web::with_api(web::pages());
+    let addr = start(seeded(&db).await, http::api(), pages).await;
+    for target in ["/stats/cited", "/stats/cited?limit=500"] {
+        let day = page(addr, target).await;
+        let shown = rows(&day, "events");
+        assert_eq!(shown.len(), 100, "{target}");
+        assert!(
+            shown.iter().all(|row| row[7].ends_with('…')),
+            "{:?}",
+            shown[0]
+        );
+    }
 }

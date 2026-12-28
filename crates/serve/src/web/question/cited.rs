@@ -31,16 +31,38 @@ const HOW: [&str; 4] = [
 ];
 /// The events of a page, which has the first line of each.
 const MOST: u16 = 100;
-/// The characters of a text: a line of the list.
-const LINE: usize = 90;
+/// The bytes that the text of an event takes on the page: 100 of them, with every number, are its 100 KB
+/// (docs/spec/web.md#speed).
+const LINE: usize = 80;
 
-const REFERENCES: [(Reference, &str, &str); 6] = [
-    (Reference::Any, "all", "referred to"),
-    (Reference::Reply, "replies", "replied to"),
-    (Reference::Quote, "quotes", "quoted"),
-    (Reference::Reaction, "reactions", "reacted to"),
-    (Reference::Repost, "reposts", "reposted"),
-    (Reference::Zap, "zaps", "signed a zap receipt for"),
+/// Each reference with its choice, and what the authors did, what others do and what one event does.
+const REFERENCES: [(Reference, &str, [&str; 3]); 6] = [
+    (
+        Reference::Any,
+        "all",
+        ["referred to", "refer to", "refers to"],
+    ),
+    (
+        Reference::Reply,
+        "replies",
+        ["replied to", "reply to", "replies to"],
+    ),
+    (Reference::Quote, "quotes", ["quoted", "quote", "quotes"]),
+    (
+        Reference::Reaction,
+        "reactions",
+        ["reacted to", "react to", "reacts to"],
+    ),
+    (
+        Reference::Repost,
+        "reposts",
+        ["reposted", "repost", "reposts"],
+    ),
+    (
+        Reference::Zap,
+        "zaps",
+        ["signed a zap receipt for", "zap", "is a zap receipt for"],
+    ),
 ];
 
 pub(super) struct Cited {
@@ -165,13 +187,7 @@ impl Asks for Cited {
         let items = || doc.items.iter().flatten();
         let mut question = Question {
             answer: self.answer(doc),
-            nothing: Some((
-                "No event that others refer to".to_owned(),
-                format!(
-                    "No published event that arrived here on {} refers to another one.",
-                    said(as_of)
-                ),
-            )),
+            nothing: Some(self.nothing(as_of)),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             what: Some("list"),
@@ -205,6 +221,26 @@ impl Asks for Cited {
         });
         (question, counted)
     }
+}
+
+/// `content` in at most `LINE` bytes of the page, where a mark of HTML takes five.
+fn short(content: Content) -> Content {
+    let Content::Text(text) = content else {
+        return content;
+    };
+    // the sign of a text that is cut already
+    let most = LINE + '…'.len_utf8();
+    let mut bytes = 0;
+    let over = text.char_indices().find(|(_, c)| {
+        bytes += match c {
+            '&' | '<' | '>' | '"' | '\'' => 5,
+            c => c.len_utf8(),
+        };
+        bytes > most
+    });
+    let head = over.and_then(|(at, _)| text.get(..at));
+    let head = head.map(|head| format!("{head}…"));
+    Content::Text(head.unwrap_or(text))
 }
 
 /// Which ranking the column of the ranked authors is of.
@@ -253,7 +289,7 @@ fn list<'a>(context: &Context, items: impl Iterator<Item = &'a CitedEvent> + Clo
             author: Person::of(&event.pubkey, None),
             kind: context.kind_link(event.kind),
             kind_name: Kind(event.kind).name(),
-            content: content(event, item.marks.as_ref(), LINE),
+            content: short(content(event, item.marks.as_ref(), LINE)),
             marks: item.marks.as_ref().map(marks).unwrap_or_default(),
         }),
     };
@@ -264,10 +300,26 @@ fn list<'a>(context: &Context, items: impl Iterator<Item = &'a CitedEvent> + Clo
 }
 
 impl Cited {
-    fn verb(&self) -> &'static str {
+    fn verbs(&self) -> [&'static str; 3] {
         let mut of = REFERENCES.iter();
         of.find(|(reference, ..)| *reference == self.ask.reference)
-            .map_or("referred to", |(_, _, verb)| verb)
+            .map_or(REFERENCES[0].2, |(_, _, verbs)| *verbs)
+    }
+
+    /// In the place of a list with no event: none of what was asked for, and not none at all.
+    fn nothing(&self, as_of: &str) -> (String, String) {
+        let [_, others, one] = self.verbs();
+        let (among, what) = match self.ask.only {
+            Some(Only::Stored) => (" in this record", "an event of this record"),
+            None => ("", "another one"),
+        };
+        (
+            format!("No event{among} that others {others}"),
+            format!(
+                "No published event that arrived here on {} {one} {what}.",
+                said(as_of)
+            ),
+        )
     }
 
     fn references(&self) -> Vec<Choice> {
@@ -349,7 +401,7 @@ impl Cited {
             value: fmt::number(first.authors),
             words: fmt::said(&format!(
                 "{who} {} {which}, on {}",
-                self.verb(),
+                self.verbs()[0],
                 said(&doc.citation.cut.as_of)
             )),
             ..Answer::default()
@@ -365,7 +417,8 @@ impl Cited {
             self.ask.reference.word()
         );
         let source = Source {
-            sql: self.ask.only.is_none().then_some(sql),
+            // the statement has the first page of the whole list
+            sql: (self.ask.only.is_none() && !self.own.address.has("cursor")).then_some(sql),
             ..Source::new(&["bb.cited_day"], as_of_ms)
                 .of_list(context.json(self.own.document(&[], &[("limit", &*limit)])))
         };
