@@ -348,6 +348,16 @@ impl Coordination {
         .await
     }
 
+    /// The events that collect has written since its first epoch; `None` before it.
+    pub async fn events_seen(&self) -> Result<Option<u64>, Error> {
+        self.run(Again::Always, |c| async move {
+            let seen = seen::read(&c).await;
+            (c, seen)
+        })
+        .await
+        .map(|seen| seen.and_then(|seen| u64::try_from(seen.events).ok()))
+    }
+
     /// The events that the record has got (`seen::stored`).
     pub async fn stored(&self) -> Result<Option<u64>, Error> {
         self.run(Again::Always, |c| async move {

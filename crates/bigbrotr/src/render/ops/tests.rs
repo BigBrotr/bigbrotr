@@ -2,6 +2,7 @@
 //! its first run and at a bad moment, and what a screen cannot say. Their documents are written here as JSON.
 #![allow(clippy::unwrap_used)]
 
+use bigbrotr_core::doc::Sightings;
 use bigbrotr_store::ops::backup::RunDoc;
 use bigbrotr_store::ops::backup::verify::VerifyDoc;
 use bigbrotr_store::ops::doctor::DoctorDoc;
@@ -40,7 +41,7 @@ fn healthy() -> Value {
                     "generated_current": true },
         "census": { "last_round_ms": 1_810_625_700_000_i64 },
         "data": { "exact": true, "events": 857_204_118, "sightings":
-                  { "count": 8_301_557_004_u64, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
+                  { "count": 8_301_557_004_u64, "count_at_most": null, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
                     "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
                     "missing": {} } },
         "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
@@ -98,7 +99,7 @@ fn first_doctor() -> Value {
         json!({
             "census": { "last_round_ms": null },
             "data": { "exact": true, "events": 0, "sightings":
-                      { "count": 0, "relays": 0, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
+                      { "count": 0, "count_at_most": null, "relays": 0, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
                         "so_far_ms": 1_810_625_990_000_i64, "missing": {} } },
             "setup": [ { "id": "backup", "state": "none", "fix": [] }, { "id": "notify", "state": "off", "fix": [] },
                        { "id": "heartbeat", "state": "off", "fix": [] },
@@ -112,6 +113,14 @@ fn first_doctor() -> Value {
     doc
 }
 
+/// `first_doctor` with more rows of sightings than a first read counts.
+fn first_hours() -> Value {
+    let mut doc = first_doctor();
+    let of = Sightings::at_most(15_204_118, 1_810_625_990_000);
+    doc["data"] = json!({ "exact": true, "events": 431_220, "sightings": of });
+    doc
+}
+
 /// A record over the bound of a look, and a backup folder that Docker made (docs/spec/cli.md#doctor-bound).
 fn sampled() -> Value {
     let folder = "/mnt/usb/bigbrotr-backups";
@@ -120,7 +129,7 @@ fn sampled() -> Value {
         json!({
             "ok": false,
             "data": { "exact": false, "events": 857_204_118, "sightings":
-                      { "count": 8_301_557_004_u64, "relays": null, "first_seen_ms": null, "last_seen_ms": null,
+                      { "count": 8_301_557_004_u64, "count_at_most": null, "relays": null, "first_seen_ms": null, "last_seen_ms": null,
                         "span_s": null, "as_of": "2027-05-17", "so_far_ms": null,
                         "missing": { "relays": "not_yet", "first_seen_ms": "not_yet", "last_seen_ms": "not_yet",
                                      "span_s": "not_yet" } } },
@@ -173,7 +182,7 @@ fn largest_doctor() -> Value {
             "schema": { "clickhouse": { "applied": 13, "expected": 14, "hashes_match": false },
                         "postgres": { "applied": 8, "expected": 9, "hashes_match": false } },
             "data": { "exact": true, "events": MOST, "sightings":
-                      { "count": MOST, "relays": MOST, "first_seen_ms": 1_577_836_800_000_i64,
+                      { "count": MOST, "count_at_most": null, "relays": MOST, "first_seen_ms": 1_577_836_800_000_i64,
                         "last_seen_ms": 2_208_988_799_000_i64, "span_s": 631_151_999, "as_of": "2039-12-31",
                         "so_far_ms": null, "missing": {} } },
             "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": MOST },
@@ -226,6 +235,7 @@ fn doctors() -> Vec<Reference> {
     vec![
         of("doctor/doctor", healthy()),
         of("doctor/first", first_doctor()),
+        of("doctor/first-hours", first_hours()),
         of("doctor/problem", problem()),
         of("doctor/sample", sampled_well()),
         of("doctor/not-applied", not_applied()),

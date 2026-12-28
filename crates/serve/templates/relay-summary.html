@@ -4,7 +4,7 @@
   {{ health }}
 </section>
 <section class="block" id="events" aria-labelledby="h-events">
-  <div class="head"><h2 id="h-events">Events seen, {{ fmt::quantity("30", "days") }}</h2>{% if let Some(to) = events_to %}<span class="aside">to <span class="d nowrap">{{ to }}</span></span>{% endif %}</div>
+  <div class="head"><h2 id="h-events">Events seen{% if events_to.is_some() %}, {{ fmt::quantity("30", "days") }}{% endif %}</h2>{% if let Some(to) = events_to %}<span class="aside">to <span class="d nowrap">{{ to }}</span></span>{% endif %}</div>
   {{ events }}
   {%- if let Some(list) = events_list %}
   <p class="more"><a href="{{ list }}">The events of these days</a></p>

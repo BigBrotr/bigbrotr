@@ -3,16 +3,12 @@
 
 use askama::Template;
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::Profile;
+use bigbrotr_core::doc::{Profile, declared};
 use bigbrotr_core::nip19::{self, Input};
-use serde_json::Value;
 
 use super::avatar::avatar;
 use super::fmt;
 use super::html::Html;
-
-/// So many characters of a name stand on a page: a profile can hold a name of 60 KB.
-const NAME: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Person {
@@ -31,14 +27,12 @@ impl Person {
             return None;
         };
         let key = PubKey(key.0);
-        let said = profile.and_then(|p| p.content.as_deref());
-        let said: Value = said
-            .and_then(|text| serde_json::from_str(text).ok())
-            .unwrap_or_default();
+        let content = profile.and_then(|p| p.content.as_deref());
+        let said = |field| declared(content?, field).map(|text| fmt::visible(&text));
         Some(Person {
             npub: nip19::encode(&Input::Author(key)),
-            name: word(&said, "name"),
-            nip05: word(&said, "nip05"),
+            name: said("name"),
+            nip05: said("nip05"),
             avatar: avatar(&key, 24),
         })
     }
@@ -69,17 +63,6 @@ impl Person {
         }
         Html::of(&Line { person: self })
     }
-}
-
-/// The text of `field`, on one line; `None` for one that says nothing.
-fn word(said: &Value, field: &str) -> Option<String> {
-    let text = said.get(field)?.as_str()?;
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cut = match line.char_indices().nth(NAME) {
-        Some((at, _)) => format!("{}…", line.get(..at)?),
-        None => line,
-    };
-    (!cut.is_empty()).then(|| fmt::visible(&cut))
 }
 
 #[cfg(test)]

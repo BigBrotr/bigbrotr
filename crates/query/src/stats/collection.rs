@@ -23,6 +23,7 @@ use super::relay::{NoOther, and_relay, no_other, removed};
 use super::relay_reach::reach;
 use crate::denominator::{Denominator, month_kindless, month_name, month_of};
 use crate::error::date;
+use crate::kept::Rests;
 use crate::windows::{Range, covered, cut, seconds, union, without};
 use crate::{Query, ReadError, Rest};
 

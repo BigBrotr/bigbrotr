@@ -689,16 +689,51 @@ async fn relay_page_to_share() {
     }
 }
 
-// Property: before the first closed day each tab says what it has: the summary has no share and no empty chart, the checks
-// say that no round ran, the collection says the covered part of the document or that nothing was asked, and claims
-// nothing of a NIP-11 document that was not read; the comparison draws no empty strips. Source of truth: the document of
-// the relay over the same socket.
+// Property: before the first closed day each tab says what it has: the summary has the events that the relay gave so far,
+// those of an open session too once collect has a number of it, and no 0 before that, with no share and no empty chart;
+// the checks say that no round ran, the collection says the covered part of the document or that nothing was asked, and
+// claims nothing of a NIP-11 document that was not read; the comparison draws no empty strips. Source of truth: the
+// document of the relay over the same socket; the sessions written here.
 #[tokio::test]
 async fn relay_page_before_the_first_closed_day() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     // no census round came to this one
     let (url, path) = ("wss://r4.example", "wss/r4.example");
+    let session = async |id: u32, ended: &str, status: &str, found: u32| {
+        let sql = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, found) \
+             VALUES ({id}, 4, 'anon', 'req', '{{}}', 0, 0, now64(3) - 60, {ended}, '{status}', {found})"
+        );
+        crate::world::ch(&db, &sql).await;
+    };
+    let received = async || {
+        let summary = page(&asked(addr, &format!("/relays/{path}"), OPS).await);
+        words(within(&summary, "events"))
+    };
+    let so_far = received().await;
+    assert!(so_far.contains("0 events received so far"), "{so_far}");
+    session(8_801, "0", "open", 0).await;
+    let so_far = received().await;
+    assert!(!so_far.contains("received so far"), "{so_far}");
+    assert!(
+        so_far.contains("1 open session has no number yet."),
+        "{so_far}"
+    );
+    session(8_802, "now64(3)", "ok", 2_343).await;
+    let so_far = received().await;
+    assert!(so_far.contains("2,343 events received so far"), "{so_far}");
+    assert!(
+        so_far.contains("1 open session has no number yet."),
+        "{so_far}"
+    );
+    let counted = "INSERT INTO relay_status (relay, at, socket, attempts, open_found) \
+                   VALUES (4, now(), 'connected', 0, '{\"8801\": 57}') \
+                   ON CONFLICT (relay) DO UPDATE SET open_found = EXCLUDED.open_found";
+    crate::world::pg(&db, counted).await;
+    let so_far = received().await;
+    assert!(so_far.contains("2,400 events received so far"), "{so_far}");
+    assert!(!so_far.contains("open session"), "{so_far}");
     let doc = json(addr, &format!("/v1/relays/{path}")).await;
     assert!(doc["latest"]["nip11"].is_null() && doc["latest"]["open"].is_null());
     let shown = async |view: &str| page(&asked(addr, &format!("/relays/{path}{view}"), OPS).await);

@@ -27,7 +27,7 @@ use bigbrotr_store::applied::left;
 
 use super::form::{
     age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
-    minute, or_dash, rounded, thousands, word,
+    minute, or_dash, rounded, rounded_up, thousands, word,
 };
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
@@ -828,7 +828,10 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// collect.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
-    let sightings = vec![sightings(&doc.sightings, short)];
+    let sightings = vec![sightings(&doc.sightings, |v| match doc.sightings.count {
+        Some(_) => short(v),
+        None => rounded_up(style, v).unwrap_or_else(|| count(style, v)),
+    })];
     let events = doc.stored.map(|n| {
         let shown = rounded(style, n).map_or_else(|| count(style, n), |v| format!("about {v}"));
         format!("{shown} {}", if n == 1 { "event" } else { "events" })
@@ -837,8 +840,8 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         // Without collect, or before it has written, an import can have brought all there is.
         // An installation that never collected and imported has no such line.
         let why = doc.sightings.no_count();
-        let some =
-            doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
+        let number = doc.sightings.number();
+        let some = number.is_some_and(|(_, n)| n > 0) || why == Some(MissingWord::NotRecorded);
         let of = doc.imported.as_ref().map_or("", |_| " from relays");
         let nothing = doc.collects.then(|| format!("nothing{of} yet"));
         let facts: Vec<String> = events.into_iter().chain(nothing).collect();
@@ -872,10 +875,10 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     s.row("stored", &[facts, sightings]);
 }
 
-/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, or why there is
-/// no number: the one text of the count.
+/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, with many rows
+/// `at most 15.3 M`, or why there is no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
-    let Some(count) = n.count else {
+    let Some((most, count)) = n.number() else {
         let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
         return format!("sightings {why}");
     };
@@ -884,7 +887,7 @@ pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String
         (Some(day), _) => format!("up to {}", inert(day)),
         (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
     };
-    format!("{} {noun} {until}", number(count))
+    format!("{most}{} {noun} {until}", number(count))
 }
 
 /// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.

@@ -246,6 +246,17 @@ pub(crate) fn rounded(style: &Style, n: u64) -> Option<String> {
     }
 }
 
+/// The least form of `rounded` that is not below `n`: for the most that a number can be.
+pub(crate) fn rounded_up(style: &Style, n: u64) -> Option<String> {
+    let step = match n {
+        0..1_000_000 => return None,
+        1_000_000..99_950_000 => 100_000,
+        99_950_000..999_500_000 => 1_000_000,
+        _ => 10_000_000,
+    };
+    rounded(style, n.saturating_add(step / 2 - 1))
+}
+
 /// 10^9 with two decimals, half up.
 fn billions(n: u64) -> String {
     let hundredths = n / 10_000_000 + n % 10_000_000 / 5_000_000;
@@ -571,8 +582,8 @@ impl Listing {
 mod tests {
     use super::{
         Style, about, about_bytes, age, age_between, between, bytes, disk_size, first_items,
-        first_width, gb, gb_short, gb1, milli, millions, percent, rounded, second, size, span,
-        thousands, window,
+        first_width, gb, gb_short, gb1, milli, millions, percent, rounded, rounded_up, second,
+        size, span, thousands, window,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -648,6 +659,22 @@ mod tests {
         ] {
             assert_eq!(rounded(&style(true), n).as_deref(), want, "{n}");
             assert_eq!(rounded(&style(false), n), None);
+        }
+        // the most that a number can be: never below it, and the same where nothing is rounded
+        for (n, want) in [
+            (999_999, None),
+            (1_000_000, Some("1.0 M")),
+            (1_000_001, Some("1.1 M")),
+            (15_249_999, Some("15.3 M")),
+            (99_900_000, Some("99.9 M")),
+            (99_900_001, Some("100 M")),
+            (857_000_000, Some("857 M")),
+            (857_000_001, Some("858 M")),
+            (999_000_001, Some("1.00 billion")),
+            (8_301_234_567, Some("8.31 billion")),
+        ] {
+            assert_eq!(rounded_up(&style(true), n).as_deref(), want, "{n}");
+            assert_eq!(rounded_up(&style(false), n), None);
         }
     }
 

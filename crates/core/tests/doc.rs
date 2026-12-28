@@ -2595,6 +2595,7 @@ fn cite_format() {
         denominator: Denominator::Covered {
             covered: 1301,
             collected: 1482,
+            month: Some(202_611),
         },
     };
     assert_eq!(cut.cite(&replication), line);
@@ -2635,6 +2636,7 @@ fn cite_format() {
         denominator: Denominator::Covered {
             covered: 1294,
             collected: 1482,
+            month: Some(202_611),
         },
     };
     assert_eq!(printed, cut.cite(&events));
@@ -2728,7 +2730,11 @@ fn cite_format() {
         ),
     ] {
         let c = cut.cite(&Cited {
-            denominator: Denominator::Covered { covered, collected },
+            denominator: Denominator::Covered {
+                covered,
+                collected,
+                month: None,
+            },
             ..replication
         });
         assert!(c.contains(&format!(" · {words} · bigbrotr stats ")), "{c}");
@@ -2781,6 +2787,7 @@ fn cite_format() {
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
+                    month: Some(202_611),
                 },
             },
         ),
@@ -2814,6 +2821,7 @@ fn cite_format() {
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
+                    month: Some(202_611),
                 },
             },
         ),
@@ -2847,6 +2855,7 @@ fn cite_format() {
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
+                    month: Some(202_611),
                 },
             },
         ),
@@ -3433,6 +3442,7 @@ fn unknown_is_never_zero() {
             denominator: Denominator::Covered {
                 covered: 1294,
                 collected: 1482,
+                month: Some(202_611),
             },
         },
         &["/targets", "/marked"],
