@@ -313,6 +313,8 @@ Release: v0.3, v0.6, v0.7, v0.10
 
 **Documentation site.** Markdown in `docs/guide/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary, and one page shows every reference screen of the terminal ([cli.md#reference-screens](cli.md#reference-screens)). Every command shown in the documentation runs in a test: the docs job of `pages.yml` types the blocks of the pages, in the order of the site, on installations of the image of the commit, from the first command to the removal, with no relay in reach, and compares the folder of the short line with that of the long one (`docs/guide/check` holds the rules of a block). `README.md` shows only commands that these pages have. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. Until the release `0.1.0` one page builds its image from the source (`deploy/build-image`), so that every command of the pages works as written, but the short line, for which the page of the installation says what to type.
 
+A sentence that the binary has is no text of a page: a line `<!-- meaning: stats.events -->`, `<!-- cite: stats.replication -->` or `<!-- answer: /v1/resolve -->` has in its place the definition of a statistic, the line to cite it with or the example answer of an address, which the build takes from `bigbrotr schema openapi`; so the page "How it is counted" has each definition of [api.md#res-stats-index](api.md#res-stats-index) once, and the check fails when one is missing.
+
 <a id="site"></a>**One site, and one home for each fact.** `docs/guide/build` makes the whole site from this repository, and a page never holds a second copy of what another thing states:
 
 | Address | Home | What holds it true |
@@ -349,7 +351,7 @@ No page of these runs a script or loads anything from another host. The guide ha
 | OpenAPI document | yes | generated from the code, in the documentation, v0.6 | — |
 | `observe` Compose profile: Prometheus with the same alert rules as a file, for graphs | yes, optional | `deploy/observe/`, v0.3 | — |
 | `proxy` Compose profile: a reverse proxy with automatic HTTPS for public mode | yes, optional | v0.6 | — |
-| SQL reference and recipes: the fourteen questions and the reference analyses A01 to A08 ([api.md](api.md#reference-analyses)) | yes | `docs/guide/`, v0.4; each recipe runs in a test | — |
+| SQL reference and recipes: the questions of [api.md#sql-recipes](api.md#sql-recipes) and the reference analyses A01 to A08 ([api.md](api.md#reference-analyses)) | yes | `docs/guide/`, v0.4; each recipe runs in a test | — |
 | How to use the official ClickHouse MCP server with the reader user | yes | `docs/guide/`, v0.4 | — |
 | Replay server and load test | yes, for contributors | `crates/replay/`, `tests/load/`; not in the release image | — |
 | Logo, share images | yes | `design/brand/` | — |
