@@ -1315,7 +1315,8 @@ async fn what_expired_is_no_horizon() {
 async fn a_target_that_waits_ends_no_horizon() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
-    let t = DEC_1 + 3 * DAY_S;
+    // Below the 48 h of the hourly revisits: one of them would ask some of the targets before the audit.
+    let t = DEC_1 + DAY_S;
     let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
     let targets = of_kinds(&[16; 25], t);
     let others = of_kinds(&[16; 15], t + 100);
