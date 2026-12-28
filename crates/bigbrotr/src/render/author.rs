@@ -187,10 +187,12 @@ fn per_event(held: &RelaysPerEvent, last: &str, style: &Style) -> Vec<Vec<String
     if held.events == 0 {
         return Vec::new();
     }
+    // the others are of no known relay, so no number is of them
+    let of = held.events.saturating_sub(held.not_recorded);
     let mut alone = vec![format!(
         "{} of {} in {last} on one relay only",
         n(held.on_one_relay),
-        counted(style, held.events, "event", "events")
+        counted(style, of, "event", "events")
     )];
     let declared = held.declared.filter(|declared| *declared > 0);
     if let Some(none) = declared.and(held.on_no_declared) {
@@ -247,7 +249,11 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
                 (t.still_served, "still served it"),
                 (t.not_known, "not known"),
             ];
-            facts.extend(t.event.is_none().then(|| "not stored here".to_owned()));
+            facts.extend(
+                t.event
+                    .is_none()
+                    .then(|| "no published event of this author here".to_owned()),
+            );
             let relays = relays.into_iter().filter_map(|(n, what)| Some((n?, what)));
             facts.extend(relays.map(|(n, what)| format!("{} {what}", count(style, n))));
             facts
@@ -342,4 +348,29 @@ fn rank(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
         ],
         graph(style, nodes, run.edges),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::screens::PIPE;
+    use super::*;
+
+    // Property: where the record names no relay of some of the events, the others are the base; and what the author
+    // declared is not said while it is not known. Source of truth: docs/spec/api.md#res-author (`relays_per_event`).
+    #[test]
+    fn events_with_no_relay_in_the_record() {
+        let held = RelaysPerEvent {
+            events: 61,
+            of_events: 61,
+            not_recorded: 7,
+            buckets: Vec::new(),
+            on_one_relay: 4,
+            declared: None,
+            on_no_declared: None,
+        };
+        assert_eq!(
+            per_event(&held, "90 d", &PIPE).concat().join(" · "),
+            "4 of 54 events in 90 d on one relay only · 7 with no relay in the record"
+        );
+    }
 }

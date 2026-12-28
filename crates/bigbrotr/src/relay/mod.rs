@@ -463,6 +463,8 @@ pub(crate) enum NextAsk {
     Census,
     /// Nothing: `[collect] relays` is a list without it.
     NotListed,
+    /// Nothing: `[collect] networks` does not hold its network.
+    NetworkOff,
     /// Nothing: the role that would ask it does not run.
     NotRunning,
 }
@@ -476,6 +478,8 @@ impl NextAsk {
         };
         if !is_listed {
             NextAsk::NotListed
+        } else if !config.networks.contains(&url.network()) {
+            NextAsk::NetworkOff
         } else if state == RelayState::Active && config.collects() && askers.collect {
             NextAsk::Collect
         } else if askers.census {
@@ -712,6 +716,10 @@ fn unblocked_text(doc: &UnblockDoc, style: &Style) -> String {
         Some(NextAsk::NotListed) => (
             "unblocked",
             "nothing asks it: [collect] relays of bigbrotr.toml is a list without it",
+        ),
+        Some(NextAsk::NetworkOff) => (
+            "unblocked",
+            "nothing asks it: [collect] networks of bigbrotr.toml does not hold its network",
         ),
         Some(NextAsk::NotRunning) => (
             "unblocked",

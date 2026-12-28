@@ -153,9 +153,9 @@ async fn counted(
     r.rows("relays of the census by day", &sql, &[]).await
 }
 
-/// Whether no relay has a value of the fact of `ask` on the days of `frame`, which have no row of it: there was no relay to
-/// count, or the fact is known of some. The table has the relays that a fact counts beside its values alone, so other rows
-/// say it.
+/// Whether the days of `frame`, which have no row of the fact of `ask`, say that no relay has a value of it: there was no
+/// relay to count, or a check or a document says so of some. The table has the relays that a fact counts beside its values
+/// alone, so other rows say it.
 async fn is_known(r: Reads<'_>, ask: &RelayCensusAsk, frame: &Frame<3>) -> Result<bool, ReadError> {
     let shows = match ask.by {
         // a document says each of these, or that it says nothing of it

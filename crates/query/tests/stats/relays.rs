@@ -242,4 +242,20 @@ async fn events_in_one_group() {
         (&Value::Null, &json!({"items": "not_measured"}))
     );
     assert_eq!(networks["next"], Value::Null);
+
+    // with kind 1 at `skip` a group with no note has no number of them, and the notes that are stored stand
+    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Skip)], Level::Full).unwrap();
+    let q = query_storing(&db, skipped).await;
+    let doc = whole(&db, &q, "one-group --month 2026-11").await;
+    let notes = items(&doc, &["notes"]);
+    assert_eq!(
+        notes,
+        json!([[20], [null], [null], [13], [20], [null], [5]])
+    );
+    let of = |n: usize| doc["items"][n]["missing"].clone();
+    assert_eq!(of(1), json!({"notes": "not_collected"}));
+    assert_eq!(
+        of(2),
+        json!({"events": not, "notes": "not_collected", "share": not})
+    );
 }

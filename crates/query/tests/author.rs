@@ -659,6 +659,78 @@ async fn deletions_and_what_followed() {
     assert_eq!(missing(&doc), []);
 }
 
+// Property: a tag of a request that is longer than a statement may be takes nothing from the document, nor from the other
+// targets of the request; and with kind 5 at `skip` and none stored, the requests are not known, never 0. Source of truth:
+// docs/spec/api.md#res-author ("deletions"), and the 262,144 bytes that the engine takes as the text of a statement.
+#[tokio::test]
+async fn a_long_tag_of_a_request_and_none_collected() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    event(&db, 1, A, 1, ago(30), TAGS).await;
+    let id = "01".repeat(32);
+    let tags = format!("[['a', repeat('x', 200000)], ['e', '{id}']]");
+    event(&db, 2, A, 5, ago(10), &tags).await;
+    let b = [0xbb; 32];
+    event(&db, 3, b, 1, ago(30), TAGS).await;
+    run(
+        &db,
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    seen(&db, 1, 1, D - 30).await;
+    seen(&db, 3, 1, D - 30).await;
+    close(&db, D).await;
+    let doc = author(&query(&db).await, A).await;
+    let request = &doc.deletions.as_ref().unwrap().items[0];
+    let found: Vec<_> = request
+        .targets
+        .iter()
+        .map(|t| (t.target.len(), t.event.clone(), t.not_known))
+        .collect();
+    assert_eq!(found, [(200_000, None, None), (64, Some(id), Some(1))]);
+
+    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(5)), Level::Skip)], Level::Full).unwrap();
+    let q = query_storing(&db, skipped).await;
+    let doc = author(&q, b).await;
+    assert_eq!(doc.deletions, None);
+    let word = ("deletions", MissingWord::NotCollected);
+    assert!(missing(&doc).contains(&word), "{:?}", doc.missing);
+    // what is stored stands
+    assert_eq!(author(&q, A).await.deletions.unwrap().requests, 1);
+}
+
+// Property: the relays of the events and the requests to delete are each `null` alone, with `over_budget`, when they do
+// not fit, and every other part stands. Source of truth: docs/spec/api.md#res-author and the number of rows written here.
+#[tokio::test]
+async fn holders_over_the_budget() {
+    let db = database().await;
+    let (notes, requests) = ([0xbb; 32], [0xcc; 32]);
+    for (key, kind, from) in [(notes, 1, ago(60)), (requests, 5, 1_700_000_000)] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+                 SELECT {kind}, unhex('{}'), {from} + number, SHA256(concat('{kind}', toString(number))), 'full', {D} \
+                 FROM numbers(50000)",
+                hex::encode(key)
+            ),
+        )
+        .await;
+    }
+    close(&db, D).await;
+    let q = query(&db).await;
+    for (key, field) in [(notes, "relays_per_event"), (requests, "deletions")] {
+        let doc = q.author(&PubKey(key), budget(30_000)).await.unwrap();
+        let of_both = missing(&doc);
+        let of_both: Vec<_> = of_both
+            .iter()
+            .filter(|(field, _)| ["relays_per_event", "deletions"].contains(field))
+            .collect();
+        assert_eq!(of_both, [&(field, MissingWord::OverBudget)]);
+        assert_eq!(doc.events.unwrap().total, 50_000);
+    }
+}
+
 /// A key that ends in a zero byte, as an id of zero bytes does: a cast of a fixed string to a text loses them.
 const Z: [u8; 32] = {
     let mut key = A;
@@ -1882,8 +1954,8 @@ async fn counts_with_marks() {
     assert_eq!(missing(&doc), words);
 }
 
-// Property: an author with more events than the budget reads has every part of the document but `months`, `marked` and
-// `relays_per_event`, which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
+// Property: an author with more events than the budget reads has every part of the document but `months` and `marked`,
+// which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
 // budget for all of its rows, and the number of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {

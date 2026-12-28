@@ -832,7 +832,7 @@ impl ConfigCheckDoc {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     /// Property: each name of `schema json` belongs to one type: `schema json` prints the first entry of a name, so
     /// a second entry is never printed. Source of truth: docs/spec/cli.md#json-contract, one schema name per shape.
@@ -880,23 +880,22 @@ mod tests {
     }
 
     /// Property: each field that the specification of the pages and of the terminal names is a key of a document, so no
-    /// page and no text is drawn from a field that nothing gives: every `a.b`, and every single name of a column
-    /// "Reads" outside its brackets, where the tables are. No field waits for its document. Source of truth: the schemas
-    /// of the documents.
+    /// page and no text is drawn from a field that nothing gives: every `a.b`; every single name of a column "Reads",
+    /// a key of the documents of its page; and every one of a column "Field of", a key of that document. The names in
+    /// brackets are not looked at: the tables are there. No field waits for its document. Source of truth: the schemas of
+    /// the documents.
     #[test]
     fn every_drawn_field_exists() {
-        let mut paths = HashSet::new();
+        let mut of: HashMap<&str, HashSet<String>> = HashMap::new();
         for document in super::documents() {
-            let schema = (document.schema)();
-            let found = bigbrotr_core::doc::keys(schema.as_value()).into_keys();
-            for path in found.map(|path| path.replace("[]", "")) {
-                let ends = path
-                    .match_indices('.')
-                    .map(|(i, _)| path[i + 1..].to_owned());
-                paths.extend(ends.collect::<Vec<_>>());
-                paths.insert(path);
-            }
+            of.insert(document.name, ends_of(&(document.schema)()));
         }
+        // what `relay show` adds to the document (`RelayShown`)
+        let shown = of.get_mut("relay").unwrap();
+        shown.extend(ends_of(&schemars::schema_for!(crate::status::RelayNow)));
+        shown.extend(["now", "collect", "auth"].map(str::to_owned));
+        let has = |documents: &[&str], name: &str| documents.iter().any(|d| of[*d].contains(name));
+        let all: Vec<&str> = of.keys().copied().collect();
         let web = include_str!("../../../docs/spec/web.md");
         let cli = include_str!("../../../docs/spec/cli.md");
         let (mut read, mut none) = (0, Vec::new());
@@ -909,30 +908,60 @@ mod tests {
                 });
             for name in dotted {
                 read += 1;
-                none.extend((!paths.contains(&name)).then(|| format!("{file}: {name}")));
+                none.extend((!has(&all, &name)).then(|| format!("{file}: {name}")));
             }
         }
-        for name in columns_read(web) {
+        for (page, name) in columns(web, |cell| cell == "Reads") {
             read += 1;
-            none.extend((!paths.contains(name)).then(|| format!("web.md reads {name}")));
+            let documents: &[&str] = match page {
+                "Relay page" => &["relay", "stats.relay", "meta"],
+                "Author page" => &["author", "meta"],
+                _ => &all,
+            };
+            none.extend((!has(documents, name)).then(|| format!("{page} reads {name}")));
         }
+        let mut of_a_command = 0;
+        for document in &all {
+            let heading = format!("Field of `bigbrotr.{document}/1`");
+            for (_, name) in columns(cli, |cell| cell == heading) {
+                of_a_command += 1;
+                none.extend((!has(&[*document], name)).then(|| format!("{heading}: {name}")));
+            }
+        }
+        assert!(of_a_command > 30, "{of_a_command}");
         assert!(none.is_empty(), "no document has them: {none:#?}");
         assert!(read > 100, "{read}");
     }
 
-    /// The single names of each column "Reads" of `text`, outside its brackets.
-    fn columns_read(text: &str) -> Vec<&str> {
+    /// Every key of a schema, with each end of its path: `a.b.c`, `b.c`, `c`.
+    fn ends_of(schema: &schemars::Schema) -> HashSet<String> {
+        let mut ends = HashSet::new();
+        for path in bigbrotr_core::doc::keys(schema.as_value()).into_keys() {
+            let path = path.replace("[]", "");
+            let of_path = path.match_indices('.').map(|(i, _)| &path[i + 1..]);
+            ends.extend(of_path.map(str::to_owned));
+            ends.insert(path);
+        }
+        ends
+    }
+
+    /// The single names of each column of `text` whose heading `is_it`, outside its brackets, each with the title over its
+    /// table.
+    fn columns(text: &str, is_it: impl Fn(&str) -> bool) -> Vec<(&str, &str)> {
         let mut found = Vec::new();
-        let mut place = None;
+        let (mut title, mut place) = ("", None);
         for line in text.lines() {
             let line = line.trim_start();
             if !line.starts_with('|') {
                 place = None;
+                if line.starts_with('#') {
+                    title = line.trim_start_matches('#').trim();
+                }
                 continue;
             }
             let mut cells = line.split('|').map(str::trim);
             match place {
-                None => place = Some(cells.position(|cell| cell == "Reads")),
+                None => place = Some(cells.position(&is_it)),
                 Some(None) => {}
                 Some(Some(at)) => {
                     let cell = cells.nth(at).unwrap_or_default();
@@ -945,7 +974,9 @@ mod tests {
                                 None if i > 0 => "",
                                 _ => part,
                             });
-                    found.extend(outside.flat_map(names).filter(|name| is_name(name)));
+                    let of_cell =
+                        (outside.flat_map(names)).filter(|name| is_name(name) && *name != "null");
+                    found.extend(of_cell.map(|name| (title, name)));
                 }
             }
         }

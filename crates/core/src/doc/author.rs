@@ -126,8 +126,8 @@ pub struct DeletionRequest {
 pub struct DeletionTarget {
     /// The id of an `e` tag or the coordinate of an `a` tag.
     pub target: String,
-    /// The event that it names: for a coordinate its newest version up to the request. Null when no event of the author is
-    /// stored there, so the request has no effect here.
+    /// The event that it names: for a coordinate its newest version up to the request. Null when no published event of the
+    /// author is stored there.
     pub event: Option<String>,
     /// The kind number; null with `event`.
     pub kind: Option<u16>,

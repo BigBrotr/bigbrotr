@@ -125,20 +125,26 @@ pub async fn one_group(
                 runs.insert(h.month, run);
                 let of_events = totals.get(&h.month).copied().unwrap_or_default();
                 let is_known = ask.by.is_some() || is_known(&h);
-                let words = ["events", "notes", "share"]
-                    .map(|of| (of.to_owned(), MissingWord::NotMeasured));
+                let has_notes = h.notes > 0 || !q.skips(&[NOTES]);
+                let words = [
+                    ("events", is_known, MissingWord::NotMeasured),
+                    ("notes", has_notes, MissingWord::NotCollected),
+                    ("notes", is_known || !has_notes, MissingWord::NotMeasured),
+                    ("share", is_known, MissingWord::NotMeasured),
+                ];
+                let words = words.into_iter().filter(|(_, has, _)| !has);
                 Some(OneGroupItem::Counted(OneGroup {
                     month: month_name(h.month),
                     as_of: date(run.into()),
                     by: Common::EVERY.into_iter().find(|by| dim(*by) == h.dim)?,
                     name: Some(h.name).filter(|name| !name.is_empty()),
                     events: is_known.then_some(h.events),
-                    notes: is_known.then_some(h.notes),
+                    notes: (is_known && has_notes).then_some(h.notes),
                     on_one_relay: h.on_one_relay,
                     not_known: h.not_known,
                     of_events,
                     share: share(h.events, of_events).filter(|_| is_known),
-                    missing: Missing(words.into_iter().filter(|_| !is_known).collect()),
+                    missing: Missing(words.map(|(of, _, word)| (of.to_owned(), word)).collect()),
                 }))
             }
         });
@@ -196,6 +202,9 @@ async fn totals(r: Reads<'_>, frame: &Frame<3>) -> Result<BTreeMap<u32, u64>, Re
     let totals: Vec<Total> = r.rows("events with a holder", &sql, &[]).await?;
     Ok(totals.into_iter().map(|t| (t.month, t.events)).collect())
 }
+
+/// The kind of the notes.
+const NOTES: u16 = 1;
 
 /// The days before a run that say what the census knew of the relays then (start value).
 const KNEW: u16 = 30;

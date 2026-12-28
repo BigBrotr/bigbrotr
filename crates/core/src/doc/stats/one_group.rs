@@ -116,7 +116,7 @@ pub struct OneGroup {
     /// The events with every holder in one group; null, as `notes` and `share`, with `not_measured` in `missing` when the
     /// census knew the property of no relay: each relay is a group of its own then.
     pub events: Option<u64>,
-    /// Of them, the events of kind 1.
+    /// Of them, the events of kind 1; null with `not_collected` when there is none and the kind is not collected.
     pub notes: Option<u64>,
     /// Of them, the events on exactly one relay, which no property changes.
     pub on_one_relay: u64,
@@ -126,7 +126,7 @@ pub struct OneGroup {
     pub of_events: u64,
     /// `events / of_events`.
     pub share: Option<f64>,
-    /// `not_measured` for `events`, `notes` and `share` when they are null; else empty.
+    /// The words of `events`, `notes` and `share` that are null; else empty.
     pub missing: Missing,
 }
 

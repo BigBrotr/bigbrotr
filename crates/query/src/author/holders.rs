@@ -169,25 +169,17 @@ impl Author<'_> {
         &self,
         requests: &[Request],
     ) -> Result<Option<BTreeMap<u32, Since>>, LookupError> {
-        let tags = requests.iter().enumerate().flat_map(|(n, r)| {
-            let of = r.targets.iter().enumerate();
-            of.map(move |(t, (name, value))| {
-                // In hex, as it is text of a stranger inside a statement.
-                let value = hex::encode(value);
-                format!(
-                    "({}, '{name}', '{value}', {})",
-                    n * TARGETS + t,
-                    r.created_at
-                )
-            })
-        });
-        let tags: Vec<String> = tags.collect();
-        if tags.is_empty() {
+        let tags: usize = requests.iter().map(|r| r.targets.len()).sum();
+        if tags == 0 {
             return Ok(Some(BTreeMap::new()));
         }
+        let ids: Vec<String> = requests.iter().map(|r| format!("'{}'", r.id)).collect();
+        let times: Vec<String> = requests.iter().map(|r| r.created_at.to_string()).collect();
         let sql = include_str!("../../sql/author_deletions.sql")
             .replace("{P}", &self.key)
-            .replace("{TARGETS}", &format!("[{}]", tags.join(", ")))
+            .replace("{REQUESTS}", &format!("[{}]", ids.join(", ")))
+            .replace("{TIMES}", &times.join(", "))
+            .replace("{N}", &TARGETS.to_string())
             .replace("{RESTRICTED}", &restricted());
         let look = async || {
             let coordination = self.q.coordination.lock().await;
@@ -201,7 +193,7 @@ impl Author<'_> {
             .q
             .read(&sql, "relays after the requests of the author", self.rest)
             .await?;
-        if rows.len() < tags.len() && before.proves_miss(&look().await?).is_err() {
+        if rows.len() < tags && before.proves_miss(&look().await?).is_err() {
             return Ok(None);
         }
         Ok(Some(rows.into_iter().map(|row| (row.at, row)).collect()))
