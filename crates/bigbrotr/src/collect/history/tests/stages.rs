@@ -393,6 +393,8 @@ async fn the_last_connection_of_a_host() {
         .await
         .expect("live did not connect");
         let (table, url) = (runner.parts.table.clone(), &relays[0].1);
+        // As the step does: history leaves live its part of the connections.
+        table.history_pool(runner.history_pool());
         let taken = (0..60).find(|taken| {
             table.told(url, 0, now_ms() + taken * 60_000 + 30_000);
             table.reach(url) == Reach::Dial(left)
