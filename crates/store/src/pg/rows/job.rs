@@ -11,7 +11,7 @@ use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::every_key_required;
-use bigbrotr_core::unix_ms;
+use bigbrotr_core::{RelayId, Window, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
@@ -43,6 +43,8 @@ pub const HEADLINE: &str = "headline";
 /// those counted before (`seen::counted`), which has the rows of earlier restores; no row when they are equal. And one
 /// row for each `prune --import` whose import had counted another number than the events that went (`uncount`).
 pub(crate) const RECOUNT: &str = "recount";
+/// The first part of the name of a row of `relay sync` (docs/spec/collect.md#relay-sync): `sync:<relay id>:<from>-<to>`.
+const SYNC: &str = "sync:";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
 /// The first characters of the error of a backup that its row keeps.
@@ -82,6 +84,81 @@ pub async fn queue(
     .await
     .map_err(pg_error("queue the jobs"))?;
     Ok(())
+}
+
+/// A window of `created_at` that the operator asks of a relay (`relay sync`): its row waits or runs. Only the holder of
+/// the collect lock runs it, so a `running` row that it does not know is one that the holder before it left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SyncRow {
+    pub id: i64,
+    pub relay: RelayId,
+    pub window: Window,
+    pub running: bool,
+}
+
+/// Queues `window` of `relay`. Returns the id of its row, and `false` when the row waits already.
+pub async fn queue_sync(
+    c: &impl GenericClient,
+    relay: RelayId,
+    window: Window,
+) -> Result<(i64, bool), Error> {
+    let at = "queue a window of a relay";
+    let name = format!("{SYNC}{}:{}-{}", relay.0, window.t_from, window.t_to);
+    let args = serde_json::json!({ "relay": relay.0, "from": window.t_from, "to": window.t_to });
+    // The update changes nothing: with it the statement returns the row that waits, also one of a command beside it.
+    let row = c
+        .query_one(
+            "INSERT INTO job (name, args, state) VALUES ($1, $2::text::jsonb, 'queued') \
+             ON CONFLICT (name) WHERE state = 'queued' DO UPDATE SET args = job.args RETURNING id, xmax = 0",
+            &[&name, &args.to_string()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    Ok((get(&row, 0, at)?, get(&row, 1, at)?))
+}
+
+/// The windows whose row waits or runs, the oldest row first.
+pub async fn syncs(store: &Store) -> Result<Vec<SyncRow>, Error> {
+    let at = "read the windows that wait";
+    let sql = "SELECT id, (args ->> 'relay')::bigint, (args ->> 'from')::bigint, (args ->> 'to')::bigint, \
+                 state = 'running' \
+               FROM job WHERE starts_with(name, $1) AND state IN ('queued', 'running') ORDER BY id";
+    let read = async |pg: &tokio_postgres::Client| {
+        let rows = pg.query(sql, &[&SYNC]).await.map_err(pg_error(at))?;
+        let syncs = rows.iter().map(|r| {
+            let of: [i64; 3] = [get(r, 1, at)?, get(r, 2, at)?, get(r, 3, at)?];
+            let [relay, t_from, t_to] = of.map(|n| u64::try_from(n).unwrap_or(0));
+            Ok(SyncRow {
+                id: get(r, 0, at)?,
+                relay: RelayId(u32::try_from(relay).unwrap_or(0)),
+                window: Window { t_from, t_to },
+                running: get(r, 4, at)?,
+            })
+        });
+        syncs.collect()
+    };
+    store.postgres_run(Again::Always, read).await
+}
+
+/// `run` on the connection of the store: collect asks the window of the row `id` from `at` on.
+pub async fn sync_runs(store: &Store, id: i64, at: SystemTime) -> Result<(), Error> {
+    let write = async |pg: &tokio_postgres::Client| run(pg, id, at).await;
+    store.postgres_run(Again::Always, write).await
+}
+
+/// The window of the row `id`, which waits or runs, ended at `at`: `done`, or `failed`.
+pub async fn sync_ends(store: &Store, id: i64, done: bool, at: SystemTime) -> Result<(), Error> {
+    let state = if done { State::Done } else { State::Failed };
+    let write = async |pg: &tokio_postgres::Client| {
+        pg.execute(
+            "UPDATE job SET state = $2, started = coalesce(started, $3), ended = $3 \
+             WHERE id = $1 AND state IN ('queued', 'running')",
+            &[&id, &state.as_str(), &at],
+        )
+        .await
+        .map_err(pg_error("end a window of a relay"))
+    };
+    store.postgres_run(Again::Always, write).await.map(|_| ())
 }
 
 /// Queues a row of `name` with `args` when its newest row is `failed` or it has none: a job that runs once, and again

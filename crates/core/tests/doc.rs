@@ -1375,8 +1375,8 @@ fn value_without_source_is_null() {
 
     // On the CLI a problem has no `request_id`, and a type's fields only in a problem of that type.
     let cli = ProblemDoc::new(
-        ProblemType::Unbuilt,
-        "not in this build".into(),
+        ProblemType::Usage,
+        "not a window".into(),
         "nothing was done".into(),
         Vec::new(),
     );

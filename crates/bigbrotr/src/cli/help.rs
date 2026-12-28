@@ -213,6 +213,20 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("relay check", &[("relay check nos.lol", "")]),
     (
+        "relay sync",
+        &[
+            (
+                "relay sync nos.lol --month 2026-11 --dry-run",
+                "what the month would bring",
+            ),
+            (
+                "relay sync nos.lol --month 2026-11",
+                "collect asks it before other history",
+            ),
+            ("relay sync nos.lol --since 2023-01 --until 2023-03", ""),
+        ],
+    ),
+    (
         "relay normalize",
         &[("relay normalize WSS://Nos.lol:443/", "")],
     ),

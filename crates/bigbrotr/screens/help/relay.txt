@@ -11,6 +11,7 @@ Commands:
   block      Stop collecting and checking a relay; its past rows stay
   unblock    Make a blocked relay dormant and check it again now
   check      Test one relay now: its class, nip77, paged or live
+  sync       Queue one history window of one relay as a job that collect runs
   normalize  Print the canonical form of URLs under URL rules v1; writes nothing
   discover   Find the relay URLs of the stored events and add the new ones as
              candidates

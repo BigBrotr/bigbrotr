@@ -218,6 +218,7 @@ mod tests {
             recovered: Vec::new(),
             range: Range::default(),
             walks_history: true,
+            sync: None,
         }
     }
 

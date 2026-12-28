@@ -53,6 +53,10 @@ pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 /// it is no pass over the ids of a month.
 const PRESENT: &str = "JSONExtractBool(filter, 'present')";
 
+/// A session of a window that the operator asked (`relay sync`, docs/spec/collect.md#relay-sync), by the note of its
+/// `filter`: a part of the history of its relay, but no word of where that begins.
+const SYNC: &str = "JSONExtractBool(filter, 'sync')";
+
 /// A session whose window is asked again: its refusal for AUTH stops no history (docs/spec/collect.md#sessions, the key
 /// `retry` of `filter`).
 const RETRY: &str = "JSONExtractBool(filter, 'retry')";

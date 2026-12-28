@@ -958,8 +958,7 @@ fn a_name_that_nobody_could_look_up() {
 
 /// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
-/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 2) for work
-/// that another issue builds.
+/// URL), or a problem of what its environment lacks (`engine-url` or `config`, exit 2).
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -969,11 +968,10 @@ fn reads_its_arguments(args: &[&str]) {
         Some(kind) => assert!(
             matches!(
                 (kind, out.status.code()),
-                ("/docs/problems#unbuilt", Some(2))
-                    | (
-                        "/docs/problems#engine-url" | "/docs/problems#config",
-                        Some(2)
-                    )
+                (
+                    "/docs/problems#engine-url" | "/docs/problems#config",
+                    Some(2)
+                )
             ),
             "{args:?}: {doc}"
         ),
@@ -1227,7 +1225,7 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
 /// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help
-/// lists the commands that this build has, those of `JobsCmd` among them, and none that answers `unbuilt`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// lists the commands that this build has, those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
 /// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
 /// question, `period` of each) and #time-values (the forms), and the nprofile of the
 /// test vectors of NIP-19.
@@ -2118,10 +2116,10 @@ fn v02_commands_print_their_flags() {
         "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
-        // The arguments are read; the work comes with the scheduler, so the command says so and exits 2.
+        // The arguments are read: what the command lacks is the address of PostgreSQL.
         assert_eq!(out.status.code(), Some(2), "{window}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
+        assert_eq!(doc["type"], "/docs/problems#engine-url", "{window}");
     }
     for window in [
         "",

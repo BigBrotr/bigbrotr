@@ -885,6 +885,12 @@ impl Handle {
         self.window(w, class, session, local, Some(Note::Present), None);
     }
 
+    /// A window that the operator asks (`relay sync`, docs/spec/collect.md#relay-sync), for `session`: as `history`, and
+    /// the row says so in its `filter` (`sync`).
+    pub fn sync(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        self.window(w, class, session, local, Some(Note::Sync), None);
+    }
+
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
     /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
     /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
@@ -1290,6 +1296,9 @@ enum Note {
     Audit,
     /// A window below the bottom of history (`Handle::present`).
     Present,
+    /// A window of the operator (`Handle::sync`), anywhere below the clock: it says nothing of where the history of the
+    /// relay begins.
+    Sync,
 }
 
 /// One session while it runs.
@@ -1398,6 +1407,7 @@ impl Running {
             Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
+            Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
             None => {}
         }
         if self.retry.is_some() {

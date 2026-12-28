@@ -93,6 +93,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: schema_of::<crate::relay::AliasDoc>,
         },
         Document {
+            name: "relay.sync",
+            major: 1,
+            schema: schema_of::<crate::relay::SyncDoc>,
+        },
+        Document {
             name: "relay.normalize",
             major: 1,
             schema: schema_of::<crate::relay::NormalizeDoc>,

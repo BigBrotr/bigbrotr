@@ -8,13 +8,14 @@ mod add;
 pub(crate) mod alias;
 pub(crate) mod discover;
 mod normalize;
+pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 
 use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::shell_word;
-use bigbrotr_core::time::{Axis, DayOrMonth};
+use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{Budget, Query, ReadError};
@@ -32,13 +33,14 @@ pub(crate) use add::{AddDoc, command as add};
 pub(crate) use alias::{AliasDoc, command as alias};
 pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
+pub(crate) use sync::{SyncDoc, command as sync};
 
 use crate::cli::args::{
     CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State, Written,
 };
 use crate::cli::{
-    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
-    RelaySyncArgs, Style, relay_reference,
+    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs, Style,
+    relay_reference,
 };
 use crate::config;
 use crate::read::{from_core, with_core};
@@ -451,19 +453,6 @@ pub(crate) struct UnblockDoc {
 pub(crate) enum UnblockFormat {
     #[serde(rename = "bigbrotr.relay.unblock/1")]
     V1,
-}
-
-/// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.
-pub(crate) fn sync(args: &RelaySyncArgs, out: &Out) -> u8 {
-    let (since, until) = args.window().unzip();
-    let ends = (since.map(DayOrMonth::first), until.map(DayOrMonth::last));
-    if let Err(failure) = crate::read::in_order(ends.0, ends.1, ["since", "until"]) {
-        return failure.print(out);
-    }
-    match relay_reference(&args.relay, out) {
-        Ok(_) => Failure::unbuilt("relay sync").print(out),
-        Err(code) => code,
-    }
 }
 
 /// `relay block <relay>`: after the host is typed on a terminal, or the host or the URL given by `--confirm`, the relay

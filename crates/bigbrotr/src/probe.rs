@@ -40,12 +40,13 @@ use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::status::ReqFilter;
 use bigbrotr_net::actor::{self, Ids, Limits, OwnFault, Report, Shared, Stop, Stored};
-use bigbrotr_net::addr::{Clock, LIVE_ONLY, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, LIVE_ONLY, NewConnection, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::probe::{End, Probed, Step};
+use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::{Budget, ReadError, checks_by_hand};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
@@ -86,7 +87,7 @@ pub(crate) const DEADLINE: Duration = Duration::from_secs(180);
 const STOP_WAIT: Duration = Duration::from_secs(2);
 /// The largest `max_event_size` of the file, its default (docs/spec/config.md#event-size): no step fails on an event
 /// that a collect of any file admits.
-const MAX_EVENT_SIZE: u32 = 512 * 1024;
+pub(crate) const MAX_EVENT_SIZE: u32 = 512 * 1024;
 /// The history pool of the one actor (docs/spec/flow.md#permits): room and credit for the largest NIP-77 message
 /// (2 MiB) and the reservation of a step by 500 ids (1.25 MB) at once. The live pool is empty: no live part runs.
 const HISTORY_BYTES: u64 = 16 << 20;
@@ -391,29 +392,10 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }
     };
-    let tor = match tor_proxy(&config) {
+    let tor = match dials(&url, &config) {
         Ok(tor) => tor,
         Err(failure) => return failure.print(out),
     };
-    let (why, fix) = match url.network() {
-        Network::Clearnet => (None, Vec::new()),
-        Network::Tor if tor.is_some() => (None, Vec::new()),
-        Network::Tor => (
-            Some("networks has no \"tor\", so nothing here dials it"),
-            vec!["networks = [\"clearnet\", \"tor\"] in [collect]".to_owned()],
-        ),
-        Network::I2p | Network::Loki => (Some("BigBrotr does not dial this network"), Vec::new()),
-    };
-    if let Some(why) = why {
-        return Failure::new(
-            Exit::Usage,
-            ProblemType::NotApplicable,
-            format!("{url} is a {} relay", url.network().as_str()),
-            why.into(),
-            fix,
-        )
-        .print(out);
-    }
     // As collect: a relay that asks for AUTH gets the answer of the identity key.
     let signer = match config.auth.then(|| identity_signer(crate::env)).transpose() {
         Ok(signer) => signer.map(Arc::new),
@@ -432,25 +414,14 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let hosts = match engine_hosts(&ch, &pg) {
-        Ok(hosts) => hosts,
-        Err(e) => return Failure::store(&e).print(out),
-    };
-    let result = runtime.block_on(async {
+    let result: Result<Result<ProbeDoc, (NoClass, bool)>, Fail> = runtime.block_on(async {
         // One wait for Ctrl-C from the first dial to the end, so none between two parts of the command is lost.
         let mut interrupted = pin!(interrupted());
-        // The resolver of collect: the same lookup of the engine hosts and of the relays.
-        let resolver = Resolver::new().map_err(Fail::Host)?;
-        let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
-            .await
-            .map_err(Fail::Engine)?;
-        let guard = config.guard(engines, tor);
-        // The proxy resolves an onion name: no lookup of it leaves this machine.
-        if url.network() == Network::Clearnet
-            && let Err(no @ NoClass::Blocked(_)) = guarded(&url, &guard, &resolver).await
+        let Dialler { guard, resolver } = match Dialler::new(&url, &config, tor, (&ch, &pg)).await?
         {
-            return Ok(Err((no, false)));
-        }
+            Ok(dialler) => dialler,
+            Err(no) => return Ok(Err((no, false))),
+        };
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
         let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
         let here = Host {
@@ -555,24 +526,85 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             }
         }
         Ok(Err((no, counted))) => failure(&url, &no, counted).print(out),
-        Err(Fail::Engine(host)) => no_address(&host, "the probe").print(out),
-        Err(Fail::Host(e)) => {
-            Failure::internal("the DNS resolver does not start".into(), e.to_string()).print(out)
-        }
-        Err(Fail::Store(e)) => Failure::store(&e).print(out),
-        Err(Fail::Census(e)) => Failure::exit(e.problem(), e.exit_code()).print(out),
-        Err(Fail::Read(e)) => Failure::read(&e).print(out),
+        Err(fail) => fail.failure("the probe").print(out),
     }
 }
 
-/// The host of the command failed before a dial.
-enum Fail {
+/// The host of a command that asks one relay failed before a dial.
+pub(crate) enum Fail {
     Engine(String),
     Host(std::io::Error),
     /// The budget was not read or the dial not counted: no dial without its count.
     Store(Error),
     Census(bigbrotr_census::Error),
     Read(ReadError),
+}
+
+impl Fail {
+    /// `who`: the command that dials no relay.
+    pub(crate) fn failure(&self, who: &str) -> Failure {
+        match self {
+            Fail::Engine(host) => no_address(host, who),
+            Fail::Host(e) => {
+                Failure::internal("the DNS resolver does not start".into(), e.to_string())
+            }
+            Fail::Store(e) => Failure::store(e),
+            Fail::Census(e) => Failure::exit(e.problem(), e.exit_code()),
+            Fail::Read(e) => Failure::read(e),
+        }
+    }
+}
+
+/// The Tor proxy of `config` when it dials the network of `url`; `Err`: nothing here dials it.
+pub(crate) fn dials(url: &RelayUrl, config: &config::Config) -> Result<Option<Proxy>, Failure> {
+    let tor = tor_proxy(config)?;
+    let (why, fix) = match url.network() {
+        Network::Clearnet => return Ok(tor),
+        Network::Tor if tor.is_some() => return Ok(tor),
+        Network::Tor => (
+            "networks has no \"tor\", so nothing here dials it",
+            vec!["networks = [\"clearnet\", \"tor\"] in [collect]".to_owned()],
+        ),
+        Network::I2p | Network::Loki => ("BigBrotr does not dial this network", Vec::new()),
+    };
+    Err(Failure::new(
+        Exit::Usage,
+        ProblemType::NotApplicable,
+        format!("{url} is a {} relay", url.network().as_str()),
+        why.into(),
+        fix,
+    ))
+}
+
+/// What a command dials a relay with.
+pub(crate) struct Dialler {
+    pub(crate) guard: Guard,
+    /// That of collect: the same lookup of the engine hosts and of the relays.
+    pub(crate) resolver: Resolver,
+}
+
+impl Dialler {
+    /// `Ok(Err)`: the guard refuses the address of `url`.
+    pub(crate) async fn new(
+        url: &RelayUrl,
+        config: &config::Config,
+        tor: Option<Proxy>,
+        (clickhouse, postgres): (&str, &str),
+    ) -> Result<Result<Dialler, NoClass>, Fail> {
+        let hosts = engine_hosts(clickhouse, postgres).map_err(Fail::Store)?;
+        let resolver = Resolver::new().map_err(Fail::Host)?;
+        let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
+            .await
+            .map_err(Fail::Engine)?;
+        let guard = config.guard(engines, tor);
+        // The proxy resolves an onion name: no lookup of it leaves this machine.
+        if url.network() == Network::Clearnet
+            && let Err(no @ NoClass::Blocked(_)) = guarded(url, &guard, &resolver).await
+        {
+            return Ok(Err(no));
+        }
+        Ok(Ok(Dialler { guard, resolver }))
+    }
 }
 
 /// A first lookup of `url` through `guard`, before the budget and the dial: it names a refused address or a failed
@@ -799,7 +831,7 @@ fn no_probe(found: &ByHand) -> Option<NoClass> {
 }
 
 /// Ends at Ctrl-C. A handler that does not start leaves the probe to its deadline.
-async fn interrupted() {
+pub(crate) async fn interrupted() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;
     }
@@ -966,6 +998,84 @@ pub(crate) struct Asking {
     pub(crate) auth: Option<Identity>,
 }
 
+/// The one actor of a command, with the history socket alone.
+pub(crate) struct Alone {
+    pub(crate) handle: actor::Handle,
+    pub(crate) reports: mpsc::Receiver<Report>,
+    net: NetMetrics,
+    dials: mpsc::UnboundedReceiver<NewConnection>,
+}
+
+impl Alone {
+    /// It asks `url` through `guard` within `limits`, with what collect knows of the relay (`Stored`).
+    pub(crate) fn start<R: Resolve + Send + Sync + 'static>(
+        (url, stored): (RelayUrl, Stored),
+        asks: Asking,
+        (guard, resolver): (Guard, R),
+        limits: Limits,
+    ) -> Alone {
+        let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+        let net = NetMetrics::default();
+        let table = Table::new(Arc::clone(&clock), &net);
+        let dials = table.new_connections();
+        let shared = Shared {
+            guard,
+            resolver: Arc::new(resolver),
+            table,
+            clock,
+            ids: Arc::new(LocalIds::default()),
+            limits,
+            // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
+            lists: ListRoom::of_rest(1 << 30),
+            policy: asks.policy,
+            live_lists: asks.lists.map(|l| watch::channel(Arc::new(l)).1),
+            fingerprints: Arc::new(|_| None),
+            verify: bigbrotr_net::verify::Verify::per_core(),
+            bandwidth: None,
+            samples: false,
+            evidence: false,
+            asks: Default::default(),
+            auth: asks.auth,
+        };
+        let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
+        pool.credit().set(HISTORY_BYTES);
+        let (sink, reports) = mpsc::channel(QUEUE);
+        Alone {
+            handle: actor::spawn_probe(RelayId(0), url, stored, shared, pool, sink),
+            reports,
+            net,
+            dials,
+        }
+    }
+
+    /// Stops the actor. Returns what went out to the relay, as the budget counts it, with the refusals that the caller
+    /// read.
+    pub(crate) async fn stop(self, refusals: Vec<Refusal>) -> Sent {
+        let Alone {
+            handle,
+            mut reports,
+            net,
+            mut dials,
+        } = self;
+        handle.stop(Stop::Clean);
+        let _ = tokio::time::timeout(STOP_WAIT, async {
+            tokio::join!(handle.join(), async {
+                while reports.recv().await.is_some() {}
+            })
+        })
+        .await;
+        // After the stop: the actor sends no more.
+        Sent {
+            dials: net.connections_opened.get(),
+            back: std::iter::from_fn(|| dials.try_recv().ok())
+                .filter(|new| new.back)
+                .fold(0, |n, _| n + 1),
+            requests: net.requests.get(),
+            refusals,
+        }
+    }
+}
+
 /// The probe of `url` by the history part of an actor of its own, with `ids` for step 4, after `guarded`. Ends with a
 /// class, or without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted`
 /// ends. The actor stops before it returns. Also returns what went out to the relay, as the budget counts it.
@@ -977,50 +1087,17 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     deadline: Duration,
     interrupted: impl Future<Output = ()>,
 ) -> (Result<Probed, NoClass>, Sent) {
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
-    let net = NetMetrics::default();
-    let table = Table::new(Arc::clone(&clock), &net);
-    let mut dials = table.new_connections();
-    let shared = Shared {
-        guard,
-        resolver: Arc::new(resolver),
-        table,
-        clock,
-        ids: Arc::new(LocalIds::default()),
-        limits: Limits::start(MAX_EVENT_SIZE),
-        // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
-        lists: ListRoom::of_rest(1 << 30),
-        policy: asks.policy,
-        live_lists: asks.lists.map(|l| watch::channel(Arc::new(l)).1),
-        fingerprints: Arc::new(|_| None),
-        verify: bigbrotr_net::verify::Verify::per_core(),
-        bandwidth: None,
-        samples: false,
-        evidence: false,
-        asks: Default::default(),
-        auth: asks.auth,
-    };
-    let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
-    pool.credit().set(HISTORY_BYTES);
-    let (sink, mut reports) = mpsc::channel(QUEUE);
+    let limits = Limits::start(MAX_EVENT_SIZE);
+    let mut alone = Alone::start((url, Stored::default()), asks, (guard, resolver), limits);
     // The handle lives until the stop below: a dropped handle stops the history part, and the probe with it.
-    let handle = actor::spawn_probe(
-        RelayId(0),
-        url.clone(),
-        Stored::default(),
-        shared,
-        pool,
-        sink,
-    );
-
-    let mut result = handle.probe(ids);
+    let mut result = alone.handle.probe(ids);
     let mut refused = Vec::new();
     let measured = async {
         loop {
             tokio::select! {
                 got = &mut result => break got.ok(),
                 // Only a refusal is read: the probe is a measurement, nothing is kept.
-                Some(report) = reports.recv() => note(&mut refused, report),
+                Some(report) = alone.reports.recv() => note(&mut refused, report),
             }
         }
     };
@@ -1030,44 +1107,37 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         () = interrupted => Err(NoClass::Interrupted),
     };
     // A refusal is sent before the probe drops its reply: it is in the channel now.
-    while let Ok(report) = reports.try_recv() {
+    while let Ok(report) = alone.reports.try_recv() {
         note(&mut refused, report);
     }
-    let ours = handle.own_fault();
-    handle.stop(Stop::Clean);
-    let _ = tokio::time::timeout(STOP_WAIT, async {
-        tokio::join!(handle.join(), async {
-            while reports.recv().await.is_some() {}
-        })
-    })
-    .await;
-    // After the stop: the actor sends no more.
-    let sent = Sent {
-        dials: net.connections_opened.get(),
-        back: std::iter::from_fn(|| dials.try_recv().ok())
-            .filter(|new| new.back)
-            .fold(0, |n, _| n + 1),
-        requests: net.requests.get(),
-        refusals: refused.iter().map(|(refusal, _)| *refusal).collect(),
-    };
-
-    let probed = match (ended, refused.first()) {
-        (Err(NoClass::Nothing), Some(&(refusal, retry_after_s))) => Err(NoClass::Refused {
-            refusal,
-            retry_after_s,
-        }),
-        (Err(NoClass::Nothing), None) => Err(match ours {
-            Some(OwnFault::Proxy) => NoClass::Proxy,
-            Some(OwnFault::Clock) => NoClass::Clock,
-            None => NoClass::Nothing,
-        }),
-        (ended, _) => ended,
+    let ours = alone.handle.own_fault();
+    let refusals = refused.iter().map(|(refusal, _)| *refusal).collect();
+    let sent = alone.stop(refusals).await;
+    let probed = match ended {
+        Err(NoClass::Nothing) => Err(no_answer(refused.first(), ours)),
+        ended => ended,
     };
     (probed, sent)
 }
 
+/// Why the actor of a command got no answer: the first refusal that it met, else a fault of this host.
+pub(crate) fn no_answer(
+    refused: Option<&(Refusal, Option<u32>)>,
+    ours: Option<OwnFault>,
+) -> NoClass {
+    match (refused, ours) {
+        (Some(&(refusal, retry_after_s)), _) => NoClass::Refused {
+            refusal,
+            retry_after_s,
+        },
+        (None, Some(OwnFault::Proxy)) => NoClass::Proxy,
+        (None, Some(OwnFault::Clock)) => NoClass::Clock,
+        (None, None) => NoClass::Nothing,
+    }
+}
+
 /// Keeps each refusal that the actor reports, with the wait that the relay asked for.
-fn note(refused: &mut Vec<(Refusal, Option<u32>)>, report: Report) {
+pub(crate) fn note(refused: &mut Vec<(Refusal, Option<u32>)>, report: Report) {
     if let Report::Refused {
         refusal,
         retry_after_s,
@@ -1093,6 +1163,12 @@ impl Ids for LocalIds {
 /// `counted`: `admitted` counted its dials. No byte of it comes from the relay: the refusal is its class and its wait,
 /// never its text.
 fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
+    let again = format!("bigbrotr relay check {}", shell_word(url.as_str()));
+    failure_of(url, no, counted, &again)
+}
+
+/// `failure` for the command `again`.
+pub(crate) fn failure_of(url: &RelayUrl, no: &NoClass, counted: bool, again: &str) -> Failure {
     let nothing = "nothing was written".to_owned();
     // After a dial: its counts in the shared budget, when its host has a row to count in.
     let after = if counted {
@@ -1106,7 +1182,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
     } else {
         format!("no socket was opened; {nothing}")
     };
-    let again = format!("bigbrotr relay check {}", shell_word(url.as_str()));
+    let again = again.to_owned();
     let utc = |t: &SystemTime| format!("{} UTC", second(unix_ms(*t)));
     match no {
         NoClass::Blocked(ip) => Failure::new(

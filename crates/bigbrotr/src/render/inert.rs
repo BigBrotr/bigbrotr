@@ -309,6 +309,7 @@ mod tests {
                 "event/relays",
                 "relay/list",
                 "relay/alias",
+                "relay/sync",
                 "doctor/",
                 "backup/",
                 "restore/",

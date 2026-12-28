@@ -31,6 +31,7 @@ mod rows;
 mod scheduler;
 mod spot;
 mod stages;
+mod sync;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};

@@ -203,7 +203,7 @@ fn said(rows: &[Row], relay: u32) -> Said {
     recovered.dedup();
     let first = asks
         .iter()
-        .filter(|r| tells(r))
+        .filter(|r| tells(r) && !r.filter.contains(r#""sync":true"#))
         .min_by_key(|r| (r.started_ms, r.id));
     Said {
         refused,
@@ -398,13 +398,21 @@ fn cases() -> Vec<Row> {
         present(req(32, 1, 5, 5, AT - 4 * H, "refused_age")),
         present(req(33, 3, 10, 20, AT - 4 * H, "ok")),
     ]);
+    // A window that the operator asked, before history asked its first one: a part of the history of the relay, but not
+    // its top.
+    rows.push(Row {
+        filter: r#"{"sync":true}"#.to_owned(),
+        ..req(34, 4, 200, 300, AT - 6 * H, "ok")
+    });
+    rows.push(req(35, 4, 700, 800, AT - 5 * H, "ok"));
     rows
 }
 
 // Property: per relay, the union of the written windows of the closed history sessions, apart from it that of those that
 // asked the present state of people alone (`"present":true`), which give the relay no top, the tops that `refused_age`,
 // `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
-// with a key (`"retry":true`), the top of the first history session with an answer, and the bytes of the sessions that
+// with a key (`"retry":true`), the top of the first history session with an answer that is no window of the operator
+// (`"sync":true`), and the bytes of the sessions that
 // ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
 // replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
 // and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
@@ -457,6 +465,8 @@ async fn reads_sessions() {
         BTreeMap::from(refused.map(|((s, top), at)| ((u8::from(s), top), at)))
     );
     assert_eq!(first.top, Some(1_000));
+    let asked = said(&rows, 4);
+    assert_eq!((asked.covered.len(), asked.top), (2, Some(800)));
     assert_eq!(served(&rows, AT)[&RelayId(2)], u64::MAX);
 
     // A merge changes no answer.

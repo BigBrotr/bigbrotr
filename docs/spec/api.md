@@ -1751,7 +1751,6 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | type | status | exit | When |
 |---|---|---|---|
 | `usage`, `config` | 400 | 2 | arguments, or a `bigbrotr.toml`, that the command cannot run with |
-| `unbuilt` | 501 | 2 | a command or a flag that this build reads but does not run yet |
 | `relay-url`, `engine-url` | 400 | 2 | a relay URL that the URL rules refuse; an engine URL that is missing or does not parse |
 | `not-applicable` | 400 | 2 | a relay of a network that this installation does not dial: Tor without `"tor"` in `networks`, I2P or Lokinet |
 | `blocked-address` | 400 | 2 | a host whose address the dial guard refuses |

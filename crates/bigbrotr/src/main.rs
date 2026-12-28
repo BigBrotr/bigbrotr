@@ -267,7 +267,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
-        Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
+        Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, global, out),
         Command::Event(args) => event::command(&args, global, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
@@ -940,7 +940,6 @@ mod tests {
         assert_eq!(exit_code(missing.class), 4);
         assert_eq!(missing.problem.kind, "/docs/problems#not-found");
         assert_eq!(missing.problem.status, 404);
-        assert_eq!(exit_code(Failure::unbuilt("x").class), 2);
         assert_eq!(
             exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
             2
@@ -1109,7 +1108,6 @@ mod tests {
         failures.push(Failure::usage(text(), text(), Vec::new()));
         failures.push(Failure::config(text(), text(), Vec::new()));
         failures.push(Failure::internal(text(), text()));
-        failures.push(Failure::unbuilt("x"));
         let mut seen = 0;
         for f in &failures {
             let kind = f.problem.kind.trim_start_matches("/docs/problems#");
@@ -1122,7 +1120,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 35);
+        assert_eq!(seen, 34);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::{PRESENT, RETRY, REVISIT};
+use super::{PRESENT, RETRY, REVISIT, SYNC};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
@@ -29,6 +29,9 @@ pub struct Closed {
     pub revisit: bool,
     /// It asked the present state of people alone (docs/spec/collect.md#present-state): it covers these kinds and no other.
     pub present: bool,
+    /// The operator asked its window (docs/spec/collect.md#relay-sync), which can lie anywhere: the history of its relay
+    /// does not begin at its top.
+    pub sync: bool,
     /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
     pub retry: bool,
     /// `since` of its `filter`: the bottom of the window that it asked.
@@ -146,7 +149,8 @@ pub struct History {
     pub recovered: Vec<Window>,
     /// The highest top that a revisit covered.
     pub revisited: Option<u64>,
-    /// Its first history session with an answer (`Closed::tells`): the start, the id and the top of the window.
+    /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
+    /// the top of the window.
     first: Option<(i64, SessionId, u64)>,
 }
 
@@ -185,7 +189,8 @@ impl History {
                 let top = (!s.window.is_empty()).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
             } else {
-                let first = s.tells().then_some((s.started_ms, s.id, s.window.t_to));
+                let begins = s.tells() && !s.sync;
+                let first = begins.then_some((s.started_ms, s.id, s.window.t_to));
                 self.first = self.first.into_iter().chain(first).min();
                 self.refuse(s);
             }
@@ -317,6 +322,7 @@ pub(crate) struct Row {
     pub(crate) of_status: i8,
     pub(crate) revisit: bool,
     pub(crate) present: bool,
+    pub(crate) sync: bool,
     pub(crate) retry: bool,
     pub(crate) since: Option<u64>,
     pub(crate) t_from: u64,
@@ -335,6 +341,8 @@ pub(crate) struct Note {
     pub(crate) revisit: bool,
     #[serde(default)]
     pub(crate) present: bool,
+    #[serde(default)]
+    pub(crate) sync: bool,
     #[serde(default)]
     pub(crate) retry: bool,
 }
@@ -356,6 +364,7 @@ impl Row {
             status,
             revisit: self.revisit,
             present: self.present,
+            sync: self.sync,
             retry: self.retry,
             since: self.since,
             window: Window {
@@ -380,7 +389,7 @@ impl Store {
             .clickhouse()
             .query(&format!(
                 "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {PRESENT} AS present, \
-                   {RETRY} AS retry, \
+                   {SYNC} AS sync, {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \

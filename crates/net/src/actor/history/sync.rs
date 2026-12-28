@@ -542,7 +542,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         self.unanswered = false;
         // An audit goes on with nothing and leaves nothing (`Handle::audit`).
         let is_audit = note == Some(Note::Audit);
-        let is_history = matches!(note, None | Some(Note::Present));
+        let is_history = matches!(note, None | Some(Note::Present | Note::Sync));
         let place = usize::from(!is_history);
         let parked = match is_audit {
             true => None,
