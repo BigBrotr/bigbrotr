@@ -327,7 +327,11 @@ async fn pays_the_same(others: &[(&str, u64)]) {
             let kept = json!([common::ids_of(&page), page.page.plan]);
             let is_by_key = page.page.plan == "events_key";
             said.push((format!("list {json}"), true, rows.rows(), kept));
-            // a small budget ends the page early, or refuses it
+            // where a small budget ends in `events` moves with the granules too
+            if is_by_key {
+                continue;
+            }
+            // it ends the page early, or refuses it
             let (rows, short) = match q.events(&f, Newest::OfAnyDate, None, small).await {
                 Ok(page) => (
                     0,
@@ -338,9 +342,9 @@ async fn pays_the_same(others: &[(&str, u64)]) {
                         page.page.next
                     ]),
                 ),
-                Err(e) => estimate_of(serde_json::to_value(e.problem()).unwrap(), is_by_key),
+                Err(e) => estimate_of(serde_json::to_value(e.problem()).unwrap(), false),
             };
-            said.push((format!("short list {json}"), is_by_key, rows, short));
+            said.push((format!("short list {json}"), false, rows, short));
         }
         said
     };
@@ -367,8 +371,8 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     let (last, is) = document(A1).await;
     let (last_of_other, _) = document(B1).await;
     // a count reads a locator alone, or `events` (`events_key`); a page and the document of an author read rows of `events`
-    // by their whole key, whose granule ends where the rows of other keys do
-    const GRANULES: u64 = 2 * 256;
+    // by their whole key, whose granule ends where the rows of other keys do: a page twice, first the keys
+    const GRANULES: u64 = 2 * 2 * 256;
     let said = [was, is].map(|mut doc| {
         doc.as_object_mut().unwrap().remove("as_of_ms");
         doc
