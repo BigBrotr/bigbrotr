@@ -49,7 +49,7 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 }
 
 // Property (`web::status_clickhouse_down`): once ClickHouse refuses every connection the page still answers `200` with
-// the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the time of its row,
+// the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the age of its row,
 // and how the installation went. An hour with no row is a gap in its words, never a zero. Source of truth: the rows
 // written here, and `/v1/status/hours` over the same socket. Each job of maintain that waits has a line that says for what.
 #[tokio::test]
@@ -104,12 +104,16 @@ async fn status_clickhouse_down() {
     ] {
         assert!(page.text().contains(waits), "{waits}: {}", page.text());
     }
-    // the document holds the age of a row in whole seconds
+    // the first role is collect: the age of its row, in whole seconds, before the time of the page
+    let age = "last sign of life <span class=\"q\">";
+    let age = page.text().split_once(age).unwrap().1;
+    let age_s: i64 = age.split_once('<').unwrap().0.parse().unwrap();
     let shown = |ms| {
         let at = web::fmt::instant(ms, web::fmt::To::Second);
         page.text().contains(at.as_str())
     };
-    assert!(shown(at_ms) || shown(at_ms + 1_000), "{}", page.text());
+    let page_ms = at_ms + age_s * 1_000;
+    assert!(shown(page_ms) || shown(page_ms + 1_000), "{}", page.text());
 
     let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
     let items = hours["items"].as_array().unwrap();

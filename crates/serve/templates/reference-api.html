@@ -39,7 +39,7 @@
   <div class="eps">
   {%- for one in tries %}
   <details class="ep"{% if loop.first %} open{% endif %}>
-    <summary><p class="pathline"><b class="verb">GET</b><span class="path">{{ one.path }}</span></p><p class="say">{{ one.asks }}</p></summary>
+    <summary><span class="pathline"><b class="verb">GET</b><span class="path">{{ one.path }}</span></span><span class="say">{{ one.asks }}</span></summary>
     <div class="ep-body">
       <h3>Request</h3>
       <pre class="code" tabindex="0">curl -H "Authorization: Bearer $TOKEN" "$URL{{ one.path }}"</pre>
@@ -69,7 +69,7 @@
   <div class="eps">
   {%- for entry in group.entries %}
   <details class="ep" id="{{ entry.id }}">
-    <summary><p class="pathline"><b class="verb">{{ entry.verb }}</b><span class="path">{% for (place, piece) in entry.path %}{% if *place %}<var>{{ piece }}</var>{% else %}{{ piece }}{% endif %}{% endfor %}</span></p><p class="say">{{ entry.says }}.{% if entry.ops %} <b>operator</b>{% endif %}</p></summary>
+    <summary><span class="pathline"><b class="verb">{{ entry.verb }}</b><span class="path">{% for (place, piece) in entry.path %}{% if *place %}<var>{{ piece }}</var>{% else %}{{ piece }}{% endif %}{% endfor %}</span></span><span class="say">{{ entry.says }}.{% if entry.ops %} <b>operator</b>{% endif %}</span></summary>
     <div class="ep-body">
       {%- if !entry.parameters.is_empty() %}
       <h3>Parameters</h3>

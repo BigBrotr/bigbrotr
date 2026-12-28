@@ -49,6 +49,8 @@ pub struct Rank<'a> {
     pub name: &'a str,
     /// The page of the thing: a path of this site.
     pub link: Option<&'a str>,
+    /// What `value` counts: a path of this site.
+    pub counted: Option<&'a str>,
     pub value: u64,
     /// Its position, from 1 on, or its value in the period before, as the list compares them; none for a new row.
     pub before: Option<u64>,
@@ -88,6 +90,7 @@ pub fn ranked_over(
         at: Option<u64>,
         name: String,
         link: Option<&'a str>,
+        counted: Option<&'a str>,
         value: String,
         share: Html,
         /// Its part of the largest share.
@@ -112,6 +115,7 @@ pub fn ranked_over(
         at: None,
         name: "others".to_owned(),
         link: None,
+        counted: None,
         value: fmt::count(value),
         share: fmt::share(fmt::ratio(value, whole)),
         bar: Pc(fmt::ratio(value, most)),
@@ -121,6 +125,7 @@ pub fn ranked_over(
         at: Some(at),
         name: fmt::visible(rank.name),
         link: rank.link,
+        counted: rank.counted,
         compared: compared(ranking.compared, at, rank),
         ..row(rank.value)
     });
