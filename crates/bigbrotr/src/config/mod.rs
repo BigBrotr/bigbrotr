@@ -822,7 +822,7 @@ const TOP_LEVEL: &str = "the top level";
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
 /// The most of `requests_per_minute`: two a second to one host.
-const REQUESTS_MAX: u32 = 120;
+pub(crate) const REQUESTS_MAX: u32 = 120;
 /// The most of `page_max`: an answer of 25 MB at the start size of an event.
 const PAGE_MOST: usize = 10_000;
 /// The most of `cores`: above every machine.

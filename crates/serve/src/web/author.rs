@@ -651,7 +651,7 @@ fn on_no_declared(held: &RelaysPerEvent) -> Option<(u64, u64)> {
 
 /// The events by the number of their relays; none with no event on a relay.
 fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
-    let bars = Bars::up_to(buckets.iter().map(|b| b.relays_max).max()?);
+    let bars = Bars::up_to(buckets.iter().map(|b| b.relays_max).max()?, false);
     let events = bars.events(buckets).into_iter();
     let values: Vec<Value> = events.map(|n| Value::Whole(fmt::float(n))).collect();
     let frame = Frame {

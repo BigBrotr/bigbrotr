@@ -106,7 +106,8 @@ pub(crate) fn checked(kind: Kind) -> bool {
 
 /// The ids of the sample "absence of ids held elsewhere", its first ones first: ids of `window` that other relays gave,
 /// the most replicated first, ties in a random order. The caller leaves out the ids of the relay's local set, its need
-/// list and the walk's pages, and the kinds not asked, and takes `SAMPLE`.
+/// list and the walk's pages, and the kinds not asked, and takes `SAMPLE`: it can need the ones after them, as the relay
+/// gave some of the first.
 pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> {
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held
@@ -308,7 +309,7 @@ mod tests {
         matches!(k.0, 0 | 3 | 10_000..=19_999 | 30_000..=39_999)
     }
 
-    /// The rules of every sample: no restricted kind, at most 20 ids, no id twice, every id from the input; when the
+    /// The rules of a random sample: no restricted kind, at most 20 ids, no id twice, every id from the input; when the
     /// ids that may be asked are 20 or fewer, all of them.
     fn check(
         name: &str,
@@ -329,6 +330,74 @@ mod tests {
             prop_assert_eq!(got.len(), 20, "{}", name);
         }
         Ok(())
+    }
+
+    /// The rules of `elsewhere`, whose caller takes the first `SAMPLE`: no id twice, and every id that may be asked, so
+    /// that a caller finds the next one when the relay gave some of the first.
+    fn candidates(
+        name: &str,
+        got: &[EventId],
+        eligible: &HashSet<EventId>,
+    ) -> Result<(), TestCaseError> {
+        let unique: HashSet<EventId> = got.iter().copied().collect();
+        prop_assert_eq!(unique.len(), got.len(), "{}: an id twice", name);
+        prop_assert_eq!(&unique, eligible, "{}", name);
+        Ok(())
+    }
+
+    /// `never_restricted` for one input.
+    fn samples_ask_no_restricted_id(
+        of: &[Known],
+        others: &[Held],
+        seed: u64,
+        at: u64,
+    ) -> Result<(), TestCaseError> {
+        let restricted = |k: Kind| RESTRICTED.contains(&k);
+        let got = random(of, seed);
+        prop_assert!(got.iter().all(|k| of.contains(k) && !restricted(k.kind)));
+        let eligible = of
+            .iter()
+            .filter(|k| !restricted(k.kind))
+            .map(|k| k.id)
+            .collect();
+        check("random", &ids(got), &eligible)?;
+        let window = Window {
+            t_from: NOW - DAY,
+            t_to: NOW,
+        };
+        let got = ids(elsewhere(others, window, seed));
+        let eligible = others
+            .iter()
+            .filter(|h| !restricted(h.kind) && !versions(h.kind) && window.contains(h.created_at))
+            .map(|h| h.id)
+            .collect();
+        candidates("elsewhere", &got, &eligible)?;
+        let now = NOW - DAY + at;
+        let got = ids(elsewhere(others, probe_window(now - 3_600), seed));
+        let eligible = others
+            .iter()
+            .filter(|h| !restricted(h.kind) && !versions(h.kind))
+            .filter(|h| h.created_at + DAY >= now && h.created_at + 3_600 <= now)
+            .map(|h| h.id)
+            .collect();
+        candidates("probe window", &got, &eligible)
+    }
+
+    // Property: `never_restricted` with 21 ids of one second that other relays gave, one more than a check asks: the
+    // caller gets each, in case the relay gave some of them. That the relay is asked 20 of them is the property of the
+    // callers: `spot::ids_of_each_month_from_its_pool`, `spot::ids_of_the_last_days_from_pools_of_hours`. Source of truth:
+    // docs/spec/collect.md#held-elsewhere.
+    #[test]
+    fn one_id_more_than_a_sample() {
+        let others: Vec<Held> = (0..21)
+            .map(|n| Held {
+                id: id(n),
+                kind: Kind([1, 5, 20_000][usize::try_from(n % 3).unwrap()]),
+                created_at: NOW - DAY,
+                copies: 0,
+            })
+            .collect();
+        samples_ask_no_restricted_id(&[], &others, 0, 0).unwrap();
     }
 
     // Property: the encrypted group decides storage only (docs/spec/config.md#encrypted). With `encrypted = "full"`,
@@ -394,31 +463,16 @@ mod tests {
 
     proptest! {
         // Property: no sample function returns an id of kind 4, 78, 1059 or 30078, and that of the ids held elsewhere
-        // none of a kind with versions; each returns at most 20 ids, all when fewer, each once. The functions take no access, so the sample of an anonymous session and of an
-        // authenticated one are the same call: the property holds for both by construction.
-        // Source of truth: docs/spec/collect.md#restricted (the four kinds, rule 1: in every session and for every
-        // access) and #spot-checks ("at most 20, random; all if fewer"). An id listed with a restricted kind once is
-        // eligible only through another entry with a kept kind: the input lists may repeat an id.
+        // none of a kind with versions. A random sample has at most 20 ids, all when fewer; the ids held elsewhere are
+        // the candidates of one, so all that may be asked; each id once. The functions take no access, so the sample of
+        // an anonymous session and of an authenticated one are the same call: the property holds for both by
+        // construction. Source of truth: docs/spec/collect.md#restricted (the four kinds, rule 1: in every session and
+        // for every access), #spot-checks ("at most 20 of each month of the session, random; all if fewer") and
+        // #held-elsewhere. An id listed with a restricted kind once is eligible only through another entry with a kept
+        // kind: the input lists may repeat an id.
         #[test]
         fn never_restricted(of in known(), others in held(), seed in any::<u64>(), at in 0..4 * DAY) {
-            let restricted = |k: Kind| RESTRICTED.contains(&k);
-            let got = random(&of, seed);
-            prop_assert!(got.iter().all(|k| of.contains(k) && !restricted(k.kind)));
-            let eligible = of.iter().filter(|k| !restricted(k.kind)).map(|k| k.id).collect();
-            check("random", &ids(got), &eligible)?;
-            let window = Window { t_from: NOW - DAY, t_to: NOW };
-            let got = ids(elsewhere(&others, window, seed));
-            let eligible = others.iter()
-                .filter(|h| !restricted(h.kind) && !versions(h.kind) && window.contains(h.created_at))
-                .map(|h| h.id).collect();
-            check("elsewhere", &got, &eligible)?;
-            let now = NOW - DAY + at;
-            let got = ids(elsewhere(&others, probe_window(now - 3_600), seed));
-            let eligible = others.iter()
-                .filter(|h| !restricted(h.kind) && !versions(h.kind))
-                .filter(|h| h.created_at + DAY >= now && h.created_at + 3_600 <= now)
-                .map(|h| h.id).collect();
-            check("probe window", &got, &eligible)?;
+            samples_ask_no_restricted_id(&of, &others, seed, at)?;
         }
     }
 

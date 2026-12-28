@@ -8,8 +8,8 @@ when each one was seen. You run it on your own machine, and you ask it: in a bro
 HTTP, or in files that you export.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
-- **Every relay with its history:** is it up, how fast is it, what does it serve. What it no longer
-  serves is not built yet: #755.
+- **Every relay with its history:** is it up, how fast is it, what does it serve, and what it no longer
+  serves, with the cause.
 - **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
 - **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
   name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.
@@ -30,7 +30,7 @@ census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done · about 9 days left
+history   1,211 of 1,812 relays done · at least 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
 notify    on
@@ -38,8 +38,6 @@ bigbrotr 0.5.0 · up 6 d 3 h · 2027-05-18 07:40 UTC
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 more      bigbrotr status collect|history|relays|census|disk|backup
 ```
-
-The days left of the history, on the line `history`, are not built yet: #2139.
 
 ## What it costs
 

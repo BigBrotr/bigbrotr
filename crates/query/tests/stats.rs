@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/absence.rs"]
+mod stats_absence;
 #[path = "stats/analytics.rs"]
 mod stats_analytics;
 #[path = "stats/index.rs"]
@@ -59,7 +61,7 @@ const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, `relay_reach` and `relay_census_day` by the days of the census, and
 /// those of the job of a month.
-const DAILY: [&str; 19] = [
+const DAILY: [&str; 21] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -73,6 +75,8 @@ const DAILY: [&str; 19] = [
     "current",
     "relay_span",
     "delay_first",
+    "relay_lag",
+    "relay_removal_month",
     "arrival_spread",
     "id_checks",
     "relay_reach",
@@ -340,6 +344,7 @@ async fn world() -> TempDb {
     stats_analytics::fill(&db).await;
     stats_reach::fill(&db).await;
     stats_relays::fill(&db).await;
+    stats_absence::fill(&db).await;
     stats_zaps::fill(&db).await;
     insert(
         &db,
@@ -661,6 +666,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     let count_by = match flags.remove("--count-by") {
         None => CountBy::SeenAtAnyTime,
         Some("content_groups") => CountBy::ContentGroups,
+        Some("held_at_last_audit") => CountBy::HeldAtLastAudit,
         Some(other) => panic!("{other}"),
     };
     let mut relay_of = |flag| flags.remove(flag).map(url);
@@ -872,7 +878,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 54] = [
+const COMMANDS: [&str; 55] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -888,6 +894,7 @@ const COMMANDS: [&str; 54] = [
     "replication --month 2026-11 --kinds 1",
     "replication",
     "replication --since 2026-11 --count-by content_groups",
+    "replication --count-by held_at_last_audit",
     "authors --period month --since 2026-10 --until 2026-11",
     "authors --period week",
     "cited",
@@ -930,7 +937,7 @@ const COMMANDS: [&str; 54] = [
 ];
 
 /// The first command of `COMMANDS` of the questions on what the relays give and keep.
-const FIRST_ANALYTICS: usize = 31;
+const FIRST_ANALYTICS: usize = 32;
 
 /// Whether the tables of the question of `command` keep every insert day.
 fn is_kept(command: &str) -> bool {
@@ -981,6 +988,7 @@ async fn cites(commands: &[&str]) {
                 "no-holder-left",
                 "selective-absence",
                 "one-group",
+                "replication --count-by held_at_last_audit",
             ]
             .contains(command);
         let days = if has_two_runs {
@@ -1600,9 +1608,6 @@ async fn sums_by_hand() {
     );
     // 90,000 s of the 100,000 s that were judged
     assert_eq!(doc["reach"]["reachable_share"], 0.9);
-    for part in ["arrival_delay", "removals"] {
-        assert_eq!(doc[part], Value::Null);
-    }
 }
 
 // Property: an item of `replication` is one month and kind with its whole histogram: the buckets add up to `events`,
@@ -2729,6 +2734,10 @@ async fn as_of_not_kept() {
             "\"/docs/methods#replication\"",
         ),
         (
+            "replication --count-by held_at_last_audit --as-of 2026-12-08",
+            "\"/docs/methods#replication\"",
+        ),
+        (
             "deletion-compliance --as-of 2026-12-08",
             "\"/docs/methods#deletion-compliance\"",
         ),
@@ -3310,7 +3319,15 @@ async fn empty_says_why() {
     let q = query(&db).await;
     let dormant = whole(&db, &q, "relay wss://dormant.example.com --month 2026-10").await;
     let word = "not_collected";
-    let lists = ["since", "days", "kinds", "seen_on_no_other", "overlap"];
+    let lists = [
+        "since",
+        "days",
+        "kinds",
+        "seen_on_no_other",
+        "arrival_delay",
+        "removals",
+        "overlap",
+    ];
     for list in lists {
         assert_eq!(dormant[list], Value::Null, "{list}");
         assert_eq!(dormant["missing"][list], word, "{list}");
@@ -3585,7 +3602,9 @@ async fn before_the_first_day() {
     let relay = whole(&db, &q, "relay wss://b.example.com").await;
     assert_eq!(
         relay["missing"],
-        json!({"since": not, "seen_on_no_other": not, "overlap": not, "reach": not})
+        json!({
+            "since": not, "seen_on_no_other": not, "arrival_delay": not, "removals": not, "overlap": not, "reach": not
+        })
     );
 
     assert_eq!(events["rebuilding"], Value::Null);
@@ -3756,15 +3775,6 @@ async fn hostile_requests() {
             field(command, limit, "limit").await;
         }
     }
-    let ask_audit = ReplicationAsk {
-        count_by: CountBy::HeldAtLastAudit,
-        ..ReplicationAsk::default()
-    };
-    let (kind, problem) = refused(stats::replication(&q, &ask_audit, WHOLE, ANSWER).await);
-    assert_eq!(
-        (kind.as_str(), &problem["errors"][0]["field"]),
-        ("invalid-filter", &json!("count_by"))
-    );
     let of_kinds = |kinds: Vec<u16>| EventsAsk {
         groups: GroupsAsk {
             kinds,

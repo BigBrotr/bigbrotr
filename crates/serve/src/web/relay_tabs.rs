@@ -980,13 +980,17 @@ mod tests {
         let gone = GoneByCause {
             retention: 41,
             superseded: 7,
-            deleted: 5,
+            deleted: Some(5),
             expired: 2,
             unexplained: 3,
         };
         let audited = Removals::new("2026-11".to_owned(), &gone, 11, 1_000);
         let not = Removals::new("2026-10".to_owned(), &gone, 0, 0);
-        let unknown = audited.clone().without_requests();
+        let of_no_request = GoneByCause {
+            deleted: None,
+            ..gone.clone()
+        };
+        let unknown = Removals::new("2026-11".to_owned(), &of_no_request, 11, 1_000);
         let of_unknown = rows(&collection(&[unknown], &[]));
         assert_eq!(
             of_unknown[0],

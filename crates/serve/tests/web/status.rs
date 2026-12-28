@@ -32,7 +32,10 @@ pub(crate) fn collect(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
-        "history": { "since": "all", "months": 85, "months_done": 7 },
+        "history": { "since": "all", "months": 85, "months_done": 7,
+                     "waits": { "asked": 4, "host_pace": 2, "host_pace_at_key": 1, "hourly_connections": 0,
+                                "relay_wait": 1, "memory": 0, "sockets": 12, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": null, "all_days": 9.0 } },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
@@ -51,7 +54,8 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 // Property (`web::status_clickhouse_down`): once ClickHouse refuses every connection the page still answers `200` with
 // the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the time of its row,
 // and how the installation went. An hour with no row is a gap in its words, never a zero. Source of truth: the rows
-// written here, and `/v1/status/hours` over the same socket. Each job of maintain that waits has a line that says for what.
+// written here, and `/v1/status/hours` over the same socket. Each job of maintain that waits has a line that says for
+// what. The end of history is the least that it takes, with the limit that sets it in the words of a person.
 #[tokio::test]
 async fn status_clickhouse_down() {
     let db = TempDb::new().await;
@@ -98,18 +102,35 @@ async fn status_clickhouse_down() {
         assert!(text.contains(role.as_str()), "{role}: {text}");
     }
     assert_eq!(doc["roles"].as_object().unwrap().len(), 3, "{doc}");
+    // Most relays wait for a place: the days are the least that history takes, and the limit stands in words.
+    for left in [
+        "<dt>time left</dt><dd class=\"w\">at least <span class=\"d\">9</span>&nbsp;days ",
+        "<span class=\"note\">set by the number of its places</span>",
+    ] {
+        assert!(page.text().contains(left), "{left}: {}", page.text());
+    }
     for waits in [
         "<dt>waits</dt><dd class=\"w\"><code>statistics</code> for live, which is late</dd>",
         "<dt>waits</dt><dd class=\"w\"><code>backup</code> for the end of <code>statistics</code></dd>",
     ] {
         assert!(page.text().contains(waits), "{waits}: {}", page.text());
     }
-    // the document holds the age of a row in whole seconds
+    // The time of the row is that of the page less the age of collect, which the document holds in whole seconds.
     let shown = |ms| {
         let at = web::fmt::instant(ms, web::fmt::To::Second);
         page.text().contains(at.as_str())
     };
-    assert!(shown(at_ms) || shown(at_ms + 1_000), "{}", page.text());
+    // The row of its memory has the name too.
+    let of_collect = (page.text().split("<code>collect</code></dt>").skip(1))
+        .filter_map(|after| after.split("</dd>").next())
+        .find(|row| row.contains("last sign of life"))
+        .unwrap();
+    let aged = (0..600).find(|age| {
+        let age = web::fmt::quantity(&age.to_string(), "s");
+        of_collect.contains(&format!("last sign of life {} ago", age.as_str()))
+    });
+    let at_most = |age: i64| shown(at_ms + age * 1_000) || shown(at_ms + (age + 1) * 1_000);
+    assert!(aged.is_some_and(at_most), "{aged:?}: {}", page.text());
 
     let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
     let items = hours["items"].as_array().unwrap();
@@ -142,6 +163,37 @@ async fn status_clickhouse_down() {
         assert_eq!(page.status, 200, "{last}: {}", page.text());
     }
     assert_eq!(asked(addr, "/status?last=year", OPS).await.status, 400);
+}
+
+// Property: with the months of every relay done and the newest profiles and lists from before still coming, the page and
+// the document say so, where the time left would stand. Source of truth: docs/spec/flow.md#history-progress, the row
+// written here.
+#[tokio::test]
+async fn status_says_what_comes_after_the_notes() {
+    let db = TempDb::new().await;
+    let mut row = tick();
+    let mut c = collect(bigbrotr_core::unix_ms(row.at));
+    let h = &mut c["history"];
+    h["months_done"] = h["months"].clone();
+    h["ends"] = Value::Null;
+    h["present"] = json!({ "before": "2026-06-28", "relays": 12, "alone": true });
+    row.stages["collect"] = c;
+    governor::upsert(db.postgres(), &row).await.unwrap();
+    db.postgres().batch_execute(ROLES).await.unwrap();
+    let app = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(app, http::api(), web::with_api(web::pages())).await;
+
+    let doc = asked(addr, "/v1/status", OPS).await.ok();
+    let history = &doc["roles"]["collect"]["history"];
+    assert_eq!(history["days_left"], Value::Null);
+    assert_eq!(
+        history["present"],
+        json!({ "before": "2026-06-28", "relays": 12, "alone": true })
+    );
+    let page = asked(addr, "/status", OPS).await;
+    let said = "<dt>time left</dt><dd class=\"w\">the notes since 2026-06-28 are done<span class=\"note\">the newest \
+                profiles and lists from before still come from <span class=\"d\">12</span>&nbsp;relays</span></dd>";
+    assert!(page.text().contains(said), "{}", page.text());
 }
 
 // Property: the page is of the operator alone, the script asks for nothing but the page itself, and the one parameter

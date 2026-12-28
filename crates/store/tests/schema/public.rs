@@ -350,11 +350,17 @@ fn public_reader_is_the_one_of_the_spec() {
     assert_eq!(file, public(block));
 }
 
-/// What the core reads for the operator alone, each with its use: no grant of the anonymous reader.
-const OF_THE_OPERATOR: [(&str, &str); 1] = [(
-    "rank_edges",
-    "the graph of the estimates, which serve reads as `reader`",
-)];
+/// What the core reads for the operator or for collect alone, each with its use: no grant of the anonymous reader.
+const OF_THE_OPERATOR: [(&str, &str); 2] = [
+    (
+        "rank_edges",
+        "the graph of the estimates, which serve reads as `reader`",
+    ),
+    (
+        "samples",
+        "the deleted events that a relay serves by id, for the spot checks of collect",
+    ),
+];
 
 /// The code of the Rust files under `at`, with no comment and no unit test, and the statements that they take from files.
 fn code_under(at: &Path) -> String {

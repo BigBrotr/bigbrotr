@@ -29,14 +29,18 @@ use crate::web::state;
 
 /// The rows of the table of a month; the document has them all.
 const ROWS: usize = 12;
-/// The first number of relays of each of `Bars`: a document has one bucket for each number.
-const FROM: [u32; 9] = [1, 2, 3, 6, 11, 21, 51, 101, 201];
+/// The first number of relays of each of `Bars`: a document has one bucket for each number. The first one is of the
+/// events that every relay removed, which only the count at the last audit has.
+const FROM: [u32; 10] = [0, 1, 2, 3, 6, 11, 21, 51, 101, 201];
 const NOT_RECORDED: &str = "not recorded";
+const HELD: &str = "held_at_last_audit";
 const CONTENTS: &str = "content_groups";
 
-const HOW: [&str; 5] = [
-    "Each event of the month counts once, by the number of collected relays that were seen holding it at any time: a relay \
-     that gave it, or that listed its id. A relay that removed it later still counts.",
+const SEEN: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it at any time: a relay \
+     that gave it, or that listed its id. A relay that removed it later still counts.";
+const LEFT: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it, less those where an \
+     audit found it gone and that did not give it again. A relay that no audit asked still counts.";
+const HOW: [&str; 4] = [
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
     "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind at the level skip.",
     "Distinct contents: relays that hold the same events count as one.",
@@ -144,12 +148,13 @@ impl Asks for OnRelays {
 
     fn question(&self) -> Question {
         let own = &self.own;
-        // a count of the contents keeps only its last state
+        // the two other counts keep only their last state
         let is_kept = self.ask.count_by == CountBy::SeenAtAnyTime;
         let mut fields = own.time_fields(is_kept);
         fields.push(own.field("kinds", "Only the kinds", "1, 30023"));
         let count_by = [
             ("seen at any time", "", CountBy::SeenAtAnyTime),
+            ("held at the last audit", HELD, CountBy::HeldAtLastAudit),
             ("distinct contents", CONTENTS, CountBy::ContentGroups),
         ];
         let count_by = count_by.map(|(text, value, by)| {
@@ -193,9 +198,13 @@ impl Asks for OnRelays {
                 self.periods(doc).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
-            how: HOW
-                .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
-                .into(),
+            how: std::iter::once(match self.ask.count_by {
+                CountBy::HeldAtLastAudit => LEFT,
+                _ => SEEN,
+            })
+            .chain(HOW)
+            .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
+            .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question()
         };
@@ -371,10 +380,14 @@ impl OnRelays {
         });
         let n = &item.numbers;
         let unit = self.unit();
+        let on_one = match self.ask.count_by {
+            CountBy::HeldAtLastAudit => "held by one relay only at its last audit".to_owned(),
+            _ => format!("seen on one {unit} only"),
+        };
         let answer = Answer {
             value: fmt::share(n.one_relay_share),
             words: fmt::said(&format!(
-                "{events} of {month} were seen on one {unit} only{}",
+                "{events} of {month} were {on_one}{}",
                 state.words()
             )),
             change: then,
@@ -400,7 +413,7 @@ impl OnRelays {
             .flat_map(|item| &item.numbers.buckets)
             .map(|b| b.relays_max)
             .max()?;
-        let bars = Bars::up_to(most);
+        let bars = Bars::up_to(most, self.ask.count_by == CountBy::HeldAtLastAudit);
         let plot = Plot {
             x: Axis::Buckets {
                 names: bars.names.clone(),
@@ -582,9 +595,10 @@ pub(in crate::web) struct Bars {
 }
 
 impl Bars {
-    /// The columns up to that of `most` relays.
-    pub(in crate::web) fn up_to(most: u32) -> Bars {
-        let from = FROM.into_iter().take_while(|from| *from <= most).collect();
+    /// The columns up to that of `most` relays. `has_none`: with one for the events on no relay.
+    pub(in crate::web) fn up_to(most: u32, has_none: bool) -> Bars {
+        let from = FROM.into_iter().filter(|from| *from > 0 || has_none);
+        let from = from.take_while(|from| *from <= most).collect();
         let mut bars = Bars {
             names: Vec::new(),
             from,

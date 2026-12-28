@@ -274,7 +274,7 @@ pub struct RemovalFields {
     /// The events that the relay dropped after a newer version came.
     pub superseded: u64,
     /// The events that the relay dropped after a deletion or vanish request; null while the targets of these requests are
-    /// not known here, and those events are then in `unexplained`.
+    /// not known here, and those events are then in `expired` or `unexplained`.
     pub deleted: Option<u64>,
     /// The events that the relay dropped after their expiration time.
     pub expired: u64,
@@ -303,19 +303,13 @@ impl Removals {
             month,
             retention: gone.retention,
             superseded: gone.superseded,
-            deleted: Some(gone.deleted),
+            deleted: gone.deleted,
             expired: gone.expired,
             unexplained: gone.unexplained,
             back,
             audited,
             unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
         })
-    }
-
-    /// The same where the targets of the requests to delete are not known, so that no cause is `deleted`.
-    pub fn without_requests(mut self) -> Removals {
-        self.0.deleted = None;
-        self
     }
 }
 

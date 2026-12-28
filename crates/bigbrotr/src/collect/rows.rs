@@ -53,6 +53,7 @@ use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
 use super::stages::{States, Tally};
+use crate::config::REQUESTS_MAX;
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::probe;
@@ -472,6 +473,10 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays with a history request that waits for their host now, with the host (`Status::host_wait`).
     pub(super) host_waits: BTreeMap<RelayId, String>,
+    /// Those of them whose request waits for a new connection, not for the pace of the host.
+    pub(super) dial_waits: BTreeSet<RelayId>,
+    /// The relays whose host a higher `requests_per_minute` gives more pace.
+    pub(super) at_key: BTreeSet<RelayId>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
     /// The flow fills it in.
@@ -721,6 +726,12 @@ impl Rows {
                 }
                 if host_wait {
                     seen.host_waits.insert(*relay, url.host().to_owned());
+                    if self.table.dial_waits(&url) {
+                        seen.dial_waits.insert(*relay);
+                    }
+                }
+                if self.table.held_by_key(&url, REQUESTS_MAX) {
+                    seen.at_key.insert(*relay);
                 }
                 seen.hosts.insert(url.host().to_owned());
             }

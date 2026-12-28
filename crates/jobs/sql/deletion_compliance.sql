@@ -89,41 +89,48 @@ WITH
     WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND ins <= {d:UInt16}
       AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     GROUP BY created_at, id, r),
+  -- every one, as the first says whether a target was gone when its request came
   horizons AS (
-    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-           groupArray((at, t_from, t_min, skipped, access = 'auth')) AS rows
-    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
+    SELECT r, k_from, groupArray((at, t_from, t_min, auth)) AS rows
+    FROM horizon_ranges(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}, every = 1) GROUP BY r, k_from),
   audits AS (
     SELECT relay AS r, groupArray((ended, t_from, t_to, skipped, auth)) AS rows
     FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)
 SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), countIf(class = 3), {d:UInt16}
 FROM (
-  WITH at -> arrayLast(k -> k.1 <= at, marks).2 = 1 AS in_force
-  SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca,
+  SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca, arrayMax(h.seen) AS last_seen,
          -- the horizons that prove something of the target (docs/spec/data.md#silence)
-         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.5 OR h.open)
-                                             AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, z.4), horizons.rows)) AS below,
-         -- 2 a sighting, 1 a removal, 0 a back: a removal is in force at a time when the last mark up to it is 1
-         arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen), arrayMap(t -> (t.1, if(t.2 = 'gone', 1, 0)), moves.rows),
-                               arrayMap(t -> (t, 1), below))) AS marks,
-         -- 1 served, 2 announced, 3 removed
+         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.4 OR h.open), horizons.rows)) AS below,
+         -- 2 a sighting, 1 a removal, 0 a back, 4 that the relay served the target by id or to a walk, and 3 an audit
+         -- that asked for the target, after the marks of its time
+         arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen),
+                               arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 1, t.3, 4, 0)), moves.rows),
+                               arrayMap(t -> (t, 1), below), arrayMap(c -> (c.1, 4), arrayFilter(c -> c.2, checks.rows)),
+                               arrayMap(w -> (w.1, 3), arrayFilter(
+                                 w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4)
+                                      AND (w.5 OR h.open), audits.rows)))) AS marks,
+         -- each audit as the last mark before it: a removal is in force at a time when that mark is 1. A lambda over the
+         -- audits that looks into the marks would hold a copy of them for each audit
+         arrayFill(k -> k.2 != 3, marks) AS states,
+         -- 1 served, 2 announced, 3 removed; 0 nothing
          arrayConcat(
            arrayMap(c -> (c.1, if(c.2, 1, 3)), checks.rows),
            arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 3, t.3, 1, 2)), moves.rows),
            arrayMap(t -> (t, 3), below),
-           -- the silence of an audit about a replaced version is no announcement (docs/spec/data.md#silence)
-           arrayMap(w -> (w.1, if(in_force(w.1), 3, 2)),
-                    arrayFilter(w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4)
-                                     AND (w.5 OR h.open) AND (NOT h.superseded OR in_force(w.1)),
-                                audits.rows))) AS said,
+           -- an audit that finds no removal says no more than the relay said before: one that serves the target can leave
+           -- it out of its list. Its silence about a replaced version is no announcement (docs/spec/data.md#silence)
+           arrayMap((k, s) -> (k.1, multiIf(k.2 != 3, 0, s.2 = 1, 3, s.2 = 4, 1, h.superseded, 0, 2)), marks, states)) AS said,
          -- what the relay said an hour after the request or later, and no removal that a sighting came after
          arrayLast(e -> 1, arraySort(arrayFilter(
-           e -> e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > arrayMax(h.seen)), said))).2 AS class
+           e -> e.2 != 0 AND e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > last_seen), said))).2 AS class
   FROM held AS h
   LEFT JOIN moves ON moves.created_at = h.created_at AND moves.id = h.id AND moves.r = h.r
   LEFT JOIN checks ON checks.created_at = h.created_at AND checks.id = h.id AND checks.r = h.r
-  LEFT JOIN horizons ON horizons.r = h.r
+  ASOF LEFT JOIN horizon_kinds(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS q ON q.r = h.r AND q.k_from <= h.kind
+  LEFT JOIN horizons ON horizons.r = h.r AND horizons.k_from = q.k_from
   LEFT JOIN audits ON audits.r = h.r
   -- a target that was gone when the request came is not one that the relay held
-  WHERE NOT in_force(t_req))
+  WHERE arrayLast(k -> k.1 <= t_req, states).2 != 1)
 GROUP BY r, kind
+-- a target carries each audit and each horizon of its relay: small blocks bound them
+SETTINGS max_block_size = 1024, max_joined_block_size_rows = 1024

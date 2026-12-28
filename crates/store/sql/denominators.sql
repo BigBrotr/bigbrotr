@@ -76,14 +76,27 @@ WITH
   -- the relay deleted at the start of a month makes a horizon too, of a few seconds
   gone AS (
     SELECT canonical AS r, groupArray((t_from, t_min)) AS horizons FROM retention
-    WHERE at < cut AND t_from < t_min GROUP BY r),
-  -- of each month the relays with the same skipped kinds, one list for each access and method that covered it; none for
-  -- a relay that covered it with no session or could not hold events of it
+    WHERE at < cut AND t_from < t_min AND kind IS NULL GROUP BY r),
+  -- those of one kind alone say it of that kind: of each relay and month the kinds, as runs. A relay that drops many kinds
+  -- has a row of each in every audit, so no month carries the rows
+  dropped AS (
+    SELECT r, m, arraySort(groupArray((k, k))) AS kinds
+    FROM (
+      SELECT r, k, x.1 AS m
+      FROM (SELECT canonical AS r, assumeNotNull(kind) AS k, t_from AS a, max(t_min) AS b FROM retention
+            WHERE at < cut AND t_from < t_min AND kind IS NOT NULL GROUP BY r, k, a)
+      ARRAY JOIN arrayFilter(x -> a < x.4 AND b > greatest(x.3, {since:UInt64}), months) AS x
+      GROUP BY r, k, x
+      HAVING intervalLengthSum(greatest(a, x.3, {since:UInt64}), least(b, x.4)) > 0.1 * x.5)
+    GROUP BY r, m),
+  -- of each month the relays with the same skipped kinds, one list for each access and method that covered it, with the
+  -- kinds that the relay did not keep; none for a relay that covered it with no session or could not hold events of it
   relays AS (
     SELECT c.x.1 AS m, covering, count() AS n, sum(h.before[c.x.2]) AS w
     FROM (SELECT r, arrayJoin(arrayFilter(x -> last >= x.1, months)) AS x FROM read) AS c
     LEFT JOIN held AS h ON h.r = c.r
     LEFT JOIN gone AS g ON g.r = c.r
+    LEFT JOIN dropped AS d ON d.r = c.r AND d.m = c.x.1
     LEFT JOIN (SELECT m, r, groupArray((kinds_skipped, covered_s)) AS found FROM cov GROUP BY m, r) AS v
            ON v.m = c.x.1 AND v.r = c.r
     GROUP BY m, if(h.is_there AND h.first <= c.x.2
@@ -92,7 +105,7 @@ WITH
                                               arrayFilter(t -> t.1 < c.x.4 AND t.2 > greatest(c.x.3, {since:UInt64}),
                                                           g.horizons) AS of_month),
                                      arrayMap(t -> least(t.2, c.x.4), of_month)) <= 0.1 * c.x.5,
-                   arrayMap(f -> f.1, arrayFilter(f -> f.2 >= 0.9 * c.x.5, v.found)), []) AS covering)
+                   arrayMap(f -> arrayConcat(f.1, d.kinds), arrayFilter(f -> f.2 >= 0.9 * c.x.5, v.found)), []) AS covering)
 SELECT a.x.1 AS month, a.x.2 AS any_kind, a.x.3 AS kind,
        toUInt64(sum(l.n)) AS relays_collected,
        toUInt64(sumIf(l.n, arrayExists(

@@ -101,6 +101,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) credit_cap_bytes: u64,
     /// Null while the credit is above 0.
     pub(crate) credit_zero_since_ms: Option<i64>,
+    /// The most bytes that history receives in a second; null with no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// The governor's reason of its last change.
     pub(crate) reason: String,
     /// The inputs past their threshold.
@@ -352,6 +354,7 @@ impl Parts for View {
             credit_bytes: g.credit,
             credit_cap_bytes: g.cap,
             credit_zero_since_ms: g.credit_zero_since_ms,
+            bandwidth_bytes_per_s: self.limits.bandwidth,
             reason: g.reason.clone(),
             held_by: past
                 .into_iter()
