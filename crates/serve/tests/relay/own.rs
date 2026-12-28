@@ -253,7 +253,11 @@ async fn own_events_have_their_number_at_any_level() {
         ),
         (of(&[&other]), json!(["CLOSED", "s", why])),
     ] {
-        assert_eq!(client.count(&[filter.clone()]).await, want, "{filter}");
+        assert_eq!(
+            client.count(std::slice::from_ref(&filter)).await,
+            want,
+            "{filter}"
+        );
     }
 }
 
