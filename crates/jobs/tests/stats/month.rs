@@ -330,14 +330,15 @@ async fn one_name_rebuilds_the_step() {
             .collect()
     };
     let epoch = state().await[0].1;
-    // The prune took two months without an event of these tables too.
+    // January 2024 is of the rig. October holds the relay list of the author alone, which is the newest one and stays
+    // (docs/spec/data.md#present-state): it is no removed month, and its rows come from the record.
     let of =
         |epoch: i32, kept: &[i32]| absence.map(|table| (table.to_owned(), epoch, kept.to_vec()));
     asked(&rig, absence[1], &[], D + 2).await;
     for table in absence {
         assert_eq!(rows(&rig, table).await, before[table], "{table}");
     }
-    assert_eq!(state().await, of(epoch + 1, &[202_401, 202_610, 202_611]));
+    assert_eq!(state().await, of(epoch + 1, &[202_401, 202_611]));
     asked(&rig, absence[0], &[MONTH], D + 2).await;
     for table in absence {
         assert_eq!(rows(&rig, table).await, Vec::<String>::new(), "{table}");

@@ -205,8 +205,9 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     if !doc.months.is_empty() {
         let mut keeps = Vec::new();
         if doc.what == "months" {
-            keeps.push(vec![
-                "the newest profile, contact list and relay list of each author;".to_owned(),
+            keeps.extend([
+                vec!["the newest profile, contact list and relay list of each author,".to_owned()],
+                vec!["and the requests to delete or to vanish that name one;".to_owned()],
             ]);
         }
         keeps.extend([

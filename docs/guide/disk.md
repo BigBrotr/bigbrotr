@@ -48,8 +48,9 @@ From the least loss to the most:
 ```
 
 The same command without `--dry-run` asks for the month, then deletes. No relay is read while it runs. The statistics keep
-what they counted, and the newest profile, contact list and relay list of each author stay, however old they are. The key
-`keep` does this by itself, by age (`"18 months"`) or by size (`"400GB"`).
+what they counted, and the newest profile, contact list and relay list of each author stay, however old they are. A
+request to delete or to vanish that names one of these stays too. The key `keep` does this by itself, by age
+(`"18 months"`) or by size (`"400GB"`).
 
 What you delete stays in the [backups](backup.md) for some time.
 
