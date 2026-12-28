@@ -497,6 +497,12 @@ struct Way {
 }
 
 impl Way {
+    /// Whether its main table is cut by months and has the rows of a time together: a read of it opens files in each part
+    /// of each month of its range, and so does an estimate.
+    fn is_of_months(&self) -> bool {
+        matches!(self.path.main, Table::Sightings | Table::Text)
+    }
+
     /// Whether a statement of `cost` would hold too many rows (`SORTED`).
     fn is_large(&self, cost: Cost) -> bool {
         let main = &self.source.main;
@@ -1297,10 +1303,10 @@ impl<'q> Reads<'q> {
     ) -> Result<(), ReadError> {
         let f = w.f;
         let by_words = w.ways.iter().any(|way| way.path.main == Table::Text);
-        let slicer = match w.ways.as_slice() {
+        let slicer = match w.ways.iter().any(Way::is_of_months) {
             _ if by_words => Slicer::of_months,
-            [way] if way.path.main == Table::Sightings => Slicer::of_cut,
-            _ => Slicer::new,
+            true => Slicer::of_cut,
+            false => Slicer::new,
         };
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
@@ -1423,11 +1429,16 @@ impl<'q> Reads<'q> {
         let whole = slicer.whole(start.at);
         let mut slice = slicer.next(start.at);
         let is_long = whole.from < slice.from;
-        if slicer.is_new() && is_long && slicer.sees_whole() {
+        // Of a way of months only the slices are asked, so a way in key order cannot be compared with it here.
+        let is_known = !w.ways.iter().any(Way::is_of_months);
+        let is_asked = w.ways.iter().any(|way| !way.is_of_months());
+        if slicer.is_new() && is_long && is_asked {
             if w.ways.len() > 1 && w.ways.iter().any(|way| !way.path.holds_all()) {
                 w.kin = self.kin(w.f, &whole).await?;
             }
-            w.rest = self.costs(w, &whole, start).await?;
+            w.rest = self
+                .costs(w, &whole, start, |way| !way.is_of_months())
+                .await?;
             self.count_events(w, &whole, start).await?;
             // a way that leads to no event shows that the range has none
             let none = |c: &&Cost| w.ways[c.way].events == 0;
@@ -1440,7 +1451,7 @@ impl<'q> Reads<'q> {
             }
             // In key order the engine stops near the last row of the page, so such a way goes first.
             let is_lazy = |c: &&Cost| w.ways[c.way].source.is_lazy();
-            let lazy = w.rest.iter().find(is_lazy).copied();
+            let lazy = w.rest.iter().find(is_lazy).copied().filter(|_| is_known);
             w.lazy = lazy.map(|c| c.way).filter(|_| w.ways.len() > 1);
             let fits = |rows| slicer.fits(&whole, rows) && self.has_room(rows);
             let near = lazy.filter(|c| c.is_near(w.rest[0]) && c.rows.is_some_and(fits));
@@ -1465,7 +1476,7 @@ impl<'q> Reads<'q> {
         }
         let mut halved = false;
         let mut cost = loop {
-            let costs = self.costs(w, &slice, start).await?;
+            let costs = self.costs(w, &slice, start, |_| true).await?;
             let fits = |c: &&Cost| {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
                 c.rows.is_some_and(fits)

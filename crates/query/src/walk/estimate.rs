@@ -257,16 +257,17 @@ impl Reads<'_> {
             .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))
     }
 
-    /// What each way of `w` costs in `slice` from `start`, the least first.
+    /// What each way of `w` that is `asked` costs in `slice` from `start`, the least first.
     pub(super) async fn costs(
         &mut self,
         w: &Walk<'_>,
         slice: &Slice,
         start: &Start,
+        asked: impl Fn(&Way) -> bool,
     ) -> Result<Vec<Cost>, ReadError> {
         let mut known = HashMap::new();
         let mut costs = Vec::new();
-        for way in 0..w.ways.len() {
+        for way in (0..w.ways.len()).filter(|way| asked(&w.ways[*way])) {
             costs.push(self.cost(w, way, slice, start, &mut known).await?);
         }
         costs.sort_by_key(|c| c.all);
