@@ -176,13 +176,13 @@ async fn a_deleted_event_that_a_relay_serves() {
             &served,
             "served",
             None,
-            "not returned when asked by 0 relays · still served by 1 · unknown 0",
+            "not returned when asked by 0 relays · still served by 1 · still announced by 0 · unknown 0",
         ),
         (
             &deleted,
             "absent",
             Some("deleted"),
-            "not returned when asked by 1 relay · still served by 0 · unknown 0",
+            "not returned when asked by 1 relay · still served by 0 · still announced by 0 · unknown 0",
         ),
     ] {
         let id = hex::encode(e.id.0);

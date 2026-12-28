@@ -958,8 +958,11 @@ async fn renders_from_document() {
     }
     let of_file = (d.collect.cold_per_relay, false);
     let (collect, now) = relay_now(&url, &relay_url, of_file, NOW).await.unwrap();
+    // a terminal shows the last error of a socket that is not connected
+    let mut relay: bigbrotr_core::doc::RelayDoc = crate::render::examples::golden("relay");
+    relay.live.as_mut().unwrap().socket = "backoff".to_owned();
     let doc = crate::relay::RelayShown {
-        relay: crate::render::examples::golden("relay"),
+        relay,
         now,
         collect,
         auth: false,

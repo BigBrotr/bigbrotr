@@ -243,7 +243,7 @@ async fn block_row(
     clock: &dyn Clock,
 ) -> Result<Blocked, Error> {
     if l.state != RelayState::Blocked {
-        let now = time(clock);
+        let now = relay_state::after_newest(c, l.id, time(clock)).await?;
         rows::set_state(c, l.id, RelayState::Blocked, now, None).await?;
         relay_state::log(
             c,
@@ -268,7 +268,7 @@ async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Un
     rows::lock(&tx, url).await?;
     let unblocked = match rows::relay_for_update(&tx, url).await? {
         Some(l) if l.state == RelayState::Blocked => {
-            let now = time(clock);
+            let now = relay_state::after_newest(&tx, l.id, time(clock)).await?;
             let state = match relay_state::was_active(&tx, l.id).await? {
                 true => RelayState::Active,
                 false => RelayState::Dormant,

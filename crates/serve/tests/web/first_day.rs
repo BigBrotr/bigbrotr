@@ -478,8 +478,8 @@ async fn author_of_today_has_a_name() {
         // r3 is a read relay
         "2 write relays declared",
         "7 events seen",
-        "Not here: the kinds of its events, the relays that had its events, its followers and other counts, \
-         the followers that it gained and lost (not yet: after the next count). They",
+        "Not here: the kinds of its events, the relays that had its events, the relays of each of its events, \
+         its followers and other counts, the followers that it gained and lost (not yet: after the next count). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
