@@ -1225,10 +1225,10 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
 /// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help
-/// lists the commands that this build has, those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
-/// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
-/// question, `period` of each) and #time-values (the forms), and the nprofile of the
-/// test vectors of NIP-19.
+/// lists the commands that this build has, those of `JobsCmd` among them. Source of truth: the rows of
+/// docs/spec/cli.md#command-tree marked v0.4, docs/spec/cli.md#author-coverage-query and #stats (the flags),
+/// docs/spec/api.md#res-stats (the columns of a question, `period` of each) and #time-values (the forms), and the
+/// nprofile of the test vectors of NIP-19.
 #[test]
 fn v04_tree() {
     let hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
