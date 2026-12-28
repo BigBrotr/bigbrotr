@@ -132,8 +132,9 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             Ok(_) => {
                 let net = self.net;
                 let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);
-                let Some(shaken) = turn.open(Box::pin(shaken)).await else {
-                    return none("its connection would wait for the budget or for the pace");
+                let shaken = match turn.open(Box::pin(shaken)).await {
+                    Ok(shaken) => shaken,
+                    Err(why) => return none(why),
                 };
                 let shaken = shaken.map_err(|failed| failed.reason);
                 let presented = shaken.as_ref().ok().and_then(|s| s.presented.as_ref());

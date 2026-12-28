@@ -70,7 +70,7 @@ impl<R: Resolve + Sync> Asks for Net<R> {
             let turn = self.get_turn(&to).await;
             self.counted(&to).await?;
             let step = Box::pin(get.step(&self.guard, &self.resolver, &self.table));
-            match turn.open(step).await.ok_or(Held::Late)? {
+            match turn.open(step).await.map_err(|_| Held::Late)? {
                 Ok(Step::Done(got)) => break Ok(got),
                 Ok(Step::Redirect { to, .. }) => get = to,
                 Err(Fail::Dial(DialError::Paused(_))) => return Err(self.paused(url)),
@@ -94,7 +94,7 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         // them would be a third connection of the census to the host (docs/spec/census.md#pace, rule 2).
         turn.open(Box::pin(self.pair(sides, until)))
             .await
-            .ok_or(Held::Late)?
+            .map_err(|_| Held::Late)?
     }
 
     fn unit(&self, host: &str, what: Use) -> Option<Unit> {

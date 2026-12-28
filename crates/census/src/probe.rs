@@ -508,7 +508,8 @@ impl<R: Resolve + Sync> Work<'_, R> {
                 &net.resolver,
                 &net.table,
             ))
-            .await?;
+            .await
+            .ok()?;
         match opened {
             Err(Answer::Paused(_)) => None,
             opened => Some((at_ms, opened, place)),

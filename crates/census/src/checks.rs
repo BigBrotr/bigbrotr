@@ -186,6 +186,10 @@ pub(crate) struct Turn {
     opened: bool,
 }
 
+/// Why a dial of a turn went no more (`Turn::open`), in the words of the log.
+const NO_BUDGET: &str = "its connection would wait for the budget";
+const NO_PACE: &str = "its connection would wait for the pace";
+
 impl Turn {
     /// A dial of the turn that still waits for the pace after `wait` goes no more. For a check of a round: at a low pace
     /// the last of `PARALLEL` checks would wait a quarter of an hour, and the round with them, with the probe at its end
@@ -201,21 +205,23 @@ impl Turn {
         back.push(url.clone());
     }
 
-    /// Runs `open`, the one open of the turn, whose dials are to the URLs of the turn, and ends the turn with it. `None`:
-    /// the dial came to wait for a new connection (`Table::holding`). The table of the process has none left for the URL
-    /// or for its host, which the budget rows do not always say: no row counts a dial to a host with no relay. The open
+    /// Runs `open`, the one open of the turn, whose dials are to the URLs of the turn, and ends the turn with it.
+    /// `NO_BUDGET`: the dial came to wait for a new connection (`Table::holding`). The table of the process has none
+    /// left for the URL or for its host, which the budget rows do not always say: no row counts a dial to a host with no relay. The open
     /// ends there, with no connection, and the turn leaves no gap: a dial that waited in the turn would hold every other
     /// open of the census to the host, and so each round, until one comes back. The count of the dial stays in the
-    /// budget rows, which were behind the table. `None` too when the dial waits for the pace after its time
+    /// budget rows, which were behind the table. `NO_PACE`: the dial waits for the pace after its time
     /// (`paced_within`). An open that ended gives back the count of each URL that it did not reach, also one that failed
     /// before the table counted it: a name with no address, an address that the guard refuses; so does one that the pace
     /// held.
-    pub(crate) async fn open<T>(mut self, open: impl Future<Output = T>) -> Option<T> {
+    pub(crate) async fn open<T>(
+        mut self,
+        open: impl Future<Output = T>,
+    ) -> Result<T, &'static str> {
         self.opened = true;
         let reached = |url: &RelayUrl| self.table.reached(url);
         let before: Vec<i64> = self.urls.iter().map(reached).collect();
         let mut late = None;
-        let mut is_late = false;
         let any =
             |waits: fn(&Table, &RelayUrl) -> bool| self.urls.iter().any(|u| waits(&self.table, u));
         let done = {
@@ -224,30 +230,27 @@ impl Turn {
             // The table marks the wait in the poll in which the dial comes to it.
             poll_fn(|cx| {
                 if let Poll::Ready(done) = open.as_mut().poll(cx) {
-                    return Poll::Ready(Some(done));
+                    return Poll::Ready(Ok(done));
                 }
                 if any(Table::holding) {
-                    return Poll::Ready(None);
+                    return Poll::Ready(Err(NO_BUDGET));
                 }
                 let Some(until) = self.until.filter(|_| any(Table::in_line)) else {
                     return Poll::Pending;
                 };
                 let left = || self.clock.sleep(until.saturating_sub(self.clock.now()));
-                is_late = late.get_or_insert_with(left).as_mut().poll(cx).is_ready();
-                match is_late {
-                    true => Poll::Ready(None),
-                    false => Poll::Pending,
-                }
+                let late = late.get_or_insert_with(left).as_mut().poll(cx);
+                late.map(|()| Err(NO_PACE))
             })
             .await
         };
-        if done.is_some() || is_late {
+        if !matches!(done, Err(NO_BUDGET)) {
             let urls = self.urls.iter().zip(before);
             let lost = urls.filter(|(url, before)| reached(url) == *before);
             let mut back = self.back.lock().unwrap_or_else(PoisonError::into_inner);
             back.extend(lost.map(|(url, _)| url.clone()));
         }
-        self.opened = done.is_some();
+        self.opened = done.is_ok();
         done
     }
 }
@@ -1504,19 +1507,19 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             };
             let step = get.step(&self.net.guard, &self.net.resolver, &self.net.table);
             match turn.open(step).await {
-                Some(Ok(Step::Redirect { status, to })) => {
+                Ok(Ok(Step::Redirect { status, to })) => {
                     redirect = Some(status);
                     get = to;
                 }
-                Some(Ok(Step::Done(got))) => {
+                Ok(Ok(Step::Done(got))) => {
                     if let Some(said) = &got.date {
                         let (now_ms, now) = (clock.now_ms(), self.net.clock.now());
                         self.net.offsets.heard(url.host(), said, now_ms, now);
                     }
                     break (s, Ok(got));
                 }
-                Some(Err(e)) => break (s, Err(e)),
-                None => return none("its connection would wait for the budget or for the pace"),
+                Ok(Err(e)) => break (s, Err(e)),
+                Err(why) => return none(why),
             }
         };
         Some(match document(fetched) {
@@ -1676,7 +1679,7 @@ impl<R: Resolve + Sync> Net<R> {
             Kind::Other,
             monitor::MESSAGE_MAX,
         ));
-        Some(match dialed.await? {
+        Some(match dialed.await.ok()? {
             Err(failed) => {
                 let failed = *failed;
                 let peer = failed.peer.map(|p| p.ip());
@@ -1897,15 +1900,15 @@ mod tests {
             clock.sleep(Duration::from_secs(20)).await;
         };
         let of_round = || turn().paced_within(Duration::from_secs(10));
-        assert_eq!(of_round().open(dial()).await, Some(()), "the first turn");
+        assert_eq!(of_round().open(dial()).await, Ok(()), "the first turn");
         let given = || std::mem::take(&mut *back.lock().unwrap());
         given();
         let from = clock.now();
-        assert_eq!(of_round().open(dial()).await, None);
+        assert_eq!(of_round().open(dial()).await, Err(NO_PACE));
         assert_eq!(clock.now() - from, Duration::from_secs(10));
         assert_eq!(given(), std::slice::from_ref(&url));
         assert!(!table.in_line(&url));
-        assert_eq!(turn().open(dial()).await, Some(()));
+        assert_eq!(turn().open(dial()).await, Ok(()));
         assert_eq!(clock.now(), HOUR + Duration::from_secs(20));
     }
 
