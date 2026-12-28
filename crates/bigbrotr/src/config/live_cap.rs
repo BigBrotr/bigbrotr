@@ -62,12 +62,19 @@ impl LiveTraffic {
     }
 
     /// The bytes of a day of each relay of `seeds`, by its line; `None`: it is on none. Those on none count as the largest
-    /// one each, and together at most as the network, as in `Load::listed`.
+    /// one each, and together at most as what the others leave of the network: no relay is taken out for bytes that nobody
+    /// sends, and the sum is that of `Load::listed`. With nothing left each has a byte, until it is measured.
     pub(crate) fn days(&self, seeds: &[Option<usize>]) -> Vec<u64> {
         let line = |seed: &Option<usize>| Some(*self.lines.get(seed.as_ref()?.checked_sub(1)?)?);
-        let others = seeds.iter().filter(|seed| line(seed).is_none()).count();
-        let each = self.network / u64::try_from(others.max(1)).unwrap_or(u64::MAX);
-        let outside = self.outside.min(each);
+        let (mut on_list, mut others) = (0_u64, 0_u64);
+        for seed in seeds {
+            match line(seed) {
+                Some(day) => on_list = on_list.saturating_add(day),
+                None => others += 1,
+            }
+        }
+        let each = self.network.saturating_sub(on_list) / others.max(1);
+        let outside = self.outside.min(each).max(1);
         seeds.iter().map(|s| line(s).unwrap_or(outside)).collect()
     }
 
@@ -281,9 +288,20 @@ mod tests {
             outside: 2_000,
             network: 7_000,
         };
+        let month = |day: u64| day * DAYS_A_MONTH_X10 / 10;
         assert_eq!(traffic(0).days(&[Some(1), None, Some(2)]), [2_000; 3]);
         assert_eq!(traffic(0).days(&[None; 7]), [1_000; 7]);
-        let month = |day: u64| day * DAYS_A_MONTH_X10 / 10;
+        // The one of the list leaves 5,000 of the network to the ten others: all together the network.
+        let mut mixed = vec![None; 11];
+        mixed[0] = Some(1);
+        let days = traffic(0).days(&mixed);
+        assert_eq!((days[0], &days[1..]), (2_000, &[500; 10][..]));
+        assert_eq!(traffic(month(7_010)).live(mixed), 11);
+        let full = LiveTraffic {
+            network: 2_000,
+            ..traffic(0)
+        };
+        assert_eq!(full.days(&[Some(1), None]), [2_000, 1]);
         assert_eq!(traffic(month(7_010)).live(vec![None; 500]), 500);
         assert!(traffic(month(3_500)).live(vec![None; 500]) < 250);
         assert_eq!(traffic(0).days(&[]), [0_u64; 0]);
