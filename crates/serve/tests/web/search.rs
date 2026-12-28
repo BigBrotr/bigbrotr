@@ -220,7 +220,7 @@ async fn search_over_budget() {
 
 // Property (`web::box_routes_free_text`): words in the box lead to the list of their search, as they were written; a secret
 // key leads nowhere; and the line of each request in the log has the template of its route and nothing that was typed.
-// Source of truth: docs/spec/web.md#go and docs/spec/code.md#logs.
+// Source of truth: docs/spec/web.md#home and docs/spec/code.md#logs.
 #[tokio::test]
 async fn box_routes_free_text() {
     let log = log();
