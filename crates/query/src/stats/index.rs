@@ -14,7 +14,8 @@ use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, writte
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks, zaps,
+    no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
+    selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
 use crate::kept::Rests;
@@ -263,6 +264,11 @@ impl Source {
                 by_month(&selective_absence::TABLES, "bigbrotr.selective_absence")
             }
             Question::RelayReach => of(&relay_reach::TABLES, "bigbrotr.relay_reach"),
+            Question::RelayCensus => of(&relay_census::TABLES, "bigbrotr.relay_census_day"),
+            Question::OneGroup => by_month(
+                &one_group::TABLES,
+                "bigbrotr.holder_month WHERE dim = 'cover'",
+            ),
             Question::Zaps => Source {
                 kinds: Reference::Zap.kinds(),
                 ..of(&zaps::TABLES, "bigbrotr.zap_signer_month")

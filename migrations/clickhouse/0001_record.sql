@@ -1824,7 +1824,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
     SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
     SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
-    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month
+    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month, SELECT ON bigbrotr.relay_census_day,
+    SELECT ON bigbrotr.holder_month, SELECT ON bigbrotr.hosts
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -4160,12 +4161,19 @@ WITH
   -- no migrate leaves, every kind counts as one: never an absence that is not proven.
   (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
   -- the newest gone row and back, and the horizons above created_at of each relay, up to the instant
-  removals AS (SELECT c, arraySort(groupArrayIf(tuple(at, what, session), what != 'below')) AS moves,
+  removals AS (SELECT c, arraySort(groupArrayIf(tuple(at, what, session, access), what != 'below')) AS moves,
                       maxIf(at, what = 'back') AS back_at,
                       argMaxIf(tuple(at, session), tuple(at, session), what = 'gone') AS gone_row,
                       arraySort(x -> (x.1, x.2), groupArrayIf(tuple(at, session, access, t_from, t_min, of), what = 'below')) AS horizons
                FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
-                            toString(state) AS what, at, session, '' AS access, toUInt64(0) AS t_from, toUInt64(0) AS t_min,
+                            toString(state) AS what, at, session,
+                            -- of a transition the method of its session: a walk got the event, a set of ids announced it
+                            if((relay, session) IN (
+                                 SELECT relay, id FROM bigbrotr.sessions
+                                 WHERE method = 'req' AND (relay, id) IN (
+                                   SELECT relay, session FROM bigbrotr.transitions
+                                   WHERE created_at = ca AND id = eid AND known = 1 AND state = 'back')), 'req', 'neg') AS access,
+                            toUInt64(0) AS t_from, toUInt64(0) AS t_min,
                             CAST(NULL, 'Nullable(UInt16)') AS of
                      FROM bigbrotr.transitions FINAL
                      WHERE created_at = ca AND id = eid AND known = 1 AND NOT restricted AND at <= t
@@ -4304,7 +4312,7 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
                '{}') AS proof,
        -- every gone and back up to the instant, in their order, each gone with its cause
-       arrayMap(m -> tuple(m.2, toUnixTimestamp64Milli(m.1), m.3, if(m.2 = 'gone', cause_of(m.1), '')), n.moves) AS moves
+       arrayMap(m -> tuple(m.2, toUnixTimestamp64Milli(m.1), m.3, if(m.2 = 'gone', cause_of(m.1), m.4)), n.moves) AS moves
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
           SELECT relay FROM bigbrotr.collect_span WHERE {relay:String} = '' AND first_at <= t

@@ -1,20 +1,26 @@
-//! The relays by country and by network (docs/spec/web.md#map): the second tab of Relays. The relays behind a CDN are one
-//! group outside the countries: the place of their address is the place of the edge.
+//! The relays by country and by network, now and on the last days (docs/spec/web.md#map): the second tab of Relays. The
+//! relays behind a CDN are one group outside the countries: the place of their address is the place of the edge.
 
 use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CollectionRole, Network, RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
+    CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
+    RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
+use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::stats::{self, RelayCensusAsk};
 use bigbrotr_query::{ReadError, RelayFilter};
 
 use super::address::Address;
 use super::blocks::{Answer, Choice, Choices, Source, Title, failed};
-use super::chart::{self, Chart, Compared, Frame, Rank, Ranking, Tables, Under, Whole};
+use super::chart::{
+    self, Axis, Chart, Compared, Frame, Plot, Rank, Ranking, Series, Tables, Under, Value, Whole,
+};
 use super::fmt;
 use super::head::{Share, Visit};
+use super::home::all;
 use super::html::Html;
 use super::page::{Page, Place};
 use super::state;
@@ -23,16 +29,21 @@ use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/map";
 const JSON: &str = "/v1/relays/count";
+const PER_DAY: &str = "/v1/stats/relay-census?by=network";
 const TITLE: &str = "Relays by country and network";
 /// How the page counts.
-const METHOD: [&str; 4] = [
+const METHOD: [&str; 5] = [
     "A place is that of the address on which the relay answered, seen from this installation: the ISO 3166 code of \
      its country in the geo database that the operator gave.",
     "The addresses are distinct: two relays on one server count once.",
     "An address in the shipped CDN ranges is the edge of the CDN, not the relay: its country would be the country of \
      the edge. So these relays are one group outside the countries, and their addresses are counted apart.",
     "An overlay relay (Tor, I2P, Lokinet) counts its host name as its address, and has no country.",
+    "The relays per day are every relay that answered a check on that UTC day, collected or not, each once with its \
+     aliases. The day of now has no number until it has ended.",
 ];
+/// What the lines are of, on the page and where they are missing.
+const ANSWERED: &str = "Relays that answered, by network";
 /// The countries that the ranked list shows; the numbers under it have them all.
 const COUNTRIES: usize = 10;
 /// The value of the relays behind a CDN, with `by=country`.
@@ -50,41 +61,125 @@ pub(super) async fn map(
     p.done()?;
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let (q, budget) = (visit.query(), visit.budget());
-    let scope = match scope {
-        Some(scope) => scope,
-        None if q
-            .collection()
-            .await?
-            .roles
-            .contains(&CollectionRole::Collect) =>
-        {
-            RelayScope::Collected
-        }
+    let here = q.collection().await?;
+    let scope = scope.unwrap_or(match here.roles.contains(&CollectionRole::Collect) {
+        true => RelayScope::Collected,
         // the scope of what is collected holds no relay here, as in the list
-        None => RelayScope::Known,
-    };
-    let all = RelayFilter {
+        false => RelayScope::Known,
+    });
+    let every = RelayFilter {
         scope,
         ..RelayFilter::default()
     };
     // An overlay relay has no address to place, so the countries are those of the clearnet.
     let clearnet = RelayFilter {
         network: vec![Network::Clearnet],
-        ..all.clone()
+        ..every.clone()
     };
     // One after the other: a request has one slot of its ClickHouse user.
-    let networks = q.relay_counts(&all, RelaysBy::Network, budget).await?;
+    let networks = q.relay_counts(&every, RelaysBy::Network, budget).await?;
     let countries = q.relay_counts(&clearnet, RelaysBy::Country, budget).await;
+    let ask = RelayCensusAsk {
+        by: CensusFact::Network,
+        ..RelayCensusAsk::default()
+    };
+    let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
     let base = visit.page(TITLE);
     let page = MapPage::new(
         base,
         &address,
         &networks,
         countries.as_ref(),
+        per_day,
         app.installation.about.geo,
         tables,
     );
     Ok(Html::of(&page))
+}
+
+/// The relays that answered on each of the last ended days.
+#[derive(Default)]
+struct PerDay {
+    chart: Chart,
+    /// The last of the days, where there is one.
+    last: Option<i64>,
+}
+
+impl PerDay {
+    fn new(here: &CollectionScope, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
+        let (word, why) = match read {
+            Ok(RelayCensusDoc {
+                items: Some(items), ..
+            }) if !items.is_empty() => return PerDay::of(&items),
+            Ok(doc) => {
+                let word = state::word("items", &doc.missing).unwrap_or(MissingWord::NotYet);
+                (word, missing::reason(word, Part::Census, here))
+            }
+            Err(ReadError::NoStatistics(first)) => {
+                let (text, fix) = (first.when(), None);
+                (MissingWord::NotYet, Reason { text, fix })
+            }
+            Err(e) => return PerDay::missing(failed(ANSWERED, &e)),
+        };
+        PerDay::missing(state::block(ANSWERED, word, &why))
+    }
+
+    /// `words` in the place of the chart.
+    fn missing(words: Html) -> PerDay {
+        PerDay {
+            chart: Chart {
+                figure: words,
+                ..Chart::default()
+            },
+            last: None,
+        }
+    }
+
+    /// One line for each network that a relay answered on. A day of the census on which none did is a 0, and a day with no
+    /// census a gap.
+    fn of(items: &[RelayCensus]) -> PerDay {
+        let days = items.iter().filter_map(|i| fmt::last_day(&i.day));
+        let (Some(first), Some(last)) = (days.clone().min(), days.max()) else {
+            return PerDay::default();
+        };
+        let on = |day: i64| {
+            let day = fmt::day(day);
+            items.iter().filter(move |i| i.day == day)
+        };
+        let networks = [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki];
+        let networks = networks.map(Network::as_str).into_iter();
+        let lines: Vec<Series<'_>> = networks
+            .filter(|network| items.iter().any(|i| i.value.as_deref() == Some(network)))
+            .map(|network| {
+                let value = |day| {
+                    let of = on(day).find(|i| i.value.as_deref() == Some(network));
+                    match of {
+                        Some(of) => Value::Whole(fmt::float(of.relays)),
+                        None if on(day).next().is_some() => Value::Whole(0.0),
+                        None => Value::None(MissingWord::NotMeasured.label()),
+                    }
+                };
+                Series {
+                    name: network,
+                    values: (first..=last).map(value).collect(),
+                }
+            })
+            .collect();
+        let frame = Frame {
+            id: "per-day",
+            what: ANSWERED,
+            is_narrow: false,
+        };
+        let plot = Plot {
+            x: Axis::Days { first },
+            period: "Day",
+            unit: "relays",
+        };
+        PerDay {
+            chart: chart::series(&frame, &plot, &lines),
+            last: Some(last),
+        }
+    }
 }
 
 #[derive(Template)]
@@ -109,6 +204,8 @@ struct MapPage<'a> {
     countries: Option<Countries>,
     /// In the place of the countries, when their read failed.
     failed: Option<Html>,
+    /// The relays that answered per day, or why there is no such number.
+    per_day: Html,
     /// The census has a database that gives a place to an address.
     has_geo: bool,
 }
@@ -119,6 +216,7 @@ impl<'a> MapPage<'a> {
         address: &Address,
         networks: &'a RelayCountsDoc,
         countries: Result<&'a RelayCountsDoc, &ReadError>,
+        per_day: PerDay,
         has_geo: bool,
         tables: Tables,
     ) -> MapPage<'a> {
@@ -146,14 +244,21 @@ impl<'a> MapPage<'a> {
         let chart = shown.then(|| ranked(&placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
         let cdn = countries.is_ok().then_some(cdn);
+        let mut sources = vec![source(&by_network), source(&by_country)];
+        sources.extend(per_day.last.map(|last| {
+            Source::new(&["bb.relay_census_day"], (last + 1) * fmt::DAY_MS)
+                .of_list(context.json(PER_DAY.to_owned()))
+        }));
+        let numbers = chart.iter().map(|chart| chart.numbers.clone());
+        let of_days = per_day.last.map(|_| per_day.chart.numbers);
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
                 place: Some(Place::Relays),
                 tables,
-                numbers: chart.iter().map(|chart| chart.numbers.clone()).collect(),
+                numbers: numbers.chain(of_days).collect(),
                 method: METHOD.iter().map(|line| fmt::said(line)).collect(),
-                sources: vec![source(&by_network), source(&by_country)],
+                sources,
                 share: Some(Share {
                     path: PATH.to_owned(),
                     description:
@@ -183,6 +288,7 @@ impl<'a> MapPage<'a> {
                 }
             }),
             failed: countries.err().map(|e| failed("By country", e)),
+            per_day: per_day.chart.figure,
             has_geo,
             networks,
         }
@@ -347,10 +453,18 @@ mod tests {
         let networks = counts("network", &networks);
         let address = Address(Vec::new());
         let (base, tables) = (Page::default(), Tables::Closed);
-        let page = MapPage::new(base, &address, &networks, countries, has_geo, tables);
+        let per_day = PerDay::default();
+        let page = MapPage::new(
+            base, &address, &networks, countries, per_day, has_geo, tables,
+        );
         let html = Html::of(&page).to_string();
-        let main = html.split("<main").nth(1).unwrap().replace("&nbsp;", " ");
-        let parts = main.split('<').filter_map(|part| part.split_once('>'));
+        words(html.split("<main").nth(1).unwrap())
+    }
+
+    /// The text of `html`, one space between two parts.
+    fn words(html: &str) -> String {
+        let html = html.replace("&nbsp;", " ");
+        let parts = html.split('<').filter_map(|part| part.split_once('>'));
         let words: Vec<&str> = parts
             .flat_map(|(_, text)| text.split_whitespace())
             .collect();
@@ -410,6 +524,42 @@ mod tests {
         let early = text(Ok(&doc), true);
         assert!(early.contains("No relay has a country yet"), "{early}");
         assert!(!none.contains("By country </") && !early.contains("not measured: no geo"));
+    }
+
+    // Property: there is one line for each network that a relay answered on in the days; on a day of the census on which
+    // none did it is at 0, and a day with no census is a gap with its word, never a 0. Source of truth:
+    // docs/spec/web.md#map and "unknown is not zero" of #states; the days here.
+    #[test]
+    fn a_day_with_no_census_is_a_gap() {
+        let item = |day: &str, network: &str, relays| RelayCensus {
+            day: day.to_owned(),
+            value: Some(network.to_owned()),
+            relays,
+            counted: relays,
+            share: None,
+            addresses: relays,
+            addresses_cdn: 0,
+        };
+        let per_day = PerDay::of(&[
+            item("2026-12-05", "clearnet", 900),
+            item("2026-12-05", "tor", 40),
+            item("2026-12-06", "clearnet", 910),
+            item("2026-12-08", "clearnet", 920),
+            item("2026-12-08", "tor", 41),
+        ]);
+        assert_eq!(per_day.last, Some(20_795));
+        let numbers = words(per_day.chart.numbers.as_str());
+        for row in [
+            "clearnet, relays tor, relays",
+            "2026-12-05 900 40",
+            "2026-12-06 910 0",
+            "2026-12-07 not measured by this installation 2026-12-08",
+            "2026-12-08 920 41",
+        ] {
+            assert!(numbers.contains(row), "{row}: {numbers}");
+        }
+        assert!(!numbers.contains("i2p"), "{numbers}");
+        assert_eq!(PerDay::of(&[]).last, None);
     }
 
     // Property: where the read of the countries failed, a notice stands in their place, the networks stay, and no number
