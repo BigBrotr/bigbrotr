@@ -26,7 +26,7 @@ use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::{Coordination, Ledger};
-use bigbrotr_store::disk::{self, Guards, Volume};
+use bigbrotr_store::disk::{self, Guards, TableSize, Volume};
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
@@ -699,6 +699,8 @@ pub struct GovernorRow {
     pub largest_partition: Option<PartitionBytes>,
     pub most_parts: Option<PartitionName>,
     pub months: Option<MonthsRow>,
+    /// The largest first.
+    pub tables: Option<Vec<TableSize>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1064,6 +1066,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
         most_parts: read_part(&g.stages, "store", "most_parts"),
         months: read_part(&g.stages, "store", "months"),
+        tables: read_part(&g.stages, "store", "tables"),
     })
 }
 

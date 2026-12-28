@@ -10,6 +10,7 @@ use axum::http::{HeaderMap, header};
 use bigbrotr_core::doc::{CallerLimits, Verdict};
 use bigbrotr_query::{Budget, Query};
 
+use super::blocks::First;
 use super::fmt::{self, To};
 use super::html::Html;
 use super::page::{Page, Reader};
@@ -84,18 +85,21 @@ impl Context {
         Html::of(&OfKind { href, kind })
     }
 
-    /// `kinds 1, 30023`, each number a link.
+    /// `kinds 1, 30023`, each number a link, the first 20 of them: a key can sign events of every kind.
     pub fn kind_links(&self, kinds: &[u16]) -> Html {
         #[derive(Template)]
         #[template(
-            source = r#"{% if kinds.len() == 1 %}kind{% else %}kinds{% endif %} {% for kind in kinds %}{% if !loop.first %}, {% endif %}{{ kind }}{% endfor %}"#,
+            source = r#"{% if kinds.len() == 1 %}kind{% else %}kinds{% endif %} {% for kind in kinds %}{% if !loop.first %}, {% endif %}{{ kind }}{% endfor %}{% if more > 0 %} and {{ fmt::number(more) }} more{% endif %}"#,
             ext = "html"
         )]
         struct Kinds {
             kinds: Vec<Html>,
+            more: usize,
         }
+        let First { rows, more } = First::of(kinds.iter(), 20, |_| 0);
         Html::of(&Kinds {
-            kinds: kinds.iter().map(|kind| self.kind_link(*kind)).collect(),
+            kinds: rows.into_iter().map(|kind| self.kind_link(*kind)).collect(),
+            more,
         })
     }
 

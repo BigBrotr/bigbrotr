@@ -653,14 +653,21 @@
         },
         "history": {
           "title": "History",
-          "description": "The relays whose history is not done.",
+          "description": "The relays that history asks.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history_begun": {
+          "title": "History begun",
+          "description": "Those of `history` that are not done and had a session of history.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history_done": {
           "title": "History done",
-          "description": "The relays whose history is done.",
+          "description": "Those of `history` with no time left to ask.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -706,7 +713,8 @@
         "paused",
         "refusing",
         "history",
-        "history_done"
+        "history_done",
+        "history_begun"
       ]
     },
     "CollectStatus": {
@@ -1212,6 +1220,20 @@
           "format": "uint32",
           "minimum": 0
         },
+        "own_fault_clock": {
+          "title": "Own fault clock",
+          "description": "Of `own_fault`, the relays that wait for the clock.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "own_fault_path": {
+          "title": "Own fault path",
+          "description": "Of `own_fault`, the relays that wait for the network; those in neither count wait for the proxy.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "relay_wait": {
           "title": "Relay wait",
           "description": "Its last session or connection failed, and it is asked again later.",
@@ -1236,7 +1258,9 @@
         "memory",
         "sockets",
         "credit",
-        "own_fault"
+        "own_fault",
+        "own_fault_clock",
+        "own_fault_path"
       ]
     },
     "Imported": {

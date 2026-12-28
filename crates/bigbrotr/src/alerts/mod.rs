@@ -83,6 +83,8 @@ pub(crate) struct Rule {
     /// A person must act on it, so its start and its end are messages: it is `critical`, or it lasts until somebody does
     /// something. The others end by themselves, and are messages with `[alerts] notify = "all"` alone.
     pub(crate) sends: bool,
+    /// The parts of `status` whose own numbers do not say what the alert says, so their answer begins with `says`.
+    pub(crate) tells: &'static [Part],
     /// The sentence of the condition, with its start value and its hold time, for `schema alerts`.
     pub(crate) when: &'static str,
     /// The value as shown while the condition holds now, else `None`.
@@ -100,6 +102,14 @@ pub(crate) struct Rule {
     pub(crate) read: fn(&Inputs, &Alert) -> bool,
     pub(crate) says: &'static str,
     pub(crate) fix: &'static str,
+}
+
+/// A part of `status` that reads the alerts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Part {
+    Collect,
+    Relays,
+    Disk,
 }
 
 impl Rule {
@@ -389,6 +399,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: COLLECTION_PAUSED,
         severity: Severity::Critical,
         sends: true,
+        tells: &[],
         when: "the free space is below the collection guard of the disk, or collect has closed its live subscriptions at it",
         condition: |i| {
             let (free, guards) = (i.disk_free?, i.guards?);
@@ -409,6 +420,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: ENGINE_DOWN,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect],
         when: "ClickHouse has not answered a tick of maintain for 60 s",
         condition: |i| {
             let silent = i.engine_silent_ms;
@@ -430,6 +442,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: POSTGRES_RESTARTS,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect],
         when: "PostgreSQL started again more than once in 10 min",
         condition: |i| restarted("postgres", i.postgres_restarts),
         hold_s: 0,
@@ -446,6 +459,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: CLICKHOUSE_RESTARTS,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect],
         when: "ClickHouse started again more than once in 10 min",
         condition: |i| restarted("clickhouse", i.clickhouse_restarts),
         hold_s: 0,
@@ -462,6 +476,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: CLICKHOUSE_BUSY,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect],
         when: "ClickHouse has refused a statement of a role for 60 s, because it runs as many as it takes",
         condition: |i| i.busy.value(),
         hold_s: 0,
@@ -478,6 +493,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: NOTHING_LIVE,
         severity: Severity::Critical,
         sends: true,
+        tells: &[],
         when: "collect asks relays and none has a live subscription for 10 min",
         condition: |i| {
             let (_, asked) = i.live.filter(|(live, asked)| *live == 0 && *asked > 0)?;
@@ -495,6 +511,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "LiveLagHigh",
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "live lag above 5 s for 5 min",
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_LAG_S)?;
@@ -512,6 +529,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "HistoryCreditZero",
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "the history credit is 0 for 30 min",
         condition: |i| (i.credit? == 0).then(|| "history speed 0 %".to_owned()),
         hold_s: 30 * 60,
@@ -527,6 +545,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: INSERT_REJECTED,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect, Part::Disk],
         when: "any rejected insert; it ends 10 min after the last one",
         condition: |i| {
             let n = i.refused?;
@@ -538,13 +557,14 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         because: &[COLLECTION_PAUSED],
         read: |i, _| i.rejected_total.is_some(),
-        says: "the engine refused an insert: its last defence fired",
+        says: "ClickHouse refused to store what came, its last defence: it is sent again until it is stored",
         fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
     },
     Rule {
         name: "LiveStopped",
         severity: Severity::Critical,
         sends: true,
+        tells: &[],
         when: "live lag above 30 min for 5 min",
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
@@ -571,6 +591,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "DerivedLag",
         severity: Severity::Warn,
         sends: true,
+        tells: &[],
         when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
                day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
                more than 24 h, or a marked day of a read index waits longer, for 60 min",
@@ -620,6 +641,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "DiskLow",
         severity: Severity::Warn,
         sends: true,
+        tells: &[Part::Disk],
         when: "the growth of the last 7 days reaches the history guard in less than 14 days, or the free space \
               below 2 × `disk_free_min` for 10 min",
         condition: |i| {
@@ -643,6 +665,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "ClockOffset",
         severity: Severity::Warn,
         sends: true,
+        tells: &[Part::Collect],
         when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
             let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
@@ -653,13 +676,15 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         because: &[],
         read: |i, _| i.clock_offset_s.is_some(),
-        says: "nothing is signed for the network, and each arrival time is wrong by the offset",
+        says: "the clock of this host is off: nothing is signed for the network, and each arrival time is wrong by the \
+               offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
     Rule {
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "the seen-on-no-other share of one relay above 25% where collect asks 10 relays or more",
         condition: |i| {
             if i.shares.len() < SEEN_ON_NO_OTHER_OF {
@@ -693,6 +718,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "RefusedHigh",
         severity: Severity::Warn,
         sends: false,
+        tells: &[Part::Relays],
         when: "more than 5% of the active hosts refused this installation more than once on the current UTC day",
         condition: |i| {
             let (refused, hosts) = i.refused_hosts;
@@ -712,6 +738,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         sends: true,
+        tells: &[],
         when: "a backup target is set, the last good backup is more than 26 h old (with no backup yet, the target was set \
               more than 26 h ago), and no run that began before that goes on and gave a sign in the last 30 min; or a \
               partition of the newest backup has had no passed proof for 33 days",
@@ -743,6 +770,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: ROLE_DOWN,
         severity: Severity::Critical,
         sends: true,
+        tells: &[Part::Collect],
         when: "the last sign of life of a role that did not stop cleanly is older than 3 ticks (30 s), or its process \
               lives and gave no tick for 10 min, or a census that lives has ended no round of checks for 30 min, or \
               it has no status row 2 min after the start of collect, or it restarted more than 3 times in 10 min",
@@ -760,6 +788,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: ROLE_LATE,
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "the process of a role lives, and its last tick is more than 30 s old, for 1 min",
         condition: |i| roles_late(&i.roles),
         hold_s: 60,
@@ -774,6 +803,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "ListedRelayDown",
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "with an explicit `[collect] relays` list: a listed relay gives no answer for 5 min",
         condition: |i| {
             let down = i.listed_down.iter();
@@ -792,6 +822,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "RelayMapCycle",
         severity: Severity::Warn,
         sends: false,
+        tells: &[],
         when: "the relay map holds an alias chain longer than 8 steps or a cycle",
         condition: |i| {
             let broken = i.map_broken.iter().map(|relay| i.relay(*relay));
@@ -809,6 +840,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupVerifyFailed",
         severity: Severity::Warn,
         sends: true,
+        tells: &[],
         when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ, and the \
                partition of the record is whole",
         condition: |i| {
@@ -829,6 +861,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "RecordPartBroken",
         severity: Severity::Critical,
         sends: true,
+        tells: &[],
         when: "`system.detached_parts` holds a broken or unexpected part of a record table, or a step of `bigbrotr backup \
                verify` found a damaged one on the data disk",
         condition: |i| {
@@ -860,6 +893,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "ScrubFailed",
         severity: Severity::Critical,
         sends: true,
+        tells: &[],
         when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
@@ -879,10 +913,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "CommitSlow",
         severity: Severity::Warn,
         sends: false,
+        tells: &[Part::Collect],
         when: "the limit of the epoch transaction above 5 s for 10 min",
         condition: |i| {
             let ms = i.commit_limit_ms.filter(|ms| *ms > 5_000)?;
-            Some(format!("epoch transaction limit {ms} ms"))
+            let tenths = ms.div_ceil(100);
+            let (s, tenth) = (tenths / 10, tenths % 10);
+            Some(format!("a commit gets up to {s}.{tenth} s, 5 s is usual"))
         },
         hold_s: 10 * 60,
         at_once: None,
@@ -890,14 +927,15 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[COLLECTION_PAUSED],
         // A fresh row with no key: no writer uses a limit.
         read: |i, _| i.fresh,
-        says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
-               one can now hold the chain up to the limit",
+        says: "commits to PostgreSQL take seconds, because the disk or PostgreSQL is slow: each one can hold up what \
+               comes after it",
         fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
     },
     Rule {
         name: "TextIndexStopped",
         severity: Severity::Warn,
         sends: true,
+        tells: &[],
         when: "maintain stopped the text index, because an insert, a merge or its build failed on memory, and the key \
                is still on",
         condition: |i| i.index_stop.as_ref().map(status::index_stopped),
@@ -914,6 +952,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "PartsHigh",
         severity: Severity::Warning,
         sends: false,
+        tells: &[],
         when: "the parts of one partition above 300 for 10 min",
         condition: |i| {
             let p = i.parts.filter(|p| *p > PARTS_HOT)?;
@@ -931,6 +970,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "ChainSlow",
         severity: Severity::Warning,
         sends: false,
+        tells: &[],
         when: "the chain of history above 50% of its epoch for 10 min",
         condition: |i| {
             let l = i.chain.filter(|l| *l > CHAIN_HOT)?;

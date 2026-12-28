@@ -6,12 +6,13 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::PresentLeft;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Class, RelayId};
+use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_net::actor::OwnFault;
 
 use super::Runner;
 use crate::collect::scheduler::ends::{self, ends};
 use crate::collect::scheduler::plan::{self, Far, Inputs, Months};
+use crate::collect::scheduler::ways::Ways;
 use crate::collect::stages::{Progress, Wait};
 use crate::date::Date;
 use crate::status::stages::Received;
@@ -31,7 +32,7 @@ impl Runner {
         match self.fault(relay) {
             // It goes on over the socket that it has.
             Some(OwnFault::Path) if can => {}
-            Some(_) => return Some(Wait::Fault),
+            Some(fault) => return Some(Wait::Fault(fault)),
             None => {}
         }
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
@@ -47,12 +48,12 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, and `waits`
-    /// what `wait_of` said before.
+    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, `ways` what
+    /// those left of the connections, and `waits` what `wait_of` said before.
     pub(super) fn wait(
         &self,
         relay: RelayId,
-        runs: &HashSet<RelayId>,
+        (runs, ways): (&HashSet<RelayId>, &Ways),
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
         credit: u64,
@@ -65,16 +66,20 @@ impl Runner {
                 Wait::Credit
             } else if class.is_some_and(|c| self.lacks.contains(&c)) {
                 Wait::Memory
+            } else if !ways.can(relay) {
+                Wait::Connection
             } else {
                 Wait::Place
             }
         })
     }
 
-    /// The progress of the relays of `inputs`. `Progress::left` waits for the end of the plan.
+    /// The progress of the relays of `inputs`, those of `left` with a window to ask. `Progress::left` waits for the end
+    /// of the plan.
     pub(super) fn progress(
         &self,
         inputs: &Inputs,
+        left: &BTreeMap<RelayId, Window>,
         holding: BTreeSet<String>,
         now_ms: i64,
     ) -> Progress {
@@ -84,19 +89,22 @@ impl Runner {
             .zip(since_ms)
             .map(|(coverage, since_ms)| coverage.pace_since(since_ms))
             .unwrap_or_default();
-        let far: Vec<Far> = (inputs.relays.iter())
-            .map(|r| plan::how_far(r, inputs))
-            .collect();
+        // the reference of its endpoint walks the history of a relay that walks none
+        let asked = || inputs.relays.iter().filter(|r| r.walks_history);
+        let far: Vec<Far> = asked().map(|r| plan::how_far(r, inputs)).collect();
         let mut months = Months::default();
         for f in &far {
             months += f.months;
         }
-        let relays: Vec<ends::Relay> = (inputs.relays.iter().zip(&far))
+        let relays: Vec<ends::Relay> = asked()
+            .zip(&far)
             .filter_map(|(r, far)| {
                 Some(ends::Relay {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
                     months: far.months,
-                    events: coverage.map_or(0, |c| c.events(r.id)),
+                    events: coverage.map_or(0, |c| {
+                        c.events(r.id, plan::range(r, inputs).unwrap_or(Window::EMPTY))
+                    }),
                     pace: paced.get(&r.id).copied().unwrap_or_default(),
                 })
             })
@@ -104,8 +112,11 @@ impl Runner {
         let span = since_ms.map(|s| Duration::from_millis(now_ms.abs_diff(s)));
         let received = coverage.map(|c| c.received());
         Progress {
-            relays: inputs.relays.iter().map(|r| r.id).collect(),
+            relays: asked().map(|r| r.id).collect(),
             left: BTreeMap::new(),
+            begun: asked()
+                .filter(|r| r.top.is_some() && left.contains_key(&r.id))
+                .count(),
             holding,
             months,
             received: received.map(|r| Received {
@@ -143,8 +154,6 @@ fn present(relays: &[Far], since: u64) -> Option<PresentLeft> {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::Window;
-
     use super::*;
     use crate::collect::scheduler::range::Range;
     use crate::collect::scheduler::ways::Ways;
@@ -177,6 +186,7 @@ mod tests {
             recovered: Vec::new(),
             range: Range::default(),
             walks_history: true,
+            sync: None,
         }
     }
 

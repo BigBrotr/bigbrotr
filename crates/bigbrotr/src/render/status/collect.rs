@@ -14,9 +14,10 @@ use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::history::{way_on, why_no_faster};
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, network, over,
-    reads_nothing, relay_facts, runs, state_mark,
+    LABEL, NO_COLLECT, Next, fires, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
+    runs, state_mark, told,
 };
+use crate::alerts::ROLE_DOWN;
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
@@ -42,7 +43,10 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
         return s.end();
     }
     let (sentence, next) = answer(doc, style);
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    let sentence = told(alerts) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
+    fires(&mut s, style, &doc.verdict, alerts, OWN);
     head(&mut s, doc);
     if !style.detail {
         plain(&mut s, doc, style);
@@ -67,7 +71,7 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
     }
     s.gap();
     details(&mut s, doc, style);
-    s.line(&format!("bottleneck now: {}.", bottleneck(doc)));
+    s.line(&format!("{}.", bottleneck(doc)));
     s.end()
 }
 
@@ -82,27 +86,11 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         let why = "Collect does not run: no new event is stored.";
         return (why.to_owned(), start());
     }
-    if let Some(waits) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+    let nothing = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref());
+    if let Some(waits) = nothing.or_else(|| of_network(doc)) {
         return waits;
     }
-    if let Some(n) = &doc.network {
-        if let Some(holds) = n.holds {
-            let why = format!(
-                "The network of this host holds about {holds} connections, fewer than collect needs: the other relays \
-                 are not read."
-            );
-            return (why, Next::Said);
-        }
-        if let Some(broken) = n.broken {
-            let over = over(broken);
-            let why = format!(
-                "The network of this host takes no new connection{over} now. What is open goes on, and collect opens \
-                 the rest as soon as it can."
-            );
-            return (why, Next::Nothing);
-        }
-    }
-    if c.relays.live == 0 && collected(&c.relays) > 0 {
+    if c.relays.live == 0 && c.relays.collected() > 0 {
         let why = "No relay is read live now, so no new event comes in.";
         return (
             why.to_owned(),
@@ -122,7 +110,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
     );
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
-        return (format!("{why} {speed}"), way_on(c, None));
+        return (format!("{why} {speed}"), way_on(c));
     };
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
@@ -130,10 +118,31 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         let (cause, next) = why_late(doc, c);
         return (format!("Collect is behind: {after}. {cause}"), next);
     }
-    (
-        format!("Collect keeps up: {after}. {speed}"),
-        way_on(c, None),
-    )
+    // a collect that starts again and again does not keep up, however short the lag of its last start is
+    let mut alerts = doc.alerts.iter().flatten();
+    let start = match alerts.any(|a| a.name == ROLE_DOWN) {
+        true => "Between two starts",
+        false => "Collect keeps up:",
+    };
+    (format!("{start} {after}. {speed}"), way_on(c))
+}
+
+/// What the network of this host does not carry now.
+fn of_network(doc: &CollectDoc) -> Option<(String, Next)> {
+    let n = doc.network.as_ref()?;
+    if let Some(holds) = n.holds {
+        let why = format!(
+            "The network of this host holds about {holds} connections, fewer than collect needs: the other relays \
+             are not read."
+        );
+        return Some((why, Next::Said));
+    }
+    let over = super::over(n.broken?);
+    let why = format!(
+        "The network of this host takes no new connection{over} now. What is open goes on, and collect opens \
+         the rest as soon as it can."
+    );
+    Some((why, Next::Nothing))
 }
 
 /// Why live is late, by the stage of the bottleneck rule, and what a person does about it: a key of the file with the way
@@ -223,7 +232,7 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
                 ]],
             );
         }
-        network(s, style, doc.network.as_ref(), doc.as_of_ms);
+        super::network(s, style, doc.network.as_ref(), doc.as_of_ms);
         s.row(
             "events",
             &[vec![
@@ -648,15 +657,20 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     memory(s, doc, style);
 }
 
-/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words.
+/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words. `sockets`,
+/// `hosts` and `none` are no stage at its limit (docs/spec/flow.md#status, steps 3 and 4). What holds history then can
+/// still be of this host, so the first sentence alone says it.
 fn bottleneck(doc: &CollectDoc) -> String {
-    let Some(c) = &doc.collect else {
-        return "not known, collect has no state".to_owned();
+    let Some(c) = doc.collect.as_ref().filter(|c| runs(c.state)) else {
+        return "bottleneck now: not known, collect does not run".to_owned();
     };
     let ours = c.bottleneck == "bandwidth" || c.history.held_by.as_deref() == Some("bandwidth");
     let bandwidth = doc.limits.bandwidth_bytes_per_s.filter(|_| ours);
-    bandwidth.map_or_else(
-        || inert_line(&c.bottleneck),
-        |b| format!("history bandwidth ({}/s)", size::text(b)),
-    )
+    if let Some(b) = bandwidth {
+        return format!("bottleneck now: history bandwidth ({}/s)", size::text(b));
+    }
+    match c.bottleneck.as_str() {
+        "none" | "sockets" | "hosts" => "no bottleneck now: no stage is at its limit".to_owned(),
+        stage => format!("bottleneck now: {}", inert_line(stage)),
+    }
 }

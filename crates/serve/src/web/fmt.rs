@@ -2,6 +2,7 @@
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
 use bigbrotr_core::doc::RelaySighting;
+use bigbrotr_core::num;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
 use std::cmp::Ordering;
@@ -27,6 +28,23 @@ pub(super) fn way(seen: &RelaySighting) -> String {
 /// line around it, as a visible escape `\u{202e}`. A template still escapes the result.
 pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
+}
+
+/// `visible`, as much of it as the page writes in `most` bytes, with "…" after a text that is longer. It ends between two
+/// characters of `text`, so never inside an escape.
+pub(super) fn first_bytes(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let said = visible(c.encode_utf8(&mut [0; 4]));
+        used += Html::text(&said).as_str().len();
+        if used > most {
+            out.push('…');
+            break;
+        }
+        out.push_str(&said);
+    }
+    out
 }
 
 /// The same as a string literal of ClickHouse, quotes included.
@@ -203,7 +221,8 @@ pub fn rounded(n: impl Whole) -> Html {
 }
 
 /// A share, from a ratio: one decimal (`97.1 %`); above 0 and under 0.1 % two significant digits (`0.00026 %`), so it
-/// never reads as zero; 0 is `0 %`. A ratio that is no number is `—`: not known.
+/// never reads as zero, and of a part at most 99.9 % (`num::percent`); 0 is `0 %`. A ratio that is no number is `—`: not
+/// known.
 pub fn share(ratio: f64) -> Html {
     match percent(ratio) {
         Some(value) => quantity(&value, "%"),
@@ -213,7 +232,7 @@ pub fn share(ratio: f64) -> Html {
 
 /// The digits of a share.
 pub(super) fn percent(ratio: f64) -> Option<String> {
-    let v = ratio * 100.0;
+    let v = num::percent(ratio);
     if !v.is_finite() {
         return None;
     }
@@ -714,6 +733,23 @@ mod tests {
         ] {
             assert_eq!(lasted(seconds), words);
         }
+    }
+
+    // Property: a share says neither none nor all of what is a part, and all of a sum of shares that rounds down. Source of
+    // truth: the counts, by hand.
+    #[test]
+    fn a_share_of_a_part_is_not_all() {
+        for (ratio, text) in [
+            (0.0, "0"),
+            (0.000_002_6, "0.00026"),
+            (0.971, "97.1"),
+            (999_999.0 / 1_000_000.0, "99.9"),
+            (0.999_999_999_999_999_9, "100.0"),
+            (1.0, "100.0"),
+        ] {
+            assert_eq!(percent(ratio).as_deref(), Some(text), "{ratio}");
+        }
+        assert_eq!(percent(f64::NAN), None);
     }
 
     // Property: the value of a field has no hidden character as it is, and a browser reads the same text back. Source of

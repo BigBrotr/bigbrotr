@@ -829,14 +829,8 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
     let status = known.status.as_ref();
     let collect = status.and_then(|status| status.roles.collect.as_ref());
     let history = collect.map(|collect| &collect.relays);
-    let history = history.filter(|relays| relays.history > 0).map(|relays| {
-        format!(
-            "{} of {} {} done",
-            fmt::count(relays.history_done.into()),
-            fmt::counted(relays.history, "relay"),
-            if relays.history == 1 { "is" } else { "are" }
-        )
-    });
+    let history = history.filter(|relays| relays.history > 0);
+    let history = history.map(|relays| relays.history_words(fmt::count));
     let as_of_ms = status.map_or(0, |status| status.as_of_ms);
     (!kinds.is_empty() || seen.is_some()).then(|| SoFar {
         since: seen.map(|seen| since(seen, as_of_ms)),

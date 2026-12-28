@@ -332,6 +332,10 @@ pub struct HistoryWaits {
     /// The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none
     /// open, or the clock of its host is off while the relay asks for AUTH.
     pub own_fault: u32,
+    /// Of `own_fault`, the relays that wait for the clock.
+    pub own_fault_clock: u32,
+    /// Of `own_fault`, the relays that wait for the network; those in neither count wait for the proxy.
+    pub own_fault_path: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
@@ -866,10 +870,50 @@ pub struct CollectRelays {
     pub paused: u32,
     /// The run of refused rounds is 7 days or more.
     pub refusing: u32,
-    /// The relays whose history is not done.
+    /// The relays that history asks.
     pub history: u32,
-    /// The relays whose history is done.
+    /// Those of `history` with no time left to ask.
     pub history_done: u32,
+    /// Those of `history` that are not done and had a session of history.
+    pub history_begun: u32,
+}
+
+impl CollectRelays {
+    /// Every relay that collect reads or tries to: each is in one of these states.
+    pub fn collected(&self) -> u64 {
+        [
+            self.live,
+            self.beyond_live_budget,
+            self.beyond_traffic,
+            self.connecting,
+            self.spent,
+            self.backoff,
+            self.paused,
+            self.refusing,
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum()
+    }
+
+    /// How far the past is, of every collected relay: `0 of 698 relays done, 357 begun`. A relay that waits for its
+    /// class is not asked yet, so only this total stays the same from the first minute on. `count` writes a number.
+    pub fn history_words(&self, count: impl Fn(u64) -> String) -> String {
+        if self.history == 0 {
+            return "no relay is asked for its past so far".to_owned();
+        }
+        let (all, done) = (self.collected(), self.history_done.into());
+        let relays = if all == 1 { "relay" } else { "relays" };
+        let other = all.saturating_sub(self.history.into());
+        let next = if self.history_done < self.history {
+            format!(", {} begun", count(self.history_begun.into()))
+        } else if other > 0 {
+            format!(", {} not asked", count(other))
+        } else {
+            String::new()
+        };
+        format!("{} of {} {relays} done{next}", count(done), count(all))
+    }
 }
 
 /// 1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies

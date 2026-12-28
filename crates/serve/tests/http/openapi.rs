@@ -493,6 +493,25 @@ fn diff_table() {
             ] } }),
         )
     };
+    // a list with a limit and a key with a form; `body`: the keys that a body needs beside its `kinds`
+    let limited = |most: u64, start: u64, pattern: &str, body: Option<&[&str]>| {
+        let mut document = base();
+        let parameters = &mut document["paths"]["/v1/events"]["get"]["parameters"];
+        let parameters = parameters.as_array_mut().unwrap();
+        parameters.push(json!({ "name": "limit", "description": "The size.",
+            "schema": { "type": "integer", "minimum": 1, "maximum": most, "default": start } }));
+        parameters.push(json!({ "name": "author", "description": "The author.",
+            "schema": { "type": "string", "pattern": pattern } }));
+        if let Some(needed) = body {
+            let mut keys = json!({ "kinds": { "description": "The kinds.", "type": "array", "items": { "type": "integer" } } });
+            for key in needed {
+                keys[key] = json!({ "description": "The ids.", "type": "array", "items": { "type": "string" } });
+            }
+            document["paths"]["/v1/events/query"] = json!({ "post": { "summary": "A query", "responses": {},
+                "requestBody": { "content": { "application/json": { "schema": { "required": needed, "properties": keys } } } } } });
+        }
+        document
+    };
     for (what, older, newer, lines) in [
         ("nothing", base(), base(), vec![]),
         (
@@ -600,6 +619,37 @@ fn diff_table() {
             vec![(
                 "GET /v1/events",
                 "| `month` | added, and required | The month. |",
+            )],
+        ),
+        (
+            "the limits, the start value and the pattern of a parameter",
+            limited(500, 100, "^(a|b)$", None),
+            limited(100, 50, "^a$", None),
+            vec![(
+                "GET /v1/events",
+                "| `author` | changed: string `^(a\\|b)$` is now string `^a$` | The author. |\n\
+                     | `limit` | changed: integer from 1 to 500, default `100` is now integer from 1 to 100, default `50` | The size. |",
+            )],
+        ),
+        (
+            "a key that a body needs, and one that it does not",
+            base(),
+            limited(500, 100, "^a$", Some(&["ids"])),
+            vec![
+                (
+                    "GET /v1/events",
+                    "| `author` | added | The author. |\n| `limit` | added | The size. |",
+                ),
+                ("POST /v1/events/query", "| the route | added | A query |"),
+            ],
+        ),
+        (
+            "a new key of a body",
+            limited(500, 100, "^a$", Some(&[])),
+            limited(500, 100, "^a$", Some(&["ids"])),
+            vec![(
+                "POST /v1/events/query",
+                "| `ids` | added, and required | The ids. |",
             )],
         ),
         (

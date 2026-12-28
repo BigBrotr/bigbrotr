@@ -1,5 +1,6 @@
 //! The coverage of the history (docs/spec/web.md#coverage), over a socket.
 
+use bigbrotr_core::time::created_month;
 use bigbrotr_serve::{http, web};
 
 use crate::chart::{marks, seen_at};
@@ -116,14 +117,21 @@ async fn coverage_parts_add_up() {
     );
 }
 
-// Property (`coverage::one_row_per_relay`): a relay that one method read whole has one row, 100 % and no word of what the
-// other one failed; its own page has a row for each of the two. Source of truth: the rows written here.
+// Property (`coverage::one_row_per_relay`): a relay that one method read whole has one row, how far back that is, no share and
+// no word of what the other one failed; its own page has a row for each of the two. Source of truth: the rows written here.
 #[tokio::test]
 async fn one_row_per_relay() {
     let db = world().await;
     let refused = "INSERT INTO coverage_span SELECT relay, access, 'neg', [], [], [(spans[1].1, spans[1].2, 'refused')], as_of \
         FROM coverage_span FINAL WHERE relay = 1";
     ch(&db, refused).await;
+    let closed = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+        SELECT 990, relay, access, 'req', '{\"since\":0,\"until\":1}', spans[1].1, spans[1].2, now64(3), now64(3), 'ok' \
+        FROM coverage_span FINAL WHERE relay = 1 AND method = 'req'";
+    ch(&db, closed).await;
+    let from =
+        "SELECT toUInt64(spans[1].1) FROM coverage_span FINAL WHERE relay = 1 AND method = 'req'";
+    let from: u64 = db.clickhouse().query(from).fetch_one().await.unwrap();
     let addr = start(app(&db).await, http::api(), web::pages()).await;
     let page = asked(addr, "/coverage?since=2026-11-05&until=2026-11-20", OPS).await;
     let shown = rows(&tags(page.text()), "relays");
@@ -134,7 +142,7 @@ async fn one_row_per_relay() {
     let [row] = of[..] else {
         panic!("one row: {shown:?}");
     };
-    assert!(row.contains(&"100.0\u{a0}%".to_owned()), "{row:?}");
+    assert_eq!(row[2], format!("back to {}", created_month(from)));
     assert_eq!(row.last().unwrap(), "none");
     // the statement is of the method that covered it
     let page = tags(page.text());

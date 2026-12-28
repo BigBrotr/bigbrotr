@@ -29,6 +29,7 @@ use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft};
 use bigbrotr_core::path::Opens;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
+use bigbrotr_net::actor::OwnFault;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
@@ -266,7 +267,7 @@ pub(super) enum Wait {
     /// History has no credit: a disk guard, the quota of the day, or the governor.
     Credit,
     /// A fault of this installation (docs/spec/collect.md#own-fault).
-    Fault,
+    Fault(OwnFault),
 }
 
 /// How far the history of each relay is at a step of the plan.
@@ -276,6 +277,8 @@ pub(super) struct Progress {
     pub(super) relays: BTreeSet<RelayId>,
     /// Those of them with a second left to ask (`plan::left`).
     pub(super) left: BTreeMap<RelayId, Wait>,
+    /// How many of those of `left` had a session of history.
+    pub(super) begun: usize,
     /// The hosts that hold one of those: by their refusal pause, or with no new connection left for it.
     pub(super) holding: BTreeSet<String>,
     pub(super) months: Months,
@@ -301,9 +304,12 @@ impl Progress {
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
                 Wait::Credit => &mut waits.credit,
-                Wait::Fault => &mut waits.own_fault,
+                Wait::Fault(_) => &mut waits.own_fault,
             };
             *n += 1;
+            let fault = |f| u32::from(!host && !dial && *wait == Wait::Fault(f));
+            waits.own_fault_clock += fault(OwnFault::Clock);
+            waits.own_fault_path += fault(OwnFault::Path);
             if host && *wait != Wait::Host && seen.at_key.contains(relay) {
                 waits.host_pace_at_key += 1;
             }
@@ -753,6 +759,7 @@ impl Tally {
                 refusing: s.refusing,
                 history: count(t.run.history.relays.len()),
                 history_done: count(t.run.history.relays.len() - t.run.history.left.len()),
+                history_begun: count(t.run.history.begun),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -1070,18 +1077,20 @@ mod tests {
             Wait::Memory,
             Wait::Place,
             Wait::Place,
-            Wait::Fault,
+            Wait::Fault(OwnFault::Clock),
             Wait::Asked,
             Wait::Credit,
+            Wait::Fault(OwnFault::Proxy),
+            Wait::Fault(OwnFault::Path),
         ];
         t.history(Progress {
-            relays: (1..=13).map(RelayId).collect(),
+            relays: (1..=15).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 13].map(host));
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 15].map(host));
         reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
         reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
         let c = t.collect(1, &reading);
@@ -1096,10 +1105,12 @@ mod tests {
                 memory: 1,
                 sockets: 2,
                 credit: 1,
-                own_fault: 1,
+                own_fault: 3,
+                own_fault_clock: 1,
+                own_fault_path: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (13, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (15, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,
@@ -1298,6 +1309,7 @@ mod tests {
         t.history(Progress {
             relays: BTreeSet::from([RelayId(1), RelayId(2)]),
             left: BTreeMap::from([(RelayId(2), Wait::Host)]),
+            begun: 1,
             holding: BTreeSet::from(["a.example".to_owned()]),
             months: Months { all: 85, done: 3 },
             received: Some(Received {
@@ -1335,6 +1347,7 @@ mod tests {
         assert_eq!(c.lag.live_p95_s, 1.95);
         assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
+        assert_eq!(c.relays.history_begun, 0);
         assert_eq!(c.stages.hosts.holding, 0);
         assert_eq!(c.history.waits, HistoryWaits::default());
         assert_eq!(

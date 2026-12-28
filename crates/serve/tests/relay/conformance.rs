@@ -447,27 +447,25 @@ async fn client(addr: SocketAddr) -> Client {
     Client::with(addr, &headers).await.unwrap()
 }
 
-/// Compares the filters of the read path `of`: of `parts` equal parts of them the one of the number `part`. Of the items
-/// of HTTP the relay leaves some out for each of `reasons` and for no other one.
+/// Compares the filters of the read path `of`: of `parts` equal parts of them, in the order of the file, the one of the
+/// number `part`. Of the items of HTTP the relay leaves some out for each of `reasons` and for no other one.
 async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
-    let filters = filters().into_iter().filter(|filter| path(filter) == of);
-    let filters: Vec<Value> = filters.skip(part).step_by(parts).collect();
+    let filters: Vec<Value> = filters().into_iter().filter(|f| path(f) == of).collect();
+    let filters = filters.chunks(filters.len().div_ceil(parts)).nth(part);
+    let filters = filters.unwrap();
     let db = world().await;
     let addr = served(&db).await;
-    let clients = (0..CLIENTS).map(|n| {
-        let filters = &filters;
-        async move {
-            let mut client = client(addr).await;
-            let mut all = Seen::default();
-            for filter in filters.iter().skip(n).step_by(CLIENTS) {
-                let seen = compared(&mut client, addr, filter).await;
-                all.events += seen.events;
-                for (reason, n) in seen.left_out {
-                    *all.left_out.entry(reason).or_default() += n;
-                }
+    let clients = (0..CLIENTS).map(|n| async move {
+        let mut client = client(addr).await;
+        let mut all = Seen::default();
+        for filter in filters.iter().skip(n).step_by(CLIENTS) {
+            let seen = compared(&mut client, addr, filter).await;
+            all.events += seen.events;
+            for (reason, n) in seen.left_out {
+                *all.left_out.entry(reason).or_default() += n;
             }
-            all
         }
+        all
     });
     let mut left_out: BTreeMap<&str, usize> = BTreeMap::new();
     let mut events = 0;
@@ -493,18 +491,28 @@ mod relay_equals_http {
     const ALL: [&str; 3] = ["level", "restricted", "version"];
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn of_addresses() {
-        equal("addresses", (0, 1), &["level", "version"]).await;
+    async fn of_addresses_one() {
+        equal("addresses", (0, 2), &["level", "version"]).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn of_authors() {
-        equal("authors", (0, 1), &ALL).await;
+    async fn of_addresses_two() {
+        equal("addresses", (1, 2), &["level", "version"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_authors_one() {
+        equal("authors", (0, 2), &ALL).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_authors_two() {
+        equal("authors", (1, 2), &ALL).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_authors_and_kinds_one() {
-        equal("authors and kinds", (0, 2), &["level", "version"]).await;
+        equal("authors and kinds", (0, 2), &ALL).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

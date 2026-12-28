@@ -193,6 +193,7 @@ async fn relay_counts_from_rows() {
             paused: of("refused"),
             refusing: of("refusing"),
             history: 0,
+            history_begun: 0,
             history_done: 0,
         },
         "{rows:?}"
@@ -699,7 +700,7 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
         checks: false,
         table: Some((table.clone(), clock)),
     };
-    // One calm tick gives a credit far above the page of the walk.
+    // The page of the walk is above the cap of `calm`.
     let limits = Governed {
         cap: 1 << 30,
         ..calm()
@@ -709,6 +710,8 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
     role.live(relay, Status::Open).await;
     let mut at = SystemTime::now() + Duration::from_secs(10);
     role.tick(at).await;
+    // The walk dials with a credit alone, and that tick gives none while other tests load the engine.
+    role.pool.credit().set(64 << 20);
 
     // No new connection for an hour; no request of this minute is taken.
     table.told(&url, now_ms() + 3_600_000, 0);

@@ -2152,7 +2152,8 @@ async fn status_rows_tick() {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
-    // A history page of the corpus gives the first relay cold rows; the runner counted 7 ids without a body of it.
+    // A history page of the corpus gives the first relay cold rows; the runner read 7 rows of `refetch` of it. The other
+    // part of the count, the ids of the open pieces, is the stage's: it writes that one each half second.
     role.pool.credit().set(1 << 20);
     read_actors(&role.actors)[&first].history(
         bigbrotr_core::Window {
@@ -2172,21 +2173,25 @@ async fn status_rows_tick() {
             .is_some_and(|&b| b > 0)
     })
     .await;
-    role.board.waiting(HashMap::from([(first, 7)]));
+    role.board.refetches(HashMap::from([(first, 7)]));
 
     // Two ticks between two equal snapshots: the first wrote exactly them, the second had nothing to write. The live
-    // rate of an actor changes with no event, at the end of its span of 10 s, so the pair is tried again until no
-    // change falls into it.
+    // rate of an actor changes with no event, at the end of its span of 10 s, and the stage tells the copies of an open
+    // session up to half a second late, so the pair is tried again until no change falls into it.
+    let held = |role: &Role| {
+        let cold = role.cold.bulk.borrow().clone();
+        (cold, role.board.found_of().clone())
+    };
     let mut s = wall_s();
     let (at, quiet, cold, rows) = loop {
-        let before = (role.snapshots(), role.cold.bulk.borrow().clone());
+        let before = (role.snapshots(), held(&role));
         let at = UNIX_EPOCH + Duration::from_secs(s + 10);
         s += 20;
         role.tick(at).await;
         let rows = status_rows(&db).await;
         role.tick(UNIX_EPOCH + Duration::from_secs(s)).await;
-        if (role.snapshots(), role.cold.bulk.borrow().clone()) == before {
-            break (at, before.0, before.1, rows);
+        if (role.snapshots(), held(&role)) == before {
+            break (at, before.0, before.1.0, rows);
         }
         assert!(
             s < wall_s() + 200,

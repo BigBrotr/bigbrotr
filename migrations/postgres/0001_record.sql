@@ -162,6 +162,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   silence_closes integer,
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
   revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap', 'traffic_limit')),  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
+  history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked')),  -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
   open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
 );
 

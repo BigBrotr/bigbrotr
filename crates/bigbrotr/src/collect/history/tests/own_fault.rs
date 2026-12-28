@@ -37,7 +37,7 @@ async fn ends(
         walks: None,
         pages: 0,
     });
-    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class, false));
+    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class, Part::Every));
     let charge = Charge::default();
     assert!(
         runner
@@ -58,11 +58,12 @@ async fn ends(
 }
 
 /// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe
-/// with no result.
+/// with no result; when it does not, it waits for `fault`.
 async fn fails(
     runner: &mut Runner,
     reports: &mut mpsc::Receiver<Report>,
     relay: RelayId,
+    fault: OwnFault,
 ) -> (Status, bool) {
     let status = ends(runner, reports, relay, false).await;
     runner.probed(relay, None).await;
@@ -70,7 +71,11 @@ async fn fails(
     let [sessions, probes] = [&runner.ladder, &runner.unreached].map(|l| l.waits(relay, soon));
     assert_eq!(sessions, probes, "{relay:?}");
     // `status` says it so too (docs/spec/flow.md#history-progress), but of a relay behind a broken path that has a socket.
-    let said = if sessions { Wait::Relay } else { Wait::Fault };
+    let said = if sessions {
+        Wait::Relay
+    } else {
+        Wait::Fault(fault)
+    };
     let now_ms = i64::try_from(soon).unwrap();
     assert_eq!(runner.wait_of(relay, false, None, now_ms), Some(said));
     let goes_on = runner.fault(relay) == Some(OwnFault::Path);
@@ -102,7 +107,7 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
     let guard = Guard::default().with_tor(proxy);
     let (mut runner, mut reports) = runner_over(&db, &relays, None, guard, None).await;
     for (relay, waits) in [(relays[0].0, false), (relays[1].0, true)] {
-        let got = fails(&mut runner, &mut reports, relay).await;
+        let got = fails(&mut runner, &mut reports, relay, OwnFault::Proxy).await;
         assert_eq!(got, (Status::Interrupted, waits), "{relay:?}");
         runner.audits = Some(AuditPlan {
             of_relay: HashMap::new(),
@@ -133,7 +138,7 @@ async fn a_broken_path_moves_no_ladder() {
     let (mut runner, mut reports) = runner_over(&db, &relays, None, Guard::default(), None).await;
     for (path, waits) in [(Some((1, Path::Broken)), false), (None, true)] {
         runner.parts.table.path(path);
-        let got = fails(&mut runner, &mut reports, id).await;
+        let got = fails(&mut runner, &mut reports, id, OwnFault::Path).await;
         assert_eq!(got, (Status::Interrupted, waits), "{path:?}");
     }
     let later = START_S + 7_200;
@@ -173,7 +178,7 @@ async fn a_wrong_clock_moves_no_ladder() {
     let auth = Some(Identity::new(Arc::new(signer), offset_s));
     let (mut runner, mut reports) = runner_over(&db, &relays, None, Guard::default(), auth).await;
     let reach = |runner: &Runner| runner.reach(r).unwrap().0;
-    let got = fails(&mut runner, &mut reports, r).await;
+    let got = fails(&mut runner, &mut reports, r, OwnFault::Clock).await;
     assert_eq!(got, (Status::RefusedAuth, false));
     assert_eq!(reach(&runner), Reach::Wait);
     clock.send_replace(Some(60));

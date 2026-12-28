@@ -111,7 +111,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
         "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
-                    "refusing": 3, "history": 1812, "history_done": 1211 },
+                    "refusing": 3, "history": 1812, "history_done": 1211, "history_begun": 598 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
@@ -120,7 +120,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
                      "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
-                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
                    "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },
@@ -342,6 +342,7 @@ async fn stale_collect() {
 
     let mut done_above = part(NOW);
     done_above["relays"]["history_done"] = json!(1813);
+    done_above["relays"]["history_begun"] = json!(0);
     let mut no_relays = part(NOW);
     no_relays.as_object_mut().unwrap().remove("relays");
     let mut negative = part(NOW);
@@ -543,12 +544,14 @@ fn work_left_from_the_document() {
 #[test]
 fn bottleneck_reads_collects_credit_only() {
     let d = derived();
-    for (age_ms, work_left, want) in [
-        (31_000, false, "none"),
-        (30_001, false, "none"),
-        (31_000, true, "sockets"),
-        (30_000, false, "permits"),
-        (1_000, false, "permits"),
+    let gone = "bottleneck now: not known, collect does not run.\n";
+    let ours = "bottleneck now: permits.\n";
+    for (age_ms, work_left, want, says) in [
+        (31_000, false, "none", gone),
+        (30_001, false, "none", gone),
+        (31_000, true, "sockets", gone),
+        (30_000, false, "permits", ours),
+        (1_000, false, "permits", ours),
     ] {
         let mut p = part(NOW - age_ms);
         if !work_left {
@@ -559,7 +562,7 @@ fn bottleneck_reads_collects_credit_only() {
         let v = build(&rows(job), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
         assert!(
-            stages.ends_with(&format!("bottleneck now: {want}.\n")),
+            stages.ends_with(&format!("\n{says}")),
             "{age_ms} ms, work left {work_left}: {stages}"
         );
         assert_eq!(v.doc.roles.collect.unwrap().bottleneck, want);
@@ -1039,7 +1042,12 @@ async fn renders_from_document() {
         let first = text::status(&v.doc, &TTY);
         assert!(first.contains("1,642 of 1,812 relays answer"), "{first}");
         let stages = text::collect(&v.collect_part().unwrap(), &TTY);
-        assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
+        // a tick of 2 min ago is of a collect that does not run
+        let now = match at_ms == NOW - 2_000 {
+            true => "bottleneck now: engine.\n",
+            false => "bottleneck now: not known, collect does not run.\n",
+        };
+        assert!(stages.ends_with(now), "{stages}");
     }
     let (collect, now) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
     // a terminal shows the last error of a socket that is not connected

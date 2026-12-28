@@ -18,11 +18,13 @@ mod kind_page;
 mod kinds;
 mod no_holder_left;
 pub(super) mod of_relay;
+mod one_group;
 mod one_month;
 mod over_time;
 mod overlap;
 mod own;
 mod periods;
+mod relay_census;
 mod relay_reach;
 mod replication;
 mod selective_absence;
@@ -62,6 +64,7 @@ use crate::http::params::{self, Params};
 use crate::http::{Pages, Problem};
 
 use over_time::{Earlier, OverTime};
+pub(in crate::web) use over_time::{NEWEST, TWO_FORMS};
 use own::Own;
 pub(in crate::web) use replication::Bars;
 
@@ -91,6 +94,8 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<deletion_compliance::Targets>(pages);
     let pages = of::<no_holder_left::NoneLeft>(pages);
     let pages = of::<selective_absence::Expected>(pages);
+    let pages = of::<one_group::Alone>(pages);
+    let pages = of::<relay_census::Census>(pages);
     of::<relay_reach::Reached>(pages)
 }
 
@@ -292,12 +297,11 @@ async fn answer<Q: Asks>(
     let notice = match read {
         Ok(read) => {
             let (mut question, counted) = asked.shown(&base.context, &read);
-            let next = question.next.clone();
-            if let Some(chart) = question.sources.first_mut() {
+            if let (Some(next), Some(chart)) = (&question.next, question.sources.first_mut()) {
                 // the link under the chart has it already
                 let is_long = over_time::is_long(&asked.own().address);
                 let rows = asked.own().limit(asked.rows());
-                chart.rest = next.map(|next| (rows, (!is_long).then_some(next)));
+                chart.rest = Some((rows, (!is_long).then(|| next.clone())));
             }
             let mut here = None;
             if let Some(word) = question.silent {
@@ -717,7 +721,17 @@ fn related(name: &str) -> &'static [Go] {
         "relay_reach" => &[
             Go::Page("/relays", "Which relays are there?"),
             Go::Page("/map", "Where do the relays answer from?"),
+            Go::Question("relay_census"),
+        ],
+        "relay_census" => &[
+            Go::Page("/relays", "Which relays are there?"),
+            Go::Page("/map", "Where do the relays answer from?"),
+            Go::Question("relay_reach"),
+        ],
+        "one_group" => &[
+            Go::Question("replication"),
             Go::Question("overlap"),
+            Go::Question("relay_census"),
         ],
         "deletions" => &[
             Go::Question("deletion_compliance"),

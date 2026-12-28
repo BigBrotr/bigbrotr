@@ -1,0 +1,13 @@
+$ bigbrotr status collect
+verdict   warn · CommitSlow: a commit gets up to 22.5 s, 5 s is usual
+          more: bigbrotr status collect -v
+Commits to PostgreSQL take seconds, because the disk or PostgreSQL is slow: each
+one can hold up what comes after it. Collect keeps up: a new event is stored 1.9
+s after it arrives. History is as fast as your limit allows: bandwidth, 60MB/s.
+collect   ● running   up 6 d 3 h · last tick 3 s ago
+relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
+          9 wait · 3 refuse
+open      1,744 of 1,812 connections for live · 397 of 400 for history
+events    34.7 stored/s · 336.0 received/s
+traffic   live 10.2 MB/s · history 59.8 MB/s
+memory    collect 2.1 of 2.48 GB

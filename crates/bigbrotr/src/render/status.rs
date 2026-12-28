@@ -33,10 +33,12 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
+use super::stats::sentence;
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
+use crate::status::parts::Fires;
 use crate::status::stages::{LIVE_LAG_S, shared_limit};
 use crate::status::{PRUNE, index_stopped};
 
@@ -161,6 +163,39 @@ pub(crate) fn answer(
         Next::Nothing | Next::Said => Vec::new(),
     };
     s.answer(sentence, &run);
+}
+
+/// What the alerts of a part say, a sentence each with the space after it: it stands before the answer of the numbers,
+/// which do not say it.
+pub(super) fn told(firing: &[Fires]) -> String {
+    let says = |a: &Fires| match a.name.as_str() {
+        // The rule is of every role, up or down; `status collect` tells it of its own restarts alone.
+        alerts::ROLE_DOWN => Some("collect restarts again and again"),
+        name => alerts::rule(name).map(|rule| rule.says),
+    };
+    let said = firing.iter().filter_map(says);
+    said.map(|says| sentence(says) + " ").collect()
+}
+
+/// The alerts that a part tells: the name, what was measured and the ways forward, but for `own`, the command of the
+/// screen. The one of the verdict stands above, and here with `-v` alone.
+pub(super) fn fires(
+    s: &mut Screen<'_>,
+    style: &Style,
+    verdict: &Verdict,
+    alerts: &[Fires],
+    own: &str,
+) {
+    let is_new = |a: &&Fires| style.detail || verdict.reason.as_ref() != Some(&a.name);
+    for alert in alerts.iter().filter(is_new) {
+        s.row(
+            "alert",
+            &[vec![inert_line(&alert.name), inert_line(&alert.value)]],
+        );
+        let mut fixes = inert_all(&alert.fix);
+        fixes.retain(|fix| fix.strip_suffix(" -v").unwrap_or(fix) != own);
+        s.fix(LABEL, &fixes);
+    }
 }
 
 /// `warn`, `BackupLate: last backup 31 h ago`: the state, and the reason with its value.
@@ -493,7 +528,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
 /// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
 /// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
-    let all = collected(r);
+    let all = r.collected();
     if all == 0 {
         return vec!["no relay is read yet".to_owned()];
     }
@@ -543,23 +578,6 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
         .map(|(n, one, many)| counted(style, n.into(), one, many)),
     );
     facts
-}
-
-/// Every relay that collect has an actor for: the one total of the screens.
-pub(super) fn collected(r: &CollectRelays) -> u64 {
-    [
-        r.live,
-        r.beyond_live_budget,
-        r.beyond_traffic,
-        r.connecting,
-        r.spent,
-        r.backoff,
-        r.paused,
-        r.refusing,
-    ]
-    .iter()
-    .map(|n| u64::from(*n))
-    .sum()
 }
 
 /// The end of a value that the rule `name` judges: ` for 2 min, an alert after 5 min !` until it fires, then the mark
@@ -996,22 +1014,9 @@ pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
     })
 }
 
-/// The relays whose history is done, and those that history does not ask.
+/// `0 of 698 relays done, 357 begun`.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
-    let r = &c.relays;
-    if r.history == 0 {
-        return vec!["no relay asked".to_owned()];
-    }
-    let mut facts = vec![format!(
-        "{} of {} done",
-        count(style, r.history_done.into()),
-        relays(style, r.history.into())
-    )];
-    let other = collected(r).saturating_sub(r.history.into());
-    if other > 0 {
-        facts.push(format!("{} not asked", count(style, other)));
-    }
-    facts
+    vec![c.relays.history_words(|n| count(style, n))]
 }
 
 /// `0.4 of 1.5TB this month`, then which relays the cap leaves live; with `!` that it is reached.
@@ -1027,7 +1032,10 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     } else if let Some(c) = (doc.roles.collect.as_ref()).filter(|c| c.relays.beyond_traffic > 0) {
         let r = &c.relays;
         let [live, out] = [r.live, r.beyond_traffic].map(|n| count(style, n.into()));
-        facts.push(format!("live on {live} of {}", relays(style, collected(r))));
+        facts.push(format!(
+            "live on {live} of {}",
+            relays(style, r.collected())
+        ));
         facts.push(format!("{out} out of live are read each hour or each day"));
     }
     s.row("traffic", &[facts]);

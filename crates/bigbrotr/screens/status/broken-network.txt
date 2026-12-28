@@ -8,7 +8,7 @@ census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
 stored    7,204 events on 398 relays · since 2027-02-02 10:12 UTC
           31,880 sightings so far, at 10:14 UTC
-history   0 of 1,812 relays done
+history   0 of 1,812 relays done, 0 begun
 network   takes no new connection over IPv4 now !
           one relay at a time tries it
           opens 1 connection/s, set to 20 · 20/s broke it 1 min ago

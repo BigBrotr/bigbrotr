@@ -11,6 +11,24 @@
 - [First answers](answers.md)
 - [Set up backup and alerts](setup.md)
 
+# Ask
+
+- [Has a relay this event?](presence.md)
+- [How many relays could have had it?](coverage.md)
+- [The ranking and the numbers beside it](ranking.md)
+- [Questions and views](sql-questions.md)
+- [SQL recipes](sql-recipes.md)
+- [Reference analyses](reference-analyses.md)
+- [The follow graph](graph.md)
+- [Bring your own data](bring-your-own-data.md)
+- [Ask with an AI agent (MCP)](mcp.md)
+
+# What a number means
+
+- [How it is counted](methods.md)
+- [What one installation cannot know](not-known.md)
+- [How to cite](cite.md)
+
 # Operate
 
 - [Operate](operate.md)
@@ -21,16 +39,6 @@
 - [Restore](restore.md)
 - [Take over an installation](handover.md)
 - [Remove an installation](remove.md)
-
-# Ask
-
-- [Has a relay this event?](presence.md)
-- [How many relays could have had it?](coverage.md)
-- [Questions and views](sql-questions.md)
-- [SQL recipes](sql-recipes.md)
-- [Reference analyses](reference-analyses.md)
-- [Bring your own data](bring-your-own-data.md)
-- [Ask with an AI agent (MCP)](mcp.md)
 
 # Reference
 

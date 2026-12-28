@@ -78,13 +78,12 @@ static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 14] = [
+const SENTENCES: [(&str, &str); 13] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
         "bigbrotr init",
     ),
-    ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
     (
         "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",
@@ -212,18 +211,10 @@ fn filled(command: &str, first: &str, others: &str) -> String {
 }
 
 /// Why no value makes `text` a command that runs, for each command that it chains with `&&`, without the file that its
-/// output goes to; `unbuilt`: the commands whose arguments this build reads and whose work it does not have.
-fn wrong(text: &str, unbuilt: &[String]) -> Option<String> {
+/// output goes to.
+fn wrong(text: &str) -> Option<String> {
     text.split(" && ").find_map(|command| {
         let command = command.split(" > ").next().unwrap_or(command);
-        let away = |name: &String| {
-            command
-                .strip_prefix("bigbrotr ")
-                .is_some_and(|c| c.starts_with(name.as_str()))
-        };
-        if unbuilt.iter().any(away) {
-            return Some("this build does not run it".to_owned());
-        }
         let mut why = None;
         for first in VALUES {
             for others in VALUES {
@@ -325,18 +316,10 @@ fn exist_where_printed() {
         .iter()
         .map(|f| (f.display().to_string(), std::fs::read_to_string(f).unwrap()))
         .collect();
-    let unbuilt: Vec<String> = texts
-        .iter()
-        .flat_map(|(_, text)| text.split("Failure::unbuilt(\"").skip(1))
-        .filter_map(|rest| rest.split_once('"'))
-        .map(|(name, _)| name.to_owned())
-        .filter(|name| name != "x")
-        .collect();
-    assert!(!unbuilt.is_empty());
 
     let mut bad = Vec::new();
     let mut check = |of: &str, command: &str| {
-        if let Some(why) = wrong(command, &unbuilt) {
+        if let Some(why) = wrong(command) {
             bad.push(format!("{of}: {command}: {}", why.lines().next().unwrap()));
         }
     };
@@ -431,7 +414,7 @@ fn rank_has_its_own_repair() {
         for fix in problem.fix {
             assert!(!fix.contains("bigbrotr rank"), "{fix}");
             if fix.starts_with("bigbrotr ") || fix.starts_with("docker compose ") {
-                assert_eq!(wrong(&fix, &[]), None, "{fix}");
+                assert_eq!(wrong(&fix), None, "{fix}");
             }
         }
     }

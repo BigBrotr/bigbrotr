@@ -1690,6 +1690,7 @@ async fn transfer_survives_a_restart() {
     assert_eq!(zero_since_of_row(&db).await, Some(t));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(r.reason.contains("transfer_per_month"), "{}", r.reason);
+    assert_eq!(r.stages["store"]["quota_used"], true);
     assert_eq!(month_of_row(&db).await.used, 107 * MB);
 
     // A restart: a new governor and new counters on the same row.
@@ -1731,6 +1732,8 @@ async fn transfer_survives_a_restart() {
         (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
     );
     assert_eq!(zero_since_of_row(&db).await, None);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.stages["store"].get("quota_used"), None);
 }
 
 /// The `stages` column of the governor row as JSON text by SQL, parsed here, or `None` when the column is NULL.
@@ -1803,6 +1806,14 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     assert!(events > 0 && tables > events, "{events} {tables}");
+    let of_each: Vec<(String, u64, u64)> = ch
+        .query(
+            "SELECT table, sum(rows), sum(bytes_on_disk) AS bytes FROM system.parts \
+             WHERE database = currentDatabase() AND active GROUP BY table ORDER BY bytes DESC, table",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
     let volume: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
@@ -1824,7 +1835,7 @@ async fn row_carries_collect_part() {
     assert_eq!(
         s["store"],
         serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
-            "most_parts": {"table": "tags", "partition": "0"},
+            "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})
     );

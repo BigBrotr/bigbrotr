@@ -7,33 +7,17 @@ tick was 47 s ago: a write takes long.
 disk      3.19 TB free of 3.64 TB
 used by   clickhouse 412 GB (11 %) · other files 13 GB (0 %)
 growth    clickhouse +1.4 GB/day over 7 days · about 6 years left
-guard     disk_free_min = auto: 1.2 × the largest record partition
-          (events/202705, 26 GB), 10 GB at least = 31 GB
+stops     history below 52 GB free · live below 41 GB free
 
-  when free space is   what stops                           now
-    below 62 GB        alert DiskLow                        3.13 TB above it
-    below 52 GB        history, audit, imports, rebuilds,   3.14 TB above it
-                       compaction, ranking, monthly
-                       statistics
-    below 41 GB        every live subscription, daily       3.15 TB above it
-                       statistics
-    below 31 GB        ClickHouse refuses inserts           3.16 TB above it
+  TABLE       ROWS           SIZE       EACH ROW
+  events        857,204,118  231.45 GB     270 B
+  sightings   8,301,557,004   71.39 GB     8.6 B
+  id_index      857,204,118   41.15 GB    48.0 B
+  by_author     857,204,118   21.43 GB    25.0 B
+  tags        2,144,010,295   19.30 GB     9.0 B
+  by_arrival    857,204,118   13.72 GB    16.0 B
+  by_time       857,204,118   12.86 GB    15.0 B
+  sessions       88,120,411     617 MB     7.0 B
+  4 more                         99 MB
 
-whole months that prune --before can drop at once
-  2026-11      events 22 GB · sightings 4.9 GB
-  2026-12      events 23 GB · sightings 5.2 GB
-  2027-01      events 23 GB · sightings 5.1 GB
-  3 more       events 70 GB · sightings 16 GB
-
-ways forward
-    free space on this file system, or grow it
-                      more room before each threshold
-    bigbrotr prune --before 2027-02 --dry-run
-                      what dropping the months before 2027-02 frees (move since
-                      forward first); the other prune forms free space only
-                      above the history guard
-    a lower level in [collect.kinds]
-                      keep less from now on, after
-                      bigbrotr config env && docker compose up -d
-    move the data to a bigger disk
-                      https://bigbrotr.com/docs/0.5/disk#move
+more      bigbrotr status disk -v

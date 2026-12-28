@@ -465,6 +465,7 @@ async fn unserved_id_covers_window() {
             recovered: Vec::new(),
             range: Range::default(),
             walks_history: true,
+            sync: None,
         }],
         busy: HashSet::new(),
         credit: 1,

@@ -143,6 +143,37 @@ async fn empty_months_are_asked_together() {
     }
 }
 
+// walk::event_in_the_first_second_of_a_month. Property: a relay whose only event lies in the first second of a month is
+// done with that month in one session of history, as with the empty months below it, by pages and by NIP-77 alike: a second
+// at the start of a window has nothing below that could show a cut. Source of truth: docs/spec/collect.md#ranges; the
+// months counted by hand; `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn event_in_the_first_second_of_a_month() {
+    let db = TempDb::new().await;
+    let corpus = synthetic_at(1, DEC_2026);
+    let (_net, relays) = both(&db, corpus.clone(), Nip77::default(), DEC_15_2026).await;
+    let of: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let wiring = Wiring {
+        first_step: (DEC_15_2026 - START_S).div_ceil(STEP_S),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, OCT_2025, wiring).await;
+    let asked = down_to(&db, &mut role, &of, OCT_2025).await;
+    let ids = hex_ids(&corpus);
+    role.until("a sighting of each event on each relay", || async {
+        sighted(&db, of[0]).await == ids && sighted(&db, of[1]).await == ids
+    })
+    .await;
+    role.stop().await;
+    for (i, asked) in asked.iter().enumerate() {
+        let lengths: Vec<usize> = asked
+            .iter()
+            .map(|&(t_from, t_to)| Window { t_from, t_to }.months().count())
+            .collect();
+        assert_eq!(lengths, [1, 2, 4, 8], "{i}");
+    }
+}
+
 // walk::ranges_behind_a_login. Property: a relay that refuses each request before its AUTH is done in ranges as long as
 // those of an open one: each range is asked with no key, refused, and asked once more as it is with `access = auth`;
 // the refusal shortens no range and starts no wait. The history starts 15 months back, as each range behind a login

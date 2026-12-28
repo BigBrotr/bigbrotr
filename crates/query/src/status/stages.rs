@@ -326,6 +326,14 @@ impl Collect {
             ));
             r.history_done = r.history;
         }
+        let left = r.history - r.history_done;
+        if r.history_begun > left {
+            wrong.push(format!(
+                "relays.history_begun {} is above the {left} relays with history left",
+                r.history_begun
+            ));
+            r.history_begun = left;
+        }
         let (ingest, lag, stages) = (&mut self.ingest, &mut self.lag, &mut self.stages);
         let shares = [
             (
@@ -1021,6 +1029,8 @@ mod tests {
             sockets: 1,
             credit: 0,
             own_fault: 1,
+            own_fault_clock: 0,
+            own_fault_path: 0,
         };
         let of = |change: fn(&mut HistoryWaits)| {
             let mut i = Inputs { waits, ..calm() };

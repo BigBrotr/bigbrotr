@@ -124,8 +124,8 @@ pub use relay::{
     WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
-    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, KindKept, ProbeRead, ProbeWrite, RelayAccess,
-    RelayKeeps, RelayWrites, Written, software_name,
+    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
+    ProbeWrite, RelayAccess, RelayKeeps, RelayWrites, Written, software_name,
 };
 pub use stats::{
     AUTHOR_SHARE, Against, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread,
