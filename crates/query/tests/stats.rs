@@ -2183,13 +2183,13 @@ async fn outside(db: &TempDb) {
 async fn most_shared_events_first() {
     let db = world().await;
     let q = query(&db).await;
-    // the relays 1 (B), 2 (A), 4 (C) and 5 (OUTSIDE)
+    // the relays 1 (B), 2 (A), 3 (C) and 5 (OUTSIDE)
     let mut stored = Vec::new();
-    for (a, b, n) in [(1, 2, 7), (1, 4, 9), (1, 5, 7), (2, 4, 1), (4, 5, 30)] {
+    for (a, b, n) in [(1, 2, 7), (1, 3, 9), (1, 5, 7), (2, 3, 1), (3, 5, 30)] {
         stored.push(format!("202609, {a}, {b}, {n}, {FIRST}"));
         stored.push(format!("202609, {b}, {a}, {n}, {FIRST}"));
     }
-    for (relay, n) in [(1, 90), (2, 10), (4, 40), (5, 40)] {
+    for (relay, n) in [(1, 90), (2, 10), (3, 40), (5, 40)] {
         stored.push(format!("202609, {relay}, {relay}, {n}, {FIRST}"));
     }
     let stored: Vec<&str> = stored.iter().map(String::as_str).collect();

@@ -25,7 +25,7 @@ use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, events, fmt, relay, relay_tabs, state};
+use super::{about, events, fmt, question, relay, relay_tabs, state};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
@@ -448,6 +448,8 @@ fn groups(facts: Vec<Fact>) -> Vec<Group> {
 #[template(path = "relay-summary.html")]
 struct Summary<'a> {
     groups: Vec<Group>,
+    /// The row of the relay on the page of the reach, where it has one.
+    reach: Option<String>,
     vantage: Option<String>,
     no_other: Option<NoOther>,
     /// The health of the closed days, or why there is none.
@@ -512,6 +514,9 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
         groups: groups(relay_facts::facts(doc, stats, month)),
+        reach: stats
+            .filter(|stats| stats.reach.is_some())
+            .and_then(|_| question::reach_of(of.visit.context(), of.url)),
         vantage: cells::vantage(&doc.latency.vantage),
         no_other: collection
             .and_then(|c| c.seen_on_no_other.as_ref())

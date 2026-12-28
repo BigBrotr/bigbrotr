@@ -1171,6 +1171,29 @@ async fn the_largest_address_has_its_budget() {
     let before = page(addr, before.unwrap()).await;
     assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
 
+    // so does the document of one relay, or of one pair
+    let one = "relay=wss://r1.example";
+    for (target, wanted) in [
+        (
+            format!("/stats/deletion-compliance?since=all&{six}&{one}"),
+            "of the 8,990 notes of November 2026",
+        ),
+        (
+            format!("/stats/selective-absence?since=all&{six}&{one}"),
+            "of the 699,100 notes of November 2026",
+        ),
+        (
+            "/stats/overlap?since=all&relay_a=wss://r1.example&relay_b=wss://r3.example".to_owned(),
+            "of the events of A of November 2026 were also on B",
+        ),
+    ] {
+        let page = page(addr, &target).await;
+        let doc = document(addr, &page, 0).await;
+        assert!(doc["next"].is_string(), "{target}");
+        let text = words(&page);
+        assert!(text.contains(wanted), "{target}: {text}");
+    }
+
     // the document of the chart ends years before the month of the answer
     let six = kinds.join(",");
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;

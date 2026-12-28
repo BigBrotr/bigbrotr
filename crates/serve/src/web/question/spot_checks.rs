@@ -5,7 +5,7 @@ use bigbrotr_core::doc::{Period, SpotCheckCounts, SpotChecks, SpotChecksDoc};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SpotCheckSort, SpotChecksAsk};
 
-use super::one_month::{Found, RELAYS, found};
+use super::one_month::{Found, RELAYS, found, months_of};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -72,22 +72,27 @@ impl Asks for Answers {
     async fn read(&self, visit: &Visit) -> Result<Self::Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(self.rows());
-        if self.ask.relay.is_some() {
-            let ask = SpotChecksAsk {
-                sort: SpotCheckSort::Relay,
-                ..self.ask.clone()
-            };
-            let doc = stats::spot_checks(q, &ask, paging, budget).await?;
-            return Ok(self.own.of_its_months(doc));
-        }
-        let read = |range, _| {
-            let ask = SpotChecksAsk {
+        let one = self.ask.relay.is_some();
+        let read = |range, is_one: bool| {
+            let mut ask = SpotChecksAsk {
                 range,
                 ..self.ask.clone()
             };
+            if one {
+                // by month: the order of the shares is of many relays
+                ask.sort = SpotCheckSort::Relay;
+            }
+            // the month of one relay is on no later page
+            let paging = match is_one && one {
+                true => all(),
+                false => paging,
+            };
             async move { stats::spot_checks(q, &ask, paging, budget).await }
         };
-        found(&self.own, self.ask.range, read).await
+        match one {
+            true => months_of(&self.own, self.ask.range, read).await,
+            false => found(&self.own, self.ask.range, read).await,
+        }
     }
 
     fn question(&self) -> Question {
@@ -116,7 +121,9 @@ impl Asks for Answers {
         let items = || doc.items.iter().flat_map(|items| items.iter());
         if self.ask.relay.is_some() {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
-            let of_month = items().find(|item| Some(&*item.month) == month);
+            let newest = read.of_answer().items.iter();
+            let mut newest = newest.flat_map(|items| items.iter());
+            let of_month = newest.find(|item| Some(&*item.month) == month);
             question.answer = of_month.map(|item| answer(&periods, item, least));
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods.state_of(month));

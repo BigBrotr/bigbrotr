@@ -9,7 +9,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 
-use super::one_month::{Found, found, of_list};
+use super::one_month::{Found, found, months_of, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
@@ -90,9 +90,17 @@ impl Asks for Pairs {
         let scope = q.collection().await?;
         let paging = self.own.paging(self.rows());
         if self.ask.pair.is_some() {
-            let doc = stats::overlap(q, &self.ask, paging, budget).await?;
+            let read = |range, is_one: bool| {
+                let ask = OverlapAsk {
+                    range,
+                    ..self.ask.clone()
+                };
+                // the month of the answer is on no later page
+                let paging = if is_one { all() } else { paging };
+                async move { stats::overlap(q, &ask, paging, budget).await }
+            };
             return Ok(Read {
-                pairs: self.own.of_its_months(doc),
+                pairs: months_of(&self.own, self.ask.range, read).await?,
                 largest: None,
                 of_one: None,
                 scope,
@@ -179,7 +187,7 @@ impl Asks for Pairs {
         };
         question.under.extend(of_list(&read.scope));
         if self.ask.pair.is_some() {
-            self.of_pair(&mut question, &counted, doc, month);
+            self.of_pair(&mut question, &counted, &read.pairs);
             return (question, counted);
         }
         question.next = self.own.next_of(month, doc.page.next.as_deref());
@@ -510,20 +518,16 @@ impl Pairs {
     }
 
     /// One pair, month by month: the two shares as two lines on one scale.
-    fn of_pair(
-        &self,
-        question: &mut Question,
-        counted: &Counted<'_>,
-        doc: &OverlapDoc,
-        month: Option<&str>,
-    ) {
+    fn of_pair(&self, question: &mut Question, counted: &Counted<'_>, found: &Found<OverlapDoc>) {
+        let (doc, month) = (&found.doc, found.month.as_deref());
         let Some((a, b)) = &self.ask.pair else {
             return;
         };
         let (a, b) = (fmt::visible(a.as_str()), fmt::visible(b.as_str()));
         question.facts.push(Html::text(&format!("A: {a}")));
         question.facts.push(Html::text(&format!("B: {b}")));
-        let own = items(doc).iter().find(|pair| Some(&*pair.month) == month);
+        let mut own = items(found.of_answer()).iter();
+        let own = own.find(|pair| Some(&*pair.month) == month);
         question.answer = own.map(|pair| {
             let answer = Answer {
                 value: fmt::share(pair.a_in_b),

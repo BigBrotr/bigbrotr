@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
 
-use super::own::{Own, month_of};
+use super::own::{Own, month_of, of_one};
 use super::periods::State;
 use super::table::Cell;
 use crate::web::blocks::Choice;
@@ -20,6 +20,9 @@ use crate::web::{relay, state};
 
 /// The rows of a list of relays on one page: so many fit with long names (docs/spec/web.md#speed).
 pub(super) const RELAYS: u16 = 75;
+
+/// The months that are tried for the answer, each a read: one is counted some days after its end.
+const TRIES: usize = 3;
 
 /// A document that has a row for each relay and month.
 pub(super) trait ByMonth {
@@ -71,18 +74,30 @@ pub(super) struct Found<D> {
     /// Its month; none for that of the whole request, which has no number.
     pub month: Option<String>,
     pub doc: D,
+    /// Of one relay, the document of that month where `doc` has a next page and does not go so far.
+    newest: Option<D>,
+}
+
+impl<D> Found<D> {
+    /// The document that has the month of the answer.
+    pub(super) fn of_answer(&self) -> &D {
+        self.newest.as_ref().unwrap_or(&self.doc)
+    }
 }
 
 /// The document of the month of the page. `read` gives that of a range, `true`: a range of one month. The last closed
-/// month is tried first: mostly it has a number, and the whole request can be many pages.
+/// month is tried first, then those before it: a month is counted some days after its end. The whole request can be many
+/// pages, so it is read when none of them has a number.
 pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
     own: &Own,
     asked: Range,
     read: impl Fn(Range, bool) -> F,
 ) -> Result<Found<D>, ReadError> {
-    let closed = own.last_month(&own.newest_day());
-    let mut tried = None;
-    if let Some((month, range)) = closed {
+    let mut tried = own.last_month(&own.newest_day());
+    for _ in 0..TRIES {
+        let Some((month, range)) = tried else {
+            break;
+        };
         let doc = read(range, true).await?;
         let is_closed = last_month(doc.as_of()).is_some_and(|last| month <= last);
         // each other word is of the whole installation
@@ -90,26 +105,74 @@ pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
             .silent()
             .is_some_and(|word| word != MissingWord::NotRecorded);
         if is_silent || is_closed && doc.months().next().is_some() {
-            let month = Some(month);
-            return Ok(Found { month, doc });
+            return Ok(Found {
+                month: Some(month),
+                doc,
+                newest: None,
+            });
         }
-        tried = Some((month, doc));
+        tried = own.month_before(&month);
     }
     let every = read(asked, false).await?;
     let of = own.month_of_answer(every.as_of(), every.months(), every.goes_on());
     let has_one = every.goes_on() || every.months().next().is_some();
-    let Some((month, range)) = of.filter(|_| has_one) else {
+    let (month, doc) = match of.filter(|_| has_one) {
+        Some((month, range)) => (Some(month), read(range, true).await?),
+        None => (None, every),
+    };
+    Ok(Found {
+        month,
+        doc,
+        newest: None,
+    })
+}
+
+/// The document of the months of one relay, or of one pair, and the month of its answer.
+pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
+    own: &Own,
+    asked: Range,
+    read: impl Fn(Range, bool) -> F,
+) -> Result<Found<D>, ReadError> {
+    let doc = read(asked, false).await?;
+    if !doc.goes_on() {
+        let of = own.month_of_answer(doc.as_of(), doc.months(), false);
+        let month = of.map(|(month, _)| month);
         return Ok(Found {
-            month: None,
-            doc: every,
+            month,
+            doc,
+            newest: None,
         });
-    };
-    let doc = match tried {
-        Some((of, doc)) if of == month => doc,
-        _ => read(range, true).await?,
-    };
-    let month = Some(month);
-    Ok(Found { month, doc })
+    }
+    let mut tried = own.last_month(doc.as_of());
+    for _ in 0..TRIES {
+        let Some((month, range)) = tried else {
+            break;
+        };
+        let is_here = doc.months().any(|has| has == month);
+        let alone = match is_here {
+            true => None,
+            false => Some(read(range, true).await?),
+        };
+        if is_here
+            || alone
+                .as_ref()
+                .is_some_and(|doc| doc.months().next().is_some())
+        {
+            return Ok(Found {
+                month: Some(month),
+                doc,
+                newest: alone,
+            });
+        }
+        tried = own.month_before(&month);
+    }
+    // a relay that gave nothing for months: the last month of this page
+    let month = doc.months().last().map(str::to_owned);
+    Ok(Found {
+        month,
+        doc,
+        newest: None,
+    })
 }
 
 impl Own {
@@ -176,11 +239,12 @@ impl Own {
         Cell::name(&format!("{month}{}", state.words()), Some(href))
     }
 
-    /// The document `doc` of one relay, with the month of the answer.
-    pub(super) fn of_its_months<D: ByMonth>(&self, doc: D) -> Found<D> {
-        let of = self.month_of_answer(doc.as_of(), doc.months(), doc.goes_on());
-        let month = of.map(|(month, _)| month);
-        Found { month, doc }
+    /// The month before `month`, where the request has it.
+    fn month_before(&self, month: &str) -> Option<(String, Range)> {
+        let first = month_before(fmt::first_of(month)?, 1);
+        let since = self.given("since").and_then(fmt::first_of);
+        let is_in = self.given("month").is_none() && since.is_none_or(|since| since <= first);
+        is_in.then(|| of_one(&month_of(first)))?
     }
 
     /// The rows after those of this page.
@@ -208,6 +272,6 @@ pub(super) fn of_list(scope: &CollectionScope) -> Option<Html> {
     let relays = scope.relays.filter(|_| scope.scope == CollectionOf::List)?;
     let relays = fmt::counted(relays, "relay");
     Some(fmt::said(&format!(
-        "Among the {relays} that this installation collects"
+        "Of the {relays} this installation collects"
     )))
 }

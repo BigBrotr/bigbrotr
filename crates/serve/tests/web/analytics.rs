@@ -402,9 +402,6 @@ async fn analytics_pages_from_documents() {
     let authors = rows(&absence, "authors");
     assert_eq!(authors.len(), 20);
     assert!(authors[0][4].contains("39 of 40"), "{:?}", authors[0]);
-    for word in ["censor", "evidence", "propagation"] {
-        assert!(!main.to_lowercase().contains(word), "{word}: {main}");
-    }
 
     // how much of the time a relay was reachable, and how fast it answered: two measures
     let target = "/stats/relay-reach";
@@ -546,6 +543,165 @@ async fn overlap_thresholds_in_url() {
     assert!(
         out.contains("not in the stored set") && out.contains("SQL recipe 13"),
         "{out}"
+    );
+}
+
+// Property: while the last closed month waits for its count, a list of relays is of the month before it, also when the
+// request has more rows than one page; and a month that the reader names stays the one of the page. Source of truth: the
+// rows written here, docs/spec/web.md#stats-page, part 2.
+#[tokio::test]
+async fn a_month_that_waits_has_the_one_before_it() {
+    let db = filled().await;
+    for table in [
+        "overlap",
+        "id_checks",
+        "deletion_compliance",
+        "selective_absence",
+    ] {
+        let sql = "DELETE WHERE month >= 202611 SETTINGS mutations_sync = 2";
+        ch(&db, &format!("ALTER TABLE {table} {sql}")).await;
+    }
+    let addr = open(&db).await;
+    for (path, head) in [
+        (
+            "/stats/overlap",
+            "The pairs that share the most events, October 2026",
+        ),
+        ("/stats/spot-checks", "Each relay, October 2026"),
+        ("/stats/deletion-compliance", "Each relay, October 2026"),
+        ("/stats/selective-absence", "Each relay, October 2026"),
+    ] {
+        let text = words(&page(addr, path).await);
+        assert!(text.contains(head), "{path}: {text}");
+        let named = words(&page(addr, &format!("{path}?month=2026-11")).await);
+        assert!(
+            !named.contains("Each relay,") && !named.contains("The pairs that"),
+            "{named}"
+        );
+        assert!(named.contains("November 2026"), "{path}: {named}");
+    }
+}
+
+// Property (`web::analytics_pages_from_documents`, the page of a relay; `stats_words_v08`): the three blocks of the tab
+// Collection have the numbers of the documents that the tab names; and no page of these questions has a word that says more
+// than was measured. Source of truth: the documents over the same socket, docs/EXIT.md#v0.8, row 5.
+#[tokio::test]
+async fn stats_words_v08() {
+    let db = filled().await;
+    let addr = open(&db).await;
+    let relay = page(addr, "/relays/wss/r1.example?view=collection").await;
+    let named = documents(&relay);
+    let doc_of = async |path: &str| {
+        let of = named.iter().find(|of| of.starts_with(path));
+        asked(addr, of.unwrap(), OPS).await.ok()
+    };
+
+    let doc = doc_of("/v1/stats/spot-checks").await;
+    let seen = rows(&relay, "spot-checks");
+    assert_eq!((seen.len(), items(&doc).len()), (11, 11));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["month"].as_str().unwrap());
+        assert!(row[1].starts_with(&share(&item["announced"]["not_served_share"])));
+        assert!(row[3].starts_with(&share(&item["claimed_absent"]["served_share"])));
+    }
+    let doc = doc_of("/v1/stats/deletion-compliance").await;
+    let seen = rows(&relay, "deletion-compliance");
+    assert_eq!((seen.len(), items(&doc).len()), (11, 11));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["month"].as_str().unwrap());
+        let wanted = ["still_announced", "removed"].map(|of| count(&item[of]));
+        assert_eq!((&row[1], &row[3..5]), (&count(&item["told"]), &wanted[..]));
+        // the last cell of all has the line under the table after it
+        assert!(row[5].starts_with(&count(&item["unknown"])), "{row:?}");
+    }
+    let doc = doc_of("/v1/stats/selective-absence").await;
+    let block = within(&relay, "selective-absence");
+    let text = words(block);
+    // the kinds, then the author
+    let seen = rows(&relay, "selective-absence");
+    assert_eq!((seen.len(), items(&doc).len()), (7, 6));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert!(
+            row[0].starts_with(&format!("kind {} ", item["kind"])),
+            "{row:?}"
+        );
+        let wanted = [
+            count(&item["expected"]),
+            share(&item["missing_share"]),
+            count(&item["refused_or_never"]),
+        ];
+        assert_eq!(row[1..4], wanted);
+    }
+    let causes = text
+        .find("An event can be missing for other causes")
+        .unwrap();
+    assert!(causes < text.find(&*seen[0][1]).unwrap(), "{text}");
+
+    let one = "relay=wss%3A%2F%2Fr1.example";
+    for target in [
+        "/stats/arrival-spread".to_owned(),
+        "/stats/no-holder-left".to_owned(),
+        "/stats/spot-checks".to_owned(),
+        format!("/stats/spot-checks?{one}"),
+        "/stats/deletion-compliance".to_owned(),
+        format!("/stats/deletion-compliance?{one}"),
+        "/stats/selective-absence".to_owned(),
+        format!("/stats/selective-absence?{one}"),
+        "/relays/wss/r1.example?view=collection".to_owned(),
+    ] {
+        let page = page(addr, &target).await;
+        let main = words(within(&page, "main")).to_lowercase();
+        for word in [
+            "propagation",
+            "censor",
+            "evidence",
+            "lost from nostr",
+            "availability",
+        ] {
+            assert!(!main.contains(word), "{target}: {word}: {main}");
+        }
+    }
+}
+
+// Property (`web::relay_page_reach`): the page of a relay leads from its reachable share to the row of it, which has the
+// measured, the unknown and the refused hours, both medians with the number of their values, and the network; the time that
+// nothing judged is in no share. Source of truth: `/v1/stats/relay-reach` over the same socket.
+#[tokio::test]
+async fn relay_page_reach() {
+    let db = filled().await;
+    ch(&db, "TRUNCATE TABLE relay_reach").await;
+    // one day of 24 hours: 12 with an answer, 4 with none, 6 that nothing judged, 2 of a refusal
+    ch(
+        &db,
+        &format!(
+            "INSERT INTO relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms) \
+             VALUES (1, {D}, 43200, 14400, 21600, 7200, 6, [80, 90, 200], [120])"
+        ),
+    )
+    .await;
+    let addr = open(&db).await;
+    let relay = page(addr, "/relays/wss/r1.example").await;
+    let sheet = within(&relay, "sheet");
+    let row = links(sheet)
+        .into_iter()
+        .find(|href| href.starts_with("/stats/relay-reach?relay="));
+    let reach = page(addr, row.unwrap()).await;
+    let seen = rows(&reach, "relays");
+    let glued: Vec<String> = seen[0].iter().map(|cell| cell.replace(' ', "")).collect();
+    let wanted = [
+        "wss://r1.example",
+        "clearnet",
+        "75.0%",
+        "16h",
+        "6h",
+        "2h",
+        "6",
+        "90msof3values",
+        "120msof1value",
+    ];
+    assert_eq!(
+        (seen.len(), &glued[..]),
+        (1, &wanted.map(str::to_owned)[..])
     );
 }
 

@@ -11,7 +11,7 @@ use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::one_month::{Found, RELAYS, found, not_recorded};
+use super::one_month::{Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -101,13 +101,17 @@ impl Asks for Expected {
                 sort,
                 ..self.ask.clone()
             };
+            // the month of one relay is on no later page
+            let paging = match is_one && self.ask.relay.is_some() {
+                true => all(),
+                false => paging,
+            };
             async move { stats::selective_absence(q, &ask, paging, budget).await }
         };
-        if self.ask.relay.is_some() {
-            let doc = read(self.ask.range, false).await?;
-            return Ok(self.own.of_its_months(doc));
+        match self.ask.relay {
+            Some(_) => months_of(&self.own, self.ask.range, read).await,
+            None => found(&self.own, self.ask.range, read).await,
         }
-        found(&self.own, self.ask.range, read).await
     }
 
     fn question(&self) -> Question {
@@ -136,7 +140,7 @@ impl Asks for Expected {
         let has_kinds = self.ask.kinds.len() > 1;
         if self.ask.relay.is_some() {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
-            question.answer = self.answer(items(doc), month);
+            question.answer = self.answer(items(read.of_answer()), month);
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
             let every = doc.items.iter().flat_map(|items| items.iter());

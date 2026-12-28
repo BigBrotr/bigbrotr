@@ -40,6 +40,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
@@ -124,6 +125,12 @@ trait Asks: Sized + Send + Sync + 'static {
     fn question(&self) -> Question;
     /// The question with its numbers, and how old they are.
     fn shown<'a>(&'a self, context: &Context, read: &'a Self::Read) -> (Question, Counted<'a>);
+}
+
+/// The row of the relay `url` on the page of the reach.
+pub(super) fn reach_of(context: &Context, url: &RelayUrl) -> Option<String> {
+    let path = <relay_reach::Reached as Asks>::PATH;
+    context.to(path, &format!("?relay={}", escape(url.as_str())))
 }
 
 /// What a question asks, in words.
