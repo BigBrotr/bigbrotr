@@ -1422,6 +1422,9 @@ fn a_relay_of_the_list_counts_alone() {
             "{message}"
         );
         assert_eq!(message.contains(outside), size.is_empty(), "{message}");
+        // One relay stays live above the limit: there are no others.
+        let others = message.contains("and the others are read");
+        assert_eq!(others, relays.len() > 1, "{message}");
         let words = tty.split_whitespace().collect::<Vec<_>>().join(" ");
         let traffic = words.split(" traffic live ").nth(1).unwrap();
         let traffic = traffic.split(" history ").next().unwrap();
@@ -2349,7 +2352,22 @@ fn the_connections_follow_the_registry() {
 
     // A registry with no relay yet: the list says what comes.
     assert_eq!(check("memory = \"5GB\"", 20, url.clone()).0, [20, 20, 20]);
-    grow(1, 1_000);
+    let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
+    let (limit, whole) = (
+        "memory = \"5GB\"\ntransfer_per_month = \"500GB\"",
+        usize::MAX,
+    );
+    let ([listed, live, _], short) = check(limit, whole, url.clone());
+    let others = format!("about {live} of the 1,812 relays are live, and the others");
+    assert!(
+        listed == 1_812 && (61..1_000).contains(&live) && short.iter().any(|w| w.contains(&others)),
+        "{live}: {short:?}"
+    );
+    // Fewer relays than the limit leaves live of the list: none is out of live.
+    grow(1, 60);
+    let few = check(limit, whole, url.clone());
+    assert_eq!(few, ([60, 60, 60], Vec::new()));
+    grow(61, 1_000);
     let guide = spec("../guide/requirements.md");
     assert!(guide.contains("\n| 1,000 | 5 GB |"));
     for relays in [20, 300] {
@@ -2413,7 +2431,6 @@ fn the_connections_follow_the_registry() {
     assert!(short.len() == 1 && short[0].contains(says), "{short:?}");
 
     // A cap leaves about half of them live: both warnings count the relays of the registry.
-    let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
     let ([_, live, _], short) = check(capped, 500, url.clone());
     let says = "every relay that transfer_per_month leaves live gets a live socket";
     let counts = format!("about {live} of the 1,000 relays are live");

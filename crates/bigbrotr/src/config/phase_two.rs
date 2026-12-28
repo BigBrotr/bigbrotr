@@ -135,16 +135,24 @@ pub(crate) fn live_above_the_cap(derived: &Derived) -> Option<Warning> {
         true => String::new(),
         false => format!("{AS_THE_LARGEST}; "),
     };
+    let others = match derived.live_relays {
+        Some(live) => format!(
+            ": about {} of the {} relays are live, and the others are read each hour or each day",
+            thousands(live),
+            thousands(derived.reads),
+        ),
+        // The traffic is that of the list, and the registry has fewer relays.
+        None if derived.reads < derived.load.relays => return None,
+        // One relay alone stays live above the cap.
+        None => String::new(),
+    };
     let message = format!(
         "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-         {outside}{}), above transfer_per_month = {} GB: about {} of the {} relays are live, and the others \
-         are read each hour or each day. Raise transfer_per_month or list fewer relays",
+         {outside}{}), above transfer_per_month = {} GB{others}. Raise transfer_per_month or list fewer relays",
         gb(live_month),
         thousands(derived.load.copies_per_day),
         Seeds::name(derived.seeds_date.as_deref()),
         gb(cap),
-        thousands(derived.live_relays.unwrap_or(derived.reads)),
-        thousands(derived.reads),
     );
     Some(("resources.transfer_per_month", "transfer", message))
 }
