@@ -79,7 +79,7 @@ collect reads the registry every 30 s (start value), and at once when history ma
 
 Why no rotation: rotation closes and reopens sockets in turns, so it loses arrival times anyway; it is a second mechanism for a memory shortage; and its natural order (fewest copies leave first) removes the small relays whose events no other relay has.
 
-Tests: `relays::live_budget_order` (a case table: budget, shares, seed order), `relays::turns_go_to_the_relays_that_give_most` and `addr::pace_turns_follow_the_order` (the order of the turns), `relays::the_relays_that_give_most_connect_first` (the process, at a first start and at a restart after a closed day), `relays::no_rotation` (a relay with a live socket keeps it when a new relay enters), `relays::live_first_under_memory` (a case table of `memory` and active relays: live sockets take the share before the history pool; the history pool never goes below the floor; a share below the fixed parts plus the floor is a `config check` error).
+Tests: `relays::live_budget_order` (a case table: budget, shares, seed order), `relays::turns_go_to_the_relays_that_give_most`, `addr::pace_turns_follow_the_order` and `addr::a_probe_goes_first_and_live_before_history` (the order of the turns), `relays::the_relays_that_give_most_connect_first` (the process, at a first start and at a restart after a closed day), `relays::no_rotation` (a relay with a live socket keeps it when a new relay enters), `relays::live_first_under_memory` (a case table of `memory` and active relays: live sockets take the share before the history pool; the history pool never goes below the floor; a share below the fixed parts plus the floor is a `config check` error).
 
 Release: v0.1 (list), v0.3 (`"discovered"` from the seed list and the census, the computed live budget with live first; it is settled with the meaning of `connections` at the tag `0.1.0`; frozen at v1.0), v0.4 (relays of an imported export folder), v0.5 (discovery, aliases), v0.9 (own URL excluded).
 
@@ -1094,18 +1094,22 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 - **What stays.** The pace holds back new opens only. No connected socket closes for it, and the budgets of a relay and of a host hold beside it.
 - **Too few connections.** When the canary fails for two rounds in a row at 1 a second, while live sockets stay connected and most new connections fail, the network is full: no pace helps. The row then has the number of live sockets, and `status` says what the person can do: set `[resources] connections` to 9/10 of it, because the checks of the census need some, or use a network that holds more. Until then the relays with a socket are read, and the others wait for a place.
 
-`status` says the pace, the value that broke and when ([status/slow-network.txt](../../crates/bigbrotr/screens/status/slow-network.txt), [status/full-network.txt](../../crates/bigbrotr/screens/status/full-network.txt)). Measured with real TCP connections to 1,000 addresses on a path that drops new ones (nftables in a network namespace of its own, 25 min, 2026-12-25):
+`status` says the pace, the value that broke and when ([status/slow-network.txt](../../crates/bigbrotr/screens/status/slow-network.txt), [status/full-network.txt](../../crates/bigbrotr/screens/status/full-network.txt)). Measured with real TCP connections to 1,000 relays on a path that drops new ones (nftables in a network namespace of its own, one run each):
 
 | The path takes | Pace | Live at the end | 95% live after | Dials that failed |
 |---|---|---|---|---|
-| 1.25 new connections a second after a first 320, then "host unreachable" | 20, fixed | 593 of 1,000 | never | 9,419 of 11,610 |
-| the same | learned | 1,000 | 13 min | 452 of 1,912 |
+| 1.25 new connections a second after a first 320, then "host unreachable" | 20, fixed | 593 of 1,000 after 25 min | never | 9,419 of 11,610 |
+| the same (2026-12-28) | learned | 1,000 | 12 min | 684 of 1,999 until all were live |
 | the same, with no answer in place of the refusal | learned | 1,000 | 13 min | 1,541 of 3,727 |
 | 320 in any 4 min | learned | 1,000 | 20 min | 536 of 1,932 |
 
-A line at home behind the NAT of its carrier, as the first two rows, sees this: at the first start about 300 relays connect in 20 s, then every new connection of the line fails for about half a minute, those of other programs too. The connected relays stay, and the others come at 1 or 2 a second: 1,812 relays are live after about half an hour in place of 3 min. For 24 h nothing breaks again; after that the pace is the key again, so a path that got better is used again, and one that did not breaks for some seconds once or twice a day (a model of 5 days with a restart each day: 853 dials fail, against 42,768 at a fixed 20). A person who does not want that writes the pace of the line as the key.
+The other three rows are of 2026-12-25, before the live sockets went first and a round ended at its time. In the second row the canary found the break 49 s after the start. The pace was 1, then 2 and 4 a second, broke again at 4 and at 2, and stays at 1 for 24 h.
 
-Tests: `path::a_path_that_breaks_goes_down_at_once_and_comes_back_by_doubling`, `path::a_bad_evening_ends_by_itself` and the other case tables of the rule, `pace::a_path_that_breaks_paces_the_installation`, `pace::a_full_network_counts_its_connections`, `opens_at_the_learned_pace`, `network_names_its_pace_and_its_connections`, `a_network_that_takes_nothing_is_the_answer`.
+A line that is down is no break. With all 1,000 relays live nothing passed for 8 min (2026-12-28): the pace stayed at 20, the relays waited for the line and not on their ladders, and all were live again 2 min after it was back.
+
+A line at home behind the NAT of its carrier, as the first two rows, sees this: at the first start about 300 relays connect in 20 s, then every new connection of the line fails for about half a minute, those of other programs too. The connected relays stay, and the others come at 1 or 2 a second: 1,812 relays are live after about half an hour in place of 3 min. In the first hour the line can break for some seconds once or twice more, while the pace goes up and finds what the line carries. After 24 h the pace is the key again, so a path that got better is used again, and one that did not breaks once or twice a day in this way (a model of 5 days with a restart each day: 853 dials fail, against 42,768 at a fixed 20). A person who does not want that writes the pace of the line as the key.
+
+Tests: `path::a_path_that_breaks_goes_down_at_once_and_comes_back_by_doubling`, `path::a_bad_evening_ends_by_itself`, `path::dials_that_pass_end_a_break` and the other case tables of the rule, `pace::a_path_that_breaks_paces_the_installation`, `pace::a_full_network_counts_its_connections`, `opens_at_the_learned_pace`, `the_pace_holds_no_check_past_its_round`, `network_names_its_pace_and_its_connections`, `a_network_that_takes_nothing_is_the_answer`.
 
 Release: v0.6.
 

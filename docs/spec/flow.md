@@ -496,7 +496,7 @@ The expected live traffic of the rest of the month is the live bytes of the last
 
 The `governor` row holds: time, credit, cap, `live` (`reading`, `closed`), `bulk` (`may_start`, `days`, `pause`, `stop`), the disk guard (`none`, `history`, `collection`), P, M, L, delayed, rejected, disk free, the ids that wait for a body and the room for them, and the reason of the last change ([data.md#postgresql](data.md#postgresql)).
 
-Tests: `governor::decide` (case tables), `governor::one_slow_chain_holds_nothing` (one slow chain among quick ones holds nothing; six slow ones, or one older than its epoch, halve the credit), `governor::late_tick_reads_every_chain` (8 chains of history end with no tick among them: the next tick has the median of the last 6), `governor::live_goes_on_until_the_collection_guard` (past the history guard every relay is read live; at the collection guard all close).
+Tests: `governor::decide` (case tables), `governor::one_slow_chain_holds_nothing` (one slow chain among quick ones holds nothing; six slow ones, or one older than its epoch, halve the credit), `governor::late_tick_reads_every_chain` (8 chains of history end with no tick among them: the next tick has the median of the last 6), `governor::live_goes_on_until_the_collection_guard` (past the history guard every relay is read live; at the collection guard all close), `flow::live_goes_on_past_the_history_guard` (the same with the process: past the history guard collect stores a new event of live).
 
 Release: v0.2 (governor, credit, the live states), v0.3 (bulk go-ahead for import and maintain, monthly transfer).
 

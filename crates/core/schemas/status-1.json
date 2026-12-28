@@ -1581,6 +1581,7 @@
       "properties": {
         "broke_ms": {
           "title": "Broke",
+          "description": "When it broke the path; null when none did.",
           "type": [
             "integer",
             "null"
@@ -1589,7 +1590,7 @@
         },
         "broke_per_s": {
           "title": "Broke per",
-          "description": "The pace that broke the path last, and when; null when none did.",
+          "description": "The pace that broke the path last; null when none did.",
           "type": [
             "integer",
             "null"
@@ -1599,7 +1600,7 @@
         },
         "broken": {
           "title": "Broken",
-          "description": "The last probe of the census reached nothing: the network takes no new connection now. Of IPv4 at least.",
+          "description": "The network takes no new connection now, of IPv4 at least: a probe of the census reached nothing, and the dials since then fail.",
           "type": "boolean"
         },
         "connections_per_s": {

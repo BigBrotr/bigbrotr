@@ -385,10 +385,10 @@ fn behind() -> CollectDoc {
     doc
 }
 
-/// The network takes two connections a second.
-fn slow_network() -> CollectDoc {
+/// The network takes two connections a second; with `holds`, no more than these at one time.
+fn slow_network(holds: Option<u32>) -> CollectDoc {
     let mut doc = stages();
-    doc.network = on_a_slow_network(None).network.map(|n| NetworkPace {
+    doc.network = on_a_slow_network(holds).network.map(|n| NetworkPace {
         broke_ms: Some(doc.as_of_ms - 7_200_000),
         ..n
     });
@@ -401,7 +401,7 @@ fn slow_network() -> CollectDoc {
 #[test]
 fn a_network_that_takes_nothing_is_the_answer() {
     let first = |holds: Option<u32>, broken| {
-        let mut doc = slow_network();
+        let mut doc = slow_network(None);
         let n = doc.network.as_mut().unwrap();
         (n.holds, n.broken) = (holds, broken);
         let text = super::collect(&doc, &TTY);
@@ -898,7 +898,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
-        ("status/collect-slow-network", part, slow_network()),
+        ("status/collect-slow-network", part, slow_network(None)),
+        ("status/collect-full-network", part, slow_network(Some(320))),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
