@@ -460,7 +460,6 @@ mod tests {
         assert_eq!(at(58), Some(hours(10, 58)), "48 h back from 58 h");
     }
 
-    /// A revisit of `asked` that ended `status`, covered it down to the hour `reached` and started at its top, for 1 s.
     // Property: under `transfer_per_month`, with a backlog of history that takes all the traffic it can, each relay out of
     // live is asked each hour, all of two days, and the backlog gets the rest of the quota. The revisits that are due take
     // their places first, as in the runner. Source of truth: docs/spec/flow.md#transfer, the counts here: with the whole
@@ -519,6 +518,7 @@ mod tests {
         }
     }
 
+    /// A revisit of `asked` that ended `status`, covered it down to the hour `reached` and started at its top, for 1 s.
     fn ended(status: Status, asked: Window, reached: u64) -> Revisited {
         Revisited {
             status,
