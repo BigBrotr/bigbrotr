@@ -473,6 +473,19 @@ pub struct Outcomes {
 }
 
 impl Outcomes {
+    fn won(peer: IpAddr) -> Outcomes {
+        match peer {
+            IpAddr::V4(_) => Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: None,
+            },
+            IpAddr::V6(_) => Outcomes {
+                v4: None,
+                v6: Some(Tcp::Ok),
+            },
+        }
+    }
+
     /// The reason of a dial whose every family failed: the strongest relay evidence of the two, so a family with no
     /// route on this host never hides a relay fault of the other. `monitor` only when no family gave evidence.
     pub fn reason(self) -> DialError {
@@ -879,6 +892,7 @@ pub(crate) async fn direct(
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
     match connect(&checked, deadline).await {
         Ok(won) => {
+            table.raced(Outcomes::won(won.peer.ip()));
             places.iter().for_each(|(_, slot)| slot.reached());
             let local = won.stream.local_addr().ok().map(|a| url::reached(a.ip()));
             let wire = Wire {
@@ -898,6 +912,7 @@ pub(crate) async fn direct(
             Ok((won.stream, wire))
         }
         Err(lost) => {
+            table.raced(lost.outcomes);
             let phases = Phases {
                 dns_ms: dns.dns_ms,
                 ..Phases::lost(lost.started, lost.ended)

@@ -1112,6 +1112,7 @@ impl Role {
                 tally: tally.clone(),
                 pool: pool.clone(),
                 net: net.clone(),
+                table: shared.table.clone(),
                 map: Arc::clone(&map),
                 account: Account::default(),
                 gauges: gauges.clone(),

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::pace::RELAY_CONNS;
+use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
@@ -33,14 +34,16 @@ pub(super) struct Budget {
     /// A count whose PostgreSQL connection ended can be in the row already; then the relay counts one more than it got,
     /// never one less.
     waiting: VecDeque<NewConnection>,
+    /// `[resources] new_connections_per_second`, the most that the pace of the installation can be.
+    key: u32,
 }
 
 impl Budget {
     /// From here on the table reports each new connection, so it is called before any actor dials; the table knows the
-    /// budget of each relay then, with what a collect before this one took.
+    /// budget of each relay then, with what a collect before this one took, and the pace.
     pub(super) async fn start(
         coordination: Coordination,
-        table: Table,
+        (table, key): (Table, u32),
         clock: Arc<dyn Clock>,
     ) -> Budget {
         let mut budget = Budget {
@@ -49,6 +52,7 @@ impl Budget {
             table,
             clock,
             waiting: VecDeque::new(),
+            key,
         };
         budget.read().await;
         budget
@@ -120,6 +124,10 @@ impl Budget {
     /// While they cannot be read the table goes on from the last read; the others open nothing then, as each reads the
     /// same rows before it dials.
     async fn read(&mut self) {
+        // The pace that the census learned (docs/spec/collect.md#learned-pace); with no answer it stays as it is.
+        if let Ok(kept) = self.coordination.path(self.clock.unix_ms()).await {
+            self.table.pace(collect_gap(kept.pace(self.key)));
+        }
         let old = self.clock.unix_ms().saturating_sub(RELAY_CONNS.whole_ms());
         for new in std::mem::take(&mut self.waiting) {
             if new.at_ms > old {

@@ -2,6 +2,7 @@
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
 use bigbrotr_core::doc::{CollectRelays, Ingest, every_key_required};
+use bigbrotr_core::path::Opens;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,9 @@ pub struct Collect {
     /// The offset of the clock of the host that keeps collect from answering an AUTH, seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_clock_off_s: Option<i64>,
+    /// The counts of its dials, which the census reads (docs/spec/collect.md#learned-pace).
+    #[serde(default)]
+    pub opens: Opens,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub lag: Lag,

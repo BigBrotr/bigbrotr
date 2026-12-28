@@ -4,6 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::DiskGuard;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use bigbrotr_store::governor::{
@@ -84,8 +85,8 @@ fn thresholds_table() {
     );
 }
 
-// Property: the `disk` object of the status document carries the three thresholds as byte values, and the used bytes
-// and the volume as given.
+// Property: the `disk` object of the status document carries the three thresholds as byte values, the used bytes and the
+// volume as given, and the guard that holds.
 // Source of truth: `disk.refuse_bytes`, `disk.collection_guard_bytes` and `disk.history_guard_bytes` of
 // docs/spec/flow.md#disk, the 180 GB column of its table.
 #[test]
@@ -94,7 +95,7 @@ fn status_values() {
         free: 400 * GB,
         total: 1_200 * GB,
     };
-    let status = |growth| disk::thresholds(180 * GB).status(600 * GB, volume, growth);
+    let status = |growth| disk::thresholds(180 * GB).status(600 * GB, volume, growth, Disk::None);
     let d = status(None);
     assert_eq!(
         (
@@ -120,8 +121,28 @@ fn status_values() {
         free: 299 * GB,
         ..volume
     };
-    let d = disk::thresholds(180 * GB).status(600 * GB, under, Some(GB));
-    assert_eq!(d.days_to_history_guard, Some(0));
+    let d = disk::thresholds(180 * GB).status(600 * GB, under, Some(GB), Disk::None);
+    assert_eq!(
+        (d.days_to_history_guard, d.guard),
+        (Some(0), DiskGuard::History)
+    );
+    // A guard ends 12 GB above its start: until then the one of the last tick holds.
+    for (free, prev, guard) in [
+        (400, Disk::None, DiskGuard::None),
+        (300, Disk::None, DiskGuard::None),
+        (311, Disk::History, DiskGuard::History),
+        (312, Disk::History, DiskGuard::None),
+        (251, Disk::Collection, DiskGuard::Collection),
+        (252, Disk::Collection, DiskGuard::History),
+        (239, Disk::None, DiskGuard::Collection),
+    ] {
+        let volume = Volume {
+            free: free * GB,
+            ..volume
+        };
+        let d = disk::thresholds(180 * GB).status(600 * GB, volume, None, prev);
+        assert_eq!(d.guard, guard, "{free} GB after {prev:?}");
+    }
 }
 
 // Property: free space that moves ±5 GB around a guard changes the guard once, not at each tick, and the live state

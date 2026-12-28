@@ -1,13 +1,14 @@
 //! The documents of `bigbrotr status collect`, `status history` and `status disk` (docs/spec/cli.md#status, "Parts";
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
-use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
+use bigbrotr_core::doc::{CollectStatus, Lag, Memory, NetworkPace, Verdict, every_key_required};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::stages::{
     CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
 };
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,6 +48,8 @@ pub(crate) struct CollectDoc {
     /// The insert days whose locators maintain rebuilds.
     pub(crate) marked_days: u64,
     pub(crate) limits: StageLimits,
+    /// `network` of `bigbrotr.status/1`.
+    pub(crate) network: Option<NetworkPace>,
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
 
@@ -296,10 +299,10 @@ impl Parts for View {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
                 live_pool_bytes: self.limits.live_pool,
                 cold_quota_bytes: self.limits.cold_quota,
-                new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
-                    .unwrap_or(u64::MAX),
+                new_connections_per_s: self.limits.new_connections_per_second.into(),
                 wanted_max: g.wanted_max,
             },
+            network: self.doc.network,
         })
     }
 
@@ -407,7 +410,7 @@ impl Parts for View {
             history_guard_bytes: guards.history,
             collection_guard_bytes: guards.collection,
             refuse_bytes: guards.refuse,
-            guard: g.guard.clone(),
+            guard: g.guard.as_str().to_owned(),
             months: g.months.as_ref().map(Months::of),
         })
     }

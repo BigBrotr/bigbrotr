@@ -169,6 +169,7 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             open_epoch: Lanes::default(),
             seen: seen::read(pg).await.unwrap(),
             stored: seen::stored(pg).await.unwrap(),
+            path: None,
         }
     );
     assert_eq!(
@@ -547,6 +548,7 @@ async fn snapshot_is_one_state() {
                 open_epoch: Lanes::default(),
                 seen: seen::read(&plain).await.unwrap(),
                 stored: seen::stored(&plain).await.unwrap(),
+                path: None,
             }
         };
         let commit = async {

@@ -29,11 +29,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::pace::{Conns, HOST_CONNS, OwnHosts, Pace, RELAY_CONNS};
+use bigbrotr_core::path::Opens;
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
+use crate::dial::{Outcomes, Tcp};
 use crate::metrics::{AnswerLabel, NetMetrics};
 
 mod cdn;
@@ -45,7 +47,7 @@ pub const OPENS_PER_SECOND: usize = 4;
 /// a second of the whole host. Each process that dials relays paces its table at its part of the key, as a gap
 /// between two opens (`Table::pace`; docs/spec/config.md#resources). A start value, no limit measured on any path
 /// (`DECISIONS.md`, the row of the key).
-pub const NEW_CONNECTIONS_PER_SECOND: usize = 20;
+pub const NEW_CONNECTIONS_PER_SECOND: u32 = 20;
 /// Live sockets of collect per address; the relays beyond get socket state `revisit`.
 pub const LIVE_SOCKETS: usize = 32;
 /// History, audit and body fetch sockets of collect per address.
@@ -562,6 +564,8 @@ struct State {
     pool: Pool,
     /// Where each new connection goes (`Table::new_connections`); `None`: nowhere.
     counted: Option<mpsc::UnboundedSender<NewConnection>>,
+    /// What the dials did since the start (`Table::opens`).
+    done: Opens,
 }
 
 /// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
@@ -610,6 +614,7 @@ impl State {
         if let Some(ip) = ip {
             self.opens.entry(reached(ip)).or_default().take(now);
         }
+        self.done.turns += 1;
         Ok(())
     }
 
@@ -808,6 +813,32 @@ impl Table {
         let name = |(place, relay): (usize, &RelayUrl)| (relay.as_str().to_owned(), place);
         let order = relays.into_iter().enumerate().map(name).collect();
         self.inner.state().turns.order = order;
+    }
+
+    /// What the dials of the process did since its start, for the pace that the census learns
+    /// (docs/spec/collect.md#learned-pace). Its `live` is 0: the table does not know which sockets are connected.
+    pub fn opens(&self) -> Opens {
+        self.inner.state().done
+    }
+
+    /// The race of a dial to the addresses of a relay ended with `outcomes`; of a race that was won, that of the winner
+    /// alone, as the loser can still run.
+    pub(crate) fn raced(&self, outcomes: Outcomes) {
+        let passed = |tcp| matches!(tcp, Tcp::Ok | Tcp::PortClosed);
+        let done = &mut self.inner.state().done;
+        if let Some(tcp) = outcomes.v4.filter(|tcp| *tcp != Tcp::NotTried) {
+            done.v4.add(passed(tcp));
+        }
+        // A host with no IPv6 says nothing of its path.
+        if let Some(tcp) = (outcomes.v6).filter(|tcp| !matches!(tcp, Tcp::NotTried | Tcp::Monitor))
+        {
+            done.v6.add(passed(tcp));
+        }
+    }
+
+    /// The dial of an actor whose dial before did not fail reached its relay, or did not.
+    pub(crate) fn fresh(&self, passed: bool) {
+        self.inner.state().done.fresh.add(passed);
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
@@ -1667,6 +1698,7 @@ mod tests {
     // clippy.toml allows unwrap in #[test] functions only; the clock below is test code too.
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_core::path::Tried;
     use bigbrotr_core::refusal::RateWord;
 
     use super::*;
@@ -1703,6 +1735,36 @@ mod tests {
                 (url.unwrap(), [SocketAddr::from(([192, 0, 2, n], 443))])
             })
             .collect()
+    }
+
+    /// Property: the counts of the dials hold each turn, and the end of each race by family: a relay that refuses its
+    /// port was reached, a family that the race did not try counts nothing, and neither does IPv6 with no route on this
+    /// host. Source of truth: docs/spec/collect.md#learned-pace, "The counts", each case by hand.
+    #[test]
+    fn dials_are_counted() {
+        let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+        assert_eq!(table.opens(), Opens::default());
+        for n in 0..3 {
+            table.try_open(IpAddr::from([192, 0, 2, n])).unwrap();
+        }
+        let race = |v4, v6| table.raced(Outcomes { v4, v6 });
+        race(Some(Tcp::Ok), Some(Tcp::Timeout));
+        race(Some(Tcp::NotTried), Some(Tcp::Ok));
+        race(Some(Tcp::PortClosed), None);
+        race(Some(Tcp::Timeout), Some(Tcp::Monitor));
+        race(Some(Tcp::Unreachable), Some(Tcp::Unreachable));
+        race(Some(Tcp::Monitor), None);
+        table.fresh(true);
+        table.fresh(false);
+        let tried = |asked, passed| Tried { asked, passed };
+        let want = Opens {
+            turns: 3,
+            v4: tried(5, 2),
+            v6: tried(3, 1),
+            fresh: tried(2, 1),
+            live: 0,
+        };
+        assert_eq!(table.opens(), want);
     }
 
     /// Property: at most the sockets of the pool hold a place at one time, a dial and a socket behind a proxy too; a

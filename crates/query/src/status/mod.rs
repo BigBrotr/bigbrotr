@@ -13,10 +13,12 @@ use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
     Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
-    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings,
-    StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    NetworkPace, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
+use bigbrotr_core::path::Kept;
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::{Date, age};
 use bigbrotr_core::unix_ms;
@@ -29,7 +31,7 @@ use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::{Governor, Live};
+use bigbrotr_store::pg::rows::governor::{Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{REMOVAL, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
@@ -93,6 +95,8 @@ pub struct Rows {
     pub seen: Option<seen::Seen>,
     /// The events that the record has got: those of `seen` and of the imports.
     pub stored: Option<u64>,
+    /// What the census learned of the path of the network.
+    pub path: Kept,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -128,6 +132,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         backup: c.backup_status(now).await?,
         seen: s.seen,
         stored: s.stored,
+        path: Kept::at(s.path, unix_ms(now)),
     })
 }
 
@@ -659,8 +664,8 @@ pub struct GovernorRow {
     /// The most that this memory held at the last governor tick, from `stages.store.wanted_max`, with the rows of
     /// `refetch` (docs/spec/flow.md#history-memory); 0 when the row does not say.
     pub wanted_max: u64,
-    /// `none`, `history` or `collection`.
-    pub guard: String,
+    /// The disk guard that held at that tick.
+    pub guard: Guard,
     /// The reason of the governor's last change.
     pub reason: String,
     pub tables_bytes: u64,
@@ -719,7 +724,7 @@ pub struct Limits {
     /// Bytes a calendar month; `None` for no limit.
     pub transfer_per_month: Option<u64>,
     /// The global pace of new connections, a second.
-    pub new_connections_per_second: usize,
+    pub new_connections_per_second: u32,
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,
@@ -1191,6 +1196,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
+        network: NetworkPace::of(rows.path, limits.new_connections_per_second),
         lag,
         disk: governor.as_ref().map(|governor| {
             let (guards, tables) = (governor.guards(), governor.tables_bytes);

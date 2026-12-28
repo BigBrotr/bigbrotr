@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CollectRelays, Ingest};
+use bigbrotr_core::path::Opens;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
 use bigbrotr_net::verify::Verify;
@@ -132,6 +133,8 @@ pub(super) struct Reading {
     pub(super) map_entries: Option<u64>,
     /// The verify pool of the actors.
     pub(super) verify: Option<Worked>,
+    /// The counts of the dials (`Table::opens`).
+    pub(super) opens: Opens,
 }
 
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
@@ -664,6 +667,10 @@ impl Tally {
             config_loaded: t.loaded.clone(),
             no_other: reading.seen.no_other,
             auth_clock_off_s: t.clock_off_s,
+            opens: Opens {
+                live: s.connected,
+                ..reading.opens
+            },
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,

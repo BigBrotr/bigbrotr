@@ -1740,6 +1740,7 @@ const V02: &[(&str, &str)] = &[
     ("disk.refuse_bytes", "integer"),
     ("disk.collection_guard_bytes", "integer"),
     ("disk.history_guard_bytes", "integer"),
+    ("disk.guard", "string"),
     ("disk.days_to_history_guard", "integer|null"),
     ("memory", "object"),
     ("memory.collect", "object"),

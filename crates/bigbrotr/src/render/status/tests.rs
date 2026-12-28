@@ -4,8 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RoleState, Sightings, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NetworkPace,
+    NextJob, Pending, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -72,6 +72,7 @@ fn first_start() -> StatusDoc {
     doc["lag"]["live_p95_s"] = json!(1.4);
     doc["disk"]["used_bytes"] = json!(100_000_000);
     doc["disk"]["free_bytes"] = json!(3_600_000_000_000_u64);
+    doc["disk"]["guard"] = json!("none");
     doc["disk"]["days_to_history_guard"] = Value::Null;
     doc["backup"]["target"] = Value::Null;
     doc["notify"]["on"] = json!(false);
@@ -232,6 +233,20 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
+/// The first hour behind a network that broke at the key; `holds`: it takes no connection beside so many.
+fn on_a_slow_network(holds: Option<u32>) -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
+    doc.network = Some(NetworkPace {
+        connections_per_s: if holds.is_some() { 1 } else { 2 },
+        connections_per_s_max: 20,
+        broke_per_s: Some(20),
+        broke_ms: Some(now - 6 * 60_000),
+        holds,
+    });
+    doc
+}
+
 /// The count of a record with no event, on its first day.
 fn nothing_so_far(at_ms: i64) -> Sightings {
     Sightings {
@@ -342,6 +357,16 @@ fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
     doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    doc
+}
+
+/// The network takes two connections a second.
+fn slow_network() -> CollectDoc {
+    let mut doc = stages();
+    doc.network = on_a_slow_network(None).network.map(|n| NetworkPace {
+        broke_ms: Some(doc.as_of_ms - 7_200_000),
+        ..n
+    });
     doc
 }
 
@@ -782,6 +807,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
+        first("status/slow-network", &on_a_slow_network(None)),
+        first("status/full-network", &on_a_slow_network(Some(320))),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
@@ -818,6 +845,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
+        ("status/collect-slow-network", part, slow_network()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
@@ -1506,9 +1534,9 @@ fn a_job_that_gives_way_on_the_maintain_line() {
 // there is one. Source of truth: docs/spec/flow.md#days and #disk, the guards in the document.
 #[test]
 fn a_disk_guard_names_the_jobs_that_wait() {
-    let said = |free: u64, ranks: bool, line: &str| {
+    let said = |guard: &str, ranks: bool, line: &str| {
         let mut doc = cli_status();
-        doc["disk"]["free_bytes"] = json!(free);
+        doc["disk"]["guard"] = json!(guard);
         doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
         doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
         doc["disk"]["refuse_bytes"] = json!(30_000_000_000_u64);
@@ -1524,16 +1552,15 @@ fn a_disk_guard_names_the_jobs_that_wait() {
     let others =
         "monthly statistics, rebuilds and compaction wait for more than 52 GB of free space";
     let ranking = format!("ranking, {others}");
-    for (free, of_days, of_others) in [
-        (50_000_000_000, false, false),
-        (49_999_999_999, false, true),
-        (40_000_000_000, false, true),
-        (39_999_999_999, true, true),
+    for (guard, of_days, of_others) in [
+        ("none", false, false),
+        ("history", false, true),
+        ("collection", true, true),
     ] {
-        assert_eq!(said(free, true, days), of_days, "{free}");
-        assert_eq!(said(free, true, &ranking), of_others, "{free}");
-        assert_eq!(said(free, false, others), of_others, "{free}");
-        assert!(!said(free, false, "ranking, monthly"), "{free}");
+        assert_eq!(said(guard, true, days), of_days, "{guard}");
+        assert_eq!(said(guard, true, &ranking), of_others, "{guard}");
+        assert_eq!(said(guard, false, others), of_others, "{guard}");
+        assert!(!said(guard, false, "ranking, monthly"), "{guard}");
     }
 }
 
