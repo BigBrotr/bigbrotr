@@ -33,6 +33,8 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
         "selective_absence",
         "selective_absence_author",
         "relay_reach",
+        "relay_census_day",
+        "holder_month",
     ] {
         ch(db, &format!("TRUNCATE TABLE {table}")).await;
     }
@@ -100,6 +102,69 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
             "INSERT INTO relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms) \
              SELECT relay, toDate({D} - number), 86000 - relay * 90, 400 + relay * 90, 0, 0, 6, [80 + relay, 90], [120 + relay] \
              FROM numbers(20) ARRAY JOIN range(3, {relays} + 1) AS relay"
+        ),
+        // the census has no row of the day before the last one
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - number), s.1, 'all', '', s.2 - number, s.2 - number, 900, 40 FROM numbers(400) \
+             ARRAY JOIN [('answered', 1200), ('known', 2000)] AS s WHERE number != 1"
+        ),
+        // the last one is of the last day alone
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - number), 'answered', 'software', v.1, v.2 - number, 1000, v.2 - number, 3 FROM numbers(400) \
+             ARRAY JOIN [('strfry', 640), ('<script>alert(1)</script>', 520), ('nostream', 410), ('khatru', 405), \
+                         ('new', 401)] AS v WHERE number != 1 AND (v.1 != 'new' OR number = 0)"
+        ),
+        // four of the longest texts of strangers, on as many days as one document has room for
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - number), 'answered', 'tls_issuer', concat(repeat('\u{202e}', 60), toString(1000 + k)), \
+                    400 - k, 1000, 400 - k, 0 FROM numbers(125) ARRAY JOIN range(4) AS k"
+        ),
+        // one value a day for as many days as a chart has, and on the last day as many more as the document has room for
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - if(number < 400, number, 0)), 'known', 'software', \
+                    concat(repeat('\u{202e}', 60), toString(1000 + greatest(number, 399) - 399)), \
+                    2000 - greatest(number, 399), 2000, 900, 40 FROM numbers(500)"
+        ),
+        // on this day the documents were read, and no relay stated a version
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - 3), 'answered', 'retention_declared', 'no', 900, 900, 800, 3"
+        ),
+        // the operators whose key one relay alone states are one row with no value
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - number), 'answered', 'operator', v.1, v.2, 50, v.2, 0 FROM numbers(2) \
+             ARRAY JOIN [('', 30), (repeat('ab', 32), 12)] AS v"
+        ),
+        // more values than a document has rows, each of the longest text of a stranger
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - 20 * d), 'answered', 'version', concat(repeat('\u{202e}', 60), leftPad(toString(number), 4, '0')), \
+                    900 - number, 1000, 900 - number, 0 FROM numbers(600) ARRAY JOIN [0, 1] AS d"
+        ),
+        format!(
+            "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
+             SELECT {first}, g.1, g.2, g.3, g.4 + number, g.5, g.6, {D} FROM numbers({months}) ARRAY JOIN \
+             [('cover', '1', 1, 900000, 0, 0), ('cover', '2', 2, 100000, 0, 0), \
+              ('no_other_host', 'example.com', 0, 45000, 9000, 40000), ('no_other_network', 'clearnet', 0, 990000, 9000, 40000), \
+              ('no_other_address', '192.0.2.7', 0, 46000, 9000, 39000), \
+              ('no_other_country', 'DE', 0, 210000, 9000, 25000), ('no_other_country', 'relay:3', 0, 1500, 9, 1500), \
+              ('no_other_country', 'cdn:cloudflare', 0, 8200, 7, 90)] AS g"
+        ),
+        format!(
+            "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
+             SELECT {first}, 'no_other_software', concat(repeat('\u{202e}', 60), leftPad(toString(k), 4, '0')), 0, 700 - k, 1, 0, {D} \
+             FROM numbers({months}) ARRAY JOIN range(120) AS k"
+        ),
+        // what a relay states as its software can look like the URL of another one
+        format!(
+            "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
+             SELECT {first}, 'no_other_software', s.1, 0, s.2, 1, 0, {D} FROM numbers({months}) \
+             ARRAY JOIN [('wss://r3.example', 900), ('\u{202e}live://x', 800)] AS s"
         ),
     ] {
         ch(
@@ -439,6 +504,331 @@ async fn analytics_pages_from_documents() {
         "/stats/relay-reach?days=90&network=clearnet",
     )
     .await;
+}
+
+// Property (`web::relays_of_each_day`): the page of the census has the relays of each day of its document, with those of the
+// other scope beside the answer; a day with no census is a gap and no 0; by one fact it has the values of the last day in
+// the order of the document, each with the relays of which the fact is known, and the relays of the first day; more values
+// than the document has room for have the table alone, whole up to its rows; and a text of a stranger does nothing. Source
+// of truth: the documents over the same socket, docs/spec/web.md#stats.
+#[tokio::test]
+async fn relays_of_each_day() {
+    let db = filled().await;
+    let addr = open_keeping(&db).await;
+    let target = "/stats/relay-census";
+    let every = has_the_form(&db, addr, "relay_census", target).await;
+    let doc = document(addr, &every, 0).await;
+    let days = rows(&every, "nums-over-time");
+    // the 30 days, of which one has no census
+    assert_eq!((days.len(), items(&doc).len()), (30, 29));
+    for item in items(&doc) {
+        let row = days.iter().find(|row| row[0] == item["day"]).unwrap();
+        let wanted = ["relays", "addresses", "addresses_cdn"].map(|of| count(&item[of]));
+        assert_eq!(row[1..4], wanted, "{row:?}");
+    }
+    let gap = days.iter().find(|row| row[0] == "2026-12-08").unwrap();
+    assert_eq!(gap[1], "not measured by this installation");
+    let text = words(&every);
+    for wanted in [
+        "1,200 relays answered a check on 9 December 2026",
+        "2,000 were known at the end of that day",
+        "900 addresses outside a CDN",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let known = has_the_form(
+        &db,
+        addr,
+        "relay_census",
+        "/stats/relay-census?scope=known&since=2026-10",
+    )
+    .await;
+    let text = words(&known);
+    assert!(
+        text.contains("2,000 relays known at the end of 9 December 2026"),
+        "{text}"
+    );
+
+    // by one fact: a line for the four largest, and a row for each value of the last day
+    let target = "/stats/relay-census?by=software";
+    let by = has_the_form(&db, addr, "relay_census", target).await;
+    let doc = document(addr, &by, 0).await;
+    let on = |day: &str| {
+        let own = items(&doc).iter().filter(|item| item["day"] == day);
+        own.cloned().collect::<Vec<Value>>()
+    };
+    let first = items(&doc)[0]["day"].as_str().unwrap();
+    let seen = rows(&by, "values");
+    assert_eq!((seen.len(), on("2026-12-09").len()), (5, 5));
+    for (row, item) in seen.iter().zip(&on("2026-12-09")) {
+        let start = on(first)
+            .into_iter()
+            .find(|then| then["value"] == item["value"]);
+        let start = start.map_or_else(|| "0".to_owned(), |then| count(&then["relays"]));
+        let wanted = [
+            item["value"].as_str().unwrap().to_owned(),
+            count(&item["relays"]),
+            count(&item["counted"]),
+            share(&item["share"]),
+            count(&item["addresses"]),
+            count(&item["addresses_cdn"]),
+            start,
+        ];
+        assert_eq!(*row, wanted);
+    }
+    assert!(
+        by.iter()
+            .all(|tag| tag.name != "script" || !tag.text.contains("alert"))
+    );
+    let text = words(&by);
+    for wanted in [
+        "640 relays on 9 December 2026: stated software strfry",
+        "64.0 % of the 1,000 relays of which it is known",
+        "The lines are the four values with the most relays on the last day.",
+        "One relay can have several values of a fact, or none.",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let lines = rows(&by, "nums-over-time");
+    let last: Vec<&str> = lines.last().unwrap()[1..].iter().map(|c| &**c).collect();
+    assert_eq!(
+        last[..8],
+        [
+            "640", "1,000", "520", "1,000", "410", "1,000", "405", "1,000"
+        ]
+    );
+
+    // more values than the document has rows
+    let target = "/stats/relay-census?by=version";
+    let many = has_the_form(&db, addr, "relay_census", target).await;
+    let doc = document(addr, &many, 1).await;
+    let seen = rows(&many, "values");
+    assert_eq!((seen.len(), items(&doc).len()), (50, 100));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(item["day"], "2026-12-09");
+        assert_eq!(row[1], count(&item["relays"]));
+    }
+    let text = words(&many);
+    for wanted in [
+        "too many values for a chart",
+        "The rows with the most relays.",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    assert!(
+        !many
+            .iter()
+            .any(|tag| tag.get("id") == Some("nums-over-time"))
+    );
+
+    // the page has no list of the days that a next page could go on with: the file has one
+    let text = words(within(&many, "main"));
+    assert!(!text.contains("The rest of it"), "{text}");
+    let text = words(within(&many, "cite"));
+    assert!(text.contains("the first 500 rows; the next page"), "{text}");
+
+    // the last day of a request is one of the census, and says when nothing measured the fact on it, which is not "none",
+    // and when no relay had a value
+    for (until, day, wanted) in [
+        (
+            "2026-12-08",
+            "2026-12-07",
+            "not measured by this installation on 7 December 2026: stated version",
+        ),
+        (
+            "2026-12-06",
+            "2026-12-06",
+            "none of the relays has a value on 6 December 2026: stated version",
+        ),
+    ] {
+        let target = format!("/stats/relay-census?by=version&until={until}");
+        let silent = page(addr, &target).await;
+        let text = words(within(&silent, "main"));
+        assert!(text.contains(wanted), "{wanted}: {text}");
+        let of_day = format!("/v1/stats/relay-census?by=version&since={day}&until={day}");
+        let of_day = asked(addr, &of_day, OPS).await.ok();
+        assert_eq!(of_day["items"].is_null(), wanted.starts_with("not"));
+        // the document has the values of another day
+        assert!(!items(&document(addr, &silent, 0).await).is_empty());
+        for never in [
+            "None has",
+            "No relay has a value here",
+            "too many values",
+            "The rest of it",
+        ] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
+    }
+
+    // a day with no census is no day of the past that "is not over", and a relay has no date
+    for (by, wanted) in [
+        ("all", "The census has no number on 8 December 2026."),
+        ("software", "None has one on 8 December 2026."),
+    ] {
+        let target = format!("/stats/relay-census?since=2026-12-08&until=2026-12-08&by={by}");
+        let text = words(within(&page(addr, &target).await, "main"));
+        assert!(text.contains(wanted), "{wanted}: {text}");
+        for never in ["None has a date", "no day or month that is over"] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
+    }
+
+    // a row with no value has its words
+    let operators = page(addr, "/stats/relay-census?by=operator").await;
+    let seen = rows(&operators, "values");
+    assert_eq!(seen[0][..2], ["keys that one relay each states", "30"]);
+    // the other one is a key, and leads to the page of its holder; the answer is of it
+    let text = words(&operators);
+    let wanted = "12 relays on 9 December 2026: stated operator npub1";
+    assert!(text.contains(wanted), "{text}");
+    let href = links(within(&operators, "values"))[0];
+    assert!(href.starts_with("/authors/npub1"), "{href}");
+    let (head, tail) = (&href[9..26], &href[href.len() - 7..]);
+    assert_eq!(seen[1][..2], [&*format!("{head}…{tail}"), "12"]);
+
+    // a long text of a stranger is cut in the answer and in the key, and whole in the table
+    let long = page(addr, "/stats/relay-census?by=tls_issuer&since=2026-11").await;
+    let whole = "\\u{202e}".repeat(60) + "1000";
+    assert_eq!(rows(&long, "values")[0][0], whole);
+    let answer = long.iter().find(|tag| tag.get("class") == Some("ans-w"));
+    assert!(answer.unwrap().text.chars().count() < 120, "{answer:?}");
+    let keys = long.iter().filter(|tag| tag.get("class") == Some("kp"));
+    let longest = keys.map(|tag| tag.text.chars().count()).max();
+    assert!(longest.unwrap() < 60, "{longest:?}");
+
+    // a fact that nothing measured is no list with no value
+    let write = words(&page(addr, "/stats/relay-census?by=write").await);
+    assert!(
+        write.contains("The relays of each day: not tested"),
+        "{write}"
+    );
+}
+
+// Property (`web::events_of_one_group`): the page of the groups has the events of each month that were seen on one host
+// only, with those on one relay and those of which the host is not known; the seven properties of the month, one of which
+// the census knew of no relay, which is no 0; with `by` the groups of that property in the order of the document; and it
+// says where the events were seen, never that no other relay has them. Source of truth: the documents over the same socket,
+// docs/spec/web.md#stats.
+#[tokio::test]
+async fn events_of_one_group() {
+    let db = filled().await;
+    let addr = open_keeping(&db).await;
+    let target = "/stats/one-group";
+    let every = has_the_form(&db, addr, "one_group", target).await;
+    let doc = document(addr, &every, 0).await;
+    let of = |month: &str, by: &str| {
+        let own = items(&doc).iter();
+        own.filter(|item| item["month"] == month && (by.is_empty() || item["by"] == by))
+            .cloned()
+            .collect::<Vec<Value>>()
+    };
+    let months = rows(&every, "nums-over-time");
+    // the month that runs has no number yet
+    assert_eq!(months.len(), 12);
+    for row in &months[..11] {
+        let item = &of(&row[0], "host")[0];
+        let wanted = [
+            share(&item["share"]),
+            count(&item["events"]),
+            count(&item["of_events"]),
+            count(&item["on_one_relay"]),
+            count(&item["not_known"]),
+        ];
+        assert_eq!(
+            row[1..6].concat().replace(' ', ""),
+            wanted.concat().replace([' ', '%'], "")
+        );
+    }
+    assert_eq!(months[11][1], "not yet: after the next count");
+    let not_known = "not measured by this installation";
+    let cells = |item: &Value| {
+        let number = |n: &Value| {
+            if n.is_null() {
+                not_known.to_owned()
+            } else {
+                count(n)
+            }
+        };
+        let part = &item["share"];
+        let share = match part.as_f64() {
+            None => not_known.to_owned(),
+            Some(0.0) => "0 %".to_owned(),
+            Some(_) => share(part),
+        };
+        [
+            number(&item["events"]),
+            share,
+            number(&item["notes"]),
+            count(&item["on_one_relay"]),
+            count(&item["not_known"]),
+        ]
+    };
+    let seen = rows(&every, "groups");
+    let own = of("2026-11", "");
+    assert_eq!((seen.len(), own.len()), (7, 7));
+    for (row, item) in seen.iter().zip(&own) {
+        assert_eq!(row[1..6], cells(item), "{row:?}");
+    }
+    // the census knew the AS of no relay, and operators, but none of them alone
+    let silent = seen.iter().filter(|row| row[1] == not_known).count();
+    assert_eq!(
+        silent,
+        own.iter().filter(|item| item["events"].is_null()).count()
+    );
+    assert_eq!((silent, &*seen[2][1], &*seen[5][1]), (1, not_known, "0"));
+    let text = words(&every);
+    for wanted in [
+        "45.0 k events of November 2026 seen on one host only",
+        "4.5 % of the 1,000,000 events of the month that a relay had",
+        "Seen on: a relay outside this installation can hold these events too",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+
+    let target = "/stats/one-group?by=country&since=2026-08";
+    let by = has_the_form(&db, addr, "one_group", target).await;
+    let doc = document(addr, &by, 1).await;
+    let seen = rows(&by, "groups");
+    assert_eq!((seen.len(), items(&doc).len()), (3, 3));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["name"].as_str().unwrap());
+        assert_eq!(row[1..6], cells(item), "{row:?}");
+    }
+    assert_eq!(
+        [&*seen[1][0], &*seen[2][0]],
+        ["cdn:cloudflare", "wss://r3.example"]
+    );
+    assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
+    let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
+    assert_eq!(rows(&many, "groups").len(), 50);
+    assert!(words(&many).contains("The rows with the most events."));
+    // a software is a text also where it looks like the URL of a relay
+    let seen = rows(&many, "groups");
+    assert_eq!(
+        [&*seen[0][0], &*seen[1][0]],
+        ["wss://r3.example", "\\u{202e}live://x"]
+    );
+    let to = links(within(&many, "groups"));
+    assert!(!to.iter().any(|href| href.starts_with("/relays")), "{to:?}");
+
+    // a document of fewer rows than a month has would leave out the property of the chart
+    let few = page(addr, "/stats/one-group?by=country&limit=3").await;
+    let text = words(within(&few, "main"));
+    assert!(!text.contains("no event seen"), "{text}");
+
+    // a property that no relay had is said, and no list with no group
+    let none = page(addr, "/stats/one-group?by=asn").await;
+    for page in [&every, &by, &many, &none] {
+        let main = words(within(page, "main")).to_lowercase();
+        for never in ["no other relay", "lost", "unique"] {
+            assert!(!main.contains(never), "{never}: {main}");
+        }
+    }
+    let none = words(within(&none, "main"));
+    let wanted =
+        "the AS of no relay was known when the 1,000,000 events of November 2026 were counted";
+    assert!(none.contains(wanted), "{none}");
+    assert!(!none.contains("without its tags"), "{none}");
 }
 
 // Property (`web::overlap_thresholds_in_url`): the form of the overlap has the two numbers of the groups of one content, a
