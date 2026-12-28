@@ -191,6 +191,7 @@ impl Asks for Pairs {
             return (question, counted);
         }
         question.next = self.own.next_of(month, doc.page.next.as_deref());
+        question.what = Some("list of the pairs");
         question.answer = answer(doc);
         if let (Some(month), Some(largest)) = (month, &read.largest) {
             match largest {

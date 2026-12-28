@@ -147,6 +147,7 @@ impl Asks for Spread {
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             next: next.map(|next| self.own.to(&[], &[("cursor", next)])),
+            what: Some("list of the months"),
             chart: charts(&bands),
             ..self.question()
         };

@@ -142,6 +142,7 @@ impl Asks for Reached {
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, counted.as_of_ms()),
             next: self.own.next_of(None, doc.page.next.as_deref()),
+            what: Some("list of the relays"),
             ..self.question()
         };
         question.under.extend(of_list(&read.scope));

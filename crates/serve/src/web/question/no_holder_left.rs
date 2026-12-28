@@ -77,10 +77,21 @@ impl Asks for NoneLeft {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
         let months = stats::no_holder_left(q, &self.ask, paging, budget).await?;
+        // the chart can end before the month of the answer: then the months of the first kind alone
         let kind = self.kinds.first();
-        let own = counted(&months).filter(|item| item.kind == kind);
+        let alone = if months.page.next.is_some() {
+            let ask = NoHolderLeftAsk {
+                kinds: vec![kind],
+                ..self.ask.clone()
+            };
+            Some(stats::no_holder_left(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
+        let own = [Some(&months), alone.as_ref()].into_iter().flatten();
+        let own = own.flat_map(|doc| counted(doc).filter(|item| item.kind == kind));
         let own = own.map(|item| &*item.month);
-        let goes_on = months.page.next.is_some();
+        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &months.citation.cut.as_of;
         let month = match self.own.month_of_answer(as_of, own, goes_on) {
             Some((month, range)) => {

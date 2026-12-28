@@ -121,6 +121,7 @@ impl Asks for Answers {
         let items = || doc.items.iter().flat_map(|items| items.iter());
         if self.ask.relay.is_some() {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
+            question.what = Some("list of the months");
             let newest = read.of_answer().items.iter();
             let mut newest = newest.flat_map(|items| items.iter());
             let of_month = newest.find(|item| Some(&*item.month) == month);
@@ -137,6 +138,7 @@ impl Asks for Answers {
             return (question, counted);
         }
         question.next = self.own.next_of(month, doc.page.next.as_deref());
+        question.what = Some("list of the relays");
         if let Some(month) = month.filter(|_| items().next().is_some()) {
             question.nothing = None;
             let heads: Vec<Head> = [Head::Words("Relay")].into_iter().chain(SHARES).collect();

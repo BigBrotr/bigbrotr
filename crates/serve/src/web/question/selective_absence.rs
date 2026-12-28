@@ -140,6 +140,7 @@ impl Asks for Expected {
         let has_kinds = self.ask.kinds.len() > 1;
         if self.ask.relay.is_some() {
             question.next = self.own.next_of(None, doc.page.next.as_deref());
+            question.what = Some("list of the months");
             question.answer = self.answer(items(read.of_answer()), month);
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
@@ -155,6 +156,7 @@ impl Asks for Expected {
             question.facts.extend(limit.map(|limit| fmt::said(&limit)));
         } else {
             question.next = self.own.next_of(month, doc.page.next.as_deref());
+            question.what = Some("list of the relays");
             if let Some(month) = month.filter(|_| items(doc).next().is_some()) {
                 question.nothing = None;
                 let (apart, others): (Vec<_>, Vec<_>) =

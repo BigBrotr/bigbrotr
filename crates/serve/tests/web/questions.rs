@@ -1172,14 +1172,14 @@ async fn the_largest_address_has_its_budget() {
     assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
 
     // so does the document of one relay, or of one pair
-    let one = "relay=wss://r1.example";
+    let (six, one) = (kinds.join(","), "relay=wss://r1.example");
     for (target, wanted) in [
         (
-            format!("/stats/deletion-compliance?since=all&{six}&{one}"),
+            format!("/stats/deletion-compliance?since=all&kinds={six}&{one}"),
             "of the 8,990 notes of November 2026",
         ),
         (
-            format!("/stats/selective-absence?since=all&{six}&{one}"),
+            format!("/stats/selective-absence?since=all&kinds={six}&{one}"),
             "of the 699,100 notes of November 2026",
         ),
         (
@@ -1195,7 +1195,6 @@ async fn the_largest_address_has_its_budget() {
     }
 
     // the document of the chart ends years before the month of the answer
-    let six = kinds.join(",");
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
     assert!(
