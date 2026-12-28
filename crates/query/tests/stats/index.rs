@@ -353,6 +353,7 @@ async fn available_as_the_documents() {
         "deletion-compliance",
         "no-holder-left",
         "selective-absence",
+        "one-group",
     ];
     let waits: Value = of_months
         .map(|question| (question, not))
