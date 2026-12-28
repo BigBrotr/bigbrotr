@@ -247,8 +247,10 @@ impl Pair {
                 what: "not in the stored set; the record has the pair",
                 n: month.recipe,
             }),
-            (None, Some(word)) => state::unknown(word.label()),
-            (None, None) => state::unknown(MissingWord::NotYet.label()),
+            (None, word) => {
+                let word = word.unwrap_or(MissingWord::NotYet);
+                state::unknown(&format!("{}.", word.label()))
+            }
         };
         Pair {
             a: overlap.a.clone(),

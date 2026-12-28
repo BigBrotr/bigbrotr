@@ -187,7 +187,7 @@ pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
 
 /// A run at the insert day `day` in which two keys follow `author`, one of them for a week, and one did before; and the
 /// counts of the author.
-async fn ranking(db: &TempDb, author: &str, day: u16) {
+pub(super) async fn ranking(db: &TempDb, author: &str, day: u16) {
     let author: [u8; 32] = hex::decode(author).unwrap().try_into().unwrap();
     let of = |pubkey, score, rank| Ranked {
         pubkey,
@@ -614,7 +614,7 @@ pub(super) fn is_late(said: &str) -> bool {
 }
 
 /// The answer of `ask`, which is asked again while `is_none` says that it is none.
-pub(super) fn again<T>(is_none: impl Fn(&T) -> bool, ask: impl Fn() -> T) -> T {
+pub(super) fn again<T>(ask: impl Fn() -> T, is_none: impl Fn(&T) -> bool) -> T {
     let mut answer = ask();
     for _ in 0..30 {
         if !is_none(&answer) {
@@ -644,14 +644,14 @@ async fn cli_equals_http() {
     let bearer = format!("Authorization: Bearer {}", ops());
     let shown = |folder: &Folder, args: &[String]| {
         let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-        again(|out| is_late(&out.2), || folder.run(&args, &env))
+        again(|| folder.run(&args, &env), |out| is_late(&out.2))
     };
     let page = |addr, path: &str, headers: &[&str]| {
         // `busy`: the graph of the ranking is still on its way
         let is_none = |(status, _, body): &(u16, String, String)| {
             *status == 422 && is_late(body) || *status == 503 && body.contains("problems#busy")
         };
-        again(is_none, || page(addr, path, headers))
+        again(|| page(addr, path, headers), is_none)
     };
     let same = |schema: &str, args: &[String], path: &str| {
         let mut last = None;

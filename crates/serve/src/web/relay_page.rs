@@ -612,7 +612,7 @@ fn health(doc: &RelayDoc, last: i64) -> Chart {
     let days = doc.health_days.as_deref().unwrap_or_default();
     if days.is_empty() && !relay_facts::is_measured(doc) {
         let word = MissingWord::NotMeasured;
-        return words(state::block("Health", word, &why(word)));
+        return words(state::block("Health and reach", word, &why(word)));
     }
     if days.is_empty() {
         return words(say("No closed day has a census round of this relay yet."));
