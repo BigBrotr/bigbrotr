@@ -52,6 +52,7 @@ use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
 use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::disk_sync;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::migrations::{self, Machine};
@@ -545,6 +546,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
+    let to_disk = users || matches!(&cmd, StoreCmd::Ops(OpsCmd::Restore(_)));
     // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
         // A dead engine is an answer of `doctor`; any other command waits for one that starts again.
@@ -552,7 +554,11 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             Some(_) => Store::connect_now(&ch, &pg).await,
             None => Store::connect(&ch, &pg).await,
         };
-        let store = store.map_err(UserError::Engine)?;
+        let mut store = store.map_err(UserError::Engine)?;
+        if to_disk {
+            let folder = machine::disk_folder();
+            store = store.on_disk(folder.as_deref()).await.map_err(UserError::Engine)?;
+        }
         if users {
             whole(&store).await.map_err(UserError::Engine)?;
         }
@@ -568,6 +574,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             let secrets = Facts::default().secrets;
             set_users(&store, &secrets, &USERS, machine).await?;
             set_reader(&store, &secrets, POSTGRES_READER).await?;
+            disk_sync::set_form(&store).await.map_err(UserError::Engine)?;
         }
         Ok(report)
     });

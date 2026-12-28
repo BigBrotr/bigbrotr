@@ -63,7 +63,7 @@ use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::prune::Waiting;
-use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
+use bigbrotr_store::ops::{prune, reconcile};
 use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Lane, Lanes, Writer};
@@ -98,9 +98,6 @@ const ENGINES_WAIT: Duration = Duration::from_secs(60);
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
-/// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
-/// (docs/spec/collect.md#start-stop-crash, step 3.2).
-const DAY_MS: i64 = 86_400_000;
 
 /// How one start of the role ended: stopped by a signal, or paused for a migration announcement or a prune with its
 /// last epoch acknowledged, the schema lock released and the writer closed (docs/spec/collect.md#start-stop-crash, "An
@@ -1050,6 +1047,7 @@ async fn start(
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
+    let store = store.with_disk(crate::machine::disk_folder().as_deref()).await?;
     let mut writers = store
         .collect_writers(lock)
         .await?
@@ -1156,18 +1154,6 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     let moved = reconcile::cursors(store).await?.moved_back;
     if moved > 0 {
         tracing::warn!(cursors = moved, "start repair: cursors moved back to W");
-    }
-    // Step 3.2: an `open` row is the sign of an unclean stop, which can lose the locator rows of acknowledged epochs.
-    if writer.open_sessions().await? > 0 {
-        let now = SystemTime::now();
-        let now_ms = crate::date::unix_ms(now);
-        let marked = writer
-            .mark_days(&LOCATORS, now_ms - DAY_MS, now_ms + 1, now)
-            .await?;
-        tracing::warn!(
-            marked,
-            "start repair: the locator days of the last 24 h marked for a rebuild"
-        );
     }
     let closed = writer.close_open_sessions().await?;
     if closed > 0 {

@@ -1094,7 +1094,9 @@ fn storage_xml(backups: bool) -> String {
 /// parts of the program send, no more merge threads than cores, and with a part of `memory` below 10 GB four at most and
 /// small caches. The merge tree counts free slots of the pool, two for
 /// each thread: its defaults, 20, 8 and 25, are those of 32 slots, and ClickHouse does not start with one that is over
-/// the slots, so each keeps its part.
+/// the slots, so each keeps its part. No number of broken parts keeps it from its start: a stop of the host can cut one
+/// part for each month of an epoch, and of the merges beside it, and `maintain` tells those from a loss
+/// (docs/spec/data.md#unclean-stop).
 fn machine_xml(part: u64, cores: u64) -> String {
     let small = part < SMALL;
     let threads = cores.clamp(2, if small { 4 } else { 16 });
@@ -1120,6 +1122,8 @@ fn machine_xml(part: u64, cores: u64) -> String {
     <number_of_free_entries_in_pool_to_execute_mutation>{}</number_of_free_entries_in_pool_to_execute_mutation>
     <number_of_free_entries_in_pool_to_lower_max_size_of_merge>{}</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
     <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>{}</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+    <max_suspicious_broken_parts>1000000</max_suspicious_broken_parts>
+    <max_suspicious_broken_parts_bytes>1000000000000000000</max_suspicious_broken_parts_bytes>
   </merge_tree>
 </clickhouse>
 ",

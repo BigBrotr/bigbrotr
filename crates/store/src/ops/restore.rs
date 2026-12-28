@@ -42,6 +42,7 @@ use super::{
     gigabytes_up, sighted, thousands,
 };
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
+use crate::disk_sync;
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
@@ -622,6 +623,8 @@ async fn restore(
         },
     )
     .await?;
+    disk_sync::set_form(store).await?;
+    let since = store.disk().since();
     set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
@@ -665,6 +668,7 @@ async fn restore(
         Some(cut) => orphans(store, cut).await?,
         None => (0, 0),
     };
+    store.disk().sync(since).await?;
     Ok(RestoreDoc {
         format: RestoreFormat::V1,
         ok: scrub.ok && damaged.is_empty(),

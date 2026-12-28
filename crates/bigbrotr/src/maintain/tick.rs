@@ -256,8 +256,11 @@ impl Maintain<'_> {
         if let Some(boot_id) = &self.boot_id {
             match engine.of(repair::run(self.store, boot_id, now)).await {
                 Some(Ok(c)) => {
-                    if c.marked > 0 || !c.queued.is_empty() {
-                        tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                    if !c.cut.is_empty() {
+                        tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
+                    }
+                    if !c.queued.is_empty() {
+                        tracing::warn!(queued = ?c.queued, "ClickHouse set aside a damaged part of these tables: they are built again");
                     }
                     if !c.runs.is_empty() {
                         tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");

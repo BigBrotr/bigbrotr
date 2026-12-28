@@ -301,6 +301,7 @@ async fn steps(
     // Step 1: while `state` is `rebuilding`, a miss in the table answers "index incomplete" (docs/spec/data.md#locators).
     lock.state(store, tbl, State::Rebuilding, &[]).await?;
     lock.prove().await?;
+    let since = store.disk().since();
     let ch = store.clickhouse();
     let limited = bulk::limited(ch);
     let ids = Ids::of(ch).await?;
@@ -364,6 +365,7 @@ async fn steps(
         lock.built(&jobs, share(i + 1, months.len())).await?;
     }
     // Step 7.
+    store.disk().sync(since).await?;
     lock.state(store, tbl, State::Ok, &jobs).await?;
     lock.release(&name).await?;
     Ok(Rebuild::Done(doc))

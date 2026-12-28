@@ -41,6 +41,7 @@ use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
+use crate::disk_sync::Since;
 use crate::locator::Incomplete;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
@@ -1957,6 +1958,8 @@ pub(super) struct Run {
     pub(super) step: u8,
     rows: u64,
     updated_ms: i64,
+    /// Before the first change of this process.
+    since: Since,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -1993,6 +1996,7 @@ impl Run {
                     step: r.step,
                     rows: r.rows,
                     updated_ms: r.updated_ms,
+                    since: store.disk().since(),
                 })
             })
             .collect()
@@ -2016,14 +2020,16 @@ impl Run {
             step: 0,
             rows: 0,
             updated_ms: now - 1,
+            since: store.disk().since(),
         };
         run.log(store, lock, "running").await?;
         Ok(run)
     }
 
     /// A new version of the row, under a proof of the lock: `updated` is the version, so each write is later than the
-    /// one before.
+    /// one before. What the row says is on the disk before it.
     async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
+        store.disk().sync(self.since).await?;
         lock.prove().await?;
         self.updated_ms = now_ms().max(self.updated_ms + 1);
         store

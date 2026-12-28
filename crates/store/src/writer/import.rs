@@ -23,6 +23,7 @@ use super::{
 use crate::calendar::day;
 use crate::chain::{Clock, Wall};
 use crate::dedupe::fallback::{self, Key, Stored};
+use crate::disk_sync::DiskSync;
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -118,6 +119,7 @@ pub struct ImportWriter {
     job: i64,
     checkpoint: Checkpoint,
     ch: crate::client::Client,
+    disk: DiskSync,
     clock: Arc<dyn Clock>,
     ids: ImportIds,
     /// The session of the job lock: every PostgreSQL request of the run goes on it. `None` once the run has ended.
@@ -184,6 +186,7 @@ impl Store {
             copied: Mutex::new(Copied { relays, hosts }),
             meta_kinds: Mutex::new(HashSet::new()),
             ch,
+            disk: self.disk.clone(),
             clock: Arc::new(Wall),
             ids,
             session: Mutex::new(Some(lock)),
@@ -406,6 +409,7 @@ impl ImportWriter {
         mut epoch: Epoch,
         checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
     ) -> Result<BlockAck, Error> {
+        let since = self.disk.since();
         // Before the number is taken: while it is open, the walk by arrival ends below it.
         self.copy_registry(&epoch).await?;
         let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
@@ -446,6 +450,8 @@ impl ImportWriter {
             self.insert("by_time", &by_time),
             self.insert("by_author", &by_author),
         )?;
+        // Blocks beside each other that end together share one call.
+        self.disk.sync(since).await?;
         let rows = epoch.rows(found);
         let ack = BlockAck {
             epoch: epoch.number,

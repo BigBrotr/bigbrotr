@@ -142,7 +142,8 @@ async fn run(
             Ok::<_, Error>(store.with_places(places))
         };
         let store = of(Places::MAINTAIN_TICKS).await?;
-        let own = of(Places::JOBS).await?;
+        let store = store.with_disk(machine::disk_folder().as_deref()).await?;
+        let own = of(Places::JOBS).await?.with_disk_of(&store);
         start(&store).await?;
         Ok::<_, Error>((store, own))
     };

@@ -40,6 +40,8 @@ impl Error {
             | Error::CensusLocked
             | Error::Import { .. }
             | Error::NoRelay { .. }
+            | Error::DiskSync { .. }
+            | Error::NotSynced { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
@@ -92,6 +94,17 @@ impl Error {
                     ],
                 );
             }
+            Error::DiskSync { .. } => (
+                ProblemType::StoreUnavailable,
+                "the disk of the data did not take the rows",
+                "sudo dmesg --level err,warn | tail -20",
+            ),
+            // `migrate`, which runs before the roles, sets the tables to what it finds.
+            Error::NotSynced { .. } => (
+                ProblemType::StoreUnavailable,
+                "the rows of this process would not be safe on the disk",
+                APPLY,
+            ),
             Error::CollectLocked => (
                 ProblemType::CollectLocked,
                 "another collect holds this database",
