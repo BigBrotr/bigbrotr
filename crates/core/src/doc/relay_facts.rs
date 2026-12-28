@@ -71,8 +71,7 @@ impl RelayAccess {
 pub enum HistoryState {
     /// A part of what history asks for is not read yet, and it goes on.
     Asking,
-    /// A part is not read yet, and nothing is asked now: collect does not run, the disk is too full for history, or the
-    /// quota of the day of `transfer_per_month` is used.
+    /// A part is not read yet, and nothing is asked now: collect does not run, or the disk is too full for history.
     Stopped,
     /// All that history asks for is read.
     Done,
