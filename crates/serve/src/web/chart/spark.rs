@@ -4,6 +4,7 @@ use askama::Template;
 
 use super::axis::index;
 use super::draw::{HATCH_MIN, Px, trimmed};
+use super::hit::have_targets;
 use super::{Column, Frame, LOW, Plot, Series, Value, gaps, named, number, numbers, run, silent};
 use crate::web::html::Html;
 
@@ -27,28 +28,31 @@ struct Spark<'a> {
     what: &'a str,
     name: &'a str,
     paths: Vec<String>,
+    /// Periods with no value, over the whole height.
     hatches: Vec<Hatch>,
-    /// The last value, where it is the last period.
-    last: Option<(Px, Px)>,
+    /// Periods with low coverage, as high as their value.
+    lows: Vec<Hatch>,
+    /// The last value, where it is the last period; true for one of a part of it, which no line reaches.
+    last: Option<(Px, Px, bool)>,
 }
 
-/// Periods with no value, over the whole height; or one with low coverage, as high as its value.
 struct Hatch {
     x: Px,
     width: Px,
     y: Px,
     height: Px,
-    class: &'static str,
-    title: String,
+    /// The words under a pointer.
+    title: Option<String>,
 }
 
 /// One small line for each series, with a scale of its own: a tile, or a row of a list. The last value has its mark.
 pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Sparklines {
     let (columns, n) = named(series);
+    let has_words = have_targets(columns.len(), n);
     let lines = columns
         .iter()
         .enumerate()
-        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, n)))
+        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, (n, has_words))))
         .collect();
     Sparklines {
         lines,
@@ -61,7 +65,7 @@ fn spark<'a>(
     plot: &Plot<'_>,
     row: usize,
     column: &'a Column,
-    n: usize,
+    (n, has_words): (usize, bool),
 ) -> Spark<'a> {
     let (name, values) = column;
     let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
@@ -110,8 +114,7 @@ fn spark<'a>(
             width,
             y: Px(1.0),
             height: Px(FLOOR - 1.0),
-            class: "hatchbox",
-            title: format!("{words} · {}", run(plot, first, last)),
+            title: has_words.then(|| format!("{words} · {}", run(plot, first, last))),
         }
     });
     let low = values.iter().enumerate().filter_map(|(k, v)| match v {
@@ -122,24 +125,25 @@ fn spark<'a>(
                 width,
                 y: Px(y(*v)),
                 height: Px(FLOOR - y(*v)),
-                class: "hatchbox lowbar",
-                title: format!("{} · {} · {LOW}", plot.x.key(k), number(*v)),
+                title: has_words.then(|| format!("{} · {} · {LOW}", plot.x.key(k), number(*v))),
             })
         }
         _ => None,
     });
-    let hatches = empty.chain(low).collect();
-    let last = points
-        .last()
-        .filter(|(k, _)| k + 1 == n)
-        .map(|(k, v)| (Px(x(index(*k))), Px(y(*v))));
+    let last = values.last().filter(|_| values.len() == n);
+    let last = last.and_then(|value| {
+        let is_part = value.of_part().is_some();
+        let v = value.point().or(value.number().filter(|_| is_part))?;
+        Some((Px(x(index(n - 1))), Px(y(v)), is_part))
+    });
     Spark {
         id: frame.id,
         row,
         what: frame.what,
         name,
         paths,
-        hatches,
+        hatches: empty.collect(),
+        lows: low.collect(),
         last,
     }
 }

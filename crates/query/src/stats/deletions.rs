@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{
     Compare, CompareParams, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
-    DeletionsThen, Denominator, Marked, Missing, MissingWord, Period, Question, Targets,
+    DeletionsThen, Marked, Missing, MissingWord, Period, Question, Targets,
 };
 use bigbrotr_core::num::float;
 use clickhouse::Row;
@@ -27,16 +27,10 @@ pub(super) const LOG: &str = "deletion_log";
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
-    daily: &[LOG],
+    daily: &[LOG, "coverage_month", "relay_day"],
     monthly: &[],
     by_run: None,
     origin: Origin::Record,
-};
-
-/// With `compare` the answer has the coverage of its months.
-const COMPARED: Tables = Tables {
-    daily: &[LOG, "coverage_month", "relay_day"],
-    ..TABLES
 };
 
 #[derive(Clone, Debug, Default)]
@@ -60,16 +54,16 @@ pub async fn deletions(
         filter.range(&ask.range);
         filter.compare(ask.compare);
         let comparison = Comparison::of(ask.compare, Period::Month);
-        let tables = comparison.map_or(&TABLES, |_| &COMPARED);
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let frame: Frame<2> = Frame::open(r, Question::Deletions, filter, tables, start).await?;
+        let frame: Frame<2> = Frame::open(r, Question::Deletions, filter, &TABLES, start).await?;
         let days = frame.days;
         let which = Which::Page(frame.key, frame.limit + 1);
         let month = "toStartOfMonth(day)";
         let of = ("kind", &*of_kinds(&KINDS));
-        let mut found = per_group(r, (month, days), of, frame.day, (which, Sort::Start)).await?;
+        let read = |which| per_group(r, (month, days), of, frame.day, (which, Sort::Start));
+        let mut found = read(which).await?;
         let has_next = found.len() > frame.limit;
         found.truncate(frame.limit);
         let next = found.last().filter(|_| has_next);
@@ -77,12 +71,15 @@ pub async fn deletions(
 
         let keys = others_of(comparison, &found);
         let others = others(r, &keys, month, of, frame.day).await?;
-        let starts = found
-            .iter()
-            .map(|e| e.start)
-            .filter(|_| comparison.is_some());
+        let last = if frame.is_part(has_next) {
+            let last = read(Which::Last).await?;
+            last.first().map(|e| month_of(e.start))
+        } else {
+            found.last().map(|e| month_of(e.start))
+        };
+        let starts = found.iter().map(|e| e.start);
         let starts = starts.chain(keys.iter().map(|(start, _)| *start));
-        let coverage = of_months(r, starts.map(month_of).collect(), None, frame.day).await?;
+        let coverage = of_months(r, starts.map(month_of).collect(), last, frame.day).await?;
 
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
@@ -141,10 +138,11 @@ pub async fn deletions(
             targets,
             marked,
             items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing)?,
-            coverage: comparison.map(|_| coverage.months),
+            skipped_kinds: q.skipped_of(&KINDS),
+            coverage: coverage.months,
             missing,
             complete: frame.complete(),
-            citation: frame.citation(Denominator::None),
+            citation: frame.citation(coverage.slot),
             page,
         })
     })

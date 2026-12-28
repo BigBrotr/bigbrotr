@@ -68,8 +68,8 @@ async fn a_question_has_one_form() {
         (*link.unwrap_or_else(|| panic!("no {start}: {links:?}"))).to_owned()
     };
     let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=400");
-    let month = of("/v1/stats/events?by=all&period=month&month=2026-11&compare=previous");
-    let families = of("/v1/stats/events?by=family&period=month&month=2026-11&sort=events");
+    let month = of("/v1/stats/events?month=2026-11&by=all&period=month&compare=previous");
+    let families = of("/v1/stats/events?month=2026-11&by=family&period=month&sort=events");
     // each document is a file too
     let named = links(&page);
     for document in [&over_time, &month, &families] {
@@ -231,7 +231,8 @@ async fn a_question_changes_by_links() {
         let here = within(&page, "over-time").iter();
         let here = here.filter(|tag| tag.get("aria-current").is_some());
         let here: Vec<&str> = here.map(|tag| tag.text.as_str()).collect();
-        assert_eq!(here, marked, "{at}");
+        // the period and the columns; the third choice is what they stand against
+        assert_eq!(here[..2], marked, "{at}");
         let form = page.iter().find(|tag| tag.is("filters")).unwrap();
         assert!(form.get("open").is_none(), "{at}");
     }
@@ -401,7 +402,7 @@ async fn a_question_ends_where_its_numbers_do() {
     let (text, table, _) = read("since=2026-11-28&kinds=9999").await;
     assert!(
         text.contains(
-            "6 events of kind 9999 seen on 3 December 2026 (low coverage) 2 Dec: 4, low coverage"
+            "10 events of kind 9999 seen in December 2026 so far6 on 3 December 2026 (low coverage)"
         ),
         "{text}"
     );
@@ -467,10 +468,9 @@ async fn a_question_ends_where_its_numbers_do() {
     // a day after the numbers is in a month of which nothing says how it was read
     let (text, _, _) = read("since=2027-01&until=2027-01&kinds=1").await;
     assert!(
-        text.contains("6 events of kind 1 seen on 22 January 2027"),
+        text.contains("9 events of kind 1 seen in January 2027 so far6 on 22 January 2027"),
         "{text}"
     );
-    assert!(text.contains("21 Jan: 3, coverage not known"), "{text}");
 
     // the last 30 days up to that day, and not up to today
     let (text, table, _) = read("as_of=2026-09-10").await;

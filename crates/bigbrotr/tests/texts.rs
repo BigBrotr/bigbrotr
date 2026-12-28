@@ -264,7 +264,7 @@ fn docs_urls_of_one_place() {
         // The NIP-66 and the NIP-85 events name pages with no version: they are read for longer than one release. The
         // crate `jobs` has no way to `site!`, which is in a crate that opens sockets.
         !path.ends_with("net/src/lib.rs")
-            && !path.ends_with("bigbrotr/src/site.rs")
+            && !path.ends_with("net/src/site.rs")
             && !path.ends_with("census/src/nip66.rs")
             && !path.ends_with("census/src/probe.rs")
             && !path.ends_with("jobs/src/nip85.rs")
