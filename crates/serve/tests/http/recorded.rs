@@ -15,7 +15,7 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 21] = [
+const DAILY: [&str; 23] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
@@ -32,6 +32,8 @@ const DAILY: [&str; 21] = [
     "current",
     "relay_span",
     "delay_first",
+    "relay_lag",
+    "relay_removal_month",
     "headline_log",
     "deletion_log",
     "cited_day",
@@ -226,6 +228,17 @@ async fn statistics(db: &TempDb) {
         (
             "delay_first (month, kind, b, late, ins, n)",
             format!("(202611, 1, 0, 'no', {D}, 6), (202611, 1, 3, 'no', {D}, 1)"),
+        ),
+        (
+            "relay_lag (relay, month, b, ins, n)",
+            format!("(1, 202611, 0, {D}, 3), (1, 202611, 11, {D}, 1)"),
+        ),
+        (
+            "relay_removal_month (relay, month, w_month, ins, retention, superseded, deleted, expired, unexplained, \
+             back, audited)",
+            format!(
+                "(1, 202611, 202610, 20780, 2, 1, 0, 0, 5, 1, 1000), (1, 202612, 202610, {D}, 0, 0, 3, 0, 1, 0, 990)"
+            ),
         ),
         (
             "headline_log",

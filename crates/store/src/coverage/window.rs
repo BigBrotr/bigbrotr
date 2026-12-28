@@ -43,6 +43,7 @@ struct Part {
     starts: Vec<u64>,
     ends: Vec<u64>,
     n: u64,
+    kind: Option<u16>,
 }
 
 impl Part {
@@ -70,8 +71,8 @@ struct Relay {
     oldest: Option<u64>,
     /// The start of the first window since then whose session found an event.
     found: Option<u64>,
-    /// Below its horizons.
-    gone: Vec<Range>,
+    /// Below its horizons, and below those of one kind alone, each kind once.
+    gone: Vec<(Option<u16>, Vec<Range>)>,
     /// By their way.
     spans: Vec<Spans>,
 }
@@ -97,10 +98,17 @@ fn seconds(mut windows: Vec<Range>) -> u64 {
 
 impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
-    /// asked for. `let_out`: the sets of skipped kinds of which the count asks for none. A relay whose oldest event is
-    /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
-    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it.
-    fn gave(&self, asked: Window, let_out: &BTreeSet<usize>) -> bool {
+    /// asked for. `let_out`: the sets of skipped kinds of which the count asks for none, and `is_let_out` whether it asks
+    /// for no kind of a run. A relay whose oldest event is younger than the window held nothing of it; one that
+    /// `relay_span` does not have yet held what the sessions since then found. A relay that lost what is below a horizon
+    /// still gave the window when that is at most 10% of it, or when it is a horizon of a kind that the count does not ask
+    /// for.
+    fn gave(
+        &self,
+        asked: Window,
+        let_out: &BTreeSet<usize>,
+        is_let_out: impl Fn(Run) -> bool,
+    ) -> bool {
         let whole = u128::from(asked.t_to - asked.t_from);
         let is_whole = |of_way: &[Spans]| {
             let mut covered = Vec::new();
@@ -114,8 +122,12 @@ impl Relay {
             u128::from(seconds(covered)) * 10 >= whole * 9
         };
         let held = self.oldest.or(self.found).is_some_and(|at| at < asked.t_to);
-        let kept = u128::from(seconds(inside(&self.gone, asked).collect())) * 10 <= whole;
-        held && kept && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
+        let is_kept = |(kind, gone): &(Option<u16>, Vec<Range>)| {
+            kind.is_some_and(|k| is_let_out((k, k)))
+                || u128::from(seconds(inside(gone, asked).collect())) * 10 <= whole
+        };
+        held && self.gone.iter().all(is_kept)
+            && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
     }
 
     /// `skipped`: the number of the set of `part`.
@@ -124,7 +136,7 @@ impl Relay {
         match part.part.as_str() {
             "read" => self.read_ms = Some(part.n),
             "held" => self.oldest = Some(part.n),
-            "gone" => self.gone = windows,
+            "gone" => self.gone.push((part.kind, windows)),
             _ => {
                 if part.n < u64::MAX {
                     self.found = Some(self.found.map_or(part.n, |found| found.min(part.n)));
@@ -263,7 +275,8 @@ impl CoverageAt {
         for (_, relay) in self.relays.range(first..=last) {
             if relay.read_ms.is_some_and(|at| at >= from_ms) {
                 relays_collected += 1;
-                relays_covered += u64::from(is_provable && relay.gave(window, &let_out));
+                relays_covered +=
+                    u64::from(is_provable && relay.gave(window, &let_out, is_let_out));
             }
         }
         Some(Covered {
