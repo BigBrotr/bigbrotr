@@ -1,7 +1,6 @@
 name: site
 # The one site (docs/spec/product.md#site): docs/guide/build turns docs/guide/, docs/blog/ and the binary of a green push
-# run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.0, with /demo/ from the newest
-# published release that has the asset demo.tar.gz (docs/guide/demo), and /design/ until the site is at bigbrotr.com.
+# run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.0.
 # - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
 #   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
 # - A tag vX.Y.0: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
@@ -145,7 +144,7 @@ jobs:
             chmod +x "$bin"
             printf '%s\n' --tag "$tag=$bin" >> "$RUNNER_TEMP/tag-args"
           done
-      # The address of the site as GitHub has it now: the feed, the page for a wrong address and /design/ follow the domain.
+      # The address of the site as GitHub has it now: the feed, the head of each page and the page for a wrong address name it.
       - uses: actions/configure-pages@v6
         id: pages
       - name: Build the site
@@ -153,9 +152,7 @@ jobs:
           URL: ${{ steps.pages.outputs.base_url }}
         run: |
           mapfile -t args < "$RUNNER_TEMP/tag-args"
-          mkdir "$RUNNER_TEMP/release"
-          docs/guide/demo "$RUNNER_TEMP/release"
-          docs/guide/build "$RUNNER_TEMP/site" --bin "$RUNNER_TEMP/dev/bigbrotr" --url "$URL" --demo "$RUNNER_TEMP/release/demo" "${args[@]}"
+          docs/guide/build "$RUNNER_TEMP/site" --bin "$RUNNER_TEMP/dev/bigbrotr" --url "$URL" "${args[@]}"
           ls "$RUNNER_TEMP/site" "$RUNNER_TEMP/site/docs"
       - uses: actions/upload-pages-artifact@v5
         with:
