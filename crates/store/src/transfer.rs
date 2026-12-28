@@ -197,10 +197,13 @@ impl MonthCount {
         }
     }
 
-    /// History waits past the next half hour, so it is stopped; the wait for the next part is one of minutes.
+    /// No part of this day gives history something more, and the next day is not the next part: history is stopped. A wait
+    /// inside a day is no stop, also one of some parts, which what comes after the end of a part can use up.
     pub fn stops(&self, cap: u64, at: SystemTime) -> bool {
         let next = self.day * DAY_SECONDS + parts_started(at) * PART_SECONDS;
-        self.waits(cap, at) && self.goes_on(cap, at).is_none_or(|on| on > next)
+        let tomorrow = (self.day + 1) * DAY_SECONDS;
+        let is_later = |on| on > next && on >= tomorrow;
+        self.waits(cap, at) && self.goes_on(cap, at).is_none_or(is_later)
     }
 }
 

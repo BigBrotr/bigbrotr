@@ -48,8 +48,8 @@ const GO_ON: u32 = 2;
 const POLL: Duration = Duration::from_secs(1);
 /// The key of the part `store` of the row while the jobs give way to live: the word that `bulk` has without the wait.
 const GIVES_WAY: &str = "gives_way";
-/// The key of the part `store` of the row while history has used its quota and waits past the next half hour
-/// (docs/spec/flow.md#transfer).
+/// The key of the part `store` of the row while the quota gives history nothing more this day (`MonthCount::stops`,
+/// docs/spec/flow.md#transfer).
 pub(crate) const QUOTA_USED: &str = "quota_used";
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);

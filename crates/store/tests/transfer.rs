@@ -196,9 +196,9 @@ fn a_day_comes_by_the_half_hour() {
     // Five parts are 1,042 MB: the sixth gives something again.
     assert_eq!(goes_on(1_042, 10), 5 * 1_800);
     assert_eq!(goes_on(10_000, 10), 86_400);
-    // A wait for the next part is no stop, also when that part is the first one of the next day.
+    // A wait for a part of this day is no stop, also for the sixth one, and neither is one for the first of the next day.
     let stops = |history_mb, of_day| day(history_mb).stops(CAP, s(of_day));
-    assert!(!stops(208, 10) && !stops(209, 10) && stops(1_042, 10));
+    assert!(!stops(208, 10) && !stops(209, 10) && !stops(1_042, 10));
     assert!(stops(10_000, 84_599) && !stops(10_000, 84_600));
     assert_eq!(goes_on(10_000, 84_600), 86_400);
     assert!(!day(10_000).stops(0, s(0)), "a cap of 0 is no limit");
