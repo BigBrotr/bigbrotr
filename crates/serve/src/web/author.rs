@@ -1389,9 +1389,9 @@ mod tests {
         assert!(kept.contains(wanted), "{kept}");
     }
 
-    // Property: the months run without a hole to the month of the data, at most 120 of them, the table has the newest 24
-    // of more than 60 and the number of the older ones that the document has, and the events that an author dated before or after them are
-    // counted apart. Source of truth: by hand (2026-12-09 is the time of the data).
+    // Property: the months run without a hole to the month of the data, at most 120 of them; of more than 60 the table has
+    // the newest 24 and the number of the older ones that the document has; the events that an author dated before or
+    // after them are counted apart. Source of truth: by hand (2026-12-09 is the time of the data).
     #[test]
     fn the_months_end_now() {
         let at = |month: &str, events| MonthEvents {
