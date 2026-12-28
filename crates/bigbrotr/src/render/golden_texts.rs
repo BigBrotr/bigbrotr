@@ -1880,6 +1880,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         marked: None,
         import: None,
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         samples_months: Vec::new(),
@@ -1948,6 +1949,7 @@ fn pruned_import() -> PruneDoc {
             start_over: Vec::new(),
         }),
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         months: [202_311, 202_312]

@@ -1338,7 +1338,7 @@
         },
         "rank": {
           "title": "Rank",
-          "description": "Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.",
+          "description": "Where the ranking stands; null with no `[rank] seeds`, and while maintain has not read the runs.",
           "anyOf": [
             {
               "$ref": "#/$defs/RankStatus"
@@ -1768,6 +1768,11 @@
           "description": "`[rank] seeds` is empty.",
           "type": "string",
           "const": "no_seeds"
+        },
+        {
+          "description": "Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.",
+          "type": "string",
+          "const": "unknown"
         },
         {
           "description": "The graph needs more than `memory` / 16, so the job does not run.",

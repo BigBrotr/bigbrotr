@@ -456,6 +456,8 @@ pub(crate) struct Jobs {
     refetch: Option<Refetches>,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
+    /// What the status row says of the ranking until a `start` has read it: what it said before.
+    said_ranking: Option<RankStatus>,
     /// When the last look of the job `rank` found a run due; `None`: it found none.
     rank_due_ms: Option<i64>,
     /// How far the clock of the host is off, as a census that runs measured it.
@@ -506,6 +508,7 @@ impl Jobs {
             rewrites: None,
             refetch: None,
             ranking: None,
+            said_ranking: None,
             rank_due_ms: None,
             clock_offset_s: None,
             waiting: Vec::new(),
@@ -584,20 +587,25 @@ impl Jobs {
         self.with.rank.is_some()
     }
 
-    /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and before the first read of the runs.
+    /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and while no maintain has read the runs.
     pub(crate) fn ranking(&self) -> Option<RankStatus> {
+        self.with.rank.as_ref()?;
         let ranking = |standing| ranking(standing, self.rank_due_ms);
-        self.ranking.as_ref().map(ranking)
+        let read = self.ranking.as_ref().map(ranking);
+        read.or_else(|| self.said_ranking.clone())
     }
 
-    /// Takes the time from which the ranking is due of the last row of maintain, which a restart does not move.
+    /// Takes `rank` of the last row of maintain, which stands until ClickHouse answers. A restart does not move the time
+    /// from which the ranking is due.
     pub(crate) fn restore_ranking(&mut self, last: Option<RankStatus>) {
-        self.rank_due_ms = last.and_then(|rank| rank.due_ms);
+        self.rank_due_ms = last.as_ref().and_then(|rank| rank.due_ms);
+        self.said_ranking = last;
     }
 
-    /// The keys of a run of the ranking are gone: the next `start` reads where it stands.
+    /// The keys of a run of the ranking are gone: nothing that was said of it stands, and the next `start` reads where it
+    /// is.
     pub(crate) fn lost_a_run(&mut self) {
-        (self.ranking, self.rank_due_ms) = (None, None);
+        (self.ranking, self.said_ranking, self.rank_due_ms) = (None, None, None);
     }
 
     /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
@@ -699,6 +707,7 @@ impl Jobs {
     async fn take(&mut self, r: Running, now_ms: i64) {
         let job = r.job.name;
         if r.job.work == Work::Rank {
+            self.said_ranking = self.ranking();
             self.ranking = None;
         }
         let ran = match r.task.await {
