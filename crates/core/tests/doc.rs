@@ -1717,6 +1717,7 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.relays", "object"),
     ("roles.collect.relays.live", "integer"),
     ("roles.collect.relays.beyond_live_budget", "integer"),
+    ("roles.collect.relays.beyond_traffic", "integer"),
     ("roles.collect.relays.connecting", "integer"),
     ("roles.collect.relays.first_dial", "integer"),
     ("roles.collect.relays.backoff", "integer"),
@@ -1792,7 +1793,6 @@ fn status_keeps_the_keys_of_v02() {
         "roles.serve.access_mode",
         "roles.collect.history.days_left",
         "seen.events_today",
-        "traffic.cap_reached_ms",
         "disk.volume_bytes",
         "alerts[].severity",
         "alerts_ended[].ended_ms",
@@ -6174,7 +6174,8 @@ fn history_of_every_collected_relay() {
     let of = |history, history_done, history_begun| {
         let relays = CollectRelays {
             live: 600,
-            beyond_live_budget: 50,
+            beyond_live_budget: 30,
+            beyond_traffic: 20,
             connecting: 40,
             first_dial: 40,
             first_dial_s: None,

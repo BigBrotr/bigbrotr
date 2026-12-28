@@ -1625,12 +1625,12 @@ async fn go_ahead_alone_needs_its_row() {
     assert_eq!(row::read(db.postgres()).await.unwrap(), written);
 }
 
-// Property: a day whose history quota is used sets the credit to 0 whatever the engine says, and names the reason
+// Property: history that used what has come of its quota gets the credit 0 whatever the engine says, and names the reason
 // once; the rest of the state (bulk) follows the rule as without it.
-// Source of truth: "When the day's quota runs out: credit 0 until 00:00 UTC" and "Live is never cut" of
+// Source of truth: "When history has used what has come: credit 0 until the next half hour" of
 // docs/spec/flow.md#transfer.
 #[test]
-fn day_spent_cuts_the_credit() {
+fn used_traffic_cuts_the_credit() {
     let calm = sig(100, 0.5, 0.1);
     let going = state(400 * MB, Bulk::MayStart);
     let first = step(&calm, &going, MAX, &GUARDS, true);
@@ -1664,13 +1664,14 @@ async fn zero_since_of_row(db: &TempDb) -> Option<u64> {
 // quota the credit is 0 on the pool; a new governor on the same database (a restart) keeps the bytes used and the
 // spent day; the next UTC day gives a new quota and the credit rises again. While the credit is 0 the row says since
 // which tick of this governor, and it says nothing once the credit is above 0.
-// Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (cap 1.9 GB, 19 days left, no live
+// Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (1.9 GB planned, 19 days left, no live
 // yesterday: 100 MB a day); "The month's received bytes survive a restart" of issue #623.
 #[tokio::test]
 async fn transfer_survives_a_restart() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let cap = 1_900 * MB;
+    // 99% of it is 1,900 MB.
+    let cap = 1_919_191_919;
     let received = Received::default();
     let (mut g, _w) = transfer_governor(
         &pool,

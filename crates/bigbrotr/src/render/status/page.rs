@@ -189,7 +189,7 @@ fn numbers(doc: &Value, out: &mut Vec<String>) {
 // Property (`web::status_fields_are_document`): each number of the parts, of the roles and of the alerts is a field of
 // the document, so the page restates no threshold. Source of truth: the numbers of the JSON, in the forms of
 // docs/spec/web.md#conventions; the time of a status row is the time of the document less the age of its heartbeat; the
-// collected relays are the sum of the seven states of docs/spec/flow.md#status.
+// collected relays are the sum of the eight states of docs/spec/flow.md#status.
 #[test]
 fn each_number_is_a_field() {
     let mut seen = 0;
@@ -206,6 +206,7 @@ fn each_number_is_a_field() {
         let states = [
             "live",
             "beyond_live_budget",
+            "beyond_traffic",
             "connecting",
             "spent",
             "backoff",

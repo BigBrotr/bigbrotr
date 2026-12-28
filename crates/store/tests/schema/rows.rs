@@ -422,6 +422,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         seen_on_no_other: Some(0.125),
         revisit_reason: Some(RevisitReason::AddressCap),
         history: Some(HistoryState::RefusedAuth),
+        open_found: Some(json!({"4118022": 5})),
     }
 }
 

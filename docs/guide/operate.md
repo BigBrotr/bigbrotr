@@ -89,6 +89,10 @@ A stop loses nothing: what the relays got meanwhile, history reads later. Those 
 their first sighting. After a power loss there is nothing to do: every role checks its own work at the start. A look at
 `./bigbrotr doctor` proves it.
 
+One case needs you. A `docker compose up -d` that ends too early (Ctrl-C, a closed terminal, the power) can leave every
+part stopped but the databases, also after a restart of the host. `./bigbrotr` then says that they do not run. Type
+`docker compose up -d` again, and once more if `./bigbrotr` still says so.
+
 ## Logs
 
 <!-- test: run:install -->

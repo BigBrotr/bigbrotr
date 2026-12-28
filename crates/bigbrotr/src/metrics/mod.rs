@@ -238,7 +238,7 @@ pub(crate) fn register(registry: &mut Registry) -> CollectMetrics {
     );
     r.register(
         "relays_without_live",
-        "Listed relays outside the live budget, collected by the daily req revisit",
+        "Relays with no live socket for the live budget, the address cap or the traffic limit, read by the revisits",
         m.relays_without_live.clone(),
     );
     r.register(

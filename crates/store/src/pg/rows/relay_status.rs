@@ -47,7 +47,7 @@ text_enum! {
         Refused = "refused",
         /// The new connections of the relay or of its host are spent: it waits for the next one to come back.
         Spent = "spent",
-        /// No live socket: live budget or address cap.
+        /// No live socket: live budget, address cap or traffic limit.
         Revisit = "revisit",
     }
 }
@@ -59,6 +59,8 @@ text_enum! {
         LiveBudget = "live_budget",
         /// Each address of the relay has all its live sockets.
         AddressCap = "address_cap",
+        /// `transfer_per_month` has no bytes for its live traffic (docs/spec/flow.md#live-cap).
+        TrafficLimit = "traffic_limit",
     }
 }
 
@@ -141,6 +143,7 @@ const TICK: [(&str, &str); 30] = [
     ("seen_on_no_other", "real"),
     ("revisit_reason", "text"),
     ("history", "text"),
+    ("open_found", "jsonb"),
 ];
 
 /// The columns that the 10 s tick of collect writes. Meanings: docs/spec/data.md#postgresql.
@@ -177,6 +180,8 @@ pub struct Tick {
     pub seen_on_no_other: Option<f32>,
     pub revisit_reason: Option<RevisitReason>,
     pub history: Option<HistoryState>,
+    /// The copies so far of each open session, by its id.
+    pub open_found: Option<serde_json::Value>,
 }
 
 impl Tick {
@@ -214,6 +219,7 @@ impl Tick {
             seen_on_no_other: None,
             revisit_reason: None,
             history: None,
+            open_found: None,
         }
     }
 }
@@ -379,6 +385,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.seen_on_no_other),
         &column(&rows, |t| t.revisit_reason.map(RevisitReason::as_str)),
         &column(&rows, |t| t.history.map(HistoryState::as_str)),
+        &column(&rows, |t| json_text(t.open_found.as_ref())),
         &column(&rows, |t| asked(t).map(day)),
         &column(&rows, |t| asked(t).map(requests)),
         &column(&rows, |t| asked(t).and_then(refusals)),
@@ -508,6 +515,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         seen_on_no_other: get(r, t(27), at)?,
         revisit_reason: get(r, t(28), at)?,
         history: history(get(r, t(29), at)?),
+        open_found: json(r, t(30), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

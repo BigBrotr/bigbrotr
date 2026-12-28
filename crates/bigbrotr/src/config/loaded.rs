@@ -74,6 +74,7 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
         traffic: TrafficPlan {
             bandwidth_bytes_per_s: keys.bandwidth,
             transfer_per_month_bytes: keys.transfer_per_month,
+            live_relays: derived.and_then(|derived| derived.live_relays),
         },
         filters: FilterPlan {
             live_kinds: keys.filters.live.clone(),

@@ -33,4 +33,10 @@
   <p class="cap">A gap was never asked for: unknown, not empty.</p>
   {%- endif %}
 </section>
+{%- for block in answered %}
+<section class="block" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}">
+  <div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>
+  {{ block.body }}
+</section>
+{%- endfor %}
 {%- endif %}

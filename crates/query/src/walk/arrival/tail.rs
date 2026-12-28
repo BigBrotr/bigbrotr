@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use super::super::marks::winners;
-use super::super::{Body, IN_ORDER, ITEM_BYTES, Item, Reads, join, one_of, prefix, standing_of};
+use super::super::{
+    Body, IN_ORDER, ITEM_BYTES, Item, Reads, by_month, join, one_of, prefix, standing_of,
+};
 use super::{Arrival, At, Conditions, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
@@ -60,7 +62,8 @@ fn full(rows: &[Arrival], new_s: Option<u64>, room: u64) -> String {
     // The authors of a run are held against each part that has one of its times, so each run has those of one time.
     by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
     let by_time = by_time.chunks(rows.len()).map(|rows| run(rows, By::Time));
-    let by_key = by_key.chunks(RUN).map(|rows| run(rows, By::Author));
+    let by_key = by_month(&by_key, RUN, |r| r.created_at);
+    let by_key = by_key.into_iter().map(|rows| run(rows, By::Author));
     format!(
         "WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place SELECT {} FROM {} AS e WHERE e.level = 'full' \
          WINDOW w AS (ORDER BY place) QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1 \

@@ -171,7 +171,7 @@ pub struct Sockets {
     pub live_bytes_per_s: f64,
     /// Read pauses of the last 10 min, seconds.
     pub read_pause_s: f64,
-    /// Relays with no live socket: the live budget or the per-address cap.
+    /// Relays with no live socket: the live budget, the per-address cap or the traffic limit.
     pub out_of_live: u32,
     /// The history requests that are open.
     pub history_requests: u32,

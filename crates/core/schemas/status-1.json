@@ -592,6 +592,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "beyond_traffic": {
+          "title": "Beyond traffic",
+          "description": "No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "connecting": {
           "title": "Connecting",
           "description": "The relays that collect connects to now.",
@@ -669,6 +676,7 @@
       "required": [
         "live",
         "beyond_live_budget",
+        "beyond_traffic",
         "connecting",
         "first_dial",
         "first_dial_s",
@@ -2633,14 +2641,10 @@
           "format": "uint64",
           "minimum": 0
         },
-        "cap_reached_ms": {
+        "cap_reached": {
           "title": "Cap reached",
-          "description": "When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int64"
+          "description": "The cap has no bytes left: until the next month no relay is live and history waits.",
+          "type": "boolean"
         },
         "month_bytes": {
           "title": "Month",
@@ -2656,7 +2660,7 @@
       "required": [
         "month_bytes",
         "cap_bytes",
-        "cap_reached_ms"
+        "cap_reached"
       ]
     },
     "Verdict": {

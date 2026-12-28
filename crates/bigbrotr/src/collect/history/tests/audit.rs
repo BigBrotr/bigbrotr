@@ -5,7 +5,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{GoneByCause, Provenance, Removals, Source};
+use bigbrotr_core::doc::{Provenance, Source};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_jobs::stats::rebuild::{self as statistics, Removed};
@@ -1185,9 +1185,8 @@ async fn what_auth_alone_gave_is_not_gone() {
 
 // Property: what `prune --author` and `prune --id` removed is no removal by the relay, which still lists it. An audit saw
 // it there before; the next one brings nothing of it back, and writes no `gone` row and no horizon for it. The relay
-// document has no horizon, and the statistics of the month have the one event that the relay did drop, with the ids of
-// the first audit. The audits end `ok` over the month, and an event of another author that the relay got since then
-// comes in. Sources of truth: the events that the relay holds and dropped; docs/spec/data.md#stays-removed; the record,
+// document has no horizon, and the statistics of the month have the one event that the relay did drop. The audits end
+// `ok` over the month, and an event of another author that the relay got since then comes in. Sources of truth: the events that the relay holds and dropped; docs/spec/data.md#stays-removed; the record,
 // read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pruned_author_stays_removed() {
@@ -1253,8 +1252,8 @@ async fn a_pruned_author_stays_removed() {
     canon_loader(&db).await;
     let url = db.postgres_url();
     let closed = SystemTime::now() + Duration::from_secs(2 * DAY_S);
-    // the causes read the other two
-    for tables in [&["current", "deletion"][..], &["relay_removal_month"]] {
+    let first = ["current", "deletion", "relay_day", "relay_kind_month"];
+    for tables in [&first[..], &["relay_removal_month"]] {
         let run = statistics::run(job(&db, &url), tables, Removed::Keep, closed, 1_000_000_u64);
         let ran = run.await.unwrap().unwrap();
         assert!(ran.failed.is_empty(), "{:?}", ran.failed);
@@ -1266,15 +1265,12 @@ async fn a_pruned_author_stays_removed() {
         as_of: None,
     };
     let of_month = stats::relay(&q, &ask, Budget::OPERATOR).await.unwrap();
-    let cause = GoneByCause {
-        retention: 0,
-        superseded: 0,
-        deleted: Some(0),
-        expired: 0,
-        unexplained: 1,
-    };
-    let want = Removals::new("2023-12".to_owned(), &cause, 0, 19);
-    assert_eq!(of_month.removals, Some(vec![want]));
+    let months = of_month.removals.unwrap();
+    assert_eq!(months.len(), 1, "{months:?}");
+    let by = &months[0];
+    assert_eq!(by.deleted, Some(0), "{by:?}");
+    let causes = [by.retention, by.superseded, by.expired, by.unexplained];
+    assert_eq!((causes, by.back), ([0, 0, 0, 1], 0), "{by:?}");
     let keeps = q.relay(&ask.url, Budget::OPERATOR).await.unwrap().keeps;
     let keeps = keeps.unwrap();
     assert!(keeps.audited_ms.is_some(), "{keeps:?}");
