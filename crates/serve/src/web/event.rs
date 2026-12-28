@@ -808,6 +808,8 @@ impl<'a> EventPage<'a> {
             Some(FirstLive::After(delay)) => (Some(delay), None),
             other => (None, other),
         };
+        let presence = doc.presence.as_ref();
+        let is_imported = presence.is_some_and(|p| is_imported(doc, p));
         EventPage {
             page: Page {
                 title: format!("Event {} · kind {}", fmt::cut_id(id), kind.0),
@@ -830,17 +832,17 @@ impl<'a> EventPage<'a> {
                 ..base
             },
             title: title(&context, doc),
-            answer: doc.presence.as_ref().map(|p| answer(p, delay)),
+            answer: presence.map(|p| answer(p, delay, is_imported)),
             person: known.person,
             kind,
             notice: notice(doc, view),
             unrecorded: known.unrecorded,
-            line: doc
-                .presence
-                .as_ref()
-                .map(|p| line(p, &path))
+            line: presence
+                .map(|p| line(p, &path, is_imported))
                 .unwrap_or_default(),
-            meter: doc.presence.as_ref().map(meter).unwrap_or_default(),
+            meter: (presence.filter(|_| !is_imported))
+                .map(meter)
+                .unwrap_or_default(),
             writes: declared
                 .relays
                 .iter()
@@ -978,9 +980,27 @@ impl<'a> EventPage<'a> {
     }
 }
 
-/// How many of the collected relays had it, and how long it took to come here.
-fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
+/// Each relay of the event is one that an import names. Nothing asked these relays, so none of them is absent and none is
+/// a collected one.
+fn is_imported(doc: &EventDoc, presence: &EventPresence) -> bool {
     let c = &presence.counts;
+    let by = doc.sightings.as_ref().map(|s| &s.by_method);
+    by.is_some_and(|by| by.live + by.req + by.neg == 0) && c.served == c.relays
+}
+
+/// How many of the collected relays had it, and how long it took to come here.
+fn answer(presence: &EventPresence, delay: Option<Html>, is_imported: bool) -> Html {
+    let c = &presence.counts;
+    if is_imported {
+        let relays = if c.served == 1 { "relay" } else { "relays" };
+        let answer = Answer {
+            value: fmt::number(c.served),
+            words: Html::text(&format!("{relays} had it, by an import")),
+            change: None,
+            also: Vec::new(),
+        };
+        return answer.into();
+    }
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         value: fmt::number(c.served + c.announced),
@@ -1061,17 +1081,20 @@ fn by_cause(by: &GoneByCause) -> Vec<(Option<&'static str>, u64)> {
 }
 
 /// The parts of the presence, which add up to the relays; a reason with no relay is left out.
-fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
+fn line(presence: &EventPresence, path: &str, is_imported: bool) -> Vec<Counted> {
     let c = &presence.counts;
     let at = fmt::rfc3339(presence.at_ms);
     let list = |word: &str| Some(format!("{path}?presence={word}&at={at}"));
-    let mut line = vec![
-        Counted {
-            lens: Lens::Ok,
-            words: "served by",
-            count: c.served,
-            link: None,
-        },
+    let mut line = vec![Counted {
+        lens: Lens::Ok,
+        words: "served by",
+        count: c.served,
+        link: None,
+    }];
+    if is_imported {
+        return line;
+    }
+    line.extend([
         Counted {
             lens: Lens::Open,
             words: "announced by",
@@ -1084,7 +1107,7 @@ fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
             count: c.absent,
             link: list("absent").filter(|_| c.absent > 0),
         },
-    ];
+    ]);
     let unknown = reasons(&c.unknown_by_reason).into_iter();
     line.extend(unknown.filter(|(_, n)| *n > 0).map(|(why, count)| Counted {
         lens: Lens::Unknown,
@@ -1120,6 +1143,10 @@ fn meter(presence: &EventPresence) -> Html {
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
 fn description(doc: &EventDoc) -> String {
     match &doc.presence {
+        Some(p) if is_imported(doc, p) => format!(
+            "An event of kind {} that an import brought here, stored on {}.",
+            doc.event.kind, doc.insert_day
+        ),
         Some(p) => format!(
             "Served by {} and announced by {} of {} at {}.",
             fmt::count(p.counts.served),

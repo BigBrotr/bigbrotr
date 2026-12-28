@@ -1,15 +1,18 @@
 # The shapes of an installation, and what its pages say on them (docs/spec/web.md#states, docs/EXIT.md#v0.6). The test
-# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads every row on it.
+# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads every row
+# on it.
 #
 # [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
 # statements that turn the record of the test into that of this shape; with `record = false` nothing is stored. No page
 # of the shape has a text of `never`.
 #
-# [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page, where
-# {event} is the newest note of the record and {author} the npub of its key; it answers 200, or `answers`. `document` is the schema of
-# the document, which the resource and the command give; `refused` is the type of the problem that both have in its place.
-# `on."<shape>"` is what is not as usual on a shape: `missing` are the words of docs/spec/api.md#conventions that the page,
-# the document and the text of the command all have; `says` are texts of the page.
+# [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page,
+# where {event} is the newest note of the record, {author} the npub of its key and {nip11} the hash of a stored NIP-11
+# document; it answers 200, or `answers`. `document` is the schema of the document, which the resource and the command
+# give; `refused` is the type of the problem that both have in its place. `on."<shape>"` is what is not as usual on a
+# shape: `missing` are the words of docs/spec/api.md#conventions that the page, the document and the text of the
+# command all have, `unprinted` those of a value that the text of the command leaves out; `says` are texts of the page.
+# A route that is neither a page nor a document says in `elsewhere` what reads it.
 
 [[shape]]
 name = "default"
@@ -48,6 +51,7 @@ clickhouse = [
 name = "every kind meta"
 collect = '''
 default = "meta"
+[collect.kinds]
 encrypted = "meta"'''
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"meta\"}')",
@@ -68,9 +72,10 @@ clickhouse = [
 
 [[shape]]
 name = "monitor only"
-never = ["0 events stored", "0 relays", "Events stored", "absent"]
+never = ["0 events stored", "Events stored", "absent at the last check"]
 collect = '''
 default = "skip"
+[collect.kinds]
 encrypted = "skip"'''
 clickhouse = [
   "TRUNCATE TABLE events",
@@ -92,7 +97,7 @@ clickhouse = [
 
 [[shape]]
 name = "census off"
-never = ["down", "health unknown"]
+never = ["1 down", "health unknown"]
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE checks",
@@ -111,7 +116,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "checks relays", "0 % covered", "absent", "lost"]
+never = ["0 events stored", "checks relays", "0 % covered", "absent at the last check", "collected relay"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -129,6 +134,7 @@ postgres = [
   "DELETE FROM role_status WHERE role = 'census'",
   "DELETE FROM relay_status",
   "UPDATE relay SET health = 'unknown', health_until = NULL, evidence_at = NULL",
+  "UPDATE batch SET writer = 'import:1'",
   "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), '{\"started_ms\": 1, \"source\": {\"name\": \"jsonl:corpus\"}, \"events\": {\"new\": 8}, \"new_before\": 0, \"report\": {\"ok\": true}}')",
 ]
 
@@ -174,21 +180,28 @@ document = "relay"
 "monitor only" = { missing = ["not_collected"] }
 "census off" = { missing = ["not_measured"] }
 "imported" = { missing = ["not_collected", "not_measured"] }
+"empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
 routes = ["/v1/relays/{relay}/-/checks"]
 ask = "/relays/wss/relay.example.com?view=checks"
 document = "checks"
+[page.on]
+"empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
 routes = ["/v1/relays/{relay}/-/sessions"]
 ask = "/relays/wss/relay.example.com?view=sessions"
 document = "sessions"
+[page.on]
+"empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
 routes = ["/v1/relays/{relay}/-/nip11"]
 ask = "/relays/wss/relay.example.com?view=docs"
 document = "nip11"
+[page.on]
+"empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
 routes = ["/relays/compare"]
@@ -204,7 +217,7 @@ ask = "/coverage"
 document = "coverage"
 [page.on]
 "monitor only" = { says = ["not collected"] }
-"imported" = { says = ["not collected"] }
+"imported" = { says = ["This installation reads no relay"] }
 
 [[page]]
 routes = ["/events", "/v1/events"]
@@ -231,7 +244,7 @@ document = "event"
 "provenance off" = { missing = ["not_recorded"], says = ["Which relays had it: not recorded"] }
 "every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
 "every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)"] }
-"one kind skip" = { missing = ["not_collected"] }
+"one kind skip" = { unprinted = ["not_collected"] }
 "monitor only" = { answers = 404, refused = "not-found" }
 "empty" = { answers = 404, refused = "not-found" }
 
@@ -247,6 +260,8 @@ document = "event_relays"
 routes = ["/authors/{pubkey}", "/v1/authors/{pubkey}"]
 ask = "/authors/{author}"
 document = "author"
+[page.on]
+"empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
 routes = ["/v1/rank"]
@@ -270,83 +285,117 @@ document = "stats"
 routes = ["/stats/summary", "/v1/stats/summary"]
 ask = "/stats/summary"
 document = "stats.summary"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/events", "/v1/stats/events"]
 ask = "/stats/events"
 document = "stats.events"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/authors", "/v1/stats/authors"]
 ask = "/stats/authors"
 document = "stats.authors"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/author-volume", "/v1/stats/author-volume"]
 ask = "/stats/author-volume"
 document = "stats.author_volume"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/replication", "/v1/stats/replication"]
 ask = "/stats/replication"
 document = "stats.replication"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/delay", "/v1/stats/delay"]
 ask = "/stats/delay"
 document = "stats.delay"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/deletions", "/v1/stats/deletions"]
 ask = "/stats/deletions"
 document = "stats.deletions"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/v1/stats/relays/{relay}"]
 document = "stats.relay"
+[page.on]
+"empty" = { refused = "not-found" }
 
 [[page]]
 routes = ["/stats/arrival-spread", "/v1/stats/arrival-spread"]
 ask = "/stats/arrival-spread"
 document = "stats.arrival_spread"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/v1/stats/cited"]
 document = "stats.cited"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/deletion-compliance", "/v1/stats/deletion-compliance"]
 ask = "/stats/deletion-compliance"
 document = "stats.deletion_compliance"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/no-holder-left", "/v1/stats/no-holder-left"]
 ask = "/stats/no-holder-left"
 document = "stats.no_holder_left"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/overlap", "/v1/stats/overlap"]
 ask = "/stats/overlap"
 document = "stats.overlap"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/relay-reach", "/v1/stats/relay-reach"]
 ask = "/stats/relay-reach"
 document = "stats.relay_reach"
+[page.on]
+"empty" = { refused = "not-found" }
 
 [[page]]
 routes = ["/stats/selective-absence", "/v1/stats/selective-absence"]
 ask = "/stats/selective-absence"
 document = "stats.selective_absence"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/stats/spot-checks", "/v1/stats/spot-checks"]
 ask = "/stats/spot-checks"
 document = "stats.spot_checks"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/v1/stats/zaps"]
 document = "stats.zaps"
+[page.on]
+"empty" = { refused = "statistics-unavailable" }
 
 [[page]]
 routes = ["/status", "/v1/status"]
@@ -374,7 +423,7 @@ ask = "/v1/config"
 
 [[page]]
 routes = ["/v1/resolve"]
-ask = "/v1/resolve?q=npub1"
+ask = "/v1/resolve?q={event}"
 
 [[page]]
 routes = ["/openapi.json"]
@@ -408,3 +457,27 @@ ask = "/robots.txt"
 routes = ["/sitemap.xml"]
 ask = "/sitemap.xml"
 answers = 404 # a private installation names no page to a crawler
+
+[[page]]
+routes = ["/v1"]
+ask = "/v1"
+
+[[page]]
+routes = ["/v1/relays/{relay}/-/nip11/{sha256}"]
+ask = "/v1/relays/wss/relay.example.com/-/nip11/{nip11}"
+[page.on]
+"census off" = { answers = 404 }
+"imported" = { answers = 404 }
+"empty" = { answers = 404 }
+
+[[page]]
+routes = ["/v1/events/query"]
+elsewhere = "the documents of /v1/events and /v1/events/count, asked for by POST: crates/serve/tests/http"
+
+[[page]]
+routes = ["/logout"]
+elsewhere = "a POST that ends a session: crates/serve/tests/web/links.rs"
+
+[[page]]
+routes = ["/static/{build}/{*file}"]
+elsewhere = "the files of the pages, the same on every installation: crates/serve/tests/web/web.rs"

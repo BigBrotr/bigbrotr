@@ -702,7 +702,7 @@ One rule: unknown is not zero. Each block knows why it has no number and says th
 | A count over the budget of one request | `missing` names it `over_budget`: `references` of an event, `coverage` of a count, `months` of an author ([api.md#conventions](api.md#conventions)) | "over budget" in place of the count or the chart, with the link to its rows where a bounded read exists | a zero, a part of the count |
 | A document of a later release | the route of the document answers `404 not-found` | the tile, the column or the block is not drawn | an empty frame, a zero, "coming soon" |
 | Write probe off | the `write` check has status `skip` | "not tested" in the column "writes" | "refused", an empty cell |
-| Imported data only | `collection.roles` empty, `imports` set | the data with "imported from <source> on <day>"; presence words from the import only; coverage, loss, health and reach: "not collected" or "not measured by this installation" | "absent", "0 % covered", "lost" |
+| Imported data only | `collection.roles` empty, `imports` set | the data with "imported from <source> on <day>"; presence words from the import only: an event of which each relay is one that an import names says "1 relay had it, by an import"; coverage, loss, health and reach: "not collected" or "not measured by this installation" | "absent", "0 % covered", "lost" |
 
 ```text
 /events/c49f…40d5   Level: lean

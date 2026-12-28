@@ -16,7 +16,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::conformance::{pairs, recorded, tick};
+use super::conformance::{pairs, recorded, sha256, tick};
 use super::one_count::words;
 use super::record::{self, DAY};
 use super::{installed, ops, page, serving};
@@ -52,6 +52,7 @@ struct Page {
     #[serde(default = "ok")]
     answers: u16,
     document: Option<String>,
+    elsewhere: Option<String>,
     refused: Option<String>,
     #[serde(default)]
     on: BTreeMap<String, Case>,
@@ -63,6 +64,7 @@ struct Case {
     answers: Option<u16>,
     refused: Option<String>,
     missing: Vec<MissingWord>,
+    unprinted: Vec<MissingWord>,
     says: Vec<String>,
 }
 
@@ -118,7 +120,13 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
 /// The passes of maintain over the days that ended and over their months. The test stands for collect, which holds its
 /// lock and says at each tick that the work of a job may start; no assertion reads a clock.
 async fn count(db: &TempDb) {
-    record::pg(db, "UPDATE collect_stop SET clean = true").await;
+    // a day is closed once both lanes of collect have an epoch of a later one
+    let day = record::now_ms() / DAY;
+    let epochs = format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ({day}, 'live', now(), {day}, 0, 1), (1000000 + {day}, 'bulk', now(), {day}, 0, 1)"
+    );
+    record::pg(db, &epochs).await;
     let _collect = db.store().collect_lock().await.unwrap();
     tick(db).await;
     let mut passes = Box::pin(passes(db));
@@ -143,6 +151,7 @@ async fn passes(db: &TempDb) {
         let report = day::run(job, SystemTime::now(), ROWS).await.unwrap();
         let report = report.expect("no other run holds the working tables");
         assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert!(report.closed.is_some(), "a day is closed");
         if !report.waits {
             break;
         }
@@ -183,7 +192,10 @@ async fn reads(name: &str) {
             writeln!(wrong, "{of}: {what}").unwrap();
         };
         if let Some(ask) = &row.ask {
-            let ask = ask.replace("{event}", &event).replace("{author}", &npub);
+            let ask = ask
+                .replace("{event}", &event)
+                .replace("{author}", &npub)
+                .replace("{nip11}", &sha256("bb"));
             let (status, _, body) = page(addr, &ask, &[&bearer]);
             std::fs::write(
                 dump.join(format!("R{n:02}.html")),
@@ -194,7 +206,7 @@ async fn reads(name: &str) {
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
             }
-            let labels = case.missing.iter().map(|word| word.label());
+            let labels = (case.missing.iter().chain(&case.unprinted)).map(|word| word.label());
             for says in case.says.iter().map(String::as_str).chain(labels) {
                 if !text.contains(says) {
                     fails(&ask, format!("does not say {says:?}"));
@@ -252,17 +264,21 @@ async fn reads(name: &str) {
             .flatten()
             .filter_map(|(_, word)| word.as_str())
             .collect();
-        for word in &case.missing {
+        for word in case.missing.iter().chain(&case.unprinted) {
             let token = serde_json::to_value(word).unwrap();
             if !missing.contains(token.as_str().unwrap()) {
                 fails(&of, format!("missing has no {token}: {missing:?}"));
             }
-            if !out.contains(word.label()) {
-                fails(
-                    &of,
-                    format!("the text of the command does not say {:?}", word.label()),
-                );
-            }
+        }
+        for word in case
+            .missing
+            .iter()
+            .filter(|word| !out.contains(word.label()))
+        {
+            fails(
+                &of,
+                format!("the text of the command does not say {:?}", word.label()),
+            );
         }
     }
     assert!(wrong.is_empty(), "on the shape {name}\n{wrong}");
@@ -327,11 +343,8 @@ fn matrix_routes_complete() {
     assert_eq!(shapes, SHAPES);
     let names: BTreeSet<&str> = shapes.into_iter().collect();
     for page in &matrix.page {
-        assert!(
-            page.ask.is_some() || page.document.is_some(),
-            "{:?}",
-            page.routes
-        );
+        let is_read = page.ask.is_some() || page.document.is_some();
+        assert!(is_read != page.elsewhere.is_some(), "{:?}", page.routes);
         for on in page.on.keys() {
             assert!(
                 names.contains(on.as_str()),

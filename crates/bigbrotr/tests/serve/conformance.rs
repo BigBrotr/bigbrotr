@@ -25,7 +25,7 @@ const HOST: &str = "relay.example.com";
 /// A seed is a point of the curve, which the keys of the record here are not.
 const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
-fn sha256(byte: &str) -> String {
+pub(super) fn sha256(byte: &str) -> String {
     byte.repeat(32)
 }
 
