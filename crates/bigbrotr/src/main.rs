@@ -727,15 +727,28 @@ fn checked_file(
     file.ok_or_else(|| file_error(global, &errors, without).print(out))
 }
 
-/// `checked_file` with what the seed list gives.
+/// `checked_file` with what the seed list gives. The file in the container of the census has no `memory`, because that
+/// role reads none: a file with no other error than this one goes by the least memory, and one line of the log says it.
 fn estimated_file(
     global: &Global,
     out: &Out,
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
-    let checked = config::check(&global.config, date::today(), config::seeds::Seeds::load());
-    let file = checked.valid;
-    file.ok_or_else(|| file_error(global, &checked.errors, without).print(out))
+    let seeds = config::seeds::Seeds::load();
+    let mut checked = config::check(&global.config, date::today(), seeds.clone());
+    let errors = std::mem::take(&mut checked.errors);
+    let file = checked.valid.take().or_else(|| {
+        let is_without_memory = errors.iter().all(|error| error.rule == config::NO_MEMORY);
+        let config = is_without_memory.then(|| checked.readable()).flatten()?;
+        let memory = config.layout().smallest();
+        let file = global.config.display();
+        tracing::warn!(%file, memory, "the file names no memory: the limits of memory are those of the least one");
+        let seeds = seeds.and_then(Result::ok);
+        let seeds = seeds.unwrap_or_else(config::seeds::Seeds::none);
+        let derived = config::Derived::of(&config, memory, date::today(), &seeds);
+        Some((config, derived))
+    });
+    file.ok_or_else(|| file_error(global, &errors, without).print(out))
 }
 
 // docs/spec/cli.md#file-with-an-error.
@@ -819,7 +832,7 @@ fn postgres_url() -> Result<String, Failure> {
 /// Why the engines of the environment hold a record that this binary cannot use; `None` also where none answers.
 fn refused_record(out: &Out) -> Option<bigbrotr_store::Error> {
     let postgres = login::postgres(&env).ok()??;
-    let clickhouse = login::clickhouse(User::Reader, &env).ok().flatten();
+    let clickhouse = login::clickhouse_that_counts(&env);
     runtime(out).ok()?.block_on(async {
         let c = Coordination::connect_now(&postgres).await.ok()?;
         migrations::refused(&c, clickhouse.as_deref()).await

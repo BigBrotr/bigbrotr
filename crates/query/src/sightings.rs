@@ -33,7 +33,8 @@ impl<F: Fn(&str, Duration, Option<u64>) -> Read> Limited for F {}
 type Arrivals = (u64, Option<i64>, Option<i64>);
 
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, of the
-/// record as it is. `ch`: the client of a user that takes a setting, as `reader` does and `reader_public` does not.
+/// record as it is. `ch`: the client of a user that takes a setting, as that of each role does and `reader_public` does
+/// not.
 pub async fn sightings(ch: &Client) -> Sightings {
     read(|sql, left, rows| Reading::from(ch.clone()).limited(left, rows).query(sql)).await
 }
@@ -109,14 +110,17 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
 }
 
 /// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
-/// none of this installation.
+/// none of this installation. The map of the relays is read from its table, which every user may read: those of collect
+/// and census have no `dictGet`, and a visitor may not read the dictionary as a table.
 async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
     let sql = format!(
         "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
-           SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon, \
-             minOrNullIf(first_seen, src = 0) AS at \
-           FROM sightings WHERE relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
-           GROUP BY created_at, id, canon)",
+           SELECT if(c.canonical = 0, s.relay, c.canonical) AS canon, minOrNullIf(s.first_seen, s.src = 0) AS at \
+           FROM sightings AS s \
+           LEFT ANY JOIN (SELECT relay, argMax(canonical, version) AS canonical FROM relay_canon GROUP BY relay) AS c \
+             ON c.relay = s.relay \
+           WHERE s.relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
+           GROUP BY s.created_at, s.id, canon)",
         arrivals("canon", "at", "at")
     );
     let now = unix_ms(SystemTime::now());

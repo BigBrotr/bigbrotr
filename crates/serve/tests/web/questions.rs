@@ -798,22 +798,30 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
-    // the first rows of the arrival spread are later than the next count
-    for sql in [
-        "TRUNCATE TABLE arrival_spread".to_owned(),
-        "TRUNCATE TABLE config_log".to_owned(),
-        format!(
-            "INSERT INTO config_log (at, provenance, levels, since) \
-             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
-        ),
-    ] {
-        ch(&lean, &sql).await;
+    // the first rows of the arrival spread are later than the next count, but on an old installation that has its table
+    // to build again
+    for table in ["arrival_spread", "config_log"] {
+        ch(&lean, &format!("TRUNCATE TABLE {table}")).await;
     }
-    let found = numbers(&lean, Level::Full).await;
-    let mut found = found.iter();
-    let spread = found.find(|(question, _)| question == "arrival-spread");
-    let wanted = "not yet: an event has 7 days to arrive on other relays";
-    assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    ch(
+        &lean,
+        "ALTER TABLE derived_state DELETE WHERE tbl = 'arrival_spread' SETTINGS mutations_sync = 1",
+    )
+    .await;
+    for (days, wanted) in [
+        (1, "not yet: an event has 7 days to arrive on other relays"),
+        (60, "not yet: after the next count"),
+    ] {
+        let start = format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - {days})), 'all', '{{\"default\":\"full\"}}', 0)"
+        );
+        ch(&lean, &start).await;
+        let found = numbers(&lean, Level::Full).await;
+        let mut found = found.iter();
+        let spread = found.find(|(question, _)| question == "arrival-spread");
+        assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    }
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -871,6 +879,12 @@ async fn the_summary_is_the_log() {
         .iter()
         .find(|row| row[0] == "Keys seen for the first time");
     assert_eq!(new.unwrap()[1..], ["not collected"]);
+    // the word of one number is not said of all of them, where the range has no month
+    let before = words(&page(skips, "/stats/summary?until=2025-01").await);
+    assert!(
+        before.contains("The log has no month of this time.") && !before.contains("not collected"),
+        "{before}"
+    );
 
     // the file has the same values
     let csv = links(&summary)
