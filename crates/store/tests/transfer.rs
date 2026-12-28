@@ -13,6 +13,11 @@ fn at(day: u64, h: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(day * 86_400 + h * 3_600)
 }
 
+/// The start of the last part of `day`: its whole quota has come.
+fn last_part(day: u64) -> SystemTime {
+    at(day, 23) + Duration::from_secs(1_800)
+}
+
 /// The cap of which history plans with 310 GB: 99% of it.
 const CAP: u64 = 313_131_313_131;
 
@@ -61,10 +66,10 @@ fn month_across_days() {
     // History uses the quota, and 1 GB of live arrives: the quota of the day does not move with its own bytes.
     let d1 = d1.add(GB, 10 * GB);
     assert_eq!(d1.quota(cap), 10 * GB);
-    assert!(d1.spent(cap));
-    assert!(!d1.spent(0), "a cap of 0 is no limit");
+    assert!(d1.waits(cap, last_part(DEC_1)));
+    assert!(!d1.waits(0, last_part(DEC_1)), "a cap of 0 is no limit");
     assert!(
-        !d1.spent(620 * GB),
+        !d1.waits(620 * GB, last_part(DEC_1)),
         "a cap raised by a restart applies at once"
     );
     assert_eq!(d1.at(at(DEC_1, 23)), d1, "same day");
@@ -75,7 +80,7 @@ fn month_across_days() {
         (11 * GB, 0, 0, GB)
     );
     assert_eq!(d2.quota(cap), 299 * GB / 30 - GB);
-    assert!(!d2.spent(cap));
+    assert!(!d2.waits(cap, last_part(DEC_1 + 1)));
     // Dec 2 paused: only live. Dec 3 gets (310 − 12) ÷ 29 − 1 = 9.276 GB, more than Dec 2.
     let d3 = d2.add(GB, 0).at(at(DEC_1 + 2, 1));
     assert_eq!(d3.quota(cap), 298 * GB / 29 - GB);
@@ -215,6 +220,7 @@ fn a_used_cap_stops_history() {
     let last = |live, history| MonthCount::start(at(DEC_1 + 30, 0)).add(live * GB, history * GB);
     assert_eq!(last(0, 0).quota(cap), 990 * GB);
     assert_eq!(last(400, 500).quota(cap), 599 * GB);
-    assert!(!last(400, 598).spent(cap));
-    assert!(last(400, 599).spent(cap) && last(400, 599).is_used(cap));
+    let waits = |history| last(400, history).waits(cap, last_part(DEC_1 + 30));
+    assert!(!waits(598));
+    assert!(waits(599) && last(400, 599).is_used(cap));
 }

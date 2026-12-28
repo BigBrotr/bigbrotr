@@ -50,6 +50,15 @@ impl fmt::Display for Html {
 
 impl HtmlSafe for Html {}
 
+/// What a person reads of `markup`: its text, with no tag. For a test of a sentence that has links in it.
+#[cfg(test)]
+pub(super) fn read(markup: &str) -> String {
+    let parts = markup.split('<');
+    parts
+        .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
+        .collect()
+}
+
 /// A page as an answer. The front layer adds the headers of every HTML answer (`web::secure`) and says how long it is
 /// kept.
 impl IntoResponse for Html {

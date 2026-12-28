@@ -169,11 +169,6 @@ impl MonthCount {
             .map(|count| count.day)
     }
 
-    /// History has used the quota of the day. A cap of 0 is no limit.
-    pub fn spent(&self, cap: u64) -> bool {
-        cap > 0 && self.history_today >= self.quota(cap)
-    }
-
     /// What has come of the quota of the day when `parts` parts have started.
     fn of_parts(&self, cap: u64, parts: u64) -> u64 {
         let come = u128::from(self.quota(cap)) * u128::from(parts) / u128::from(PARTS);

@@ -23,7 +23,7 @@ fn key(hex: &str) -> PubKey {
 }
 
 /// The view of the seeds `seeds`, with room for every graph of a test and publication off.
-fn view(seeds: &[String]) -> View {
+pub(crate) fn view(seeds: &[String]) -> View {
     let mut seeds: Vec<PubKey> = seeds.iter().map(|seed| key(seed)).collect();
     seeds.sort_unstable();
     seeds.dedup();
