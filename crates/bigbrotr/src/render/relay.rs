@@ -767,7 +767,8 @@ fn asks(filter: &str) -> String {
     }
 }
 
-/// The words of a fault of a socket (`relay_status.last_error`): a reason of `checks`, or a text as it is.
+/// The words of a fault of a socket (`relay_status.last_error`): a reason of `checks`, or another text with a space for
+/// each `-`.
 fn fault(error: &str) -> String {
     let words = match error {
         "timeout" => "no answer in time",
