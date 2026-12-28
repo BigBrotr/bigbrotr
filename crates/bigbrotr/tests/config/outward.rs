@@ -622,8 +622,8 @@ fn geo_file_with_no_place() {
     }
 }
 
-/// Property: the publication of the monitor with `relays = []` is a warning at its line, for it has nothing to say; with a
-/// relay to measure it is none. Source of truth: the warning column of docs/spec/config.md#errors and
+/// Property: the publication of the monitor with `relays = []` is a warning at its line, for it has nothing to say;
+/// with a relay to measure it is none. Source of truth: the warning column of docs/spec/config.md#errors and
 /// docs/spec/census.md#scope.
 #[test]
 fn a_monitor_with_no_relay() {

@@ -556,8 +556,8 @@ async fn cells_of_a_page() {
 
 // Property: while provenance is off a month is not known: one item stands for it in its place, with a word for each
 // column, and is a row of a page as any other; an answer of such months alone still has its list. The spot checks ask
-// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules, and
-// #arrival-spread for the first rows of the spread.
+// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules,
+// and #arrival-spread for the first rows of the spread.
 #[tokio::test]
 async fn a_month_not_recorded_is_an_item() {
     let db = world().await;
@@ -677,9 +677,9 @@ async fn arrival_spread_names_its_first_day() {
     }
 }
 
-// Property: of expected events of which none was audited nobody knows whether one was removed: `removed` is null, and so is
-// the share when no refusal is known either; a known refusal is the least of what is missing, and its share stands. Source
-// of truth: docs/spec/api.md#res-stats, "Absence"; the counts written here.
+// Property: of expected events of which none was audited nobody knows whether one was removed: `removed` is null, and
+// so is the share when no refusal is known either; a known refusal is the least of what is missing, and its share
+// stands. Source of truth: docs/spec/api.md#res-stats, "Absence"; the counts written here.
 #[tokio::test]
 async fn an_absence_that_nobody_audited_is_not_known() {
     let db = world().await;
@@ -851,8 +851,8 @@ async fn secret_paths_are_hidden() {
 }
 
 // Property: with `author_share` 0 the answer names each author whose share is known, and leaves out one of whom no event
-// was audited and none refused: the job writes such a cell beside others of the item, and it has no share to compare. Source
-// of truth: docs/spec/statistics.md#selective-absence; the cells written here.
+// was audited and none refused: the job writes such a cell beside others of the item, and it has no share to compare.
+// Source of truth: docs/spec/statistics.md#selective-absence; the cells written here.
 #[tokio::test]
 async fn an_author_that_nobody_audited_does_not_stand_out() {
     let db = world().await;

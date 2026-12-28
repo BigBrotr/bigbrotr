@@ -313,9 +313,9 @@ impl Log {
         Log { entries, unknown }
     }
 
-    /// The headlines that the newest day of the log, which was read up to it, does not have, each with the word for it: the
-    /// log has no row of one, or its newest row is of a day before. One that had its turn at that day, whose events come
-    /// here and whose arrivals were recorded, has no event in its periods and no word.
+    /// The headlines that the newest day of the log, which was read up to it, does not have, each with the word for it:
+    /// the log has no row of one, or its newest row is of a day before. One that had its turn at that day, whose events
+    /// come here and whose arrivals were recorded, has no event in its periods and no word.
     pub(super) async fn missing(
         &self,
         r: Reads<'_>,

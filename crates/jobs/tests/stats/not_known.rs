@@ -94,7 +94,8 @@ fn answer_of(doc: Result<impl Serialize, ReadError>) -> Value {
     }
 }
 
-/// The answer of each question of `/v1/stats`, by its word, with no filter; and of the reactions alone where it takes one.
+/// The answer of each question of `/v1/stats`, by its word, with no filter; and of the reactions alone where it takes
+/// one.
 async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
     use bigbrotr_core::doc::Reference;
     let relay = stats::RelayAsk {

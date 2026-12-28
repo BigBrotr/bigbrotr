@@ -2992,9 +2992,9 @@ async fn targets_and_marked() {
 
 // Property: the answer has the events of the insert day `as_of`, by the different authors of the reference asked for, then
 // by id, each with its six numbers; one that is stored has its signed event, its level and its marks, and one that is not
-// has its id and null in their place. A count whose kinds the installation stored without tags or not at all on that day is
-// null with its word, and so is the list of such a reference. Source of truth: the rows of `cited_day`, `config_log` and
-// `events` written by hand; docs/spec/api.md#res-stats, docs/spec/statistics.md#not-known.
+// has its id and null in their place. A count whose kinds the installation stored without tags or not at all on that
+// day is null with its word, and so is the list of such a reference. Source of truth: the rows of `cited_day`,
+// `config_log` and `events` written by hand; docs/spec/api.md#res-stats, docs/spec/statistics.md#not-known.
 #[tokio::test]
 async fn cited_events_of_a_day() {
     let db = world().await;
@@ -3365,7 +3365,8 @@ async fn the_first_month() {
     let history = |at: u32, since: u64| {
         let db = &db;
         async move {
-            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}', {since}");
+            let levels = r#"{"default":"full"}"#;
+            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{levels}', {since}");
             let columns = "at, config_hash, provenance, levels, since";
             insert(db, "config_log", columns, &[&row]).await;
         }

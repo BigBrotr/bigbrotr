@@ -514,9 +514,9 @@ async fn deletion_follows_a_refetch() {
 }
 
 // Property: the numbers over the tags of a reaction, those of its target and of the author that it names, are 0 in the
-// tables while the reaction is stored at `meta`, and a zap receipt is one of the unknown ones; the end of their refetch has
-// these tables built again, once. Source of truth: docs/spec/statistics.md#level-raise, rule 5, and the reaction and the
-// receipt with no invoice written here.
+// tables while the reaction is stored at `meta`, and a zap receipt is one of the unknown ones; the end of their refetch
+// has these tables built again, once. Source of truth: docs/spec/statistics.md#level-raise, rule 5, and the reaction
+// and the receipt with no invoice written here.
 #[tokio::test]
 async fn counts_follow_a_refetch() {
     let rig = crate::rebuild::rig().await;

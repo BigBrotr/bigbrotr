@@ -697,9 +697,9 @@ fn scale_and_keys_of_each_service() {
     }
 }
 
-// Property: with `relays = []` no container of collect is made, and one of the census only where it has the ranking to send
-// to a relay: not for a ranking that serve alone gives, and not for the publication of the monitor, which has measured
-// nothing. Sources of truth: docs/spec/deploy.md#services, and Compose's own reading of the folder.
+// Property: with `relays = []` no container of collect is made, and one of the census only where it has the ranking to
+// send to a relay: not for a ranking that serve alone gives, and not for the publication of the monitor, which has
+// measured nothing. Sources of truth: docs/spec/deploy.md#services, and Compose's own reading of the folder.
 #[test]
 fn census_only_where_it_has_work() {
     const NONE: &str = "[collect]\nrelays = []\n[resources]\nmemory = \"11GB\"\ncores = 2\n";

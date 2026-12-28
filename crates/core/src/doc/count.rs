@@ -48,8 +48,9 @@ pub struct CountDoc {
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
     pub skipped_kinds: Vec<u16>,
     // docs/spec/statistics.md#untagged.
-    /// The kinds of which a stored event can have lost a tag that the filter asks for, as at `meta`: `count` is then the least that it can be. Those of the
-    /// filter, each a number; of every kind, as numbers and ranges, for a filter with no `kinds`. `[]` when none.
+    /// The kinds of which a stored event can have lost a tag that the filter asks for, as at `meta`: `count` is then
+    /// the least that it can be. Those of the filter, each a number; of every kind, as numbers and ranges, for a filter
+    /// with no `kinds`. `[]` when none.
     pub untagged_kinds: Vec<KindRange>,
     // docs/spec/security.md#public-mode.
     /// The restricted kinds that the filter can match and that the count leaves out, stored or not, because the request

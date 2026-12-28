@@ -1925,8 +1925,9 @@ fn no_collect_is_to_run() {
     }
 }
 
-// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of relays, and
-// never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the row written here.
+// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of
+// relays, and never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the
+// row written here.
 #[test]
 fn stored_with_no_relay_written_down() {
     let of = |provenance: bool, relays: i32| {
@@ -2065,8 +2066,8 @@ fn each_hold_has_its_fix() {
     }
 }
 
-// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or the
-// file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
+// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
+// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
 // docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {

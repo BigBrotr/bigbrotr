@@ -418,10 +418,10 @@ async fn summary_names_what_is_to_come() {
     );
 }
 
-// Property: a headline that had its turn and got no number has the reason of this installation for a word, and is no 0: the
-// kind that it counts is at `skip`, or no arrival was recorded on some day that it reads. A number of an earlier day that
-// stands keeps the word, for no job brings a newer one. Source of truth: docs/spec/statistics.md#not-known; the kinds, the
-// starts of collect and the marks of the job written here.
+// Property: a headline that had its turn and got no number has the reason of this installation for a word, and is no 0:
+// the kind that it counts is at `skip`, or no arrival was recorded on some day that it reads. A number of an earlier
+// day that stands keeps the word, for no job brings a newer one. Source of truth: docs/spec/statistics.md#not-known;
+// the kinds, the starts of collect and the marks of the job written here.
 #[tokio::test]
 async fn summary_says_why_a_headline_has_no_number() {
     let db = world().await;

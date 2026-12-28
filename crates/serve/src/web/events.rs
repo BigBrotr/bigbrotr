@@ -1213,8 +1213,8 @@ mod tests {
     }
 
     // Property: a list of which nothing is found because a kind can have lost the tag of the filter is not drawn, and the
-    // page says why and never "0 events"; one with events stands, and the page names the kinds and says "at least". Source
-    // of truth: docs/spec/web.md#events.
+    // page says why and never "0 events"; one with events stands, and the page names the kinds and says "at least".
+    // Source of truth: docs/spec/web.md#events.
     #[test]
     fn a_lost_tag_is_no_empty_list() {
         let none = |doc: &mut EventsDoc| {

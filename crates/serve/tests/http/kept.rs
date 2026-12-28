@@ -202,9 +202,10 @@ async fn a_removed_event_is_gone() {
     assert_eq!(receivers().await, 0);
 }
 
-// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the turn of a headline
-// goes with that turn: with its first row of the day, with a second one, and with a turn that gave no row, after which the
-// name is missing no more. Source of truth: docs/spec/statistics.md#headline-log, the rows and the marks written here.
+// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the turn of a
+// headline goes with that turn: with its first row of the day, with a second one, and with a turn that gave no row,
+// after which the name is missing no more. Source of truth: docs/spec/statistics.md#headline-log, the rows and the
+// marks written here.
 #[tokio::test]
 async fn a_new_headline_is_read() {
     let db = world().await;

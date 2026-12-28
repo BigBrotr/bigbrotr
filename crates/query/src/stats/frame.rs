@@ -652,8 +652,8 @@ pub(super) struct Closed {
 }
 
 impl Closed {
-    /// The days of `tables`, and what tells whether a number over the tags of a kind is known, by one statement: a page of
-    /// relays asks for both.
+    /// The days of `tables`, and what tells whether a number over the tags of a kind is known, by one statement: a page
+    /// of relays asks for both.
     pub(super) async fn of(r: Reads<'_>, tables: &[&str]) -> Result<(Closed, Periods), ReadError> {
         let off = r.within(r.q.unrecorded_days(r.rest)).await?;
         let sql = format!(

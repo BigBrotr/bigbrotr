@@ -68,8 +68,8 @@ pub struct StatusDoc {
     /// The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and
     /// `roles.collect` is null.
     pub collects: bool,
-    /// The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is to
-    /// run, and `roles.census` is null.
+    /// The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is
+    /// to run, and `roles.census` is null.
     pub runs_census: bool,
     pub roles: Roles,
     /// The events that the record has got: what collect has written and what the imports brought. The count with no

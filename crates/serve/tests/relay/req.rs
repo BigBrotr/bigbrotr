@@ -353,9 +353,9 @@ async fn refused_filters() {
 }
 
 // Property: a `COUNT` by a tag that stored events of a kind can have lost is `approximate` where it finds some, as the
-// number can be too low, and a `CLOSED` with the kind where it finds none, never 0; so are several filters together. A kind
-// that keeps its tags has its number. Source of truth: NIP-45 (`approximate`, and `CLOSED` for a refusal), the levels and
-// the bodies of the fixture.
+// number can be too low, and a `CLOSED` with the kind where it finds none, never 0; so are several filters together. A
+// kind that keeps its tags has its number. Source of truth: NIP-45 (`approximate`, and `CLOSED` for a refusal), the
+// levels and the bodies of the fixture.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_count_by_a_lost_tag() {
     let db = world().await;

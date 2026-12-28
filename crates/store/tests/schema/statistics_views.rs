@@ -632,9 +632,9 @@ async fn retention_horizon_latest() {
 // that only the earlier run wrote; the slices of a run add up; a month that the job replaces, by the statement of the
 // job, reads as the new one, and the other months stay. `unknown` is told less the three classes, up to 2^64 - 1; a
 // share is NULL when expected is 0, else the missing events over the expected ones; `removed` is NULL when none of them
-// was audited, and the share too when none was refused either; the cells per author are not summed. A row of an address that a later relay map makes an alias keeps its name. Source of truth: the rows written
-// here, summed by hand; docs/spec/statistics.md#month-replace, #deletion-compliance, #no-holder-left and
-// #selective-absence.
+// was audited, and the share too when none was refused either; the cells per author are not summed. A row of an address
+// that a later relay map makes an alias keeps its name. Source of truth: the rows written here, summed by hand;
+// docs/spec/statistics.md#month-replace, #deletion-compliance, #no-holder-left and #selective-absence.
 #[tokio::test]
 async fn v08_month_views_latest_state() {
     let db = database().await;

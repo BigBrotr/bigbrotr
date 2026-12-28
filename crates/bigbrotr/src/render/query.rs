@@ -479,9 +479,9 @@ mod tests {
         assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
 
-    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip`, or with nothing found by
-    // a tag that a kind can have lost, there is no number, and never 0; a number by such a tag is "at least". Source of truth: docs/spec/api.md#counts and
-    // docs/spec/cli.md#output ("Not measured").
+    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip`, or with nothing
+    // found by a tag that a kind can have lost, there is no number, and never 0; a number by such a tag is "at least".
+    // Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
     #[test]
     fn a_count_that_cannot_be_said() {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {

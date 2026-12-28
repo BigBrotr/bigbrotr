@@ -248,10 +248,10 @@ async fn skipped_kinds() {
 }
 
 // Property: a filter by a tag names the kinds of it whose stored events can have lost the tag, each kind on its own, and
-// for a filter with no kind each stored one. With one of them the events that are found stand, and with nothing found there
-// is no number and no list but the word, never 0. A tag that `meta` keeps, a kind that keeps its tags and a filter with no
-// such tag have their answer. Source of truth: docs/spec/data.md#levels (`meta` keeps `d` of an addressable kind),
-// docs/spec/statistics.md#untagged, the rows written here.
+// for a filter with no kind each stored one. With one of them the events that are found stand, and with nothing found
+// there is no number and no list but the word, never 0. A tag that `meta` keeps, a kind that keeps its tags and a
+// filter with no such tag have their answer. Source of truth: docs/spec/data.md#levels (`meta` keeps `d` of an
+// addressable kind), docs/spec/statistics.md#untagged, the rows written here.
 #[tokio::test]
 async fn a_tag_that_a_kind_can_have_lost() {
     let db = database().await;

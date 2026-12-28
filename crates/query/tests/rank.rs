@@ -98,9 +98,9 @@ async fn refusal(q: &Query, ask: &RankAsk, after: Option<&str>) -> (u16, u8, Val
     (e.problem().status, e.exit_code(), problem)
 }
 
-// Property (`rank::followers_that_are_not_known`): with the follow lists at `meta` or at `skip`, or stored at `meta` in an
-// earlier period, no key of the list has a number of followers, and the document has the word; the position, the rank and
-// the score stand. Source of truth: docs/spec/statistics.md#not-known, and the levels written here.
+// Property (`rank::followers_that_are_not_known`): with the follow lists at `meta` or at `skip`, or stored at `meta` in
+// an earlier period, no key of the list has a number of followers, and the document has the word; the position, the
+// rank and the score stand. Source of truth: docs/spec/statistics.md#not-known, and the levels written here.
 #[tokio::test]
 async fn followers_that_are_not_known() {
     let db = database().await;

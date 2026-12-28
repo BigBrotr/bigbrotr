@@ -522,7 +522,7 @@ Screens: [relay/show.txt](../../crates/bigbrotr/screens/relay/show.txt), [relay/
 | refusals | `refused.by`, with the words `login`, `rate`, `payment` and `blocked` that are not 0 | v0.6 |
 | history | `collection.history` | v0.3 |
 | collection | `collection.events_30d`, `collection.seen_on_no_other`, `collection.arrived_first` | v0.4; `arrived_first` v0.10 |
-| removals | `collection.removals`, by cause; "not audited" when `audited` is 0 | v0.5 |
+| removals | `collection.removals`, by cause; "not audited" when `audited` is 0; `deleted` in its word where the requests are not known ([statistics.md#not-known](statistics.md#not-known)) | v0.5 |
 | keeps, access, writes, declared | `keeps`, `access` with `dm_without_auth`, `writes`, `declared_by`: the [facts of a choice](api.md#relay-facts), each in its word when it was not measured | v0.5 |
 | reach | `reach`: the reachable share, the days measured, the place in its network | v0.10 |
 | checks | `latest.open` (with `phases_ms`, `family`), `latest.read` | v0.3 |

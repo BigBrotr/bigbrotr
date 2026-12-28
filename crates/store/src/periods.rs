@@ -57,8 +57,8 @@ pub struct Time {
 }
 
 impl Time {
-    /// Whether such an event can have arrived from `from` to `to`. An event comes after it is created, but the clock of its
-    /// author can be a day ahead (docs/spec/data.md#current-state, the future rule).
+    /// Whether such an event can have arrived from `from` to `to`. An event comes after it is created, but the clock of
+    /// its author can be a day ahead (docs/spec/data.md#current-state, the future rule).
     fn meets(&self, from: i64, to: i64) -> bool {
         self.created <= to.saturating_add(DAY_MS) && from <= self.arrived.1 && self.arrived.0 <= to
     }
@@ -260,8 +260,9 @@ impl Periods {
         }
     }
 
-    /// Whether the record can lack the tags of an event of a kind that a filter over `time` can find: the kind is stored at
-    /// `meta` now, by `now`, or a period of that time left it so. One look at the periods answers for every kind.
+    /// Whether the record can lack the tags of an event of a kind that a filter over `time` can find: the kind is
+    /// stored at `meta` now, by `now`, or a period of that time left it so. One look at the periods answers for every
+    /// kind.
     pub fn bare<'a>(&'a self, now: &'a KindPolicy, time: Time) -> impl Fn(u16) -> bool + 'a {
         // of the periods with the same levels the last one ended last
         let mut spans: Vec<&Span> = Vec::new();
@@ -461,10 +462,11 @@ mod tests {
     const SKIP: &str = r#"{"default":"full","7":"skip"}"#;
 
     // periods::known_by_level. Property: a number over the tags of kind 7 in the whole record is known when the kind is
-    // stored with its tags now and no period, import or prune left it at `meta`; with one of these it is known again from a
-    // refetch that started after its end, for the events at once, for a table from its rebuild on, and for a number that
-    // was read from the table before that rebuild never. A time at `skip` before leaves it known. The other kinds stay
-    // known. Source of truth: docs/spec/statistics.md#not-known, the table and "A number over the whole record".
+    // stored with its tags now and no period, import or prune left it at `meta`; with one of these it is known again
+    // from a refetch that started after its end, for the events at once, for a table from its rebuild on, and for a
+    // number that was read from the table before that rebuild never. A time at `skip` before leaves it known. The other
+    // kinds stay known. Source of truth: docs/spec/statistics.md#not-known, the table and "A number over the whole
+    // record".
     #[test]
     fn known_by_level() {
         use MissingWord::{NotCollected, NotMeasured};
@@ -622,12 +624,12 @@ mod tests {
         }
     }
 
-    // periods::bare_in_a_time. Property: a filter over a time looks at the periods in which an event of it can have arrived.
-    // With kind 7 at `meta` on the days 2 to 4, an event created before the end of the period, or up to a day after it, can
-    // lack its tags, a later one not; of a window of arrivals the days in it decide, also when the kind is at `meta` now. A
-    // prune took them from what had arrived before its end, an import from what came with it. Each kind has its own
-    // answer, and one that no number of this program reads has it too. Source of truth: docs/spec/statistics.md#not-known,
-    // "A filter by a tag", and the hours written here.
+    // periods::bare_in_a_time. Property: a filter over a time looks at the periods in which an event of it can have
+    // arrived. With kind 7 at `meta` on the days 2 to 4, an event created before the end of the period, or up to a day
+    // after it, can lack its tags, a later one not; of a window of arrivals the days in it decide, also when the kind
+    // is at `meta` now. A prune took them from what had arrived before its end, an import from what came with it. Each
+    // kind has its own answer, and one that no number of this program reads has it too. Source of truth:
+    // docs/spec/statistics.md#not-known, "A filter by a tag", and the hours written here.
     #[test]
     fn bare_in_a_time() {
         let of = |rows: Vec<PeriodRow>, now: Level, created: i64, arrived: (i64, i64)| {
@@ -684,9 +686,9 @@ mod tests {
         assert!(!all(META).raised(raised(&[])).bare(&full, time)(7));
     }
 
-    // Property: what the raises say is asked where a period, an import or a prune left an event with no tags, also of a kind
-    // that is at `meta` or `skip` now, for a day before that can be known again; with it each import that did. A record that
-    // always had its tags asks for nothing. Source of truth: the rows here.
+    // Property: what the raises say is asked where a period, an import or a prune left an event with no tags, also of a
+    // kind that is at `meta` or `skip` now, for a day before that can be known again; with it each import that did. A
+    // record that always had its tags asks for nothing. Source of truth: the rows here.
     #[test]
     fn what_the_raises_decide() {
         let asked = |rows: Vec<PeriodRow>| Periods::of(rows).undecided();

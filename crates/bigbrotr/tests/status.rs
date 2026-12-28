@@ -600,9 +600,10 @@ async fn an_installation_with_no_collect() {
 
 // Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
 // in the first moments of the installation as a day later, and `status` shows the last one with what it stored and the
-// number of the stored events, and that no census is to run; the same rows under a file that names a relay are a collect that comes, and a day later one that is down. Source of truth:
-// docs/spec/cli.md#status, docs/spec/flow.md#who-watches, docs/spec/config.md#which-relays, and the 500 events and 1
-// line that is no event in the file made here.
+// number of the stored events, and that no census is to run; the same rows under a file that names a relay are a
+// collect that comes, and a day later one that is down. Source of truth: docs/spec/cli.md#status,
+// docs/spec/flow.md#who-watches, docs/spec/config.md#which-relays, and the 500 events and 1 line that is no event in
+// the file made here.
 #[tokio::test]
 async fn installation_that_only_imports() {
     let db = TempDb::new().await;
