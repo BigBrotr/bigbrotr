@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::frame::Reads;
+use super::groups::Sort;
 use crate::ReadError;
 use crate::cursor::not_one;
 
@@ -55,7 +56,7 @@ pub(super) async fn place_of(r: Reads<'_>, relay: u64) -> Result<Place, ReadErro
     places.remove(&relay).ok_or_else(not_one)
 }
 
-/// The rows after a cursor of a page in the order of month, relay and kind.
+/// The rows after a cursor of a page in the order of month or events, relay and kind.
 pub(super) struct After {
     /// `WHERE …`, empty on the first page.
     pub(super) condition: String,
@@ -71,11 +72,12 @@ impl After {
     }
 }
 
-/// The rows after the item with the key `after` in a statement whose relays are the table `u` of `urls`.
+/// The rows after the item with the key `after` in a statement whose relays are the table `u` of `urls`. A key begins with
+/// `first`: the month of the item, or with `Sort::Events` its events.
 pub(super) async fn after_relay(
     r: Reads<'_>,
-    month: &str,
-    kind: &str,
+    sort: Sort,
+    (first, kind): (&str, &str),
     after: Option<[u64; 3]>,
 ) -> Result<After, ReadError> {
     let Some([m, relay, k]) = after else {
@@ -89,10 +91,15 @@ pub(super) async fn after_relay(
         (0, 0) => Place::default(),
         _ => place_of(r, relay).await?,
     };
+    let place = "({place:String}, {number:UInt32})";
+    let condition = match sort {
+        Sort::Start => format!("WHERE ({first}, u.place, {kind}) > ({m}, {place}, {k})"),
+        Sort::Events => {
+            format!("WHERE ({first} < {m} OR {first} = {m} AND (u.place, {kind}) > ({place}, {k}))")
+        }
+    };
     Ok(After {
-        condition: format!(
-            "WHERE ({month}, u.place, {kind}) > ({m}, ({{place:String}}, {{number:UInt32}}), {k})"
-        ),
+        condition,
         place: Some((text, number.to_string())),
     })
 }

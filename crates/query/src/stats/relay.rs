@@ -13,7 +13,7 @@ use super::ask::{Filter, Range};
 use super::frame::{
     Frame, Origin, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
 };
-use super::overlap::{End, of_not_stored, pairs};
+use super::overlap::{End, Which, of_not_stored, pairs};
 use super::relay_reach;
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
@@ -120,7 +120,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     let (overlap, word) = within_budget(word, async {
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
-        let found = pairs(r, Some(&relay), &runs, None, End::NONE).await?;
+        let found = pairs(r, (Some(&relay), Which::default()), &runs, None, End::NONE).await?;
         Ok((found, !runs.is_empty()))
     })
     .await?;
