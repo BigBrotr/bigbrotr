@@ -870,7 +870,10 @@ async fn no_statement_costs_a_visitor_more() {
         )
     };
     let of_visitor: Vec<Statement> = db.query_log(&logged(&visitor), 1).await;
-    let refused: Vec<_> = of_visitor.iter().filter(|s| s.refused != "").collect();
+    let refused: Vec<_> = of_visitor
+        .iter()
+        .filter(|s| !s.refused.is_empty())
+        .collect();
     assert!(refused.is_empty(), "{refused:?}");
     let opened: Vec<_> = of_visitor.iter().filter(|s| s.opens).collect();
     assert!(
