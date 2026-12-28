@@ -1092,6 +1092,24 @@ fn relay_sockets_in_a_pipe_and_with_no_status() {
     );
 }
 
+/// Property: the removals of a relay by a request have the word of the installation that does not know the requests, and
+/// never 0; the other causes keep their numbers. Source of truth: docs/spec/statistics.md#not-known.
+#[test]
+fn removals_with_no_known_request() {
+    let said = |deleted: Value| {
+        let mut doc: Value = golden("relay");
+        if deleted.is_null() {
+            doc["missing"]["collection.removals.deleted"] = "not_collected".into();
+        }
+        doc["collection"]["removals"]["deleted"] = deleted;
+        let text = relay(&shown(serde_json::from_value(doc).unwrap()), &TTY);
+        let (_, line) = text.split_once("\nremovals ").unwrap();
+        line.split(" · ").nth(1).unwrap().trim_end().to_owned()
+    };
+    assert_eq!(said(json!(0)), "deleted 0");
+    assert_eq!(said(Value::Null), "deleted not collected");
+}
+
 /// Property: a row says that its relay asks for a login while collect is kept out by one, for each word of such a
 /// refusal, and not once the socket is open again: a relay that gives events is behind no wall. Source of truth: the
 /// refusals that end a session `refused_auth` (docs/spec/collect.md#backoff), and docs/spec/census.md#sentence.

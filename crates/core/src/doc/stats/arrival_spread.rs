@@ -27,6 +27,9 @@ pub struct ArrivalSpreadDoc {
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub range: AnswerRange,
+    /// The insert day whose rows are the first ones, `YYYY-MM-DD`, while it is not closed: an event has 7 days to arrive
+    /// on other relays, from the end of the day on which it came first. Null after it.
+    pub first_day: Option<String>,
     /// The oldest month first, then by kind and band. Null with its word in `missing` when none is known.
     pub items: Option<Items<ArrivalSpreadItem>>,
     pub missing: Missing,

@@ -9,9 +9,12 @@ use bigbrotr_store::testkit::TempDb;
 use super::*;
 use crate::alerts::tests::{calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs};
+use crate::config::Derived;
 use crate::date::unix_ms;
-use crate::status::read;
-use crate::status::tests::{NOW, at, auto_180, derived, governor, part, rows, stopped, ticked};
+use crate::status::tests::{
+    NOW, at, auto_180, derived, governor, only_imports, part, rows, stopped, ticked,
+};
+use crate::status::{Rows, read};
 
 const MIN: i64 = 60_000;
 
@@ -408,12 +411,19 @@ fn unclean(starts: &[i64]) -> Sessions {
     }
 }
 
+/// Whether an alert fires for `rows` of an installation with `keys`.
+fn is_firing(rows: &Rows, keys: &Derived) -> bool {
+    let inputs = inputs(rows, &[], keys, &Beside::default(), NOW).unwrap();
+    !firing(&evaluate(&inputs, &Previous::default(), NOW).next).is_empty()
+}
+
 // alerts::role_down_stopped_and_restarts. Property: a `role_status` row 31 s old fires `RoleDown` and the verdict
-// `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert; a
-// role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do
-// not; a start more than 10 min ago no longer counts, and the alert ends with it, also for a maintain that started
-// meanwhile. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not `stopped`, or more than
-// 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop, `role_start`).
+// `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert,
+// nor is one that the file does not run; a role with 4 starts after a run with no clean stop in the last 10 min fires
+// it although each row is fresh, and 3 do not; a start more than 10 min ago no longer counts, and the alert ends with
+// it, also for a maintain that started meanwhile. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3
+// ticks and not `stopped`, or more than 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean
+// stop, `role_start`).
 #[test]
 fn role_down_stopped_and_restarts() {
     let first = |i: &Inputs| evaluate(i, &Previous::default(), NOW);
@@ -433,6 +443,14 @@ fn role_down_stopped_and_restarts() {
         (firing(&e.next), e.verdict.state),
         (vec![], VerdictState::Ok)
     );
+
+    // The file names no relay to check and nothing to send, so no census is to run: the row of the last one is no alert.
+    let keys = only_imports();
+    let mut left = rows(governor(NOW, Some(part(NOW))));
+    left.roles.retain(|r| r.role != Role::Census);
+    assert!(!is_firing(&left, &keys));
+    left.roles.push(census(NOW - 31_000, false));
+    assert!(!is_firing(&left, &keys) && is_firing(&left, &derived()));
 
     let starts = [8, 6, 4, 2].map(|min| NOW - min * MIN);
     let fires = |starts: &[i64], now: i64| with_census(census(now, false), unclean(starts), now);

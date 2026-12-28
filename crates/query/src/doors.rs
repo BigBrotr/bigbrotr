@@ -27,6 +27,9 @@ use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 /// What a client changes in every lookup that does not fit its budget.
 pub(crate) const USE_SQL: &str = "use SQL for scans";
 
+/// What can be enough where the time of the request ended before a read that its filter does not make longer.
+pub(crate) const AGAIN: &str = "send the same request again";
+
 /// The limits of SQL, those of the profile `bb_reader`: no row limit, and its `max_execution_time`.
 pub(crate) const SQL: Budget = Budget {
     max_rows_to_read: u64::MAX,

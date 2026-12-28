@@ -89,12 +89,13 @@ fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     }
 }
 
-/// `since all · 98,204 of 152,208 months done`.
+/// `since all · 98,204 of 152,208 months done`; no number before a relay is asked.
 fn months(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     let Some(since) = &doc.since else {
         return Vec::new();
     };
-    let done = doc.months.zip(doc.months_done).map(|(all, done)| {
+    let asked = doc.months.filter(|all| *all > 0);
+    let done = asked.zip(doc.months_done).map(|(all, done)| {
         let of = |n: u32| count(style, u64::from(n));
         format!("{} of {} months done", of(done), of(all))
     });
@@ -274,7 +275,12 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         return (why.to_owned(), Next::Nothing);
     }
     if c.relays.history == 0 {
-        let why = "There is no history to fetch.";
+        let why = match doc.asks {
+            true => {
+                "History has asked no relay yet: each one waits for its first probe, and joins by itself."
+            }
+            false => "There is no history to fetch: the file asks for none.",
+        };
         return (why.to_owned(), Next::Nothing);
     }
     let why = held(doc);
