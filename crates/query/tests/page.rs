@@ -8,17 +8,19 @@ mod common;
 mod schema;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
-use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, MissingWord, SeenOn};
+use bigbrotr_core::doc::{DOCUMENTS, EventItem, EventsDoc, Marks, Missing, MissingWord, SeenOn};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_query::{Cursor, Filter, Newest, Query};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, direct, done, filter,
-    ids_of, merge, next_of, now, query, query_storing, rebuild, rebuild_day, rows, run,
+    A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, database, direct, done,
+    filter, ids_of, merge, next_of, now, query, query_storing, rebuild, rebuild_day, rows, run,
+    too_broad,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const E0: u64 = 1_796_100_000_000;
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -121,6 +123,7 @@ async fn envelope_schema() {
                 "format",
                 "items",
                 "skipped_kinds",
+                "untagged_kinds",
                 "restricted_kinds",
                 "missing",
                 "marks_to",
@@ -183,6 +186,7 @@ async fn envelope_schema() {
             "coverage",
             "cite",
             "skipped_kinds",
+            "untagged_kinds",
             "restricted_kinds",
             "missing",
             "plan",
@@ -243,6 +247,130 @@ async fn skipped_kinds() {
         assert_eq!(page.skipped_kinds, [4, 20001]);
         valid("events", &page);
     }
+}
+
+// Property: a filter by a tag names the kinds of it whose stored events can have lost the tag, each kind on its own, and
+// for a filter with no kind each stored one. With one of them the events that are found stand, and with nothing found
+// there is no number and no list but the word, never 0. A tag that `meta` keeps, a kind that keeps its tags and a
+// filter with no such tag have their answer. Source of truth: docs/spec/data.md#levels (`meta` keeps `d` of an
+// addressable kind), docs/spec/statistics.md#untagged, the rows written here.
+#[tokio::test]
+async fn a_tag_that_a_kind_can_have_lost() {
+    let db = database().await;
+    let at = format!("{T0} + number");
+    let author = format!("unhex('{A1}')");
+    for (salt, kind, tags) in [
+        ("r", "7", "[]"),
+        ("n", "1", "[['p', 'x']]"),
+        ("a", "30023", "[['d', 'x']]"),
+        // stored before the kind went down to `meta`
+        ("s", "6", "[['p', 'x']]"),
+    ] {
+        bodies(&db, salt, 2, [kind, &author, &at, tags]).await;
+    }
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let meta = [6, 7, 30023].map(|kind| (Selector::Kind(Kind(kind)), Level::Meta));
+    let kinds = [&meta[..], &[(Selector::Kind(Kind(4)), Level::Skip)]].concat();
+    let q = query_storing(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
+    // a coordinate is of one kind, which is at `full`
+    let of_an_address = format!(r##"{{"coordinates": ["30000:{A1}:x"], "#p": ["y"]}}"##);
+    for (f, found, untagged) in [
+        (r##"{"kinds": [7], "#p": ["x"]}"##, None, json!([7])),
+        (r##"{"kinds": [4, 7], "#p": ["x"]}"##, None, json!([7])),
+        (
+            r##"{"kinds": [30023], "#d": ["x"], "#t": ["x"]}"##,
+            None,
+            json!([30023]),
+        ),
+        (r##"{"kinds": [6], "#p": ["x"]}"##, Some(2), json!([6])),
+        (r##"{"kinds": [30023], "#d": ["x"]}"##, Some(2), json!([])),
+        (r##"{"kinds": [1, 7], "#p": ["x"]}"##, Some(2), json!([7])),
+        (r##"{"kinds": [1, 7], "#p": ["y"]}"##, None, json!([7])),
+        (r##"{"kinds": [1], "#p": ["y"]}"##, Some(0), json!([])),
+        (r#"{"kinds": [7]}"#, Some(2), json!([])),
+        (r##"{"#p": ["x"]}"##, Some(4), json!([[6, 7], 30023])),
+        (r##"{"#p": ["y"]}"##, None, json!([[6, 7], 30023])),
+        (r##"{"#d": ["x"]}"##, Some(2), json!([[6, 7]])),
+        (&of_an_address, Some(0), json!([])),
+    ] {
+        by_a_tag(&q, f, found, untagged).await;
+    }
+    // with one level for every kind that the file does not name; an ephemeral one stays at `skip`
+    let meta = [(Selector::Kind(Kind(7)), Level::Meta)];
+    for (default, untagged) in [
+        (Level::Skip, json!([7])),
+        (Level::Meta, json!([[0, 19_999], [30_000, 65_535]])),
+    ] {
+        let q = query_storing(&db, KindPolicy::new(&meta, default).unwrap()).await;
+        by_a_tag(&q, r##"{"#p": ["y"]}"##, None, untagged).await;
+    }
+    // what a period left without its tags, with the kind at `full` now
+    let meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                (1, 'all', '{\"default\":\"full\",\"7\":\"meta\"}', 0), (100, 'all', '{\"default\":\"full\"}', 0)";
+    run(&db, meta).await;
+    let full = query_storing(&db, KindPolicy::all(Level::Full)).await;
+    let of_kind = r##"{"kinds": [7], "#p": ["y"]}"##;
+    by_a_tag(&full, of_kind, None, json!([7])).await;
+    by_a_tag(&full, r##"{"#p": ["y"]}"##, None, json!([7])).await;
+    // `skip` is of the events that never came: those that came before are stored without their tags
+    let skip = [(Selector::Kind(Kind(7)), Level::Skip)];
+    let skip = query_storing(&db, KindPolicy::new(&skip, Level::Full).unwrap()).await;
+    by_a_tag(&skip, r##"{"#p": ["y"]}"##, None, json!([7])).await;
+    // an event of a day after the period came with its tags
+    let later = r##"{"kinds": [7], "#p": ["y"], "since": 90000}"##;
+    by_a_tag(&full, later, Some(0), json!([])).await;
+    let refetch = "INSERT INTO job (name, state, started, ended, checkpoint) \
+                   VALUES ('refetch:7', 'done', to_timestamp(200), to_timestamp(300), '{\"end\":{\"left\":{}}}')";
+    db.postgres().batch_execute(refetch).await.unwrap();
+    by_a_tag(&full, of_kind, Some(0), json!([])).await;
+    // nothing of the filter makes the look at the periods shorter
+    let no_time = Budget {
+        max_time: Duration::ZERO,
+        ..ANSWER
+    };
+    let refused = full.count(&filter(of_kind), None, no_time).await;
+    let (_, fix) = too_broad(&refused.unwrap_err());
+    assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
+}
+
+/// The page and the count of `f`: `found` events, or the word for `None`, with the kinds `untagged`.
+async fn by_a_tag(q: &Query, f: &str, found: Option<usize>, untagged: Value) {
+    let word = found.is_none().then_some(MissingWord::NotMeasured);
+    let of = |missing: &Missing, field: &str| {
+        let mut words = missing.0.iter();
+        words.find(|(path, _)| path == field).map(|(_, word)| *word)
+    };
+    let page = q.events(&filter(f), Newest::OfAnyDate, None, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!(page.items.as_ref().map(Vec::len), found, "{f}");
+    assert_eq!(of(&page.missing, "items"), word, "{f}");
+    assert_eq!(valid("events", &page)["untagged_kinds"], untagged, "{f}");
+    let count = q.count(&filter(f), None, ANSWER).await.unwrap();
+    assert_eq!(count.count, found.map(|n| u64::try_from(n).unwrap()), "{f}");
+    assert_eq!(of(&count.missing, "count"), word, "{f}");
+    let is_least = count.cite.as_ref().is_some_and(|c| c.contains("at least"));
+    assert_eq!(is_least, found.is_some() && untagged != json!([]), "{f}");
+    assert_eq!(valid("count", &count)["untagged_kinds"], untagged, "{f}");
+}
+
+// Property: a caller with no token is not told of a restricted kind that a filter without kinds leaves out: neither its
+// name nor a word for it. Source of truth: docs/spec/security.md#public-mode, the levels written here.
+#[tokio::test]
+async fn a_lost_tag_of_a_restricted_kind() {
+    let db = database().await;
+    let (author, at) = (format!("unhex('{A1}')"), format!("{T0} + number"));
+    bodies(&db, "n", 1, ["1", &author, &at, "[['p', 'x']]"]).await;
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                (1, 'all', '{\"default\":\"full\",\"4\":\"meta\"}', 0), (100, 'all', '{\"default\":\"full\"}', 0)";
+    run(&db, meta).await;
+    let f = r##"{"#p": ["y"]}"##;
+    by_a_tag(&query(&db).await, f, None, json!([4])).await;
+    by_a_tag(&anonymous(&db).await, f, Some(0), json!([])).await;
 }
 
 // Property: a page of a filter with `ids` or `coordinates` lists in `not_found` those with no stored event, in the order

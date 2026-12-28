@@ -1,0 +1,7 @@
+$ bigbrotr status history
+History has asked no relay yet: each one waits for its first probe, and joins by
+itself. Nothing to do.
+history   no relay asked
+          since all
+speed     100 %
+more      bigbrotr status history -v

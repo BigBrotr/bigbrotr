@@ -11,12 +11,13 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::compare::{Comparison, Value, covered};
+use super::deletion_compliance;
 use super::events::{PerGroup, Which, of_kinds, others, others_of, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, of_months};
 use super::groups::Sort;
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
-use crate::presence::{DELETION, Periods, VANISH};
+use crate::presence::{DELETION, VANISH};
 use crate::{Budget, Query, ReadError};
 
 /// The kinds of the requests.
@@ -83,10 +84,8 @@ pub async fn deletions(
 
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
-        let periods = r.rows("levels of the periods", Periods::SQL, &[]).await?;
-        let periods = q.periods_of(periods).await?;
-        let unknown = KINDS.iter().find(|k| !q.has_requests(**k, &periods));
-        let unknown = unknown.map(|k| q.not_known(*k));
+        let periods = r.periods().await?;
+        let unknown = deletion_compliance::unknown(q, &periods);
         let counted = match unknown {
             None => counted(r, frame.day, periods.requests_from()).await?,
             Some(_) => None,
