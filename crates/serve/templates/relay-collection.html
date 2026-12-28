@@ -26,12 +26,11 @@
 </section>
 {%- endif %}
 <section class="block" id="history" aria-labelledby="h-history">
-  <div class="head"><h2 id="h-history">History covered</h2><span class="aside">by the date of the events</span></div>
+  <div class="head"><h2 id="h-history">History</h2><span class="aside">by the date of the events</span></div>
+  <p class="say">The past of this relay: {{ history }}.{% if bands.is_none() && is_asked %} The months are drawn after the next count.{% endif %}</p>
   {%- if let Some(bands) = bands %}
   {{ bands }}
   <p class="cap">A gap was never asked for: unknown, not empty.</p>
-  {%- else %}
-  <p class="say">The past of this relay: {{ history }}.{% if is_asked %} The months are drawn after the next closed day.{% endif %}</p>
   {%- endif %}
 </section>
 {%- for block in answered %}

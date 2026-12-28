@@ -124,8 +124,8 @@ pub use relay::{
     WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
-    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, KindKept, ProbeRead, ProbeWrite, RelayAccess,
-    RelayKeeps, RelayWrites, Written, software_name,
+    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
+    ProbeWrite, RelayAccess, RelayKeeps, RelayWrites, Written, software_name,
 };
 pub use stats::{
     AUTHOR_SHARE, Against, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread,
@@ -163,14 +163,14 @@ pub use stats::{
     questions_of_the_build, share, top_shares,
 };
 pub use status::{
-    AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
-    CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory,
-    MemoryLimit, MemoryUse, NextJob, OpenPrune, Pending, PresentLeft, RankOver, RankRun,
-    RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
-    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
+    CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
+    HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
+    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, OpenPrune, Pending, PresentLeft,
+    RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState, Roles,
+    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait,
+    StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

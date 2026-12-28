@@ -60,22 +60,7 @@ The same second line applies a change of `.env` or a new file in `secrets/`.
 `serve` answers on this host only, at `http://127.0.0.1:7070`, and only to a token. `./bigbrotr open` prints the link with
 yours. When nothing answers there, it prints no link, ends with 1 and names the command that starts `serve`.
 
-`./bigbrotr token new alice` makes a token for another person or a program: it reads everything but the status and the
-configuration. `./bigbrotr token remove alice` ends one. Both are in force within 10 seconds, with no other command.
-`./bigbrotr token list` names them all.
-
-**On the internet, with HTTPS.** You need a name that points to this host, and the ports 80 and 443 open. In `.env`:
-
-```text
-BIGBROTR_DOMAIN=bigbrotr.example.org
-COMPOSE_PROFILES=proxy
-```
-
-Then apply: Caddy gets the certificate by itself. When the data is on another disk, `config env` cannot make the folder of
-Caddy there: type the `sudo install` line that it prints, then `docker compose up -d`.
-
-Readers still need a token. To let everybody read without one, set `access = "public"` under `[serve]` in `bigbrotr.toml`;
-`./bigbrotr config check` says under `exposed` what a stranger then gets.
+To let another person, a program or everybody read: [Open it to others](public.md).
 
 ## Stop and start
 

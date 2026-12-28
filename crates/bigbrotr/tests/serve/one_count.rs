@@ -70,7 +70,7 @@ impl Surfaces {
         doc["sightings"].take()
     }
 
-    fn served(&self, path: &str) -> String {
+    pub(super) fn served(&self, path: &str) -> String {
         let bearer = format!("Authorization: Bearer {}", ops());
         page(self.addr, path, &[&bearer]).2
     }

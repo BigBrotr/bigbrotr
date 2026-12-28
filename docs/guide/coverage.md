@@ -9,8 +9,10 @@ A read of a relay covers a range of time when it asked for every event of the ra
 refused, cut or left without an end covers nothing. So a new installation has little coverage of old months: it grows as
 history goes on.
 
-`./bigbrotr relay show` with a URL has it for one relay: the line `history` says which share of the time is covered. For
-all relays, by month, ask the view `bb.coverage_month` in SQL.
+`./bigbrotr relay show` with a URL has it for one relay: the line `history` says how far back it is read, and whether that
+goes on: `back to 2025-10, still asking`. At the end it says `all of it, from 2021-03`, which is all that the relay gave: a
+relay can drop old events and not say so. A part that is missing is named: `from 2021-03, but for 3 d 4 h`. For all relays,
+by month, ask the view `bb.coverage_month` in SQL.
 
 ## "On no other relay"
 

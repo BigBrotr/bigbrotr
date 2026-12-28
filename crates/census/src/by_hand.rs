@@ -109,7 +109,17 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let asks_others = !canary.is_off();
         let probe = match (is_reached(&checked.rows), asks_others) {
             (true, _) => None,
-            (false, true) => Some(canary.probe(self, store, clock, started).await?),
+            (false, true) => Some(
+                canary
+                    .probe(
+                        (self.net(), self.installation()),
+                        store,
+                        clock,
+                        started,
+                        false,
+                    )
+                    .await?,
+            ),
             (false, false) => Some(Probe::default()),
         };
         let ran = |r: &CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Skip;
@@ -117,7 +127,8 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             Network::Tor if checked.rows.iter().any(ran) => {
                 let now = (true, clock.now_ms());
                 let seeds = asks_others.then_some(&of.seeds[..]);
-                Some(Tor::of(self, store, clock, checked.rows.iter(), seeds, now).await?)
+                let net = (self.net(), self.installation());
+                Some(Tor::of(net, store, clock, checked.rows.iter(), seeds, now).await?)
             }
             _ => None,
         };

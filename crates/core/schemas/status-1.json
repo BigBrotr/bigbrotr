@@ -154,6 +154,18 @@
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
     },
+    "network": {
+      "title": "Network",
+      "description": "What the network carries of new connections, once it carried less than the configuration asks for; null while nothing broke it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NetworkPace"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "not_applied": {
       "title": "Not applied",
       "description": "The services that run something else than the files say, the engines too, which `docker compose up -d` starts again; null when none was compared.",
@@ -315,6 +327,7 @@
     "imported",
     "prune",
     "traffic",
+    "network",
     "lag",
     "disk",
     "memory",
@@ -424,6 +437,21 @@
         "target",
         "last_ok_ms",
         "verify"
+      ]
+    },
+    "Broken": {
+      "description": "The addresses that a broken path does not reach. A closed list.",
+      "oneOf": [
+        {
+          "description": "Every address.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Those of IPv4; the ones of IPv6 answer.",
+          "type": "string",
+          "const": "v4"
+        }
       ]
     },
     "CensusRelays": {
@@ -625,14 +653,21 @@
         },
         "history": {
           "title": "History",
-          "description": "The relays whose history is not done.",
+          "description": "The relays that history asks.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history_begun": {
+          "title": "History begun",
+          "description": "Those of `history` that are not done and had a session of history.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history_done": {
           "title": "History done",
-          "description": "The relays whose history is done.",
+          "description": "Those of `history` with no time left to ask.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -678,7 +713,8 @@
         "paused",
         "refusing",
         "history",
-        "history_done"
+        "history_done",
+        "history_begun"
       ]
     },
     "CollectStatus": {
@@ -1179,14 +1215,21 @@
         },
         "own_fault": {
           "title": "Own fault",
-          "description": "The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.",
+          "description": "The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none open, or the clock of its host is off while the relay asks for AUTH.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "own_fault_clock": {
           "title": "Own fault clock",
-          "description": "Of `own_fault`, the relays that wait for the clock; the others wait for the proxy.",
+          "description": "Of `own_fault`, the relays that wait for the clock.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "own_fault_path": {
+          "title": "Own fault path",
+          "description": "Of `own_fault`, the relays that wait for the network; those in neither count wait for the proxy.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1216,7 +1259,8 @@
         "sockets",
         "credit",
         "own_fault",
-        "own_fault_clock"
+        "own_fault_clock",
+        "own_fault_path"
       ]
     },
     "Imported": {
@@ -1746,6 +1790,75 @@
           "type": "string",
           "const": "not_scanned"
         }
+      ]
+    },
+    "NetworkPace": {
+      "description": "The new connections that the path of the network carries, as the census learned it from the relays that prove its own network.",
+      "type": "object",
+      "properties": {
+        "broke_ms": {
+          "title": "Broke",
+          "description": "When it broke the path; null when none did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "broke_per_s": {
+          "title": "Broke per",
+          "description": "The pace that broke the path last; null when none did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "broken": {
+          "title": "Broken",
+          "description": "Of which addresses the network takes no new connection now: a probe of the census reached nothing there, and the dials since then fail. Null while it takes them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Broken"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connections_per_s": {
+          "title": "Connections per",
+          "description": "The new connections a second of all roles together now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "connections_per_s_max": {
+          "title": "Connections per s max",
+          "description": "The most of them: `new_connections_per_second`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "holds": {
+          "title": "Holds",
+          "description": "The connections that were open while the path took no new one at the lowest pace: about as many as the network holds. Null while it takes them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "broken",
+        "connections_per_s",
+        "connections_per_s_max",
+        "broke_per_s",
+        "broke_ms",
+        "holds"
       ]
     },
     "NextJob": {

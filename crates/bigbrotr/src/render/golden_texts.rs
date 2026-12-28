@@ -6,8 +6,8 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, Latest, Missing, MissingWord, RelayDoc,
-    RelayState, RelaysDoc, RoleState, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
+    RelayDoc, RelayState, RelaysDoc, RoleState, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
@@ -434,6 +434,14 @@ fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
     let collect = doc.collect.as_mut().unwrap();
     (collect.state, collect.heartbeat_age_s) = (state, age_s);
     collect.held_by = (state == RoleState::Late).then(|| "chain".to_owned());
+    let history = doc
+        .relay
+        .collection
+        .as_mut()
+        .and_then(|c| c.history.as_mut());
+    let reach = &mut history.unwrap().reach;
+    let age_ms = i64::try_from(age_s * 1_000).unwrap();
+    (reach.state, reach.state_ms) = (Some(HistoryState::Stopped), Some(READ_AT - age_ms));
     doc
 }
 
@@ -506,6 +514,9 @@ fn limited_relay() -> RelayShown {
         "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 10
     });
+    let history = &mut relay["collection"]["history"];
+    history["state"] = "done".into();
+    (history["t_from"], history["uncovered_s"]) = (0.into(), 0.into());
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
     // It has no live subscription.
@@ -523,6 +534,9 @@ fn dormant_relay() -> RelayShown {
     doc.refused.since_ms = Some(1_790_899_200_000);
     doc.refused.answer = Some(serde_json::from_value(json!({ "blocked": false })).unwrap());
     doc.live = None;
+    if let Some(history) = doc.collection.as_mut().and_then(|c| c.history.as_mut()) {
+        (history.reach.state, history.reach.state_ms) = (None, None);
+    }
     shown(doc)
 }
 

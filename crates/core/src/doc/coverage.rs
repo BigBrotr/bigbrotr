@@ -6,7 +6,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CountError, FirstCount, Page, add_up};
+use super::{CountError, FirstCount, HistoryReach, Page, add_up};
 use crate::Method;
 use crate::session::Status;
 
@@ -41,9 +41,12 @@ pub enum CoverageItems {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayCoverage {
     pub relay: String,
-    /// The share of the asked time that `ok` windows cover, from the oldest `created_at` that history asks the relay
-    /// for to the end of `complete_to`; null when history asks for no time.
-    pub covered_share: Option<f64>,
+    /// How far back history is now, not at the end of `complete_to`; only its `state` says that no older time is left to
+    /// ask.
+    pub history: HistoryReach,
+    /// The time of the `ok` windows over that of all `windows`, which is the time asked for so far: 1.0 says that each
+    /// part that was asked for was read, not that history is done. Null with no window.
+    pub covered_of_asked: Option<f64>,
     /// The covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap was
     /// never asked and is unknown.
     pub windows: Vec<Window>,
@@ -59,9 +62,8 @@ pub struct RelayCoverage {
 pub struct MethodCoverage {
     /// `req` or `neg`.
     pub method: Method,
-    /// The share of the asked time that the `ok` windows of this method cover, by the same measure as that of the relay;
-    /// null when history asks for no time.
-    pub covered_share: Option<f64>,
+    /// The time of the `ok` windows over that of all `windows` of this method; null with none.
+    pub covered_of_asked: Option<f64>,
     /// The covered and failed windows of this method on the `created_at` axis, merged when adjacent with the same status;
     /// a gap was never asked by it, and the other method can cover it.
     pub windows: Vec<Window>,

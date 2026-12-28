@@ -33,10 +33,13 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | `collect, census, maintain and serve do not run` | `docker compose up -d` ended too early: Ctrl-C, a closed terminal, a power loss | `docker compose up -d` again, and once more if it still says so; nothing is lost |
 | a role restarts again and again | mostly too little memory for the relays | `./bigbrotr config check` names the need; raise `memory`, or take fewer relays |
 | live is more than 5 seconds behind | a slow disk, or one that other programs use | `./bigbrotr doctor --probe` measures it and says which. A disk that is too slow: move the data to an SSD, [The disk](disk.md#move) |
+| the line `network` says `takes no new connection now`, or `takes no new connection over IPv4 now` | the line of this host is down, or its provider lets no more new connections through for a while | nothing: what is open goes on, and BigBrotr opens the rest by itself, fewer a second than before. The day after it goes at full speed again. If other programs of this host do open connections, the relays that BigBrotr asks to prove its network are down: `./bigbrotr status census -v` names them in the line `canary`, and `canary` in `[census]` of `bigbrotr.toml` sets others |
+| the line `network` says `takes no new connection beside 320 open ones` | your network holds no more connections at one time | in `bigbrotr.toml`, table `[resources]`: `connections` with the number that `status` prints, then apply. More relays at one time need another network |
 | history is slower than you want | one limit holds it: your `bandwidth`, the relays, the memory or the disk | `./bigbrotr status history` names it, with the setting that makes history faster, or says that none does |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d --no-recreate serve`, and `docker compose logs serve` has the reason |
+| most visitors of the pages get `429` | your own proxy is not named in `trusted_proxies`, so all of them count as one address | [Behind a proxy that you have](public.md#own-proxy) |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart --no-deps clickhouse maintain` |
 | the backup target holds the backups of another installation | this one was restored, or two share one target | the other one is gone: `./bigbrotr backup run --take-over`. It still runs: [a target of its own](setup.md#backup) |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
@@ -74,7 +77,7 @@ Compose. First delete what is left of the block, with its two marks. Then:
 <!-- test: run:install -->
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
+  -e BIGBROTR_SECRETS_DIR=/run/bigbrotr/secrets ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
 docker compose up -d
 ```
 

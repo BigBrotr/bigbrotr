@@ -16,6 +16,7 @@
 - [Has a relay this event?](presence.md)
 - [How many relays could have had it?](coverage.md)
 - [The ranking and the numbers beside it](ranking.md)
+- [Ask over HTTP](http.md)
 - [Questions and views](sql-questions.md)
 - [SQL recipes](sql-recipes.md)
 - [Reference analyses](reference-analyses.md)
@@ -28,6 +29,13 @@
 - [How it is counted](methods.md)
 - [What one installation cannot know](not-known.md)
 - [How to cite](cite.md)
+
+# Share
+
+- [Open it to others](public.md)
+- [How relays are found and checked](census.md)
+- [Use it as your NIP-85 provider](provider.md)
+- [What it sends and serves](outbound.md)
 
 # Operate
 

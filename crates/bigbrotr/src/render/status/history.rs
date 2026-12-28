@@ -3,8 +3,9 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CollectStatus, PresentLeft};
+use bigbrotr_core::doc::{Broken, CollectStatus, HistoryWaits, PresentLeft};
 use bigbrotr_core::service::Service;
+use bigbrotr_net::actor::OwnFault;
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::transfer::is_used;
 
@@ -13,7 +14,7 @@ use super::super::form::{
 };
 use super::super::inert::inert;
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, relays, runs};
+use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, over, relays, runs};
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::PRUNE;
@@ -130,11 +131,9 @@ fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Sty
         (w.memory, "without memory"),
         (w.sockets, "without a free place"),
         (w.credit, "held until history goes on"),
-        (
-            w.own_fault.saturating_sub(w.own_fault_clock),
-            "held by the Tor proxy",
-        ),
+        (by_proxy(w), "held by the Tor proxy"),
         (w.own_fault_clock, "held by the clock of this host"),
+        (w.own_fault_path, "held by the network of this host"),
     ]
     .into_iter()
     .filter(|(relays, _)| *relays > 0)
@@ -180,12 +179,14 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
 
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
 /// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
-/// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most.
+/// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most; `broken`:
+/// over which addresses the network takes no new connection.
 pub(super) fn why_no_faster(
     c: &CollectStatus,
     bandwidth: Option<u64>,
     chain: Option<f64>,
     connections: Option<(u32, u32)>,
+    broken: Option<Broken>,
     style: &Style,
 ) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
@@ -260,12 +261,17 @@ pub(super) fn why_no_faster(
             )
         }
         Some("own_fault") => {
-            let why = if by_clock(c) {
-                let by = c.auth_clock_off_s.map(|s| format!(" by {s} s"));
-                let by = by.unwrap_or_default();
-                format!("Its clock is off{by}, so it answers no login. Set the clock right.")
-            } else {
-                "Its Tor proxy does not answer.".to_owned()
+            let why = match most_wait_for(c) {
+                OwnFault::Path => {
+                    let over = broken.map_or("", over);
+                    format!("Its network takes no new connection{over} now.")
+                }
+                OwnFault::Clock => {
+                    let by = c.auth_clock_off_s.map(|s| format!(" by {s} s"));
+                    let by = by.unwrap_or_default();
+                    format!("Its clock is off{by}, so it answers no login. Set the clock right.")
+                }
+                OwnFault::Proxy => "Its Tor proxy does not answer.".to_owned(),
             };
             let left = relays(style, w.own_fault.into());
             format!("Most of the history that is left waits for this host: {left}. {why}")
@@ -302,18 +308,35 @@ fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<Stri
     }
 }
 
-/// Of the relays that a fault of this host holds, most wait for its clock, and not for its proxy.
-fn by_clock(c: &CollectStatus) -> bool {
+/// Of the relays that a fault of this host holds, those that wait for its proxy.
+fn by_proxy(w: &HistoryWaits) -> u32 {
+    let others = w.own_fault_clock.saturating_add(w.own_fault_path);
+    w.own_fault.saturating_sub(others)
+}
+
+/// The fault that most of these relays wait for; of two with as many, the network before the proxy before the clock.
+fn most_wait_for(c: &CollectStatus) -> OwnFault {
     let w = &c.history.waits;
-    w.own_fault_clock > w.own_fault / 2
+    let (path, proxy, clock) = (w.own_fault_path, by_proxy(w), w.own_fault_clock);
+    if path > 0 && path >= proxy.max(clock) {
+        OwnFault::Path
+    } else if clock > proxy {
+        OwnFault::Clock
+    } else {
+        OwnFault::Proxy
+    }
 }
 
 /// What to do beside `why_no_faster`.
 pub(super) fn way_on(c: &CollectStatus) -> Next {
     match c.history.held_by.as_deref() {
         Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
-        Some("own_fault") if by_clock(c) => Next::Said,
-        Some("own_fault") => Next::Run(vec!["docker compose up -d".to_owned()]),
+        Some("own_fault") => match most_wait_for(c) {
+            // It goes on by itself.
+            OwnFault::Path => Next::Nothing,
+            OwnFault::Clock => Next::Said,
+            OwnFault::Proxy => Next::Run(vec!["docker compose up -d".to_owned()]),
+        },
         _ => Next::Nothing,
     }
 }
@@ -604,11 +627,13 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
+    let broken = doc.network_broken;
     let speed = why_no_faster(
         c,
         doc.bandwidth_bytes_per_s,
         doc.chain_share,
         doc.connections.zip(doc.connections_max),
+        broken,
         style,
     );
     (format!("{speed}{wanted}"), way_on(c))

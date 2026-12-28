@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
+use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::pace::{Conns, HOST_CONNS, Pace, RELAY_CONNS};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
@@ -29,6 +30,8 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
 
 use super::{get, json, json_text, text_enum};
+use crate::applied::STALE_MS;
+use crate::governor::QUOTA_USED;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -109,7 +112,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 30] = [
+const TICK: [(&str, &str); 31] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -139,6 +142,7 @@ const TICK: [(&str, &str); 30] = [
     ("silence_closes", "integer"),
     ("seen_on_no_other", "real"),
     ("revisit_reason", "text"),
+    ("history", "text"),
     ("open_found", "jsonb"),
 ];
 
@@ -175,6 +179,7 @@ pub struct Tick {
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
     pub revisit_reason: Option<RevisitReason>,
+    pub history: Option<HistoryState>,
     /// The copies so far of each open session, by its id.
     pub open_found: Option<serde_json::Value>,
 }
@@ -213,6 +218,7 @@ impl Tick {
             silence_closes: None,
             seen_on_no_other: None,
             revisit_reason: None,
+            history: None,
             open_found: None,
         }
     }
@@ -346,7 +352,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 35] = [
+    let params: [&(dyn ToSql + Sync); 36] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
@@ -378,6 +384,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.silence_closes),
         &column(&rows, |t| t.seen_on_no_other),
         &column(&rows, |t| t.revisit_reason.map(RevisitReason::as_str)),
+        &column(&rows, |t| t.history.map(HistoryState::as_str)),
         &column(&rows, |t| json_text(t.open_found.as_ref())),
         &column(&rows, |t| asked(t).map(day)),
         &column(&rows, |t| asked(t).map(requests)),
@@ -507,7 +514,8 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         silence_closes: get(r, t(26), at)?,
         seen_on_no_other: get(r, t(27), at)?,
         revisit_reason: get(r, t(28), at)?,
-        open_found: json(r, t(29), at)?,
+        history: history(get(r, t(29), at)?),
+        open_found: json(r, t(30), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,
@@ -527,6 +535,84 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         host_conns_full: get(r, 6, at)?,
         host_pace: host_pace(r, t(TICK.len()), at)?,
     })
+}
+
+/// The value of the column `history`, whose `CHECK` holds the words of the enum.
+fn history(word: Option<&str>) -> Option<HistoryState> {
+    let word = word?;
+    HistoryState::ALL.into_iter().find(|s| s.as_str() == word)
+}
+
+/// Whether collect asks now. It changes with each tick of collect, and when the ticks end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Asking {
+    /// The time of the last tick; `None`: collect never ran.
+    pub at_ms: Option<i64>,
+    /// It ticks now.
+    pub runs: bool,
+    /// It runs, and the disk and `transfer_per_month` let it ask.
+    asks: bool,
+}
+
+/// What collect says of the history of the relays.
+#[derive(Clone, Debug, Default)]
+pub struct Histories {
+    /// Of each relay that it reads.
+    pub of: HashMap<RelayId, HistoryState>,
+    pub now: Asking,
+}
+
+impl Histories {
+    /// The state of `relay` now: one that is asked is `stopped` while nothing is asked.
+    pub fn state(&self, relay: RelayId) -> Option<HistoryState> {
+        self.of.get(&relay).map(|state| match state {
+            HistoryState::Asking if !self.now.asks => HistoryState::Stopped,
+            state => *state,
+        })
+    }
+}
+
+/// `Asking` at `now_ms`.
+pub async fn asking(c: &impl GenericClient, now_ms: i64) -> Result<Asking, Error> {
+    let at = "read whether history is asked";
+    let tick = c
+        .query_opt(
+            "SELECT (stages #>> '{collect,at_ms}')::bigint, stages #> '{collect,stopped}' = 'true', \
+                    guard = 'none' AND stages -> 'store' -> $1::text IS DISTINCT FROM 'true' \
+             FROM governor WHERE stages ? 'collect'",
+            &[&QUOTA_USED],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let Some(r) = &tick else {
+        return Ok(Asking::default());
+    };
+    let at_ms: Option<i64> = get(r, 0, at)?;
+    let is_stopped: Option<bool> = get(r, 1, at)?;
+    let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
+    let runs = is_stopped != Some(true) && at_ms.is_some_and(ticks);
+    Ok(Asking {
+        at_ms,
+        runs,
+        asks: runs && get(r, 2, at)?,
+    })
+}
+
+/// `Histories` at `now_ms`.
+pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories, Error> {
+    let at = "read the history of the relays";
+    let mut all = Histories {
+        now: asking(c, now_ms).await?,
+        ..Histories::default()
+    };
+    let sql = "SELECT relay, history FROM relay_status WHERE history IS NOT NULL";
+    for r in &c.query(sql, &[]).await.map_err(pg_error(at))? {
+        let relay: i32 = get(r, 0, at)?;
+        if let (Ok(relay), Some(state)) = (u32::try_from(relay), history(get(r, 1, at)?)) {
+            all.of.insert(RelayId(relay), state);
+        }
+    }
+    Ok(all)
 }
 
 /// The three pace columns of a host, from the column `first` of the row on.

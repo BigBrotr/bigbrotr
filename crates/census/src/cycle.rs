@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::path::Path;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::dial::Resolve;
@@ -200,6 +201,19 @@ pub async fn rounds<R: Resolve + Sync>(
                     monitor.round(net, store, clock, of, judged).await;
                 }
             };
+            let dials_fail = async {
+                let Some(pacer) = &net.pacer else {
+                    return Ok(None);
+                };
+                tokio::select! {
+                    () = clock.until(finished) => return Ok(None),
+                    () = pacer.due() => {}
+                }
+                let at_ms = clock.now_ms();
+                let probe = canary.probe((net, of), store, clock, at_ms, true).await?;
+                pacer.judged((net, clock), &probe, false, at_ms).await;
+                Ok::<_, Error>(Some(probe))
+            };
             let early = async {
                 let stored = tokio::time::timeout(COMMIT_WAIT, stored).await == Ok(true);
                 if stored {
@@ -207,35 +221,49 @@ pub async fn rounds<R: Resolve + Sync>(
                 }
                 stored
             };
-            let (checked, published) =
-                tokio::join!(checks.round(store, clock, started, finished), early);
-            let delay = checks.installation().probe_delay_ms();
+            let (checked, published, early_probe) = tokio::join!(
+                checks.round(store, clock, started, finished),
+                early,
+                dials_fail
+            );
+            let mut early_probe = early_probe?.unwrap_or_default();
+            let broke = early_probe.path().is_some_and(|path| path != Path::Works);
+            let delay = of.probe_delay_ms();
             clock.until(finished.saturating_add(delay)).await;
             let proved = std::mem::replace(&mut sound, false);
             let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
             let made = made.iter().chain(&before);
             // Side by side: a silent Tor takes most of the wait for the rows of collect.
             let tor = Tor::of(
-                checks,
+                (net, of),
                 store,
                 clock,
                 made,
                 Some(&seeds),
                 (tor_works, finished),
             );
-            let (probe, tor) = tokio::join!(canary.probe(checks, store, clock, finished), tor);
+            let (probe, tor) =
+                tokio::join!(canary.probe((net, of), store, clock, finished, false), tor);
             let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();
+            if let Some(pacer) = &net.pacer {
+                pacer.judged((net, clock), &probe, true, finished).await;
+            }
             probed = std::mem::take(&mut probe.rows);
             probed.extend(tor.rows);
+            // A probe because dials failed can end after the slice.
+            let (late, inside) = (early_probe.rows.drain(..)).partition(|r| r.at_ms >= finished);
+            probed.extend::<Vec<_>>(late);
+            before.extend::<Vec<_>>(inside);
             let tor_worked = std::mem::replace(&mut tor_works, tor.works);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
             let mut checked = checked?;
             let rows = &mut checked.rows;
             rows.append(&mut before);
             let failed = failures(rows);
-            if !proved {
-                // The probe that started the round failed: the network can have come back after these checks.
+            if !proved || broke {
+                // The probe that started the round failed: the network can have come back after these checks. Or one
+                // inside it did, and it can be back at the end.
                 rows.iter_mut().for_each(canary::unknown);
             }
             if let Some(lost) = probe.lost() {
@@ -268,10 +296,10 @@ pub async fn rounds<R: Resolve + Sync>(
             tor_works |= judge.without_silent_tor(tor_worked, tor.proved, &mut found);
             let decision = judge.decide(&span, &found);
             let tally = decision.tally;
-            let unknown = !probe.passed() || canary::guard(tally);
+            let unknown = !probe.passed() || broke || canary::guard(tally);
             say(
                 number,
-                &probe,
+                (&probe, broke),
                 proved,
                 unknown.then_some((found.len(), tally)),
             );
@@ -284,13 +312,13 @@ pub async fn rounds<R: Resolve + Sync>(
             let left = failures(rows);
             let seen = &mut checked.seen;
             seen.keep(|relay| !failed.contains(&relay) || left.contains(&relay));
-            if !(proved && probe.passed()) {
+            if broke || !(proved && probe.passed()) {
                 seen.again = failed;
             }
             round.contents(checks.settle(store, &mut checked).await?);
             round.copies(&held.lock, &checked.through).await?;
             round.checks(&held.lock, checked.rows).await?;
-            Ok((round, probe, unknown, decision, checked.seen))
+            Ok((round, (probe, broke), unknown, decision, checked.seen))
         };
         let closed = tokio::select! {
             () = &mut stop => return Ok(()),
@@ -334,6 +362,8 @@ pub async fn rounds<R: Resolve + Sync>(
             }
             wait = (wait * 2).min(RETRY_MAX);
         }
+        let (probe, broke) = probe;
+        let canary_ok = probe.passed() && !broke;
         let (vantage, vantage_asn) = checks.vantage(&probe);
         let clock_offset_s = net.clock_offset_s();
         if let Some(s) = clock_offset_s.filter(|_| !may_sign(clock_offset_s)) {
@@ -349,7 +379,7 @@ pub async fn rounds<R: Resolve + Sync>(
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
-            canary_ok: probe.passed(),
+            canary_ok,
             unknown,
             subjects: round.subjects(),
             families: probe.families(),
@@ -361,7 +391,7 @@ pub async fn rounds<R: Resolve + Sync>(
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
         checks.stored(seen);
         judged = (!unknown).then_some(place);
-        metrics.round_closed(finished, probe.passed(), clock_offset_s);
+        metrics.round_closed(finished, canary_ok, clock_offset_s);
         started = next_start(finished, clock.now_ms());
     }
 }
@@ -376,8 +406,9 @@ fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
 }
 
 /// The log lines of the probe that ended round `number`, and of a round that is not judged: `unknown` has the number of
-/// relays with a row in it and how those that were `up` did. `proved`: the probe before passed.
-fn say(number: u32, probe: &Probe, proved: bool, unknown: Option<(usize, Tally)>) {
+/// relays with a row in it and how those that were `up` did. `proved`: the probe before passed; `broke`: one inside the
+/// round did not.
+fn say(number: u32, (probe, broke): (&Probe, bool), proved: bool, unknown: Option<(usize, Tally)>) {
     match (probe.passed(), proved) {
         (false, _) => tracing::warn!("census round {number}: canary {}", probe.says()),
         (true, false) => {
@@ -388,7 +419,7 @@ fn say(number: u32, probe: &Probe, proved: bool, unknown: Option<(usize, Tally)>
     let Some((relays, Tally { up, failed })) = unknown else {
         return;
     };
-    if probe.passed() {
+    if probe.passed() && !broke {
         tracing::warn!(
             "census round {number}: {failed} of {up} relays that were up failed together"
         );
@@ -570,6 +601,7 @@ pub async fn run<R: Resolve + Sync>(
         options: &discovery,
         listed,
     };
+    net.learned(clock).await?;
     let mut held = held;
     if let Some(urls) = listed {
         tokio::select! {
@@ -706,6 +738,13 @@ async fn stretch<R: Resolve + Sync>(
             }
             own::deliver(net, store, clock, &routes).await;
         });
+        let mut ticks_of_dials = ticked.subscribe();
+        let mut counting = Box::pin(async {
+            while ticks_of_dials.changed().await.is_ok() {
+                net.count_dials(clock).await;
+            }
+            std::future::pending::<()>().await;
+        });
         tokio::pin!(read, pass);
         let mut reading = true;
         let mut passing = validate;
@@ -717,6 +756,7 @@ async fn stretch<R: Resolve + Sync>(
                 () = &mut pass, if passing => passing = false,
                 () = &mut discovering => {}
                 () = &mut delivering => {}
+                () = &mut counting => {}
                 () = &mut write, if writing => writing = false,
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, net, measured, metrics, &held.fields));
