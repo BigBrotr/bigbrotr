@@ -364,7 +364,7 @@ impl Cited {
             self.ask.reference.word()
         );
         let source = Source {
-            sql: Some(sql).filter(|_| self.ask.only.is_none()),
+            sql: self.ask.only.is_none().then_some(sql),
             ..Source::new(&["bb.cited_day"], as_of_ms)
                 .of_list(context.json(self.own.document(&[], &[("limit", &*limit)])))
         };

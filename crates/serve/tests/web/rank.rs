@@ -39,7 +39,7 @@ fn npub(n: u16) -> String {
 }
 
 /// `n` keys with the author as the seed: it follows every other one, and each of them the next.
-fn ranking(run: u32, n: u16) -> Ranking {
+pub(crate) fn ranking(run: u32, n: u16) -> Ranking {
     let keys = (0..n).map(|i| Ranked {
         pubkey: key(i),
         score: 1.0 / (f64::from(i) + 2.0) / 4.0,
@@ -51,7 +51,7 @@ fn ranking(run: u32, n: u16) -> Ranking {
 }
 
 /// A public serve with seeds and `bound` bytes for the walks. Its installation is as `change` leaves it.
-async fn serve(db: &TempDb, bound: u64, change: impl Fn(&mut About)) -> SocketAddr {
+pub(crate) async fn serve(db: &TempDb, bound: u64, change: impl Fn(&mut About)) -> SocketAddr {
     let operator = Box::pin(query(db, &db.reader().await)).await.ranking(true);
     let anonymous = Box::pin(query(db, &visitor(db).await)).await.ranking(true);
     let mut installation = Box::pin(installation(&db.postgres_url())).await;
@@ -145,7 +145,7 @@ async fn the_run_stands_over_its_keys() {
         "Run 412counted to 2026-12-09".to_owned(),
         format!("seed{} <b>mara</b> \\u{{202e}}aram", npub(0)),
         format!(
-            "keys in the graph{}{} with a stored follow list, {} that follow nobody",
+            "keys in the graph{}{} with a stored follow list, {} following nobody",
             n("nodes"),
             n("listed"),
             n("dangling")

@@ -371,7 +371,7 @@ impl RankPage {
             .as_ref()
             .map(|from| format!("bigbrotr rank --from {} --limit {limit}", from.npub));
         // the text of the document says how large the error is
-        let meaning = serde_json::to_value(&doc.meaning).ok();
+        let meaning = serde_json::to_value(doc.meaning).ok();
         let meaning = meaning
             .as_ref()
             .and_then(|text| text.as_str())

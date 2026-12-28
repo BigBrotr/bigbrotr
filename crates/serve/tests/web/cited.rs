@@ -18,7 +18,7 @@ const HOSTILE: &str = "<script>alert(1)</script> \u{202e}gnol & \"quoted\"\nseco
 
 /// A day whose list has a note, a text that would do something, an encrypted message, and an event that is not here; and the day
 /// before it with one event.
-async fn cited(run: u32) -> TempDb {
+pub(crate) async fn cited(run: u32) -> TempDb {
     let db = story("mara", HOSTILE).await;
     let row = |day: u16, reference: &str, id: &str, n: [u32; 7]| {
         let [authors, ranked, replies, quotes, reactions, reposts, zaps] = n;

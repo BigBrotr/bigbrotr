@@ -266,14 +266,14 @@ fn words(of: ZapTarget) -> (&'static str, &'static str, &'static str) {
     }
 }
 
-/// The cells of `item` after its name.
+/// The cells of `item` after its name. The column of a number has its form: 800 cells with a form of their own take 20 KB.
 fn cells(item: &Zaps) -> impl Iterator<Item = Cell> {
     let n = |n: Option<u64>| match n {
-        Some(n) => fmt::number(n),
+        Some(n) => Html::text(&fmt::count(n)),
         None => state::unknown(MissingWord::NotMeasured.label()),
     };
     let amount = |msat: Option<u64>| match msat {
-        Some(msat) => fmt::said(&sats(msat)),
+        Some(msat) => Html::text(&sats(msat)),
         None => Html::text("–"),
     };
     let count = |of: Option<ZapClass>| of.map(|of| of.count);
@@ -292,7 +292,7 @@ fn cells(item: &Zaps) -> impl Iterator<Item = Cell> {
         rest(n(item.implausible)),
         rest(n(item.invalid)),
         rest(n(item.repeated)),
-        fmt::number(item.unknown),
+        n(Some(item.unknown)),
     ];
     cells.into_iter().map(Cell::from)
 }

@@ -281,7 +281,13 @@ async fn declared_names() {
     let names = async |q: &Query| {
         let doc = page(q, &all, 100, None).await;
         assert_eq!(doc.seed_names, [Some("mara".to_owned())]);
-        let of = doc.items.into_iter().map(|item| item.name);
+        assert_eq!(doc.items.len(), 12);
+        // of the keys 1 to 12, whatever their positions are
+        let of = (1..=12).map(|n| {
+            let own = hex::encode(key(n));
+            let item = doc.items.iter().find(|item| item.pubkey == own);
+            item.unwrap().name.clone()
+        });
         (
             of.collect::<Vec<_>>(),
             serde_json::to_value(&doc.missing).unwrap(),

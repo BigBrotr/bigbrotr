@@ -18,7 +18,7 @@ const OTHER: &str = "22222222222222222222222222222222222222222222222222222222222
 
 /// The month of the recorded world, one before it with every class of receipts, and one before that whose receipts are stored
 /// without their tags.
-async fn receipts() -> TempDb {
+pub(crate) async fn receipts() -> TempDb {
     let db = world_with(&[]).await;
     let zaps = "zap_month (month, target_type, target, ins, receipts, msat, amounts, invalid, repeated, implausible, self_n, \
                 self_msat, recv_n, recv_msat)";
