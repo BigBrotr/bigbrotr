@@ -370,9 +370,9 @@ mod tests {
         assert_eq!((l.pace(), l.kept()), (20, Kept::default()));
     }
 
-    // Property: what one bad evening taught ends 24 h after the last break, with the first probe that passes, also where
-    // too few relays are left to use the pace; a probe that fails then keeps it, and a second break starts the 24 h again.
-    // Source of truth: the rule of docs/spec/collect.md#learned-pace, the clock that this test moves.
+    // Property: what one bad evening taught ends 24 h after the last break, with the first probe that passes, also
+    // where too few relays are left to use the pace; a probe that fails then keeps it, and a second break starts the 24
+    // h again. Source of truth: the rule of docs/spec/collect.md#learned-pace, the clock that this test moves.
     #[test]
     fn a_bad_evening_ends_by_itself() {
         let evening = |at_ms| {

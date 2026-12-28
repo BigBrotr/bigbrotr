@@ -44,11 +44,11 @@ use crate::login::User;
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
-/// census gap of the file, which its start line logs, or of what the path carried (docs/spec/collect.md#learned-pace), enters the seed list of this release, and with `relays =
-/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). It finds
-/// new candidates in both cases, and asks relays itself when the file stores no kind that names relays. Its
-/// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`, and a start
-/// ends that word first of all (`host::starts`).
+/// census gap of the file, which its start line logs, or of what the path carried (docs/spec/collect.md#learned-pace),
+/// enters the seed list of this release, and with `relays = "discovered"` validates the candidates; with a list it
+/// enters the listed URLs (docs/spec/census.md#scope). It finds new candidates in both cases, and asks relays itself
+/// when the file stores no kind that names relays. Its `role_status` row is written beside the rounds (`Heartbeat`):
+/// exit 0 and exit 130 leave it `stopped`, and a start ends that word first of all (`host::starts`).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();

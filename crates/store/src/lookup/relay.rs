@@ -353,8 +353,8 @@ fn pace(
     .map_err(rule)
 }
 
-/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), one of the `of` relays that collect asks, in the
-/// order of the rules of docs/spec/flow.md#alerts.
+/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), one of the `of` relays that
+/// collect asks, in the order of the rules of docs/spec/flow.md#alerts.
 fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
     if let Some(share) = r

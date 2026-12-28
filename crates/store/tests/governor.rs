@@ -259,11 +259,11 @@ fn decide_worked_example() {
     }
 }
 
-// Property: past the history guard live goes on for every relay, the credit is 0 and bulk `days` on a calm engine; at the
-// collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
-// margin, and is then left in the give-up order (collection, then history, then none).
-// Source of truth: the rule and the live and bulk states of docs/spec/flow.md#governor, the threshold table and
-// the resume margin of docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
+// Property: past the history guard live goes on for every relay, the credit is 0 and bulk `days` on a calm engine; at
+// the collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
+// margin, and is then left in the give-up order (collection, then history, then none). Source of truth: the rule and
+// the live and bulk states of docs/spec/flow.md#governor, the threshold table and the resume margin of
+// docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
 #[test]
 fn live_goes_on_until_the_collection_guard() {
     let free = |gb: u64| Signals {

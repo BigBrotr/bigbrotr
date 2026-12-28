@@ -1744,7 +1744,8 @@ impl<R> Ctx<R> {
     }
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
-    /// its reason, one more in the run of failed ones. One that the proxy or the network did not take is no outcome of the relay.
+    /// its reason, one more in the run of failed ones. One that the proxy or the network did not take is no outcome of
+    /// the relay.
     fn dialled(&self, failed: Option<DialError>) {
         if failed == Some(DialError::ProxyUnreachable) {
             return self.note(|s| s.last_error = Some(Fault::Proxy));

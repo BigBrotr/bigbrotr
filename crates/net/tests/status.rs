@@ -22,8 +22,8 @@ mod status {
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::{Class, Method, SessionId, Window};
-    use bigbrotr_net::actor::status::{Outcome, Socket};
-    use bigbrotr_net::actor::{Report, Stop};
+    use bigbrotr_net::actor::status::{Fault, Outcome, Socket};
+    use bigbrotr_net::actor::{OwnFault, Report, Stop};
     use bigbrotr_net::metrics::{NetMetrics, StateLabel};
     use bigbrotr_replay::Hostile;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};

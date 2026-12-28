@@ -25,8 +25,8 @@ pub async fn write(c: &impl GenericClient, kept: Kept, at: SystemTime) -> Result
         c.execute(
             "INSERT INTO path_pace (id, at, broken, pace, broke, broke_at, holds) \
              VALUES (1, $1, $6, $2, $3, to_timestamp($4::bigint / 1000.0), $5) \
-             ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, broken = EXCLUDED.broken, pace = EXCLUDED.pace, broke = EXCLUDED.broke, \
-               broke_at = EXCLUDED.broke_at, holds = EXCLUDED.holds",
+             ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, broken = EXCLUDED.broken, pace = EXCLUDED.pace, \
+               broke = EXCLUDED.broke, broke_at = EXCLUDED.broke_at, holds = EXCLUDED.holds",
             &[
                 &at,
                 &l.map(|l| whole(l.pace)),

@@ -97,8 +97,8 @@ async fn a_path_that_breaks_paces_the_installation() {
 }
 
 // Property: while the network takes no new connection at the lowest pace beside those that are open, the row says so,
-// and after the second round in a row how many are open, with the pace of the key as it is; a round that passes takes the row
-// away. Source of truth: docs/spec/collect.md#learned-pace, "Too few connections"; the rows read with SQL.
+// and after the second round in a row how many are open, with the pace of the key as it is; a round that passes takes
+// the row away. Source of truth: docs/spec/collect.md#learned-pace, "Too few connections"; the rows read with SQL.
 #[tokio::test]
 async fn a_full_network_counts_its_connections() {
     let mut w = World::new().await;
