@@ -843,6 +843,11 @@ disk      needs about 30.5 GB in ClickHouse · free 2.3 TB
 stop      safe: the same command goes on and writes only missing rows
 relays    2,310 rows
 events    17,312,534 / 41,220,318 · 42 %
+events    41,220,318 rows
+sightings 402,881,940 rows
+no relay  20,108,441 / 41,220,318 · 48 %
+no relay  41,220,318 events looked at
+counts    the sightings of this import
 ```
 
 ```
@@ -873,6 +878,7 @@ disk      needs about 2.7 GB in ClickHouse · free 2.3 TB
           (estimate: record 2.1 GB, indexes and statistics 674.9 MB)
 stop      safe: the same command goes on and writes only missing rows
 events    9,882,410 lines
+counts    the sightings of this import
 ! jsonl:archive-2024 is import 2 · 14 min 2 s
   not ok    wrong rows were left out
   new       3,103,208 stored
@@ -894,7 +900,7 @@ $ echo $?
 
 Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 9,882,410); an event over `max_event_size` has a counter of its own, `too large`, whose line stands only when there is one. A command that cannot finish does not start: the disk check runs before the first row.
 
-**A stop and a repeat.** Ctrl-C ends the command after the block that it writes at that moment, and a second Ctrl-C ends it at once. A stop, or an error on the way, leaves the blocks that were written whole. The same command goes on after the last of them, under the same number, and adds its counts to those of the first part; one with `--again` too, which starts at the first row only when the run before it has ended. An import of a folder that stopped before a `prune --import` of another run starts at the first row too, under the same number, with new counts ([data.md#prune-import](data.md#prune-import)). A source is known by the SHA-256 of its manifest, or by that of the file with its `--source`: when the run of that source has ended, the same command reads nothing and prints `nothing to do`, with the exit code of the run. A line of progress comes at the end of each phase, and each 10 s within one; the relays that are new here enter in groups of 500, each whole or not there. A source over 1 GB has a line `reads` before the plan: the sums, the footers and the levels are read once first. `--again` after the end keeps the report and the rejected rows of the run before it: the second reading writes `imports/<N>.2.json` and `rejects/<N>.2.jsonl`, the third `.3`.
+**A stop and a repeat.** Ctrl-C ends the command after the block that it writes at that moment, and a second Ctrl-C ends it at once. A stop, or an error on the way, leaves the blocks that were written whole. The same command goes on after the last of them, under the same number, and adds its counts to those of the first part; one with `--again` too, which starts at the first row only when the run before it has ended. An import of a folder that stopped before a `prune --import` of another run starts at the first row too, under the same number, with new counts ([data.md#prune-import](data.md#prune-import)). A source is known by the SHA-256 of its manifest, or by that of the file with its `--source`: when the run of that source has ended, the same command reads nothing and prints `nothing to do`, with the exit code of the run. A line of progress comes at the end of each phase, and each 10 s within one; after the rows of a folder the phase `no relay` looks at each of its events for a sighting, and gives one that has none to the relay of the import ([data.md#import-pseudo-relay](data.md#import-pseudo-relay)), and `counts`, the last phase of every import, is one statement with no progress; the relays that are new here enter in groups of 500, each whole or not there. A source over 1 GB has a line `reads` before the plan: the sums, the footers and the levels are read once first. `--again` after the end keeps the report and the rejected rows of the run before it: the second reading writes `imports/<N>.2.json` and `rejects/<N>.2.jsonl`, the third `.3`.
 
 **Rejected rows.** A line of `rejects/<N>.jsonl` is a JSON object: `row`, the number of the row or of the line, from 1; `reason`, a word of [collect.md#verification](collect.md#verification), or for a sighting that is wrong in itself one of [data.md#own-folder](data.md#own-folder); `raw`, the row of an event as it was read; and `file` for a folder. A line of a file is at most `max_event_size` + 1 KiB, as a message of a relay ([config.md#event-size](config.md#event-size)): of a longer one, and of one that is no UTF-8, the file has no `raw`. It is the one place that holds a byte of a rejected event: no message, no report and no log line repeats one. The file ends with the line that reaches 1 GB (10^9 bytes), so no source can fill the disk of the engines with it: the rows after that are counted and not written, `rejects_full` of the report is `true`, and the screen says that the file is full. A file of a folder with more rows than its `MANIFEST.json` names ends the import with exit 1 before a row beyond that number goes there. A run with a rejected row or a wrong sighting exits 3, and so does one in which no row of a table came in; its last lines start with `!` and say which of the two it is (`not ok`). An event over `max_event_size` is in the file too, and is no fault of the source: alone it leaves `✓` and exit 0, as a kind at `skip` does, and as an event that a `prune` by author or by id removed ([data.md#stays-removed](data.md#stays-removed)).
 

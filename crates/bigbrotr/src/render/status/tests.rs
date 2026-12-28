@@ -522,7 +522,21 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
                 month("2026-12", 23_400_000_000, 5_200_000_000),
                 month("2027-01", 23_100_000_000, 5_100_000_000)
             ]
-        }
+        },
+        "tables": [
+            ["events", 857_204_118_u64, 231_449_111_860_u64],
+            ["sightings", 8_301_557_004_u64, 71_393_390_234_u64],
+            ["id_index", 857_204_118_u64, 41_145_797_664_u64],
+            ["by_author", 857_204_118_u64, 21_430_102_950_u64],
+            ["tags", 2_144_010_295_u64, 19_296_092_655_u64],
+            ["by_arrival", 857_204_118_u64, 13_715_265_888_u64],
+            ["by_time", 857_204_118_u64, 12_858_061_770_u64],
+            ["sessions", 88_120_411_u64, 616_842_877_u64],
+            ["checks", 24_118_903_u64, 96_475_612_u64],
+            ["kind_day", 1_204_118_u64, 2_890_190_u64],
+            ["relays", 21_604_u64, 85_300_u64],
+            ["deletion", 0_u64, 0_u64]
+        ]
     });
     let v = build(&rows(g), &derived().limits(), NOW).unwrap();
     let mut doc = v.disk_part(DiskFreeMin::Auto).unwrap();
@@ -546,6 +560,9 @@ fn room(first: bool) -> DiskDoc {
         doc.months.as_mut().unwrap().count = 0;
         doc.months.as_mut().unwrap().oldest.clear();
         doc.months.as_mut().unwrap().before = None;
+        let tables = doc.tables.as_mut().unwrap();
+        tables.truncate(1);
+        (tables[0].rows, tables[0].bytes) = (371_004, 100_000_000);
     }
     doc
 }
@@ -1310,6 +1327,9 @@ fn largest_history() -> HistoryDoc {
 fn largest_disk() -> DiskDoc {
     let mut doc = full_disk();
     doc.months.as_mut().unwrap().count = LARGEST;
+    let tables = doc.tables.as_mut().unwrap();
+    tables[0].table = "a_table_with_a_name_of_forty_characters_".to_owned();
+    (tables[0].rows, tables[0].bytes) = (LARGEST, 999_000_000_000_000);
     doc.governor_tick_ms = 0;
     doc.days_to_history_guard = Some(u32::MAX);
     let c = doc.collect.as_mut().unwrap();

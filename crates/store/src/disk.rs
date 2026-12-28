@@ -2,6 +2,9 @@
 //! history guard and the alert floor, and the guard that holds at a free space. The governor reads the volume and the
 //! partition sizes and computes the guards at each tick; maintain writes the engine refusal into the record tables.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use bigbrotr_core::doc;
 
 use crate::pg::rows::governor::Guard as Disk;
@@ -47,6 +50,8 @@ pub struct PartitionSize {
     pub partition: String,
     /// Active parts.
     pub parts: u64,
+    /// The rows of its active parts: a row that a merge will take away still counts.
+    pub rows: u64,
     /// `bytes_on_disk` of its active parts.
     pub bytes: u64,
     /// A partition of a record table: storage policy `record`, and a partition key (an unpartitioned table, as
@@ -54,13 +59,36 @@ pub struct PartitionSize {
     pub record: bool,
 }
 
-/// The bytes of the tables that stay: every one but those that a step of a statistics job fills and then drops or puts in
-/// place (docs/spec/statistics.md#in-place, #parts). These can be the largest for some minutes, and are no growth.
-pub fn table_bytes(parts: &[PartitionSize]) -> u64 {
+/// The partitions of the tables that stay: every one but those that a step of a statistics job fills and then drops or
+/// puts in place (docs/spec/statistics.md#in-place, #parts). These can be the largest for some minutes, and are no growth.
+fn staying(parts: &[PartitionSize]) -> impl Iterator<Item = &PartitionSize> {
     const OF_A_STEP: [&str; 5] = ["_next", "_part", "_slice", "_was", "_now"];
     let stays = |p: &&PartitionSize| !OF_A_STEP.iter().any(|end| p.table.ends_with(end));
-    let bytes = parts.iter().filter(stays).map(|p| p.bytes);
-    bytes.fold(0, u64::saturating_add)
+    parts.iter().filter(stays)
+}
+
+/// The bytes of the tables that stay.
+pub fn table_bytes(parts: &[PartitionSize]) -> u64 {
+    staying(parts).fold(0, |all, p| all.saturating_add(p.bytes))
+}
+
+/// The name, the rows and the bytes of a table.
+pub type TableSize = (String, u64, u64);
+
+/// Each table that stays, the largest first; together they have the bytes of `table_bytes`.
+pub fn tables(parts: &[PartitionSize]) -> Vec<TableSize> {
+    let mut sizes = BTreeMap::<&str, (u64, u64)>::new();
+    for p in staying(parts) {
+        let (rows, bytes) = sizes.entry(&p.table).or_default();
+        *rows = rows.saturating_add(p.rows);
+        *bytes = bytes.saturating_add(p.bytes);
+    }
+    let sizes = sizes.into_iter();
+    let mut sizes: Vec<TableSize> = sizes
+        .map(|(table, (rows, bytes))| (table.to_owned(), rows, bytes))
+        .collect();
+    sizes.sort_by_key(|(.., bytes)| Reverse(*bytes));
+    sizes
 }
 
 /// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (docs/spec/flow.md#disk). What
@@ -215,11 +243,11 @@ async fn missing_above(
 
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
 pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
-    let rows: Vec<(String, String, u64, u64, bool)> = store
+    let rows: Vec<(String, String, u64, u64, u64, bool)> = store
         .clickhouse()
         .query(
-            "SELECT table, partition, count(), sum(bytes_on_disk), policy AND any(partition_id) != 'all' FROM \
-               (SELECT table, partition, bytes_on_disk, partition_id, table IN (SELECT name FROM system.tables \
+            "SELECT table, partition, count(), sum(rows), sum(bytes_on_disk), policy AND any(partition_id) != 'all' FROM \
+               (SELECT table, partition, rows, bytes_on_disk, partition_id, table IN (SELECT name FROM system.tables \
                   WHERE database = currentDatabase() AND storage_policy = 'record') AS policy \
                 FROM system.parts WHERE active AND database = currentDatabase()) \
              GROUP BY table, partition, policy ORDER BY table, partition",
@@ -229,10 +257,11 @@ pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
         .map_err(ch_error("read the partitions"))?;
     Ok(rows
         .into_iter()
-        .map(|(table, partition, parts, bytes, record)| PartitionSize {
+        .map(|(table, partition, parts, rows, bytes, record)| PartitionSize {
             table,
             partition,
             parts,
+            rows,
             bytes,
             record,
         })
@@ -353,6 +382,7 @@ mod tests {
             table: "events".to_owned(),
             partition: "202612".to_owned(),
             parts: 1,
+            rows: 1,
             bytes,
             record: true,
         };

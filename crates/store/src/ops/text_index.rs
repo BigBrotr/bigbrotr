@@ -575,6 +575,7 @@ mod tests {
                 table: "events".to_owned(),
                 partition: "202612".to_owned(),
                 parts: 1,
+                rows: 1,
                 bytes,
                 record: true,
             };

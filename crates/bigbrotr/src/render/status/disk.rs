@@ -1,11 +1,14 @@
-//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, what stops at which
-//! free space, what a prune can drop now, and the ways forward.
+//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, which tables take it,
+//! what stops at which free space, what a prune can drop now, and the ways forward.
 
 use bigbrotr_core::doc::RoleState;
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
-use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
+use super::super::form::{
+    Columns, DASH, DOT, age_between, bytes, count, disk_size, percent_whole, ratio, table, whole,
+    word,
+};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::{Screen, words};
 use super::{
@@ -21,6 +24,8 @@ const WHEN: usize = 21;
 const WHAT: usize = 37;
 /// The column of what a way forward does.
 const EFFECT: usize = 22;
+/// The tables that a terminal names.
+const NAMED: usize = 8;
 
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
@@ -64,14 +69,112 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         ]],
     );
     s.row("growth", &[growth(doc)]);
+    // While there is room, nobody has to make some: a terminal has the two free spaces that matter, and `-v` the rest.
+    if style.tty && !style.detail && has_room(doc) {
+        let below = |what: &str, at: u64| format!("{what} below {} free", disk_size(at));
+        s.row(
+            "stops",
+            &[vec![
+                below("history", doc.history_guard_bytes),
+                below("live", doc.collection_guard_bytes),
+            ]],
+        );
+        s.gap();
+        tables(&mut s, style, doc);
+        s.gap();
+        s.more(DETAIL);
+        return s.end();
+    }
     s.text(&label(style, "guard"), &setting(doc));
     s.gap();
     thresholds(&mut s, style, doc);
     s.gap();
     months(&mut s, style, doc.months.as_ref());
     s.gap();
+    tables(&mut s, style, doc);
+    s.gap();
     ways(&mut s, style, doc);
     s.end()
+}
+
+/// The command of the whole screen.
+const DETAIL: &str = "bigbrotr status disk -v";
+
+/// No threshold is reached, and none holds.
+fn has_room(doc: &DiskDoc) -> bool {
+    doc.free_bytes >= doc.alert_bytes && !history_stops(doc)
+}
+
+/// What each table holds, the largest first; without `-v` a terminal names the first ones and sums the others.
+fn tables(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
+    let Some(all) = &doc.tables else {
+        s.line("the sizes of the tables: not read");
+        return;
+    };
+    if all.is_empty() {
+        s.line("no table has a row yet");
+        return;
+    }
+    let size = |n: u64| {
+        if style.tty {
+            bytes(n)
+        } else {
+            n.to_string()
+        }
+    };
+    let named = if style.tty && !style.detail {
+        NAMED
+    } else {
+        usize::MAX
+    };
+    let mut rows: Vec<Vec<String>> = all
+        .iter()
+        .take(named)
+        .map(|t| {
+            vec![
+                inert_line(&t.table),
+                count(style, t.rows),
+                size(t.bytes),
+                each_row(t.bytes, t.rows),
+            ]
+        })
+        .collect();
+    let others = all.get(named..).unwrap_or_default();
+    if !others.is_empty() {
+        let bytes = others.iter().map(|t| t.bytes).sum();
+        let others = u64::try_from(others.len()).unwrap_or(u64::MAX);
+        let name = format!("{} more", count(style, others));
+        rows.push(vec![name, String::new(), size(bytes), String::new()]);
+    }
+    if !style.tty {
+        for row in rows {
+            s.line(&format!("table\t{}", row.join("\t")));
+        }
+        return;
+    }
+    let columns = Columns {
+        header: &["TABLE", "ROWS", "SIZE", "EACH ROW"],
+        right: &[1, 2, 3],
+        ..Columns::default()
+    };
+    let mut text = String::new();
+    table(&mut text, style, "  ", &columns, &rows);
+    for line in text.lines() {
+        s.line(line);
+    }
+}
+
+/// `270 B`, `8.6 B`: what a row takes; `—` for a table with no row.
+fn each_row(bytes: u64, rows: u64) -> String {
+    if rows == 0 {
+        return DASH.to_owned();
+    }
+    let each = ratio(bytes, rows);
+    if each < 99.95 {
+        format!("{each:.1} B")
+    } else {
+        super::super::form::bytes(whole(each.round()))
+    }
 }
 
 /// Whether there is room, and what the disk stops now.

@@ -50,6 +50,23 @@ impl Plan {
             Plan::Stored => "stored",
         }
     }
+
+    /// What its read is of, for the sentence of a refusal: the name of a plan is a word for programs.
+    pub(crate) fn reads(self) -> &'static str {
+        match self {
+            Plan::IdIndex => "the events with these ids",
+            Plan::Address => "the events at these addresses",
+            Plan::EventsKey => "the events of these kinds",
+            Plan::ByAuthor => "the events of these authors",
+            Plan::Tags => "the events with these tags",
+            Plan::ByTime => "all events of this time",
+            Plan::Arrival => "the events in the order of their arrival",
+            Plan::RelaySightings => "what this relay gave",
+            Plan::Search => "the events with these words",
+            Plan::KindDay => "the counts of each day",
+            Plan::Stored => "the number of all events",
+        }
+    }
 }
 
 /// A table whose key leads to events by a field of the filter. Each holds more fields than the one of its key: `events`

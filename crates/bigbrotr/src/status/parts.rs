@@ -221,8 +221,20 @@ pub(crate) struct DiskDoc {
     pub(crate) guard: String,
     /// The whole months that `prune --before` drops at once; null when the row does not hold them.
     pub(crate) months: Option<Months>,
+    /// The tables of `used_bytes`, the largest first; null when the row does not hold them.
+    pub(crate) tables: Option<Vec<TableUse>>,
 }
 format_word!(DiskFormat, "bigbrotr.status.disk/1");
+
+/// What one table of ClickHouse holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct TableUse {
+    pub(crate) table: String,
+    /// The rows on the disk: a copy that a merge will take away still counts.
+    pub(crate) rows: u64,
+    /// The size of the table on the disk, in bytes.
+    pub(crate) bytes: u64,
+}
 
 /// `disk_free_min` of the configuration, and what the governor makes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -415,6 +427,15 @@ impl Parts for View {
             refuse_bytes: guards.refuse,
             guard: g.guard.clone(),
             months: g.months.as_ref().map(Months::of),
+            tables: g.tables.as_ref().map(|tables| {
+                let tables = tables.iter();
+                let of = |(table, rows, bytes): &(String, u64, u64)| TableUse {
+                    table: table.clone(),
+                    rows: *rows,
+                    bytes: *bytes,
+                };
+                tables.map(of).collect()
+            }),
         })
     }
 

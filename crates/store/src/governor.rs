@@ -14,7 +14,7 @@ use bigbrotr_core::unix_ms;
 use serde::Serialize;
 use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
-use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
+use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
@@ -1115,6 +1115,8 @@ struct Sizes {
     #[serde(skip_serializing_if = "Option::is_none")]
     most_parts: Option<MostParts>,
     months: Months,
+    /// `disk::tables`: the name, the rows and the bytes of each table of `tables_bytes`, the largest first.
+    tables: Vec<TableSize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1211,6 +1213,7 @@ impl Sizes {
                     partition: p.partition.clone(),
                 }),
             months: Months::of(partitions, at),
+            tables: disk::tables(partitions),
         }
     }
 }
@@ -1299,7 +1302,8 @@ mod tests {
     // partition that `"auto"` follows (the largest one of a record table, also when the 10 GB floor is above it), the
     // partition with the most parts, and the whole months before the current one of `events` and `sightings`: their
     // count and sizes, and the oldest three by name. A size, a percent and a record with no partition name no largest
-    // partition; the partition from 2040, the current month and the months of other tables are no month to drop.
+    // partition; the partition from 2040, the current month and the months of other tables are no month to drop. Each
+    // table has its rows and its bytes, the largest first, and a table of a step of a run has none.
     // Source of truth: the first column of the table of docs/spec/flow.md#disk (150 GB gives 180 GB), its 10 GB floor,
     // the keys of docs/spec/flow.md#status; the sums and 15% of 1 TB by hand.
     #[test]
@@ -1315,6 +1319,7 @@ mod tests {
             table: table.to_owned(),
             partition: partition.to_owned(),
             parts,
+            rows: gb * 10,
             bytes: gb * GB,
             record,
         };
@@ -1330,12 +1335,15 @@ mod tests {
             part("wanted_log", "202701", 1, 3, true),
             part("sessions", "tuple()", 2, 200, false),
             part("tags", "202705", 5, 500, false),
+            part("relay_day_next", "202705", 1, 900, false),
         ];
         let small = [part("events", "202705", 2, 5, true)];
         let none = serde_json::json!({ "count": 0, "events_bytes": 0, "sightings_bytes": 0, "oldest": [] });
         let month = |month: &str, events: u64, sightings: u64| serde_json::json!({ "month": month, "events_bytes": events * GB, "sightings_bytes": sightings * GB });
         let largest = |bytes: u64| serde_json::json!({ "table": "events", "partition": "202705", "bytes": bytes * GB });
         let most = |table: &str| serde_json::json!({ "table": table, "partition": "202705" });
+        let table = |name: &str, gb: u64| serde_json::json!([name, gb * 10, gb * GB]);
+        let one = [table("events", 5)];
         let cases = [
             (
                 DiskFreeMin::Auto,
@@ -1343,32 +1351,36 @@ mod tests {
                 serde_json::json!({ "tables_bytes": 1_023 * GB, "volume_bytes": 1_000 * GB,
                     "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("sightings"),
                     "months": { "count": 4, "events_bytes": 121 * GB, "sightings_bytes": 7 * GB,
-                                "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] } }),
+                                "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] },
+                    "tables": [table("tags", 500), table("events", 273), table("sessions", 200),
+                               table("sightings", 47), table("wanted_log", 3)] }),
             ),
             (
                 DiskFreeMin::Auto,
                 &small[..],
                 serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
                     "disk_free_min_bytes": 10 * GB, "largest_partition": largest(5), "most_parts": most("events"),
-                    "months": none }),
+                    "months": none, "tables": one }),
             ),
             (
                 DiskFreeMin::Auto,
                 &[],
                 serde_json::json!({ "tables_bytes": 0, "volume_bytes": 1_000 * GB, "disk_free_min_bytes": 10 * GB,
-                    "months": none }),
+                    "months": none, "tables": [] }),
             ),
             (
                 DiskFreeMin::Bytes(200 * GB),
                 &small[..],
                 serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
-                    "disk_free_min_bytes": 200 * GB, "most_parts": most("events"), "months": none }),
+                    "disk_free_min_bytes": 200 * GB, "most_parts": most("events"), "months": none,
+                    "tables": one }),
             ),
             (
                 DiskFreeMin::Percent(15),
                 &small[..],
                 serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
-                    "disk_free_min_bytes": 150 * GB, "most_parts": most("events"), "months": none }),
+                    "disk_free_min_bytes": 150 * GB, "most_parts": most("events"), "months": none,
+                    "tables": one }),
             ),
         ];
         for (min, parts, want) in cases {
