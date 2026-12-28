@@ -464,6 +464,15 @@ pub(crate) fn references() -> Vec<Reference> {
                 (true.into(), Value::Null, Value::Null);
             item["complete_to"] = "2026-11-14".into();
         }
+        let items = doc["items"].as_array_mut().unwrap();
+        let mut spread = items[0].clone();
+        (spread["question"], spread["asks"]) = (
+            "arrival-spread".into(),
+            "How long until an event is on more relays?".into(),
+        );
+        (spread["available"], spread["first_day"]) = (false.into(), "2026-11-22".into());
+        items.push(spread);
+        missing["arrival-spread"] = "not_yet".into();
         doc["missing"] = missing;
     });
     // 11 h 20 min before the first count

@@ -62,6 +62,14 @@ impl Surfaces {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
     }
 
+    /// `sightings` of `status` in the environment with `more`.
+    fn sightings_with(&self, more: &[(&'static str, &str)]) -> Value {
+        let (exit, out, err) = self.with(&["status", "--json"], &with(&self.env, more));
+        assert_ne!(exit, Some(2), "{out}{err}");
+        let mut doc: Value = serde_json::from_str(&out).unwrap();
+        doc["sightings"].take()
+    }
+
     pub(super) fn served(&self, path: &str) -> String {
         let bearer = format!("Authorization: Bearer {}", ops());
         page(self.addr, path, &[&bearer]).2
@@ -287,7 +295,18 @@ async fn first_day_so_far() {
     ch("INSERT INTO sightings SELECT created_at, id, 9, 'import', 1, first_seen - 86400, ins, kind FROM sightings WHERE relay = 1")
         .await;
     let times = json!([first, first + 9_250, 9]);
-    surfaces.all_have(&so_far(4, 2, times), "4 sightings so far, at ");
+    let want = so_far(4, 2, times);
+    surfaces.all_have(&want, "4 sightings so far, at ");
+    // the user of each role has the same count, and with no login nobody asked
+    for user in ["collect", "census"] {
+        let url = common::role::clickhouse_url(&db, user);
+        let mut found = surfaces.sightings_with(&[("BIGBROTR_CLICKHOUSE_URL", &url)]);
+        assert!(found["so_far_ms"].take().is_i64(), "{user}: {found}");
+        assert_eq!(found, want, "{user}");
+    }
+    let no_user = format!("http://{}/{}", db.clickhouse_addr(), db.name());
+    let no_login = [("BIGBROTR_CLICKHOUSE_URL", &*no_user)];
+    assert_eq!(surfaces.sightings_with(&no_login), none("no_login"));
 
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
                 now64(3), 1, 1 FROM numbers(2000000)";
