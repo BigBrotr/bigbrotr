@@ -1421,6 +1421,8 @@ fn absence_proofs() {
     absent["next"] = Value::Null;
     let text = event_relays(&serde_json::from_value(absent).unwrap(), &TTY);
     let expected = [
+        "served 24, announced 2, absent 1,204, unknown 252 (not asked 230, refused 14, not provable 8);",
+        "--presence served,announced,unknown for the others",
         "RELAY                     PRESENCE  AS OF (UTC)",
         "wss://relay.snort.social  ○ absent  2026-12-02 15:10",
         "  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)",
