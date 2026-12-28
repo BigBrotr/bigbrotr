@@ -317,11 +317,9 @@ async fn home_by_shape() {
     for table in ["events", "sightings"] {
         ch(&census, &format!("TRUNCATE TABLE {table}")).await;
     }
-    let answered = format!(
-        "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
-         SELECT toDate(now()) - 1, 'relays_answered', toDate(now()) - 1 - number, 2 + number, 0, 0, 0, now64(3) FROM numbers(3)"
-    );
-    ch(&census, &answered).await;
+    let answered = "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+         SELECT toDate(now()) - 1, 'relays_answered', toDate(now()) - 1 - number, 2 + number, 0, 0, 0, now64(3) FROM numbers(3)";
+    ch(&census, answered).await;
     let addr = skips(&census).await;
     let page = tags(asked(addr, "/", OPS).await.text());
     let (own, text) = (tiles(&page), words(&page));

@@ -82,7 +82,7 @@ fn document(rows: &[Hour], seen: Option<u64>, last: Last, now: SystemTime) -> St
                 let end = if period < newest {
                     let to = span.start(period + 1);
                     let end = rows.iter().find(|row| hour_of(row.at) == to);
-                    end.or(own.clone().last()).map(|row| (row.at, row.events))
+                    end.or(own.clone().next_back()).map(|row| (row.at, row.events))
                 } else {
                     Some((now, seen))
                 };
