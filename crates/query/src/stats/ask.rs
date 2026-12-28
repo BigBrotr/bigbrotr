@@ -7,6 +7,7 @@ use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
 use bigbrotr_core::url::{RelayUrl, relay_path};
 
+use super::groups::Sort;
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -379,6 +380,14 @@ impl Filter {
             self.arg("compare", compare.as_str());
         }
         self.compare = compare;
+    }
+
+    /// The most events first, in place of the order of the periods.
+    pub(super) fn sort(&mut self, sort: Sort) {
+        if sort == Sort::Events {
+            self.word("sort events".to_owned());
+            self.arg("sort", "events");
+        }
     }
 
     /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.

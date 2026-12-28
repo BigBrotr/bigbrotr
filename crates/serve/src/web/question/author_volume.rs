@@ -365,7 +365,7 @@ impl Volume {
                 (Some(kind), ..) => {
                     let href = own.to(&["cursor"], &[("kinds", &kind.to_string())]);
                     keys = Cell::counted(fmt::number(n.authors), href);
-                    Cell::name(&kind_said(kind), context.kind(kind))
+                    Cell::kind(context, kind)
                 }
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];

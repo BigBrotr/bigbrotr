@@ -14,6 +14,7 @@ use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
+use crate::analytics::{fill, more_relays};
 use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{D, world_with};
@@ -112,7 +113,7 @@ pub(crate) fn words(tags: &[Tag]) -> String {
     said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn links(page: &[Tag]) -> Vec<&str> {
+pub(crate) fn links(page: &[Tag]) -> Vec<&str> {
     page.iter().filter_map(|tag| tag.get("href")).collect()
 }
 
@@ -159,12 +160,12 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
     rows
 }
 
-async fn open(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open(db: &TempDb) -> SocketAddr {
     start(app(db).await, http::api(), web::with_api(web::pages())).await
 }
 
 /// `open` with the memory of an installed serve: a page and the documents that it names are one read.
-async fn open_keeping(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open_keeping(db: &TempDb) -> SocketAddr {
     let pages = web::with_api(web::pages());
     start(keeping(db, LOOK).await, http::api(), pages).await
 }
@@ -187,7 +188,7 @@ pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
         .collect()
 }
 
-async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
+pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
     let documents = documents(page);
     asked(addr, &documents[which], OPS).await.ok()
 }
@@ -224,7 +225,7 @@ const PAGES: [(&str, &str, &str); 7] = [
 ];
 
 /// The requests of one test at one time: each waits for the engine, one statement after the other.
-const AT_ONCE: usize = 4;
+pub(crate) const AT_ONCE: usize = 4;
 
 // Property (`web::every_question_has_the_form`): each question page has the question of the core as its title, the closed
 // parts, the cite line of its document byte for byte, and a link to each document that it reads; the form has the fields
@@ -1084,6 +1085,8 @@ pub(crate) async fn ten_years() -> TempDb {
         let sql = format!("{sql} SETTINGS max_partitions_per_insert_block = 0");
         ch(&db, &sql).await;
     }
+    more_relays(&db, 120).await;
+    fill(&db, 121, 120).await;
     db
 }
 
@@ -1108,6 +1111,18 @@ async fn the_largest_address_has_its_budget() {
         "/stats/author-volume?since=all&compare=year",
         "/stats/replication?since=all&compare=year",
         "/stats/deletions?since=all&compare=year",
+        "/stats/overlap",
+        "/stats/overlap?relay=wss://r1.example",
+        "/stats/overlap?since=all&relay_a=wss://r1.example&relay_b=wss://r3.example",
+        "/stats/arrival-spread?since=all",
+        "/stats/arrival-spread?since=all&kinds=30023",
+        "/stats/spot-checks",
+        "/stats/spot-checks?since=all&relay=wss://r1.example",
+        "/stats/relay-reach",
+        "/stats/overlap?limit=500",
+        "/stats/relay-reach?limit=500",
+        "/stats/spot-checks?limit=500",
+        "/relays/wss/r1.example?view=collection",
         "/stats/summary?since=all",
         "/stats/summary",
         "/stats",
@@ -1128,6 +1143,11 @@ async fn the_largest_address_has_its_budget() {
             "/stats/replication?since=all&compare=year",
             "/stats/replication?since=all",
             "/stats/delay?since=all",
+            "/stats/deletion-compliance?limit=500",
+            "/stats/deletion-compliance?since=all&relay=wss://r1.example",
+            "/stats/no-holder-left?since=all",
+            "/stats/selective-absence?limit=500",
+            "/stats/selective-absence?since=all&relay=wss://r1.example",
         ];
         let of = of.map(|target| format!("{target}&kinds={kinds}").replace("?&", "?"));
         targets.extend(of);
@@ -1180,8 +1200,30 @@ async fn the_largest_address_has_its_budget() {
     let before = page(addr, before.unwrap()).await;
     assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
 
+    // so does the document of one relay, or of one pair
+    let (six, one) = (kinds.join(","), "relay=wss://r1.example");
+    for (target, wanted) in [
+        (
+            format!("/stats/deletion-compliance?since=all&kinds={six}&{one}"),
+            "of the 8,990 notes of November 2026",
+        ),
+        (
+            format!("/stats/selective-absence?since=all&kinds={six}&{one}"),
+            "of the 699,100 notes of November 2026",
+        ),
+        (
+            "/stats/overlap?since=all&relay_a=wss://r1.example&relay_b=wss://r3.example".to_owned(),
+            "of the events of A of November 2026 were also on B",
+        ),
+    ] {
+        let page = page(addr, &target).await;
+        let doc = document(addr, &page, 0).await;
+        assert!(doc["next"].is_string(), "{target}");
+        let text = words(&page);
+        assert!(text.contains(wanted), "{target}: {text}");
+    }
+
     // the document of the chart ends years before the month of the answer
-    let six = kinds.join(",");
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
     assert!(
