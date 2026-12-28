@@ -430,10 +430,17 @@ async fn a_count_of_all_is_the_number_of_status() {
         ('import:2', 'running', '{"started_ms": 2, "events": {"new": 11}, "new_before": 0}')"#;
     pg.batch_execute(imports).await.unwrap();
     const STORED: u64 = 40 + 30 + 2 + 16 + 11;
-    for prune in ["", "provenance", "level"] {
+    for prune in [
+        "",
+        "'provenance', ['sightings', 'transitions']",
+        "'level', ['events']",
+        // of an author who had no event
+        "'author', []",
+    ] {
         if !prune.is_empty() {
-            let row =
-                format!("INSERT INTO prune_log (id, what, state) VALUES (1, '{prune}', 'done')");
+            let row = format!(
+                "INSERT INTO prune_log (id, what, tables, state) VALUES (1, {prune}, 'done')"
+            );
             run(&db, &row).await;
         }
         for json in ["{}", r#"{"limit": 5}"#] {
@@ -459,7 +466,7 @@ async fn a_count_of_all_is_the_number_of_status() {
 
     run(
         &db,
-        "INSERT INTO prune_log (id, what, state) VALUES (2, 'kind', 'done')",
+        "INSERT INTO prune_log (id, what, tables, state) VALUES (2, 'kind', ['events'], 'done')",
     )
     .await;
     check_as_any_filter("a prune removed events").await;

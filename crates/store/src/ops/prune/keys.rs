@@ -139,6 +139,14 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .fetch_all()
         .await
         .map_err(ch_error("read the events to remove"))?;
+    // An author is removed for the time to come too (docs/spec/data.md#stays-removed): the row of each action moves that
+    // time on, also with no stored event.
+    let is_author = matches!(select, Select::Author(_));
+    let removed_at_ms = if is_author {
+        last_start(store, select).await?
+    } else {
+        None
+    };
     if events.is_empty() {
         if let Some(lacks) = is_hidden(store, before).await? {
             return Err(Error::PruneIndexIncomplete {
@@ -151,7 +159,9 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
             });
         }
         return Ok(Plan {
+            form: is_author.then_some(Form::Keys(select)),
             events: Some(0),
+            removed_at_ms,
             ..Plan::default()
         });
     }
@@ -177,8 +187,21 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         rows,
         bytes,
         events: Some(n),
+        removed_at_ms,
         ..Plan::default()
     })
+}
+
+/// The start of the newest action on `select`, in Unix milliseconds; `None`: there was none.
+async fn last_start(store: &Store, select: Select) -> Result<Option<i64>, Error> {
+    store
+        .clickhouse()
+        .query("SELECT maxOrNull(toUnixTimestamp64Milli(at)) FROM prune_log WHERE what = ? AND arg = ?")
+        .bind(select.what())
+        .bind(select.arg())
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the last removal of the author"))
 }
 
 /// The look at `id_index` before `select` is read through it; `None` for a selection that reads no locator.

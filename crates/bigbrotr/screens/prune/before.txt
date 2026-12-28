@@ -1,8 +1,10 @@
 $ bigbrotr prune --before 2025-01 --confirm=2025-01
 plan     drop 48 months, 2021-01 → 2024-12
          their events, sightings, transitions, samples and indexes
-frees    412 GB at once
-keeps    the statistics, which count what was observed; to remove it there too:
+frees    about 412 GB at once
+keeps    the newest profile, contact list and relay list of each author,
+         and the requests to delete or to vanish that name one;
+         the statistics, which count what was observed; to remove it there too:
          bigbrotr rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
 backup   2027-05-16T0911Z holds it until 2027-06-22, but nothing that came after

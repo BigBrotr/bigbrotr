@@ -378,8 +378,8 @@ struct Page {
 
 // Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
 // path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
-// the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one. A path stops at
-// 300,000 rows: what it read is then less than its page costs, so it hides no better path. Each filter ends with a whole
+// the same. Source of truth: `system.query_log` of the engine for the rows of each path, by the reader that read it. A
+// path stops at 300,000 rows: what it read is then less than its page costs, so it hides no better path. Each filter ends with a whole
 // month: a partition of a month that has just begun holds so few rows that a page of it costs less than the count before
 // the first slice (docs/spec/api.md#read-paths).
 #[tokio::test]
@@ -501,6 +501,10 @@ async fn cheapest_path() {
             .zip(by_path.iter().map(|page| page.rows))
             .collect();
         let best = paths.iter().map(|(_, rows)| *rows).min().unwrap();
+        assert!(
+            best > 0,
+            "the log names no read of a path: {paths:?}: {fields}"
+        );
         is_cheap &= chosen.rows <= 2 * best;
         table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.rows));
     }
