@@ -43,7 +43,7 @@ pub(crate) enum Rests {
     /// On closed insert days: while the state of the tables stays.
     OnClosedDays,
     /// On what collect did up to its last tick: until the next one, or until the ticks end.
-    OnTick,
+    UntilTick,
     /// On what is so now: only the callers who ask while it is read share it.
     OnNow,
 }
@@ -259,7 +259,7 @@ impl Query {
         let answer = async {
             let state = match rests {
                 Rests::OnNow => None,
-                Rests::OnClosedDays | Rests::OnTick => {
+                Rests::OnClosedDays | Rests::UntilTick => {
                     match self.state_of(rests, kept, budget).await {
                         // the read of the answer says what is wrong
                         None => return read.await,
@@ -289,7 +289,7 @@ impl Query {
     /// A hash of the state of what `rests`, at most `Kept::good_for` old; `None`: it cannot be read. Whoever asks next makes
     /// the look, for all: its rows are in the count of no request.
     async fn state_of(&self, rests: Rests, kept: &Kept, budget: Budget) -> Option<u64> {
-        let is_tick = rests == Rests::OnTick;
+        let is_tick = rests == Rests::UntilTick;
         let look = if is_tick { &kept.tick } else { &kept.tables };
         let mut look = look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -441,7 +441,7 @@ mod tests {
         // one that rests on a tick stays beside those of the tables, and goes with the next tick alone
         let of_tick = |tick| {
             kept.answers
-                .place("history", Rests::OnTick, Some(tick), now)
+                .place("history", Rests::UntilTick, Some(tick), now)
         };
         filled(&kept, "a", now, 1);
         let place = of_tick(7);

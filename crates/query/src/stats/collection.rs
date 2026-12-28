@@ -436,7 +436,7 @@ type Histories = (HashMap<u32, History>, HashMap<u32, i64>);
 /// reads every session of them.
 async fn history(q: &Query, relays: Option<&[u32]>, rest: Rest) -> Result<Histories, ReadError> {
     let read = Box::pin(read_history(Reads::of_part(q, rest), relays));
-    q.kept(("history", relays), Rests::OnTick, rest.left(), read)
+    q.kept(("history", relays), Rests::UntilTick, rest.left(), read)
         .await
 }
 
