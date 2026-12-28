@@ -46,7 +46,7 @@ use roles::{
     CAUSES, COLLECT, COLLECTION_PAUSED, Life, MAINTAIN, ROLE_DOWN, ROLE_LATE, RoleRow, down_fix,
     of_part,
 };
-use stages::{Collect, Inputs, LIVE_LAG_S};
+use stages::{Collect, Inputs, LIVE_LAG_S, Limit, at_bandwidth};
 
 /// The roles that the file of an installation runs (`runs`) and whose process does not live, by the sessions of one read.
 /// While a `migrate` lives they wait for it.
@@ -1125,7 +1125,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             delayed_inserts: governor.delayed,
         };
         let left = work_left(&c.relays, &governor_doc);
-        let bottleneck = inputs(c, state, governor, lag.chain_s, limits, left).bottleneck();
+        let of_file = (limits, transfer, now_ms);
+        let rule = inputs(c, state, governor, lag.chain_s, of_file, left);
         CollectStatus {
             state,
             config_applied: None,
@@ -1135,12 +1136,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             relays: c.relays,
             ingest: c.ingest,
             governor: governor_doc,
-            // Collect does not measure them yet (docs/spec/deploy.md#history-days).
-            history: HistoryLeft {
-                days_left: None,
-                end: None,
-            },
-            bottleneck: bottleneck.as_str().to_owned(),
+            history: history(&c.history, &rule),
+            bottleneck: rule.bottleneck().as_str().to_owned(),
             auth_clock_off_s,
         }
     });
@@ -1340,9 +1337,17 @@ fn inputs(
     state: RoleState,
     g: &GovernorRow,
     live_chain_s: Option<f64>,
-    limits: &Limits,
+    (limits, transfer, now_ms): (&Limits, Option<MonthCount>, i64),
     work_left: bool,
 ) -> Inputs {
+    let waits = transfer
+        .zip(limits.transfer_per_month)
+        .is_some_and(|(count, cap)| count.waits(cap, instant(now_ms)));
+    let stops = [
+        (Limit::Disk, g.guard != "none"),
+        (Limit::Transfer, waits),
+        (Limit::Memory, c.history.memory_hold),
+    ];
     Inputs {
         work_left,
         history_bytes_60s: c.stages.sockets.history_bytes_60s,
@@ -1361,7 +1366,42 @@ fn inputs(
         live_pool: limits.live_pool,
         history_bytes: c.stages.permits.history_bytes,
         credit: (state != RoleState::Stale).then_some(g.credit),
-        hosts_holding: c.stages.hosts.holding,
+        credit_cap: g.cap,
+        stopped: stops
+            .into_iter()
+            .find_map(|(limit, holds)| holds.then_some(limit)),
+        waits: c.history.waits,
+    }
+}
+
+/// What the document says of history: the part of collect, what holds it, and the end that this limit gives.
+fn history(h: &stages::History, rule: &Inputs) -> HistoryLeft {
+    let held_by = rule.held_by();
+    // The pace of the last 24 h says nothing of the time that a full disk takes.
+    let limit = held_by.filter(|l| *l != Limit::Disk).map(|l| {
+        // One slow minute in an hour at `bandwidth` changes no end.
+        let at_bandwidth = at_bandwidth(whole(h.bytes_per_s_1h * 60.0), rule.bandwidth);
+        if at_bandwidth { Limit::Bandwidth } else { l }
+    });
+    let (days, end) = limit
+        .zip(h.ends.as_ref())
+        .and_then(|(limit, ends)| {
+            if limit.is_shared() {
+                return Some((ends.all_days, limit.as_str().to_owned()));
+            }
+            ends.slowest.as_ref().map(|s| (s.days, s.host.clone()))
+        })
+        .unzip();
+    HistoryLeft {
+        received_events: h.received.map(|r| r.events),
+        received_bytes: h.received.map(|r| r.bytes),
+        bytes_per_s_1h: h.bytes_per_s_1h,
+        reached: h.reached.clone(),
+        held_by: held_by.map(|l| l.as_str().to_owned()),
+        waits: h.waits,
+        days_left: days.map(|d| u32::try_from(whole(d)).unwrap_or(u32::MAX)),
+        end,
+        present: h.present.clone(),
     }
 }
 
@@ -1382,7 +1422,7 @@ impl View {
             role.state,
             self.governor.as_ref()?,
             self.doc.lag.chain_s,
-            &self.limits,
+            (&self.limits, self.transfer, self.doc.as_of_ms),
             work_left(&role.relays, &role.governor),
         ))
     }

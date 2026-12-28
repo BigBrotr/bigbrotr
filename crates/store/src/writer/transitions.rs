@@ -19,7 +19,8 @@ pub struct Transition {
     pub session: SessionId,
 }
 
-/// The `retention` row of an audit session: `relay` holds nothing with a `created_at` in `[t_from, t_min)`.
+/// A `retention` row of an audit session: `relay` holds nothing with a `created_at` in `[t_from, t_min)`, but of the
+/// kinds `skipped`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Retention {
     pub relay: RelayId,
@@ -31,7 +32,7 @@ pub struct Retention {
     pub t_min: u64,
     /// The ids of the local set in that range that the session proves gone.
     pub n: u64,
-    /// The kinds that the session did not ask, as runs `[first, last]`: the row says nothing of them.
+    /// The kinds that the session did not ask or has a row of their own for, as runs `[first, last]`.
     pub skipped: Vec<(u16, u16)>,
 }
 
