@@ -196,11 +196,15 @@ async fn strfry_history() {
 
     // the command line logs in as the reader, not as the user of the role
     let reader = clickhouse_url(&db, &db.reader().await);
+    // and it reads the file of that collect (`with_kinds`)
+    let (_, file) = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let file = file.replace(".toml", "-kept.toml");
     let document = |args: &[&str]| -> serde_json::Value {
         let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .args(args)
             .envs(env.clone())
             .env("BIGBROTR_CLICKHOUSE_URL", &reader)
+            .env("BIGBROTR_CONFIG", &file)
             .output()
             .unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
