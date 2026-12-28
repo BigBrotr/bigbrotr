@@ -32,7 +32,7 @@ SELECT
   e.content_len AS received_bytes,
   toDate(e.ins) AS insert_day,
   CAST(e.kind != 5 AND (e.pubkey, e.id) IN (
-    SELECT pubkey, toFixedString(unhex(if(match(target, '^[0-9a-fA-F]{64}$'), target, repeat('0', 64))), 32) AS id
+    SELECT pubkey, toFixedString(unhex(if(match(target, '^[0-9a-f]{64}$'), target, repeat('0', 64))), 32) AS id
     FROM named
     WHERE tag = 'e' AND (pubkey, id) IN (SELECT pubkey, id FROM own)
     UNION ALL

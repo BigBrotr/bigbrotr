@@ -15,8 +15,9 @@ use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
-use super::events::of_kinds;
+use super::events::{of_kinds, one_period};
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
+use super::groups::Sort;
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{after_relay, urls};
 use super::relay::{and_relay, is_collected};
@@ -54,6 +55,7 @@ pub struct SelectiveAbsenceAsk {
     pub author_share: f64,
     /// The share of the relay and kind below which an author stands out.
     pub relay_share: f64,
+    pub sort: Sort,
     /// An insert day: refused, as the tables keep only their last state.
     pub as_of: Option<u16>,
 }
@@ -66,6 +68,7 @@ impl Default for SelectiveAbsenceAsk {
             kinds: Vec::new(),
             author_share: AUTHOR_SHARE,
             relay_share: RELAY_SHARE,
+            sort: Sort::default(),
             as_of: None,
         }
     }
@@ -117,8 +120,8 @@ struct Cell {
     audited: u64,
 }
 
-/// The expected events that are missing, the oldest month first, then by relay and kind, with the authors that stand
-/// out in each item.
+/// The expected events that are missing, the oldest month first or the most expected events, then by relay and kind, with
+/// the authors that stand out in each item.
 pub async fn selective_absence(
     q: &Query,
     ask: &SelectiveAbsenceAsk,
@@ -143,6 +146,10 @@ pub async fn selective_absence(
             filter.relay("relay", url);
         }
         filter.kinds(&kinds);
+        filter.sort(ask.sort);
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
         filter.read("author_share", &ask.author_share, &AUTHOR_SHARE);
         filter.read("relay_share", &ask.relay_share, &RELAY_SHARE);
 
@@ -155,13 +162,19 @@ pub async fn selective_absence(
             None => None,
         };
         let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
-        let found = expected(r, &frame, &of).await?;
+        let found = expected(r, &frame, &of, ask.sort).await?;
         if let Some(id) = relay.filter(|_| found.is_empty()) {
             frame.is_collected = is_collected(r, id).await?;
         }
         let standing_out = standing_out(r, ask, &found).await?;
         let fit = fitting(&found, &standing_out);
-        let key = |e: &Expected| [e.month.into(), e.relay.into(), e.kind.into()];
+        let key = |e: &Expected| {
+            let first = match ask.sort {
+                Sort::Start => e.month.into(),
+                Sort::Events => e.expected,
+            };
+            [first, e.relay.into(), e.kind.into()]
+        };
         let (rows, next) = frame.with_unknown(&frame.not_recorded, found, fit, key);
 
         let counted = rows.iter().filter_map(|row| match row {
@@ -235,9 +248,18 @@ pub async fn selective_absence(
 }
 
 /// The rows of the page of `frame` that the condition `of` takes, and one more when others follow.
-async fn expected(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Expected>, ReadError> {
+async fn expected(
+    r: Reads<'_>,
+    frame: &Frame<3>,
+    of: &str,
+    sort: Sort,
+) -> Result<Vec<Expected>, ReadError> {
     let (from, to) = frame.months;
-    let after = after_relay(r, "t.month", "t.kind", frame.key).await?;
+    let (first, order) = match sort {
+        Sort::Start => ("t.month", "t.month"),
+        Sort::Events => ("t.wanted", "t.wanted DESC"),
+    };
+    let after = after_relay(r, sort, (first, "t.kind"), frame.key).await?;
     let sql = format!(
         "SELECT t.month AS month, t.relay AS relay, u.url AS url, t.kind AS kind, t.wanted AS expected, \
                 t.never AS refused_or_never, t.gone AS removed, t.asked AS audited, t.run AS run \
@@ -246,7 +268,7 @@ async fn expected(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Expect
                FROM bigbrotr.selective_absence WHERE month BETWEEN {from} AND {to}{recorded}{of} \
                GROUP BY month, relay, kind) AS t \
          INNER JOIN {urls} AS u ON u.id = t.relay \
-         {condition} ORDER BY t.month, u.place, t.kind LIMIT {limit}",
+         {condition} ORDER BY {order}, u.place, t.kind LIMIT {limit}",
         recorded = frame.recorded("month"),
         urls = urls(),
         condition = after.condition,

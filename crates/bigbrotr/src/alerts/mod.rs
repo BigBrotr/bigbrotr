@@ -1111,6 +1111,7 @@ pub(crate) fn inputs(
         let r = &c.relays;
         let others = [
             r.beyond_live_budget,
+            r.beyond_traffic,
             r.connecting,
             r.spent,
             r.backoff,

@@ -78,8 +78,8 @@ WITH twice AS (SELECT e.id, min(e.insert_day) AS insert_day, arg_max(e.path, (m.
                GROUP BY e.id HAVING count(*) > 1),
      request AS (SELECT q.kind, q.pubkey, q.created_at AS asked, unnest(q.tags) AS tag
                  FROM folder.request_row AS q),
-     deleted AS (SELECT DISTINCT q.pubkey, lower(q.tag[2]) AS target FROM request AS q
-                 WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-fA-F]{64}')),
+     deleted AS (SELECT DISTINCT q.pubkey, q.tag[2] AS target FROM request AS q
+                 WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-f]{64}')),
      deleted_up_to AS (SELECT q.pubkey, q.tag[2] AS target, max(q.asked) AS asked FROM request AS q
                        WHERE q.kind = 5 AND q.tag[1] = 'a' GROUP BY ALL),
      vanished AS (SELECT q.pubkey, max(q.asked) AS asked FROM request AS q

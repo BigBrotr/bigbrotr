@@ -1615,7 +1615,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   invalid        jsonb,                  -- counts by reject reason today: a session's on the day it ends, those of bodies asked by id on their day
   silence_closes integer,                -- closes for silence today: 0 again at each UTC day
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
-  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap'))  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
+  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap', 'traffic_limit')),  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
+  open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
 );
 
 CREATE TABLE role_status (               -- v0.3: one row per role but collect, upserted at each 10 s tick of the role; the status row of collect is governor (flow.md#status)
