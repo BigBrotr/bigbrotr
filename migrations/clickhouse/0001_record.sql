@@ -4043,7 +4043,8 @@ INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String},
 WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'));
 
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions of the insert days up to {d} with a
--- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that
+-- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay, but those of the present state of
+-- people, which are in no coverage (docs/spec/statistics.md#coverage). `skipped`: the runs of kinds that
 -- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
 -- `auth`: it was authenticated; an anonymous one says nothing of what only such sessions got (docs/spec/data.md#silence).
 CREATE OR REPLACE VIEW ok_windows AS
@@ -4057,7 +4058,7 @@ SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) A
           JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
 FROM bigbrotr.sessions FINAL
 WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND t_from <= {b:UInt64} AND t_to > {a:UInt64}
-  AND ins <= {d:UInt16};
+  AND ins <= {d:UInt16} AND NOT JSONExtractBool(filter, 'present');
 
 -- Not views of bb: the horizons of the insert days up to {d} that meet [a, b], cut to it, as the month tables read them. A
 -- row of `retention` names the kinds of which it says nothing, and a relay that drops many kinds has as many such lists: a
