@@ -425,7 +425,7 @@ pub struct NetworkPace {
     pub holds: Option<u32>,
 }
 
-/// The addresses that a broken path does not reach.
+/// The addresses that a broken path does not reach. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Broken {
     /// Every address.

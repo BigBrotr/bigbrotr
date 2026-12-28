@@ -260,14 +260,14 @@ fn nobody_looks() -> StatusDoc {
 }
 
 /// The first minutes behind a network that broke at the key; `holds`: it takes no connection beside so many.
-fn on_a_slow_network(holds: Option<u32>) -> StatusDoc {
+fn on_a_slow_network(broken: Option<Broken>, holds: Option<u32>) -> StatusDoc {
     let mut doc = first_start();
     let now = doc.as_of_ms;
     // The last quarter of the pace is for the census: 1,380 relays at 1.5 a second, or at 0.75.
-    let (pace, first_dial_s) = holds.map_or((2, 920), |_| (1, 1_840));
+    let (pace, first_dial_s) = broken.map_or((2, 920), |_| (1, 1_840));
     doc.roles.collect.as_mut().unwrap().relays.first_dial_s = Some(first_dial_s);
     doc.network = Some(NetworkPace {
-        broken: holds.map(|_| Broken::All),
+        broken,
         connections_per_s: pace,
         connections_per_s_max: 20,
         broke_per_s: Some(20),
@@ -391,12 +391,14 @@ fn behind() -> CollectDoc {
 }
 
 /// The network takes two connections a second; with `holds`, no more than these at one time.
-fn slow_network(holds: Option<u32>) -> CollectDoc {
+fn slow_network(broken: Option<Broken>, holds: Option<u32>) -> CollectDoc {
     let mut doc = stages();
-    doc.network = on_a_slow_network(holds).network.map(|n| NetworkPace {
-        broke_ms: Some(doc.as_of_ms - 7_200_000),
-        ..n
-    });
+    doc.network = on_a_slow_network(broken, holds)
+        .network
+        .map(|n| NetworkPace {
+            broke_ms: Some(doc.as_of_ms - 7_200_000),
+            ..n
+        });
     doc
 }
 
@@ -406,7 +408,7 @@ fn slow_network(holds: Option<u32>) -> CollectDoc {
 #[test]
 fn a_network_that_takes_nothing_is_the_answer() {
     let first = |holds: Option<u32>, broken| {
-        let mut doc = slow_network(None);
+        let mut doc = slow_network(None, None);
         let n = doc.network.as_mut().unwrap();
         (n.holds, n.broken) = (holds, broken);
         let text = super::collect(&doc, &TTY);
@@ -898,8 +900,15 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
-        first("status/slow-network", &on_a_slow_network(None)),
-        first("status/full-network", &on_a_slow_network(Some(320))),
+        first("status/slow-network", &on_a_slow_network(None, None)),
+        first(
+            "status/broken-network",
+            &on_a_slow_network(Some(Broken::V4), None),
+        ),
+        first(
+            "status/full-network",
+            &on_a_slow_network(Some(Broken::All), Some(320)),
+        ),
         first("status/refetch", &refetching()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -937,8 +946,21 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
-        ("status/collect-slow-network", part, slow_network(None)),
-        ("status/collect-full-network", part, slow_network(Some(320))),
+        (
+            "status/collect-slow-network",
+            part,
+            slow_network(None, None),
+        ),
+        (
+            "status/collect-broken-network",
+            part,
+            slow_network(Some(Broken::V4), None),
+        ),
+        (
+            "status/collect-full-network",
+            part,
+            slow_network(Some(Broken::All), Some(320)),
+        ),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
