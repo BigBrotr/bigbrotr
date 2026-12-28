@@ -716,6 +716,33 @@ async fn installation_that_only_imports() {
         "answer\tThe census has nothing to do here: the file names no relay. Nothing to do.\n";
     assert!(text.starts_with(says), "{text}");
     assert!(!text.contains(" yet"), "{text}");
+    // An author whose removal has not ended: the status says so, and never who it is.
+    assert_eq!(doc["prune"], Value::Null);
+    let removed = |state: &str, version: i64| {
+        let key = "ab".repeat(32);
+        format!(
+            "INSERT INTO prune_log VALUES (1, fromUnixTimestamp64Milli({0}), 'author', '\"{key}\"', ['events'], \
+             '{state}', 3, 0, fromUnixTimestamp64Milli({0} + {version}))",
+            ms(SystemTime::now()) - 180_000
+        )
+    };
+    db.clickhouse()
+        .query(&removed("running", 1))
+        .execute()
+        .await
+        .unwrap();
+    let doc = document(&none);
+    assert_eq!(doc["prune"]["what"], "author", "{doc:#}");
+    assert!(!doc.to_string().contains("abab"), "{doc:#}");
+    let text = stdout(&run(&none, &["status"]));
+    let says = "\nprune\tauthor\tnot ended, started 3 min ago warning:\tan answer can still hold what it removes\t";
+    assert!(text.contains(says) && !text.contains("abab"), "{text}");
+    db.clickhouse()
+        .query(&removed("done", 2))
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(document(&none)["prune"], Value::Null);
     made(&db, "0 seconds").await;
     assert_eq!(document(&none)["verdict"]["state"], "ok");
     assert_eq!(document(&one)["verdict"]["state"], "starting");

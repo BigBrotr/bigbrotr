@@ -25,7 +25,7 @@ pub(super) const TABLES: Tables = Tables {
 };
 
 /// NIP-59 has its `created_at` set in the past, so the job counts no delay of it.
-const GIFT_WRAP: u16 = 1059;
+pub const GIFT_WRAP: u16 = 1059;
 
 #[derive(Clone, Debug, Default)]
 pub struct DelayAsk {

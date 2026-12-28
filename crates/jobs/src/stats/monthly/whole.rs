@@ -276,7 +276,7 @@ async fn locked(
     }
     // The table goes in place only while the locks are held: another run could fill the same `<table>_next`.
     session.prove().await?;
-    place::exchange(job.store, next).await?;
+    place::exchange(job.store, next, day).await?;
     session
         .change(job, table.name, |row| {
             row.done_ins = day;
