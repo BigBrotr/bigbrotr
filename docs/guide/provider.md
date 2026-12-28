@@ -12,9 +12,11 @@ The [ranking](ranking.md) has to work first: with no seeds there is nothing to p
 <!-- test: run:install -->
 ```sh
 ./bigbrotr key new nip85
+install -m 600 secrets/nip85_key /mnt/stick/
 ```
 
-Keep a copy of the file `secrets/nip85_key` off this host. It is in no backup, and without it your readers have to name a new key.
+The second line keeps [a copy off this host](backup.md#what-a-backup-holds), here on a USB stick. No backup has the key, and without
+it your readers have to name a new one.
 
 **2. The settings,** in `bigbrotr.toml`. `relays` can stay empty when your client reaches the relay of the installation itself:
 

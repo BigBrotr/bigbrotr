@@ -11,15 +11,15 @@ first sighting. What you deleted or lowered with `prune` after the backup is the
 **Stop the old installation first**, when it still runs: `docker compose down` in its folder. For a trial of a
 restore, let it run. You need no copy of the backups for it: a restore only reads them.
 
-You need the backup target and the copy of `identity_key`, and of `probe_key` when you had one. Mount the disk of the backup, or have the key of the object
-store at hand. Take the image of the version that made the backup: another version can refuse it, names the right one, and
-writes nothing. Then make the folder, with each key in its place. `init --restore` asks nothing, because the backup has the
+You need the backup target and [your copies of the keys](backup.md#what-a-backup-holds). They are in no backup, and a setting that needs
+one which is not there stops `config env`. Mount the disk of the backup, or have the key of the object store at hand. Take the
+image of the version that made the backup: another version can refuse it, names the right one, and writes nothing. Then make the folder, with each key in its place. `init --restore` asks nothing, because the backup has the
 answers:
 
 <!-- test: run:restore -->
 ```sh
 mkdir -p bigbrotr/secrets && cd bigbrotr
-install -m 600 /mnt/stick/identity_key secrets/identity_key
+install -m 600 /mnt/stick/*_key secrets/
 docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```

@@ -47,9 +47,10 @@ the installation:
 <!-- test: run:install -->
 ```sh
 ./bigbrotr key new probe
+install -m 600 secrets/probe_key /mnt/stick/
 ```
 
-Then set `write_probe = true` under `[census]` in `bigbrotr.toml`, and apply as every change:
+The second line keeps [a copy off this host](backup.md#what-a-backup-holds), here on a USB stick: no backup has the key. Then set `write_probe = true` under `[census]` in `bigbrotr.toml`, and apply as every change:
 
 <!-- test: run:install -->
 ```sh
@@ -70,7 +71,7 @@ name = "Example Observatory"
 contact = "mailto:relays@example.org"
 ```
 
-`contact` goes into the `User-Agent` of every request. Without it relays see `bigbrotr`, its version and the page
+`contact` goes into the `User-Agent` of every request to a relay. Without it relays see `bigbrotr`, its version and the page
 [for relay operators](https://bigbrotr.com/operators).
 
 ## Publish what you measure (NIP-66) { #publish }
