@@ -631,6 +631,8 @@ async fn page_semantics() {
         assert!(first.is("skip"), "{target}: {first:?}");
         let to = first.get("href").and_then(|href| href.strip_prefix('#'));
         assert_eq!(to, mains[0].get("id"), "{target}");
+        let wrong = crate::links::out_of_place(&tags);
+        assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         let current: Vec<_> = tags
             .iter()
             .filter(|t| t.name == "a" && t.get("aria-current").is_some())
@@ -662,7 +664,14 @@ fn the_bar_hides_what_is_closed() {
             .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
-    let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
+    let public = [
+        "/relays",
+        "/events",
+        "/stats",
+        "/coverage",
+        "/rank",
+        "/about",
+    ];
     let mut all = web::with_api(web::pages());
     for path in public {
         if !all.mounted().has(path) {

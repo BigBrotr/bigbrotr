@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::common::{
     ANSWER, HOUR, OPS, access, app, asked, get, installation, log, query, send, start,
 };
+use crate::links::out_of_place;
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D, located};
 
@@ -137,6 +138,8 @@ async fn search_page() {
     index_says(&db, "building", 41, None).await;
     let building = get(addr, search).await;
     let page = tags(building.text());
+    // the crawl reads no page of a refusal
+    assert!(out_of_place(&page).is_none(), "{:?}", out_of_place(&page));
     let text = said(&page);
     assert_eq!((building.status, has_list(&page)), (503, false), "{text}");
     assert!(text.contains("text index building (41 %)"), "{text}");
@@ -148,6 +151,8 @@ async fn search_page() {
     index_says(&db, "disabled", 0, None).await;
     let off = get(addr, search).await;
     let page = tags(off.text());
+    // the crawl reads no page of a refusal
+    assert!(out_of_place(&page).is_none(), "{:?}", out_of_place(&page));
     let text = said(&page);
     assert_eq!((off.status, has_list(&page)), (422, false), "{text}");
     assert!(text.contains("search off on this installation"), "{text}");
@@ -278,4 +283,42 @@ async fn hostile_words_and_texts_are_text() {
     assert!(text.contains(hostile), "{text}");
     let field = found.iter().find(|tag| tag.get("id") == Some("f-search"));
     assert_eq!(field.unwrap().get("value"), Some(hostile));
+}
+
+// Property: a search says that it reads the kinds of its index alone: a word that stands only in an event of another kind is
+// not found, and the page never says that no stored event has it. Source of truth: the reaction and the note written here,
+// and docs/spec/config.md#search-kinds.
+#[tokio::test]
+async fn a_search_names_what_it_reads() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::readable()).await.unwrap();
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+         SELECT k, unhex('{AUTHOR}'), 1795000000 + k, unhex(repeat(leftPad(toString(k), 2, '0'), 32)), \
+                toFixedString('', 64), [], if(k = 7, 'giraffe', 'zebra'), 7, 'full', {D} FROM (SELECT arrayJoin([1, 7]) AS k)"
+    );
+    db.clickhouse().query(&events).execute().await.unwrap();
+    index_says(&db, "ready", 100, None).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for (word, found) in [("zebra", 1), ("giraffe", 0)] {
+        let page = get(addr, &format!("/events?search={word}&kinds=1,7")).await;
+        let page = tags(page.text());
+        let text = said(within(&page, "list"));
+        assert!(
+            text.contains("the kinds that this installation chose"),
+            "{text}"
+        );
+        assert!(!text.contains("No stored event matches"), "{text}");
+        assert_eq!(
+            text.contains("No event that the search reads"),
+            found == 0,
+            "{text}"
+        );
+        assert!(
+            page.iter()
+                .any(|tag| tag.get("href") == Some("/about#state"))
+        );
+    }
 }

@@ -9,8 +9,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted,
-    thousands, without_tags,
+    EventBody, EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface,
+    quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -139,6 +139,11 @@ pub(super) async fn events(
             | ReadError::SearchUnavailable(_)
             | ReadError::SearchBuilding { .. }),
         ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
+        // two fields that do not go together, as words with the order of arrival
+        Err(ReadError::InvalidFilter { errors }) => {
+            let page = wrong(visit.page("Events"), &own, &errors);
+            return Ok(super::answer(StatusCode::BAD_REQUEST, page));
+        }
         Err(e) => return Err(e.into()),
     };
     // what the counts and the recipes of this page read
@@ -541,17 +546,18 @@ struct Row {
 }
 
 /// The content in its row.
-enum Content {
+pub(super) enum Content {
     Text(String),
     /// No text: why.
     Not(&'static str),
 }
 
-fn content(item: &EventItem) -> Content {
-    let is_encrypted = Kind(item.event.kind).is_encrypted();
-    match &item.event.content {
+/// The content of `event` in one line of `most` bytes; `marks`: what is known of it.
+pub(super) fn content(event: &EventBody, marks: Option<&Marks>, most: usize) -> Content {
+    let is_encrypted = Kind(event.kind).is_encrypted();
+    match &event.content {
         _ if is_encrypted => Content::Not("encrypted"),
-        None if item.marks.deletion_requested == Some(true) => {
+        None if marks.is_some_and(|marks| marks.deletion_requested == Some(true)) => {
             Content::Not("content not kept: the author asked to delete this event")
         }
         None => Content::Not("content not kept"),
@@ -563,7 +569,7 @@ fn content(item: &EventItem) -> Content {
             });
             let text: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
             let text = text.join(" · ");
-            match cut(&text, SNIPPET) {
+            match cut(&text, most) {
                 _ if text.is_empty() => Content::Not("empty"),
                 Some(head) => Content::Text(format!("{}…", fmt::visible(head))),
                 None => Content::Text(fmt::visible(&text)),
@@ -573,7 +579,7 @@ fn content(item: &EventItem) -> Content {
 }
 
 /// The marks that the event has.
-fn marks(marks: &Marks) -> Vec<&'static str> {
+pub(super) fn marks(marks: &Marks) -> Vec<&'static str> {
     let given = [
         ("deletion requested", marks.deletion_requested == Some(true)),
         ("vanish requested", marks.vanish_requested == Some(true)),
@@ -625,7 +631,7 @@ fn row(context: &Context, item: &EventItem) -> Row {
         kind_name: kind.name(),
         kind_path: context.kind(kind.0),
         author: Person::of(&item.event.pubkey, None),
-        content: content(item),
+        content: content(&item.event, Some(&item.marks), SNIPPET),
         level: level(item.level),
         marks: marks(&item.marks),
     }
@@ -669,6 +675,7 @@ struct EventsPage<'a> {
     count_json: Option<String>,
     is_first: bool,
     is_filtered: bool,
+    is_search: bool,
     first: String,
     sizes: Vec<(&'static str, String)>,
     next: Option<String>,
@@ -729,6 +736,7 @@ impl<'a> EventsPage<'a> {
             count_json: base.context.json(count).filter(|_| is_bound),
             is_first: *is_first,
             is_filtered: is_filtered(own),
+            is_search: filter.search.is_some(),
             first: own.to(PATH, &["cursor"], &[]),
             sizes: SIZES
                 .map(|n| (n, own.to(PATH, &["cursor"], &[("limit", n)])))

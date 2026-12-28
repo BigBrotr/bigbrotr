@@ -198,8 +198,14 @@ pub enum CountBy {
 /// The denominator slot of `cite`, by the table of docs/spec/api.md#cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Denominator<'a> {
-    /// `relays covered <covered> of <collected>`: the coverage of the month (and kind) that the table names.
-    Covered { covered: u64, collected: u64 },
+    /// `relays covered <covered> of <collected> in <month>`: the coverage of the month (and kind) that the table names. A
+    /// count, which has no month, has it without its last words.
+    Covered {
+        covered: u64,
+        collected: u64,
+        /// YYYYMM.
+        month: Option<u32>,
+    },
     /// `denominator none`: the question counts what was seen.
     None,
     /// A v0.8 or v0.10 question: the `params` of the answer as `name value` pairs (`min_answers 20`), or
@@ -278,10 +284,17 @@ impl Cut {
             ids.join(", ")
         };
         let denominator = match denominator {
-            Denominator::Covered { covered, collected } => format!(
-                "relays covered {} of {}",
+            Denominator::Covered {
+                covered,
+                collected,
+                month,
+            } => format!(
+                "relays covered {} of {}{}",
                 thousands(covered),
-                thousands(collected)
+                thousands(collected),
+                month.map_or_else(String::new, |month| {
+                    format!(" in {:04}-{:02}", month / 100, month % 100)
+                })
             ),
             Denominator::None => "denominator none".to_owned(),
             Denominator::Params(pairs) => pairs.to_owned(),
@@ -319,6 +332,14 @@ pub fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+/// An amount as sats, `14,778,495.021`: with the part of a sat only where there is one.
+pub fn sats(msat: u64) -> String {
+    match (msat / 1_000, msat % 1_000) {
+        (whole, 0) => thousands(whole),
+        (whole, part) => format!("{}.{part:03}", thousands(whole)),
+    }
 }
 
 // docs/spec/web.md#first-day.
