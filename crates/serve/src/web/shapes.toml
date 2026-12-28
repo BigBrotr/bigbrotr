@@ -1,7 +1,17 @@
 # The shapes of an installation, and what its pages say on them (docs/spec/web.md#states, docs/EXIT.md#v0.6). The test
-# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads each page on it.
+# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads every row on it.
 #
 # [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
+# statements that turn the record of the test into that of this shape; with `record = false` nothing is stored. No page
+# of the shape has a text of `never`.
+#
+# [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page, where
+# {event} is the newest note of the record and {author} its key; it answers 200, or `answers`. `document` is the schema of
+# the document, which the resource and the command give; `refused` is the type of the problem that both have in its place.
+# `on."<shape>"` is what is not as usual on a shape: `missing` are the words of docs/spec/api.md#conventions that the page,
+# the document and the text of the command all have; `says` are texts of the page.
+
+[[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
 # statements that turn the record of the test into that of this shape. `record = false`: nothing is stored.
 
 [[shape]]
@@ -61,6 +71,7 @@ clickhouse = [
 
 [[shape]]
 name = "monitor only"
+never = ["0 events stored", "0 relays", "Events stored", "absent"]
 collect = '''
 default = "skip"
 encrypted = "skip"'''
@@ -84,6 +95,7 @@ clickhouse = [
 
 [[shape]]
 name = "census off"
+never = ["down", "health unknown"]
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE checks",
@@ -102,6 +114,7 @@ record = false
 
 [[shape]]
 name = "imported"
+never = ["0 events stored", "checks relays", "0 % covered", "absent", "lost"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -121,3 +134,273 @@ postgres = [
   "UPDATE relay SET health = 'unknown', health_until = NULL, evidence_at = NULL",
   "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), '{\"started_ms\": 1, \"source\": {\"name\": \"jsonl:corpus\"}, \"events\": {\"new\": 8}, \"new_before\": 0, \"report\": {\"ok\": true}}')",
 ]
+
+[[page]]
+routes = ["/"]
+ask = "/"
+[page.on]
+"monitor only" = { says = ["This installation checks relays and collects no events", "checked by the census"] }
+"empty" = { says = ["No event is stored yet"] }
+"imported" = { says = ["This installation holds imported data and asks no relay", "Events imported"] }
+
+[[page]]
+routes = ["/kinds", "/v1/kinds"]
+ask = "/kinds"
+document = "kinds"
+
+[[page]]
+routes = ["/kinds/{kind}"]
+ask = "/kinds/7"
+[page.on]
+"every kind lean" = { says = ["level lean: content not kept"] }
+"every kind meta" = { says = ["level meta: content and most tags not kept"] }
+"one kind skip" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
+"monitor only" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
+
+[[page]]
+routes = ["/relays", "/v1/relays"]
+ask = "/relays?scope=known"
+document = "relays"
+[page.on]
+"monitor only" = { says = ["checked by the census"] }
+"census off" = { says = ["Health, open time and checks: not measured by this installation", "docker compose up -d --no-recreate census"] }
+
+[[page]]
+routes = ["/v1/relays/count"]
+document = "relay_counts"
+
+[[page]]
+routes = ["/relays/{relay}", "/v1/relays/{relay}"]
+ask = "/relays/wss/relay.example.com"
+document = "relay"
+[page.on]
+"monitor only" = { missing = ["not_collected"] }
+"census off" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_collected", "not_measured"] }
+
+[[page]]
+routes = ["/v1/relays/{relay}/-/checks"]
+ask = "/relays/wss/relay.example.com?view=checks"
+document = "checks"
+
+[[page]]
+routes = ["/v1/relays/{relay}/-/sessions"]
+ask = "/relays/wss/relay.example.com?view=sessions"
+document = "sessions"
+
+[[page]]
+routes = ["/v1/relays/{relay}/-/nip11"]
+ask = "/relays/wss/relay.example.com?view=docs"
+document = "nip11"
+
+[[page]]
+routes = ["/relays/compare"]
+ask = "/relays/compare?r=wss://relay.example.com&r=wss://quiet.example.com"
+
+[[page]]
+routes = ["/map"]
+ask = "/map"
+
+[[page]]
+routes = ["/coverage", "/v1/coverage"]
+ask = "/coverage"
+document = "coverage"
+[page.on]
+"monitor only" = { says = ["not collected"] }
+"imported" = { says = ["not collected"] }
+
+[[page]]
+routes = ["/events", "/v1/events"]
+ask = "/events"
+document = "events"
+
+[[page]]
+routes = ["/events"]
+ask = "/events?kinds=7"
+[page.on]
+"one kind skip" = { says = ["Kind 7 is not collected by this installation (level skip)"] }
+"every kind lean" = { says = ["content not kept"] }
+"every kind meta" = { says = ["content not kept"] }
+
+[[page]]
+routes = ["/v1/events/count"]
+document = "count"
+
+[[page]]
+routes = ["/events/{id}", "/v1/events/{id}"]
+ask = "/events/{event}"
+document = "event"
+[page.on]
+"provenance off" = { missing = ["not_recorded"], says = ["Which relays had it: not recorded"] }
+"every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
+"every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)"] }
+"one kind skip" = { missing = ["not_collected"] }
+"monitor only" = { answers = 404, refused = "not-found" }
+"empty" = { answers = 404, refused = "not-found" }
+
+[[page]]
+routes = ["/v1/events/{id}/relays"]
+document = "event_relays"
+[page.on]
+"provenance off" = { missing = ["not_recorded"] }
+"monitor only" = { refused = "not-found" }
+"empty" = { refused = "not-found" }
+
+[[page]]
+routes = ["/authors/{pubkey}", "/v1/authors/{pubkey}"]
+ask = "/v1/authors/{author}"
+document = "author"
+
+[[page]]
+routes = ["/v1/rank"]
+document = "rank"
+refused = "not-found"
+
+[[page]]
+routes = ["/v1/rank"]
+document = "rank_estimate"
+refused = "not-found"
+
+[[page]]
+routes = ["/stats", "/v1/stats"]
+ask = "/stats"
+document = "stats"
+[page.on]
+"provenance off" = { missing = ["not_recorded"] }
+"monitor only" = { missing = ["not_collected"] }
+
+[[page]]
+routes = ["/stats/summary", "/v1/stats/summary"]
+ask = "/stats/summary"
+document = "stats.summary"
+
+[[page]]
+routes = ["/stats/events", "/v1/stats/events"]
+ask = "/stats/events"
+document = "stats.events"
+
+[[page]]
+routes = ["/stats/authors", "/v1/stats/authors"]
+ask = "/stats/authors"
+document = "stats.authors"
+
+[[page]]
+routes = ["/stats/author-volume", "/v1/stats/author-volume"]
+ask = "/stats/author-volume"
+document = "stats.author_volume"
+
+[[page]]
+routes = ["/stats/replication", "/v1/stats/replication"]
+ask = "/stats/replication"
+document = "stats.replication"
+
+[[page]]
+routes = ["/stats/delay", "/v1/stats/delay"]
+ask = "/stats/delay"
+document = "stats.delay"
+
+[[page]]
+routes = ["/stats/deletions", "/v1/stats/deletions"]
+ask = "/stats/deletions"
+document = "stats.deletions"
+
+[[page]]
+routes = ["/v1/stats/relays/{relay}"]
+document = "stats.relay"
+
+[[page]]
+routes = ["/v1/stats/arrival-spread"]
+document = "stats.arrival_spread"
+
+[[page]]
+routes = ["/v1/stats/cited"]
+document = "stats.cited"
+
+[[page]]
+routes = ["/v1/stats/deletion-compliance"]
+document = "stats.deletion_compliance"
+
+[[page]]
+routes = ["/v1/stats/no-holder-left"]
+document = "stats.no_holder_left"
+
+[[page]]
+routes = ["/v1/stats/overlap"]
+document = "stats.overlap"
+
+[[page]]
+routes = ["/v1/stats/relay-reach"]
+document = "stats.relay_reach"
+
+[[page]]
+routes = ["/v1/stats/selective-absence"]
+document = "stats.selective_absence"
+
+[[page]]
+routes = ["/v1/stats/spot-checks"]
+document = "stats.spot_checks"
+
+[[page]]
+routes = ["/v1/stats/zaps"]
+document = "stats.zaps"
+
+[[page]]
+routes = ["/status", "/v1/status"]
+ask = "/status"
+document = "status"
+
+[[page]]
+routes = ["/v1/meta", "/about"]
+ask = "/about"
+document = "meta"
+[page.on]
+"imported" = { says = ["jsonl:corpus"] }
+
+[[page]]
+routes = ["/v1/status/hours"]
+ask = "/v1/status/hours"
+
+[[page]]
+routes = ["/config"]
+ask = "/config"
+
+[[page]]
+routes = ["/v1/config"]
+ask = "/v1/config"
+
+[[page]]
+routes = ["/v1/resolve"]
+ask = "/v1/resolve?q=npub1"
+
+[[page]]
+routes = ["/openapi.json"]
+ask = "/openapi.json"
+
+[[page]]
+routes = ["/go"]
+ask = "/go"
+
+[[page]]
+routes = ["/docs"]
+ask = "/docs"
+
+[[page]]
+routes = ["/docs/methods"]
+ask = "/docs/methods"
+
+[[page]]
+routes = ["/docs/problems"]
+ask = "/docs/problems"
+
+[[page]]
+routes = ["/login"]
+ask = "/login"
+
+[[page]]
+routes = ["/robots.txt"]
+ask = "/robots.txt"
+
+[[page]]
+routes = ["/sitemap.xml"]
+ask = "/sitemap.xml"
+answers = 404 # a private installation names no page to a crawler

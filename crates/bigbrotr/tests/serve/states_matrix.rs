@@ -1,9 +1,15 @@
-//! Every page and every resource of `/v1` on every shape of an installation (docs/spec/web.md#states).
+//! Every page and every resource of `/v1` on every shape of an installation (docs/spec/web.md#states): what each says is
+//! in `crates/serve/src/web/shapes.toml`. It runs the binary, because one case is on the page, in the document and in the
+//! text of the command, and all three read one installation here.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::MissingWord;
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly};
+use bigbrotr_serve::Surface;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
@@ -15,11 +21,14 @@ use super::record::{self, DAY};
 use super::{installed, ops, page, serving};
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Matrix {
     shape: Vec<Shape>,
+    page: Vec<Page>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Shape {
     name: String,
     #[serde(default)]
@@ -30,10 +39,42 @@ struct Shape {
     postgres: Vec<String>,
     #[serde(default = "yes")]
     record: bool,
+    #[serde(default)]
+    never: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    routes: Vec<String>,
+    ask: Option<String>,
+    #[serde(default = "ok")]
+    answers: u16,
+    document: Option<String>,
+    refused: Option<String>,
+    #[serde(default)]
+    on: BTreeMap<String, Case>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Case {
+    answers: Option<u16>,
+    refused: Option<String>,
+    missing: Vec<MissingWord>,
+    says: Vec<String>,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn ok() -> u16 {
+    200
+}
+
+fn matrix() -> Matrix {
+    toml::from_str(include_str!("../../../serve/src/web/shapes.toml")).unwrap()
 }
 
 /// The record of `shape`, counted by the jobs of the installation; the id of its newest note, and the key of its author.
@@ -113,101 +154,187 @@ async fn passes(db: &TempDb) {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn explore() {
-    let matrix = include_str!("../../../serve/src/web/shapes.toml");
-    let matrix: Matrix = toml::from_str(matrix).unwrap();
-    let out = std::path::Path::new("/work/scratch/816/matrix");
-    for shape in &matrix.shape {
-        let started = std::time::Instant::now();
-        let (db, [event, author]) = built(shape).await;
-        let counted = started.elapsed().as_secs();
-        let (folder, env) = installed(&db, "").await;
-        folder.write(
-            "bigbrotr.toml",
-            &format!(
-                "[collect]\n{}\n[resources]\nmemory = \"11GB\"\n",
-                shape.collect
-            ),
-        );
-        let (_role, addr, _) = serving(&env).await;
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        let bearer = format!("Authorization: Bearer {}", ops());
-        let dir = out.join(shape.name.replace(", ", "-").replace(' ', "-"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut index = format!("# built in {counted} s\n");
-        let mut pages: Vec<String> = [
-            "/",
-            "/kinds",
-            "/kinds/1",
-            "/kinds/7",
-            "/relays",
-            "/relays?scope=known",
-            "/relays?view=collection",
-            "/relays/wss/relay.example.com",
-            "/relays/wss/relay.example.com?view=checks",
-            "/relays/wss/relay.example.com?view=collection",
-            "/relays/wss/relay.example.com?view=sessions",
-            "/relays/wss/relay.example.com?view=docs",
-            "/relays/compare",
-            "/relays/compare?r=wss://relay.example.com&r=wss://quiet.example.com",
-            "/map",
-            "/coverage",
-            "/events",
-            "/events?kinds=1",
-            "/events?kinds=7",
-            "/events?search=text",
-            "/about",
-            "/status",
-            "/config",
-            "/stats",
-            "/go",
-            "/docs",
-            "/docs/methods",
-            "/docs/problems",
-            "/login",
-            "/robots.txt",
-            "/sitemap.xml",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        pages.push(format!("/events/{event}"));
-        pages.push(format!("/authors/{author}"));
-        for (route, _) in bigbrotr_serve::web::pages().marks() {
-            if route.starts_with("/stats/") {
-                pages.push(route.clone());
-            }
-        }
-        for (n, target) in pages.iter().enumerate() {
-            let (mut status, head, mut body) = page(addr, target, &[&bearer]);
-            if let Some(to) = head.lines().find_map(|l| l.strip_prefix("location: "))
-                && (300..400).contains(&status)
-            {
-                (status, _, body) = page(addr, to, &[&bearer]);
-            }
-            index += &format!("P{n:02} {status} {target}\n");
-            std::fs::write(dir.join(format!("P{n:02}.html")), &body).unwrap();
-            std::fs::write(dir.join(format!("P{n:02}.txt")), words(&body)).unwrap();
-        }
-        for (n, pair) in pairs(&event, &author, record::now_ms() / 1000)
-            .iter()
-            .enumerate()
-        {
-            let (status, _, body) = page(addr, &pair.path, &[&bearer]);
-            let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
-            let (exit, text, err) = folder.run(&args, &env);
-            let missing = serde_json::from_str::<Value>(&body).map(|d| d["missing"].to_string());
-            index += &format!(
-                "D{n:02} {status} {exit:?} {} {} missing {:?}\n",
-                pair.schema, pair.path, missing
-            );
-            std::fs::write(dir.join(format!("D{n:02}.json")), &body).unwrap();
+/// Reads every row of the matrix on the shape `name`, and names each place that says something else.
+async fn reads(name: &str) {
+    let matrix = matrix();
+    let shape = matrix.shape.iter().find(|shape| shape.name == name);
+    let shape = shape.unwrap_or_else(|| panic!("{name} is a shape of the file"));
+    let (db, [event, author]) = built(shape).await;
+    let (folder, env) = installed(&db, "").await;
+    let file = format!(
+        "[collect]\n{}\n[resources]\nmemory = \"11GB\"\n",
+        shape.collect
+    );
+    folder.write("bigbrotr.toml", &file);
+    let (_role, addr, _) = serving(&env).await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let bearer = format!("Authorization: Bearer {}", ops());
+    let pairs = pairs(&event, &author, record::now_ms() / 1000);
+    let dump = std::path::Path::new("/work/scratch/816/matrix").join(name.replace([',', ' '], "-")); // TEMP
+    std::fs::create_dir_all(&dump).unwrap(); // TEMP
+    let mut wrong = String::new();
+    for (n, row) in matrix.page.iter().enumerate() {
+        let none = Case::default();
+        let case = row.on.get(name).unwrap_or(&none);
+        let mut fails = |of: &str, what: String| {
+            writeln!(wrong, "{of}: {what}").unwrap();
+        };
+        if let Some(ask) = &row.ask {
+            let ask = ask.replace("{event}", &event).replace("{author}", &author);
+            let (status, _, body) = page(addr, &ask, &[&bearer]);
             std::fs::write(
-                dir.join(format!("D{n:02}.txt")),
-                format!("{text}\n---\n{err}"),
+                dump.join(format!("R{n:02}.html")),
+                format!("<!-- {status} {ask} -->\n{body}"),
             )
-            .unwrap();
+            .unwrap(); // TEMP
+            let text = words(&body);
+            if status != case.answers.unwrap_or(row.answers) {
+                fails(&ask, format!("answers {status}"));
+            }
+            let labels = case.missing.iter().map(|word| word.label());
+            for says in case.says.iter().map(String::as_str).chain(labels) {
+                if !text.contains(says) {
+                    fails(&ask, format!("does not say {says:?}"));
+                }
+            }
+            for never in shape.never.iter().filter(|never| text.contains(*never)) {
+                fails(&ask, format!("says {never:?}"));
+            }
         }
-        std::fs::write(dir.join("INDEX"), index).unwrap();
+        let Some(document) = &row.document else {
+            continue;
+        };
+        let pair = pairs.iter().find(|pair| pair.schema == document);
+        let pair = pair.unwrap_or_else(|| panic!("{document} has a pair"));
+        let (status, _, body) = page(addr, &pair.path, &[&bearer]);
+        let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
+        let (exit, out, err) = folder.run(&args, &env);
+        std::fs::write(
+            dump.join(format!("R{n:02}.txt")),
+            format!(
+                "{status} {exit:?} {}\n{body}\n---\n{out}\n---\n{err}",
+                pair.path
+            ),
+        )
+        .unwrap(); // TEMP
+        let doc: Value = serde_json::from_str(&body).unwrap();
+        let refused = case.refused.as_ref().or(row.refused.as_ref());
+        let of = format!("{document} at {}", pair.path);
+        match (status, refused) {
+            (200, None) => {
+                if exit != Some(0) {
+                    fails(&of, format!("the command ends with {exit:?}: {err}"));
+                }
+            }
+            (400.., Some(refused))
+                if doc["type"]
+                    .as_str()
+                    .is_some_and(|t| t.ends_with(refused.as_str())) =>
+            {
+                if exit == Some(0) {
+                    fails(
+                        &of,
+                        "the command has an answer, and the resource none".to_owned(),
+                    );
+                }
+            }
+            _ => fails(
+                &of,
+                format!("answers {status} {} {}", doc["type"], doc["detail"]),
+            ),
+        }
+        let missing: BTreeSet<&str> = doc["missing"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, word)| word.as_str())
+            .collect();
+        for word in &case.missing {
+            let token = serde_json::to_value(word).unwrap();
+            if !missing.contains(token.as_str().unwrap()) {
+                fails(&of, format!("missing has no {token}: {missing:?}"));
+            }
+            if !out.contains(word.label()) {
+                fails(
+                    &of,
+                    format!("the text of the command does not say {:?}", word.label()),
+                );
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "on the shape {name}\n{wrong}");
+}
+
+macro_rules! web_states_matrix {
+    ($($test:ident: $name:literal,)*) => {
+        const SHAPES: &[&str] = &[$($name),*];
+
+        // Property (`web::web_states_matrix`, `web::matrix_no_zero_for_unknown`): on each shape every page and every
+        // resource answers 200 or its documented error; a value that is missing has the word of its case on the page, in
+        // the document and in the text of the command; and no page says what the shape never says, as a zero for a thing
+        // that the installation did not measure. Source of truth: the tables of docs/spec/web.md#states and
+        // docs/spec/api.md#conventions, as `shapes.toml` has them for each page.
+        mod web_states_matrix {
+            $(
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn $test() {
+                    Box::pin(super::reads($name)).await;
+                }
+            )*
+        }
+    };
+}
+
+web_states_matrix! {
+    default: "default",
+    provenance_off: "provenance off",
+    provenance_off_then_on: "provenance off, then on",
+    every_kind_lean: "every kind lean",
+    every_kind_meta: "every kind meta",
+    one_kind_skip: "one kind skip",
+    monitor_only: "monitor only",
+    a_relay_list: "a relay list",
+    census_off: "census off",
+    empty: "empty",
+    imported: "imported",
+}
+
+// Property (`web::matrix_routes_complete`): each route of the pages and of the API has a row in `shapes.toml`, each row
+// names routes that there are, and each shape of the file has its test. Source of truth: the routers of the binary.
+#[test]
+fn matrix_routes_complete() {
+    let matrix = matrix();
+    let marks = bigbrotr_serve::marks(&[Surface::Api, Surface::Web]);
+    let routes: BTreeSet<&str> = marks.iter().map(|(route, _)| route.as_str()).collect();
+    let rows: BTreeSet<&str> = (matrix.page.iter())
+        .flat_map(|page| page.routes.iter().map(String::as_str))
+        .collect();
+    let without: Vec<_> = routes.difference(&rows).collect();
+    assert!(
+        without.is_empty(),
+        "routes with no row in shapes.toml: {without:?}"
+    );
+    let unknown: Vec<_> = rows.difference(&routes).collect();
+    assert!(unknown.is_empty(), "rows of no route: {unknown:?}");
+    let shapes: Vec<&str> = matrix
+        .shape
+        .iter()
+        .map(|shape| shape.name.as_str())
+        .collect();
+    assert_eq!(shapes, SHAPES);
+    let names: BTreeSet<&str> = shapes.into_iter().collect();
+    for page in &matrix.page {
+        assert!(
+            page.ask.is_some() || page.document.is_some(),
+            "{:?}",
+            page.routes
+        );
+        for on in page.on.keys() {
+            assert!(
+                names.contains(on.as_str()),
+                "{:?}: {on} is no shape",
+                page.routes
+            );
+        }
     }
 }
