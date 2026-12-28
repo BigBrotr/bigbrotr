@@ -259,7 +259,7 @@ Release: per row.
 | A relay | It accepts no events. The archive relay (v0.9) is read-only: an EVENT gets `OK false`. | A real relay (strfry, nostr-rs-relay), which BigBrotr can then archive. |
 | A client | It shows no feeds or conversations. The web interface shows relays, events, provenance and coverage. | A Nostr client, which can read from the archive relay. |
 | A personal archive of one's own notes | It collects by relay, not by author; the author filter is a later row. | A personal relay that imports and backs up one's own notes (Haven, Citrine), which BigBrotr can then archive as one relay ([config.md#example-relay](config.md#example-relay)). |
-| A service | No hosted instance, no account, no cloud. | The user's own installation. |
+| A service | No instance hosted for a user, no account, no cloud. | The user's own installation. |
 | A cluster | One host, vertical scaling. | Many independent installations for more points of view. |
 | A spam or moderation filter | At entry only the signature and the user's filters (relays, kinds, levels) decide. Ranking (v0.10) is a calculation, not a filter. | Lists and reputation in clients; `relay block`. |
 | A decryptor | Encrypted kinds are stored without the ciphertext (`lean`, the default) or as they arrive (`encrypted = "full"`). Never decrypted. | — |
@@ -278,7 +278,7 @@ The project does not do these six things. Next to each, what the product still d
 
 | The project does not | The product still |
 |---|---|
-| run a data service for others: an instance for a user, hosted data, a promise to be there | serves nobody by itself, and lets a user publish their own instance read-only (`[serve] access = "public"`, [api.md#access](api.md#access)). The project runs one public installation of its own, with the release that everybody installs ([The observatory](#observatory)) |
+| run a data service for others: an instance for a user, hosted data, a promise to be there | serves nobody by itself, and lets a user publish their own instance read-only (`[serve] access = "public"`, [api.md#access](api.md#access)). The project runs one public installation of its own, with the release that everybody installs (not there yet: [The observatory](#observatory)) |
 | publish datasets or mint identifiers | writes export files to the user's disk ([cli.md#export](cli.md#export)) |
 | write privacy policies or legal texts | collects only public events; the user chooses relays and kinds |
 | handle removal requests or keep suppression lists | marks NIP-09 deletions at read time; lets the user block a relay and `prune` rows |
