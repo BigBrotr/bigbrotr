@@ -1132,6 +1132,48 @@ mod one_sync {
         assert_eq!(disk.calls(), 1);
     }
 
+    // Property: one call of history covers the epochs of live that ended before it began, and none that ended while it
+    // ran: that one stays in the journal until a later call. Source of truth: the numbers in `batch` and `live_journal`,
+    // and the calls that the test holds.
+    #[tokio::test]
+    async fn a_call_covers_no_epoch_that_ended_while_it_ran() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(60);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let last = "SELECT max(epoch) FROM batch WHERE writer = 'live'";
+        let kept = "SELECT coalesce(string_agg(DISTINCT epoch::text, ' '), '') FROM live_journal";
+        let kept = async || -> String { db.postgres().query_one(kept, &[]).await.unwrap().get(0) };
+        let mut before = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut before).await.unwrap();
+
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        let history = tokio::spawn(async move {
+            testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+            bulk
+        });
+        while disk.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut beside = walk(0, &events[20..30], &relays, 3_000);
+        testkit::commit(&mut live, &mut beside).await.unwrap();
+        let beside = pg_count(&db, last).await;
+        disk.answers(Ok(()));
+        let mut bulk = history.await.unwrap();
+
+        let mut after = walk(0, &events[30..40], &relays, 4_000);
+        testkit::commit(&mut live, &mut after).await.unwrap();
+        let after = pg_count(&db, last).await;
+        assert_eq!(kept().await, format!("{beside} {after}"));
+
+        disk.answers(Ok(()));
+        let mut of_history = walk(0, &events[40..50], &relays, 5_000);
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+        let mut end = walk(0, &events[50..], &relays, 6_000);
+        testkit::commit(&mut live, &mut end).await.unwrap();
+        assert_eq!(kept().await, pg_count(&db, last).await.to_string());
+        assert_eq!(disk.calls(), 2);
+    }
+
     // Property: after a power cut the next start gives back every row of each acknowledged epoch of live that no call had
     // covered, in every table, and moves no cursor; the walk by arrival gets them under a new number. Source of truth:
     // the rows before the cut.
