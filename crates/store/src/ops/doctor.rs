@@ -272,7 +272,7 @@ pub struct DiskFree {
     /// Below it history, rebuilds, compaction and `backup verify` stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_guard_bytes: Option<u64>,
-    /// How an epoch waits for the disk; absent while a migration is pending.
+    /// How the rows of an epoch come onto the disk; absent while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch_sync: Option<EpochSync>,
 }

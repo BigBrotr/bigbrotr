@@ -4,10 +4,12 @@
 //! and a stop of ClickHouse in the middle, a broken part of a derived and of a record table, and the SQL users with
 //! their grants.
 
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::nip19::Input;
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::disk_sync::SYNCED;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::doctor::broken_parts;
@@ -17,7 +19,7 @@ use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::ops::{Hooks, LOCATORS, view_tables};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use tokio::sync::oneshot;
 
 use super::compact::ROOM;
@@ -148,6 +150,46 @@ async fn only_a_new_boot_marks_the_last_day() {
         set_back(&db, "clickhouse_start", 900).await;
         set_back(&db, "kernel_start", 900).await;
         assert_eq!(run(&boot, None).await.marked, marked, "another kernel");
+    }
+}
+
+// Property: a stop of ClickHouse alone, an ordered one or a kill, loses no row that it had answered for, although it
+// synced none of them: no part is broken, no day of a locator is marked, and each event is there at the first question.
+// Source of truth: the events written here, and docs/spec/data.md#unclean-stop.
+#[tokio::test]
+async fn a_stop_of_clickhouse_alone_loses_nothing() {
+    let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    let db = TempDb::on_clickhouse(&own.url()).await;
+    for table in SYNCED {
+        let sql = format!(
+            "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let (now, boot) = (at(noon(D)), repair::boot_id().unwrap());
+    repair::run(db.store(), &boot, None, now).await.unwrap();
+    clear_marks(&db).await;
+    let events = synthetic_at(40, BASE);
+    commit(&db, 1, &events, D).await;
+    for stop in ["kill", "stop"] {
+        own.docker(&[stop, own.name()]);
+        own.docker(&["start", own.name()]);
+        own.ready();
+        // The server has another port after a start.
+        let addr = own.url().trim_start_matches("http://").parse().unwrap();
+        let store = db.store_through("maintain", addr).await;
+        for event in &events {
+            let found = lookup::event(&store, &Input::Event(event.id), None, noon(D)).await;
+            assert!(found.is_ok(), "{stop}: {:?}", found.err());
+        }
+        let check = repair::run(&store, &boot, None, now).await.unwrap();
+        assert_eq!(
+            (check.marked, check.cut, check.queued),
+            (0, vec![], vec![]),
+            "{stop}"
+        );
+        assert_eq!(broken_parts(&store).await.unwrap(), 0, "{stop}");
+        assert_eq!(marks(&db).await, [], "{stop}");
     }
 }
 

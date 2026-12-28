@@ -6,7 +6,7 @@
 
 FORM: once (one syncfs before each acknowledgement: history), live (the epoch whole in PostgreSQL first, its inserts with
 no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
-merges (once, with the merged-away parts removed after 8 s), replace (once, with partitions replaced as prune does).
+merges (once, with the merged-away parts removed after 30 s, beside the tick of maintain), replace (once, with partitions replaced as prune does).
 """
 
 import ctypes, glob, json, os, random, re, select, shutil, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
@@ -21,6 +21,8 @@ BODIES, INS, T0 = 200, 20815, 1798000000000
 MONTHS = [1262304000, 1696118400, 1704067200, 1709251200]
 # The key of a body that a replace of its partition keeps.
 KEPT = "cityHash64(id) % 2 = 0"
+# The seconds that ClickHouse keeps the sources of a merge in the form `merges`, in place of 480.
+LIFE = 30
 # What stands for the bytes of an epoch in the journal: 1 MB, as a full epoch of 2 s.
 WHOLE = "(SELECT string_agg(sha512(int4send(g)), '') FROM generate_series(1, 16000) g)"
 
@@ -45,7 +47,7 @@ CONFIG = """<clickhouse>
  <path>{path}/</path><tmp_path>{path}/tmp/</tmp_path><user_files_path>{path}/user_files/</user_files_path>
  <mark_cache_size>100000000</mark_cache_size><max_server_memory_usage>3000000000</max_server_memory_usage>
  <background_pool_size>4</background_pool_size>
- <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
+ <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota><access_management>1</access_management></default></users>
  <profiles><default/></profiles><quotas><default/></quotas>
  <user_directories><users_xml><path>{conf}</path></users_xml></user_directories>
  <storage_configuration><policies>
@@ -233,6 +235,7 @@ class Syncer:
             f"--no-new-privs python3 {SHARE}/cut.py syncer /run/disk"
         )
         self.process = subprocess.Popen(["unshare", "-m", "sh", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.lock = threading.Lock()
         assert self.answer() == "open"
 
     def send(self, line="held"):
@@ -243,8 +246,9 @@ class Syncer:
         return self.process.stdout.readline().strip()
 
     def call(self, line="held"):
-        self.send(line)
-        return self.answer()
+        with self.lock:
+            self.send(line)
+            return self.answer()
 
     def has_answered(self):
         return bool(select.select([self.process.stdout], [], [], 0)[0])
@@ -308,7 +312,7 @@ def write(form, fs, epochs):
     for name, ddl in schema():
         server.ask(ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0")))
         if form == "merges" and name in TABLES:
-            soon = "old_parts_lifetime = 8, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 2"
+            soon = f"old_parts_lifetime = {LIFE}, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 2"
             server.ask(f"ALTER TABLE {name} MODIFY SETTING {soon}")
     syncer = Syncer(LIVE)
 
@@ -320,6 +324,20 @@ def write(form, fs, epochs):
             said = syncer.call()
             assert said == "ok", said
 
+    over, gaps = threading.Event(), [0.0]
+
+    def ticks():
+        """maintain, whose tick waits for no epoch and for no merge."""
+        begun = time.time()
+        while not over.wait(2):
+            next_begun = time.time()
+            sync()
+            gaps.append(time.time() - begun)
+            begun = next_begun
+
+    maintain = threading.Thread(target=ticks)
+    if form == "merges":
+        maintain.start()
     journal = Journal(sync) if form == "live" else None
     syncer.call()
     mark("start")
@@ -336,10 +354,9 @@ def write(form, fs, epochs):
                 for table in ("events", "sightings", "id_index", "sessions"):
                     server.ask(f"OPTIMIZE TABLE {table} FINAL")
                 mark(f"merged-{n}")
-                for _ in range(6 if form == "merges" else 0):  # the ticks of maintain, while ClickHouse removes the sources
-                    time.sleep(2)
-                    sync()
-                mark(f"removed-{n}")
+                if form == "merges":
+                    time.sleep(LIFE + 5)
+                    mark(f"removed-{n}")
             if form == "replace" and n % 2 == 0:
                 parts = "SELECT DISTINCT partition_id FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active"
                 for part in server.ask(parts).split():
@@ -353,6 +370,12 @@ def write(form, fs, epochs):
                 mark(f"removed-{n}")
     if journal:
         journal.end()
+    over.set()
+    if form == "merges":
+        maintain.join()
+        # From the begin of one call to the end of the next. A longer one is a machine too slow for this test: in an
+        # installation a tick of 10 s stands against 480 s.
+        assert max(gaps) < LIFE, f"a sync came after {max(gaps):.0f} s, and ClickHouse removes the sources after {LIFE} s"
     time.sleep(1)
     mark("end")
     syncer.end()
@@ -472,7 +495,7 @@ def cuts(form, fs, epochs, count):
     # A cut that takes nothing shows nothing: the control loses rows, and so does live before its journal is sent again.
     cut = {"none": of("lost"), "live": of("gone")}.get(form, 1)
     bad = form != "none" and (of("lost") or of("no_start") or of("check"))
-    sys.exit(1 if bad or not cut else 0)
+    sys.exit(3 if bad or not cut else 0)  # any other code is an error of this test
 
 
 def errors(fs):

@@ -1,7 +1,8 @@
 //! One `syncfs` on the disk of ClickHouse for all the rows of an epoch, in place of a sync of each file of each part
 //! (docs/spec/flow.md#one-sync). A writer waits for it before its PostgreSQL commit (`sync`); live does not, as its
-//! journal holds the epoch until a call has covered it (`ended`, `rows`). That holds only when a folder that this process sees is on the disk that ClickHouse writes, under the same kernel:
-//! `prove` finds out. Else ClickHouse syncs each insert itself, as the schema file says, and no call is made.
+//! journal holds the epoch until a call has covered it (`ended`, `rows`). That holds only when a folder that this process
+//! sees is on the disk that ClickHouse writes, under the same kernel: `prove` finds out. Else ClickHouse syncs each
+//! insert itself, as the schema file says, and no call is made.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -458,13 +459,13 @@ async fn set(ch: &Client, table: &str, synced: bool) -> Result<(), Error> {
 }
 
 // docs/spec/flow.md#one-sync.
-/// How an epoch waits for the disk before its acknowledgement.
+/// How the rows of an epoch come onto the disk of ClickHouse. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EpochSync {
-    /// Once, for all its rows.
+    /// With one sync for all of them.
     Once,
-    /// At each insert, for no role is proven to see the disk of each table.
+    /// With a sync of each insert, as no role is proven to see the disk of each table.
     EachInsert,
 }
 

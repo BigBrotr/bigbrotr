@@ -1229,9 +1229,10 @@ async fn backup(
     Ok((doc, existing))
 }
 
-/// The PostgreSQL table that no backup holds: its block ranges are those of this ClickHouse, and `RESTORE` gives each
-/// part new block numbers, so on another host `doctor` would take every range for a lost part.
-const NOT_COPIED: &str = "part_snapshot";
+/// The PostgreSQL tables that no backup holds. `part_snapshot`: its block ranges are those of this ClickHouse, and
+/// `RESTORE` gives each part new block numbers, so on another host `doctor` would take every range for a lost part.
+/// `live_journal`: what a sync of this disk has not covered yet; the pieces of the backup have those rows.
+const NOT_COPIED: [&str; 2] = ["part_snapshot", "live_journal"];
 
 /// The text of a table that goes into one part of its file (start value). maintain, whose part of the memory is 64 MiB,
 /// holds one of them, whatever the rows of the table.
@@ -1258,8 +1259,8 @@ async fn copy_postgres(
         .map_err(pg_error("begin the PostgreSQL copy"))?;
     let tables: Vec<String> = pg
         .query(
-            "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename <> $1 ORDER BY 1",
-            &[&NOT_COPIED],
+            "SELECT tablename::text FROM pg_tables WHERE schemaname = current_schema() AND tablename <> ALL($1) ORDER BY 1",
+            &[&NOT_COPIED.as_slice()],
         )
         .await
         .map_err(pg_error("list the PostgreSQL tables"))?

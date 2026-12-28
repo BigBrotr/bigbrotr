@@ -1617,9 +1617,12 @@ REVOKE INSERT ON relay_reach FROM collect;
 -- with the uptime of the kernel in system.asynchronous_metrics whether a role sees the disk that ClickHouse writes
 -- (docs/spec/flow.md#one-sync). The three tables hold no row of any database.
 
-GRANT SELECT ON system.disks TO collect, census;
-GRANT SELECT ON system.storage_policies TO collect, census;
-GRANT SELECT ON system.asynchronous_metrics TO collect, census;
+GRANT SELECT ON system.disks TO collect;
+GRANT SELECT ON system.storage_policies TO collect;
+GRANT SELECT ON system.asynchronous_metrics TO collect;
+GRANT SELECT ON system.disks TO census;
+GRANT SELECT ON system.storage_policies TO census;
+GRANT SELECT ON system.asynchronous_metrics TO census;
 
 -- The signals of each governor tick (docs/spec/flow.md#governor): system.parts (P and the "auto" disk thresholds),
 -- system.metrics (M) and system.events (the delayed and rejected inserts). system.parts shows only the parts of

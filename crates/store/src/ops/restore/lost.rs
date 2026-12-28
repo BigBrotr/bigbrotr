@@ -187,9 +187,9 @@ pub(super) async fn settle(
         }
     }
     if !bodies.is_empty() {
-        pg.batch_execute("DELETE FROM epoch_journal; DELETE FROM live_journal")
+        pg.batch_execute("DELETE FROM epoch_journal")
             .await
-            .map_err(pg_error("empty the journals of the cut epochs"))?;
+            .map_err(pg_error("empty the journal of the cut epochs"))?;
     }
     for month in unsighted {
         name_unsighted(store, month).await?;

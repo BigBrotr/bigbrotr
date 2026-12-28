@@ -22,9 +22,9 @@ cp tests/load/power-cut/cut.py migrations/clickhouse/0001_record.sql "$dir/share
 for disk in data:3 log:20 cuts:30; do truncate -s "${disk#*:}G" "$dir/disks/${disk%:*}.img"; done
 {
   echo "cd /share; failed=0"
-  for f in ${fs//,/ }; do echo "python3 cut.py errors $f || failed=1"; done
+  for f in ${fs//,/ }; do echo "python3 cut.py errors $f || exit 1"; done
   for f in ${fs//,/ }; do
-    for form in once live each none merges replace; do echo "python3 cut.py cuts $form $f $epochs $cuts || failed=1"; done
+    for form in once live each none merges replace; do echo "python3 cut.py cuts $form $f $epochs $cuts || { [ \$? = 3 ] || exit 1; failed=1; }"; done
   done
   echo 'exit $failed'
 } > "$dir/share/job.sh"

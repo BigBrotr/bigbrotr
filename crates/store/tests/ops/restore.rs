@@ -2293,8 +2293,9 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
-// its body, in either lane. An epoch of three journal rows comes back whole. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
-// SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
+// its body, in either lane. An epoch of three journal rows comes back whole, and an epoch that waited for a sync of the
+// first host does not. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
+// docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;
@@ -2343,6 +2344,8 @@ async fn open_numbers_of_both_lanes() {
     };
     let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
     let written = written.unwrap().unwrap();
+    let unsynced = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (1, 0, 1, 20796, true, '')";
+    a.postgres().batch_execute(unsynced).await.unwrap();
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
 
@@ -2360,6 +2363,7 @@ async fn open_numbers_of_both_lanes() {
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
     assert_eq!(count(journals).await, 3);
+    assert_eq!(count("SELECT count(*) FROM live_journal").await, 0);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
