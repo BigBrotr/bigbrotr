@@ -22,11 +22,11 @@ Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
 | Time | The server does not know the time zone of the reader, and no script asks for it: every time is UTC and says so ([#conventions](#conventions)). |
 | Third parties | None. No CDN, no web font, no remote image, no analytics. The page never sends a request to another host. |
 | Toolchain | No Node. One language, one test harness on real engines. |
-| Accessibility | Target WCAG 2.2 AA ([#accessibility](#accessibility)). `axe-core` checks the demo snapshot at each release ([#demo](#demo)). |
+| Accessibility | Target WCAG 2.2 AA ([#accessibility](#accessibility)). Two checkers judge the pages at each release ([#page-checkers](#page-checkers)). |
 | Speed | A budget per page: bytes, requests, reads ([#speed](#speed)). |
 | Size | About 4,700 lines of Rust and templates at v0.6 (estimate, [What arrives when](#releases)). |
 
-Why server HTML: the interface can never be a different version than the API, it works through a slow SSH tunnel and in a terminal browser, and the static demo is a copy of files.
+Why server HTML: the interface can never be a different version than the API, and it works through a slow SSH tunnel and in a terminal browser.
 
 <a id="no-script"></a>**No script on a public page.** What the rule costs a reader, and what the page gives in its place:
 
@@ -794,7 +794,6 @@ The words that only a page prints, with no field:
 | The numbers | the table of a chart | "Data", "Table" |
 | now counts 56.0 M, 1.2 % more than a week ago | the same period at a later cut | "revised", "corrected" |
 | operator login · log out | the token session | "sign in": no account exists |
-| Snapshot of D, not live | the demo | "demo", "sample data" |
 
 Release: v0.6.
 
@@ -870,18 +869,7 @@ The target is WCAG 2.2 AA. The design system measures the contrast of every pair
 - A target (a pager link, a filter, a tab, a box) is at least 24 px high.
 - Motion: none beyond a change of colour. The status page is the one page that updates by itself, and it can be paused ([#status](#status)).
 
-`axe-core` and the Nu HTML Checker judge the demo snapshot ([#demo](#demo)).
-
-Release: v0.6.
-
-<a id="demo"></a>
-## Demo snapshot
-
-The project runs no live installation. At each release from v0.6, a static snapshot of the aggregate pages (home, relay list, relay pages, one comparison of relays, relays by country and network, kinds, coverage, statistics with the headline numbers over time, about) of the staging installation goes to `/demo/` on the project site, with one example event signed by a project test key. The operator status page is not in the snapshot. Every page says "snapshot of <date>, not live". Pages use relative links and work without JavaScript, so the snapshot is a copy of files. The universal box of the snapshot is disabled with the words "Search needs a running installation." A form does nothing in a static page: every form of the snapshot is disabled with the same words, and the period, sort and view links that the snapshot holds stay links.
-
-- **One command makes it:** `bigbrotr serve snapshot --out <dir> [--event <id>]` renders those pages with the templates of serve, reading the engines as `reader`, into static files with relative links, and writes nothing else ([cli.md](cli.md#command-tree)). Each page is the one that an anonymous reader of `public` mode gets, whatever the mode of the installation: the snapshot leaves the machine, so a relay with `secret_path` is written with `/…` ([api.md#access](api.md#access)). A page of the snapshot has no canonical link and no `og:` tags: their origin is the one of a request, and the snapshot has none.
-- **Two named checkers judge it,** in `tests/acceptance/v0.6-docs.sh` ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 8) and again at each later release: the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
-- **The Close attaches it.** Staging is not reachable from hosted CI, so the Close issue of each release from v0.6 makes the snapshot from staging on the development host, runs the two checkers, and attaches the pages as `demo.tar.gz`, with `index.html` at its top, to the draft release. One name in every release, so the site build (`docs/guide/demo`) publishes at `/demo/` that of the newest published release, and nothing when that one has none.
+<a id="page-checkers"></a>**Two named checkers judge the pages** of a running installation, each page kind as an anonymous reader of `public` mode gets it, in `tests/acceptance/v0.6-docs.sh` ([../EXIT.md#v0.6](../EXIT.md#v0.6) row 8) and again at each later release: the Nu HTML Checker (`vnu-jar`, the W3C validator engine, MIT, run offline with a pinned version) must report 0 errors, and `axe-core` (through `@axe-core/cli` in headless Chromium, MPL-2.0, pinned version) must report 0 violations of the WCAG 2.2 A and AA rules. Both are test tools of the development host, never part of the image.
 
 Release: v0.6.
 
@@ -890,7 +878,7 @@ Release: v0.6.
 
 | Release | Pages |
 |---|---|
-| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages; demo snapshot |
+| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages |
 | v0.8 | the analytics pages (arrival spread, spot checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
 | v0.9 | on the event list: the progress of the text index and the forms of the box while the search is off |
 | v0.10 | reach on the relay list, the relay page and the comparison, the relay reach page, the zaps page, the rank and counts block and follows gained and lost of the author page, the ranking page with the estimate from one key |

@@ -1,7 +1,7 @@
 #!/bin/sh
-# v0.6 exit, row 8 of docs/EXIT.md#v0.6: documentation and pages (docs/spec/web.md#demo, docs/spec/api.md#openapi).
+# v0.6 exit, row 8 of docs/EXIT.md#v0.6: documentation and pages (docs/spec/web.md#page-checkers, docs/spec/api.md#openapi).
 # The instance of parts 1 and 2 is the staging stack (project bigbrotr-staging, install folder /data/staging/current,
-# docs/EXIT.md#runs): its serve and the image of its `cli` service must be the build of the commit under test (label
+# docs/EXIT.md#runs): its serve and the image of that service in its files must be the build of the commit under test (label
 # org.opencontainers.image.revision, lib.sh `same_build`, docs/spec/code.md#artefacts), else the script fails.
 # Precheck: the address of serve is the one that `docker compose port serve 7070` gives in the staging folder, and
 # `GET /v1/status` there with the `ops` token gives 200 and its field `bigbrotr` equals the version of the candidate
@@ -17,18 +17,19 @@
 #    which goes to the staging serve; the script runs only the curl options -s, -S, -i, -I (and their long names),
 #    -H/--header and -d/--data/--data-raw; any other option or word fails the example, as it would not run as written.
 #    The ops token goes to curl in a header file (-H @file), never on its command line.
-# 2. The demo snapshot made by `bigbrotr serve snapshot --out <dir> --event <id>` on staging (the example event: a full
-#    kind 1 note of staging, picked by the script's own SQL) holds each page kind of web.md#demo (home, relay list, a
-#    relay page, coverage, statistics with a question page, the page of the example event) and has 0 errors in the Nu
-#    HTML Checker (vnu-jar $VNU_VERSION, SHA-256 checked, offline, `--errors-only`) and 0 violations of the WCAG 2.2 A
-#    and AA rules in axe-core (engine axe-core $AXE_CORE_VERSION, SHA-256 checked, run by @axe-core/cli $AXE_VERSION in
-#    headless Chromium, tags wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa) on every page.
+# 2. Every kind of page that a visitor with no login gets from an instance in `public` mode (docs/spec/web.md#pages). The
+#    staging instance may be private, so the script starts a second `serve` of the same build beside it, on the same data,
+#    with `access = "public"` and a port of its own on this computer, and removes it at the end; while it runs, the row of serve in `status` of staging can be that of the second one. The event page is that of
+#    a full kind 1 note of staging, picked by the script's own SQL, and the author page is that of its author. Each page
+#    answers 200, to the browser too, and has 0 errors in the Nu HTML Checker (vnu-jar $VNU_VERSION, SHA-256 checked, offline, `--errors-only`)
+#    and 0 violations of the WCAG 2.2 A and AA rules in axe-core (engine axe-core $AXE_CORE_VERSION, SHA-256 checked, run
+#    by @axe-core/cli $AXE_VERSION in headless Chromium, tags wcag2a, wcag2aa, wcag21a, wcag21aa, wcag22aa).
 # 3. Each image of the release compose.yaml (the CI artefact `candidate` of the commit under test,
 #    docs/spec/code.md#artefacts) starts for linux/arm64 under QEMU (binfmt) on this amd64 host: the pulled image has
 #    a linux/arm64 variant (`docker image inspect --platform linux/arm64`); the BigBrotr image prints
 #    `bigbrotr <version>`; ClickHouse answers `SELECT 1` and PostgreSQL `pg_isready`; every other image, run with its
 #    own command, is still running after 15 s or has exited 0.
-# Tools: curl, uv, docker, docker compose, gh, git, jq, sha256sum, java, npx, chromium, chromedriver, tar.
+# Tools: curl, uv, docker, docker compose, gh, git, jq, sha256sum, java, python3, npx, chromium, chromedriver, tar.
 set -eu
 ACC_NAME=v0.6-docs
 # shellcheck source=tests/acceptance/lib.sh
@@ -43,14 +44,15 @@ STAGING=/data/staging/current
 export COMPOSE_PROJECT_NAME=bigbrotr-staging
 work=$(mktemp -d "${TMPDIR:-/tmp}/acc-v06-docs.XXXXXX")
 # The names this script sets are never ones that the lib.sh functions set (lib.sh has no `local`): arm_c is the list of
-# the arm64 test containers of part 3, the only containers that cleanup removes; rel is the snapshot folder of part 2
-# while it is in the staging install folder.
+# the arm64 test containers of part 3 and pub the public serve of part 2, the only containers that cleanup removes.
 arm_c=""
-rel=""
+pub=""
+look=""
 # shellcheck disable=SC2086 # arm_c is a list of container names
 cleanup() {
   [ -z "$arm_c" ] || docker rm -f -v $arm_c > /dev/null 2>&1 || true
-  [ -z "$rel" ] || rm -rf "${STAGING:?}/$rel"
+  [ -z "$pub" ] || docker rm -f -v "$pub" > /dev/null 2>&1 || true
+  [ -z "$look" ] || kill "$look" 2> /dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -63,10 +65,10 @@ need docker "docker compose" git jq gh sha256sum curl
 commit=$(sha)
 [ -f "$STAGING/compose.yaml" ] || acc_fail "no staging install in $STAGING"
 same_build "$STAGING" serve || exit 1
-cli_img=$(cd "$STAGING" && docker compose -p bigbrotr-staging --profile '*' config --format json 2> /dev/null | jq -r '.services.cli.image // empty')
-[ -n "$cli_img" ] || acc_fail "the staging compose.yaml has no cli service with an image"
-cli_rev=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$cli_img" 2> /dev/null || true)
-[ "$cli_rev" = "$commit" ] || acc_fail "the cli image of staging ($cli_img) is the build of '${cli_rev:-no revision label}', not of the commit under test $commit"
+serve_img=$(cd "$STAGING" && docker compose config --format json 2> /dev/null | jq -r '.services.serve.image // empty')
+[ -n "$serve_img" ] || acc_fail "the staging compose.yaml has no serve service with an image"
+serve_rev=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$serve_img" 2> /dev/null || true)
+[ "$serve_rev" = "$commit" ] || acc_fail "the serve image of the staging files ($serve_img) is the build of '${serve_rev:-no revision label}', not of the commit under test $commit"
 
 # Precheck: the address of the staging serve, the ops token accepted there, the version of the candidate.
 # shellcheck disable=SC2119 # no argument: the CI artefact `candidate`
@@ -243,34 +245,49 @@ print(f"examples: {len(examples)} in api.md, {ran} run, {bad} failed (elided: {e
 sys.exit(1 if bad or ran == 0 else 0)
 PY
 
-# 2. The demo snapshot of staging, with its example event (web.md#demo): Nu HTML Checker and axe-core.
-need java npx chromium chromedriver curl tar
-# The example event: no spec names the event of the project test key, so the script picks one full kind 1 note of
-# staging with its own SQL. Its page shows the author's write relays and the presence line.
-ev=$(ch "$STAGING" "SELECT lower(hex(id)) FROM bigbrotr.events WHERE kind = 1 AND level = 'full' LIMIT 1" 2> /dev/null || true)
-echo "$ev" | grep -Eqx '[0-9a-f]{64}' || acc_fail "no full kind 1 event in bigbrotr.events of staging to use as the example event of the snapshot"
-# The snapshot is written into the staging install folder (the folder of the cli service), then moved out; until then,
-# cleanup removes it on any exit (INT, TERM and HUP included).
-rel=acc-v06-snapshot-$$
-(cd "$STAGING" && docker compose -p bigbrotr-staging run --rm cli serve snapshot --out "$rel" --event "$ev" > "$work/snapshot.log" 2>&1) \
-  || { tail -n 20 "$work/snapshot.log" >&2; acc_fail "bigbrotr serve snapshot --event $ev failed on staging"; }
-mv "$STAGING/$rel" "$work/snapshot" || acc_fail "cannot move the snapshot out of $STAGING/$rel"
-rel=""
-snap=$work/snapshot
-# Each page kind of web.md#demo is in the snapshot: a route R is the file R.html or R/index.html.
-has_page() { [ -f "$snap/$1.html" ] || [ -f "$snap/$1/index.html" ]; }
-missing=""
-[ -f "$snap/index.html" ] || missing="$missing home (index.html),"
-has_page relays || missing="$missing relay list (relays),"
-[ -n "$(find "$snap/relays" -mindepth 2 -name '*.html' 2> /dev/null | head -n 1)" ] || missing="$missing a relay page (relays/<scheme>/<host>),"
-has_page coverage || missing="$missing coverage,"
-has_page stats || missing="$missing statistics (stats),"
-[ -n "$(find "$snap/stats" -mindepth 1 -name '*.html' ! -path "$snap/stats/index.html" 2> /dev/null | head -n 1)" ] \
-  || missing="$missing a statistics question page (stats/<question>),"
-has_page "events/$ev" || missing="$missing the page of the example event (events/$ev),"
-[ -z "$missing" ] || acc_fail "the snapshot lacks page kinds of web.md#demo:${missing%,}"
-pages=$(find "$snap" -name '*.html' | sort)
-echo "$ACC_NAME: the snapshot holds $(echo "$pages" | grep -c .) pages, every page kind and the example event $ev"
+# 2. Every kind of page as a visitor with no login gets it (web.md#page-checkers): Nu HTML Checker and axe-core.
+need java python3 npx chromium chromedriver curl tar
+row=$(ch "$STAGING" "SELECT lower(hex(id)), lower(hex(pubkey)) FROM bigbrotr.events WHERE kind = 1 AND level = 'full' LIMIT 1" 2> /dev/null || true)
+ev=$(echo "$row" | cut -f1)
+author=$(echo "$row" | cut -f2)
+echo "$ev $author" | grep -Eqx '[0-9a-f]{64} [0-9a-f]{64}' || acc_fail "no full kind 1 event in bigbrotr.events of staging for the event page"
+# The configuration of the running serve, with public access: every other key stays.
+serve_c=$(cd "$STAGING" && docker compose ps -q serve | head -n 1)
+conf=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/bigbrotr/bigbrotr.toml"}}{{.Source}}{{end}}{{end}}' "$serve_c")
+[ -f "$conf" ] || acc_fail "the serve of staging has no mounted bigbrotr.toml"
+awk '/^\[/ { t = $0 } t ~ /^\[serve\]/ && /^[ \t]*access[ \t]*=/ { next } { print }
+     /^\[serve\]/ { print "access = \"public\""; done = 1 } END { if (!done) print "\n[serve]\naccess = \"public\"" }' "$conf" > "$work/public.toml"
+chmod 644 "$work/public.toml" # serve reads it as another user; the work folder stays closed: it holds the ops token
+pub=acc-v06-public-$$
+(cd "$STAGING" && docker compose run -d --no-deps --name "$pub" -p 127.0.0.1::7070 \
+  -v "$work/public.toml:/etc/bigbrotr/bigbrotr.toml:ro" serve > "$work/public.log" 2>&1) \
+  || { tail -n 20 "$work/public.log" >&2; acc_fail "the public serve does not start"; }
+site=""
+for _ in $(seq 30); do
+  there=$(docker port "$pub" 7070 2> /dev/null | head -n 1)
+  if [ -n "$there" ] && curl -fsS -m 5 -o /dev/null "http://$there/about" 2> /dev/null; then site=http://$there; break; fi
+  sleep 1
+done
+[ -n "$site" ] || { docker logs "$pub" 2>&1 | tail -n 20 >&2; acc_fail "the public serve gives no page to a visitor with no login"; }
+curl -fsS -m 20 -o "$work/relays.json" "$site/v1/relays?limit=2" || acc_fail "the public serve does not give its relay list"
+relay=$(jq -r '.items[0].relay // empty' "$work/relays.json")
+pair=$(jq -r '[.items[].relay | "r=" + @uri] | if length == 2 then join("&") else empty end' "$work/relays.json")
+[ -n "$pair" ] || acc_fail "the relay list of staging has fewer than two relays"
+# The page of an author has its address with the npub: the form in hex leads there.
+author_page=$(curl -sS -m 20 -o /dev/null -w '%{redirect_url}' "$site/authors/$author" | sed "s|^$site||")
+case $author_page in /authors/npub1*) ;; *) acc_fail "/authors/$author does not lead to the address with the npub" ;; esac
+mkdir "$work/pages"
+: > "$work/addresses"
+asked=0
+for path in / /relays "/relays?view=collection" "/relays/$(echo "$relay" | sed 's|://|/|')" "/relays/compare?$pair" /map /coverage "/events?kinds=1" \
+  "/events/$ev" "$author_page" /kinds /kinds/1 /stats /stats/summary /stats/events /about /docs /docs/problems \
+  /docs/methods /login; do
+  asked=$((asked + 1))
+  code=$(curl -sS -m 60 -o "$work/pages/$asked.html" -w '%{http_code}' "$site$path" || true)
+  [ "$code" = 200 ] || acc_fail "$path answers $code to a visitor with no login, want 200"
+  echo "$path" >> "$work/addresses"
+done
+echo "$ACC_NAME: $asked pages of a public instance answer 200, with the event $ev"
 # The checkers, pinned: each npm tarball is checked against its SHA-256 before use.
 fetch() { # fetch NAME URL SHA256: download into $work/NAME, check the SHA-256, unpack.
   curl -fsSL --max-time 300 -o "$work/$1.tgz" "$2" || acc_fail "cannot fetch $1 from $2"
@@ -280,18 +297,54 @@ fetch() { # fetch NAME URL SHA256: download into $work/NAME, check the SHA-256, 
 }
 fetch vnu "https://registry.npmjs.org/vnu-jar/-/vnu-jar-$VNU_VERSION.tgz" "$VNU_SHA256"
 fetch axe "https://registry.npmjs.org/axe-core/-/axe-core-$AXE_CORE_VERSION.tgz" "$AXE_CORE_SHA256"
-java -jar "$work/vnu/package/build/dist/vnu.jar" --errors-only --skip-non-html "$snap" > "$work/vnu.log" 2>&1 \
-  || { head -n 20 "$work/vnu.log" >&2; acc_fail "the Nu HTML Checker reports errors in the snapshot"; }
+java -jar "$work/vnu/package/build/dist/vnu.jar" --errors-only "$work/pages" > "$work/vnu.log" 2>&1 \
+  || { head -n 20 "$work/vnu.log" >&2; cat -n "$work/addresses" >&2; acc_fail "the Nu HTML Checker reports errors (N.html is line N of the list)"; }
 echo "$ACC_NAME: Nu HTML Checker $VNU_VERSION: 0 errors"
+# axe loads each page again and does not look at the status: an error page has no violation. So its browser asks through a
+# small relay on this computer, which writes down each answer that is not 200.
+cat > "$work/look.py" << 'PY'
+import http.server, sys, urllib.error, urllib.request
+site, port_file, bad = sys.argv[1:]
+class Look(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        asked = urllib.request.Request(site + self.path, headers={k: v for k, v in self.headers.items() if k.lower() in ("accept", "accept-language")})
+        try:
+            got = urllib.request.urlopen(asked, timeout=60)
+        except urllib.error.HTTPError as e:
+            got = e
+        body = got.read()
+        if got.status != 200:
+            with open(bad, "a") as f:
+                f.write(f"{got.status} {self.path}\n")
+        self.send_response(got.status)
+        for k, v in got.headers.items():
+            if k.lower() not in ("connection", "content-length", "date", "server", "transfer-encoding"):
+                self.send_header(k, v)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *_):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Look)
+with open(port_file, "w") as f:
+    f.write(str(server.server_port))
+server.serve_forever()
+PY
+: > "$work/not200"
+python3 "$work/look.py" "$site" "$work/look.port" "$work/not200" &
+look=$!
+for _ in $(seq 20); do [ -s "$work/look.port" ] && break; sleep 0.5; done
+[ -s "$work/look.port" ] || acc_fail "the relay between the browser and the public serve does not start"
 # @axe-core/cli runs the pinned engine file (--axe-source), and its first line names the engine version it runs.
-echo "$pages" | while read -r p; do
-  npx --yes "@axe-core/cli@$AXE_VERSION" "file://$p" --axe-source "$work/axe/package/axe.js" \
+while read -r p; do
+  npx --yes "@axe-core/cli@$AXE_VERSION" "http://127.0.0.1:$(cat "$work/look.port")$p" --axe-source "$work/axe/package/axe.js" \
     --tags wcag2a,wcag2aa,wcag21a,wcag21aa,wcag22aa \
-    --chromedriver-path "$(command -v chromedriver)" --chrome-path "$(command -v chromium)" --exit > "$work/axe.log" 2>&1 \
+    --chromedriver-path "$(command -v chromedriver)" --chrome-path "$(command -v chromium)" --exit < /dev/null > "$work/axe.log" 2>&1 \
     || { tail -n 20 "$work/axe.log" >&2; echo "violations or a browser error on $p" > "$work/axe.failed"; break; }
   grep -qF "Running axe-core $AXE_CORE_VERSION " "$work/axe.log" \
     || { head -n 5 "$work/axe.log" >&2; echo "an engine other than axe-core $AXE_CORE_VERSION ran on $p" > "$work/axe.failed"; break; }
-done
+  [ ! -s "$work/not200" ] || { echo "the browser did not get $p whole: $(head -n 1 "$work/not200")" > "$work/axe.failed"; break; }
+done < "$work/addresses"
 [ ! -s "$work/axe.failed" ] || acc_fail "axe-core: $(cat "$work/axe.failed")"
 echo "$ACC_NAME: axe-core $AXE_CORE_VERSION: 0 WCAG 2.2 A and AA violations"
 
@@ -330,4 +383,4 @@ for img in $images; do
   esac
   echo "$ACC_NAME: arm64: $img starts"
 done
-echo "$ACC_NAME: every api.md example validates, the snapshot has 0 Nu errors and 0 axe violations, every image starts for arm64"
+echo "$ACC_NAME: every api.md example validates, every page of a public instance has 0 Nu errors and 0 axe violations, every image starts for arm64"

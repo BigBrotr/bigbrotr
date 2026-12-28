@@ -77,7 +77,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
 # The text of each file of the root of the check tests. Every file holds the command of the marker test, so only its
 # name decides whether it is a test script.
 HELD = """#!/bin/sh
-# bigbrotr serve snapshot --out <dir> --event <id>
+# bigbrotr export --out <dir>
 ./bigbrotr config check > /dev/null
 bigbrotr --version
 """
@@ -143,7 +143,7 @@ class Check(unittest.TestCase):
         cases = {
             "no-test": "names no test",
             "script-lacks": "the test script v9.9-held.sh does not hold the command: ./bigbrotr config check --strict",
-            "script-comment": "the test script v9.9-held.sh does not hold the command: bigbrotr serve snapshot",
+            "script-comment": "the test script v9.9-held.sh does not hold the command: bigbrotr export --out",
             "hidden": "a \"$ \" line in a text block",
             "unsafe": "unsafe markup",
             "include": "unsafe markup '{{#'",
@@ -626,7 +626,7 @@ class Front(unittest.TestCase):
         (cls.tmp / "bigbrotr").write_text(plain % (guide.workspace_version(ROOT), BIN))
         (cls.tmp / "bigbrotr").chmod(0o755)
         cls.bin = cls.tmp / "bigbrotr"
-        # A tree of its own with no folder docs/blog/, then with one post, then with more, at another address and with a demo.
+        # A tree of its own with no folder docs/blog/, then with one post, then with more, at another address.
         cls.repo = cls.tmp / "repo"
         blog = cls.repo / "docs/blog"
         shutil.copytree(ROOT, cls.repo, ignore=shutil.ignore_patterns(".git", "target", "node_modules", "__pycache__"))
@@ -648,10 +648,7 @@ class Front(unittest.TestCase):
         for name, holds in cls.beside.items():
             (blog / "older-1" / name).write_bytes(holds)
         cls.commit("older posts")
-        demo = cls.tmp / "pages of the demo"
-        demo.mkdir()
-        (demo / "index.html").write_text('<a href="nowhere">its own checkers judge it</a>')
-        cls.other = guide.build(cls.tmp / "other", cls.bin, [], MDBOOK, root=cls.repo, url=cls.OTHER, demo=demo)
+        cls.other = guide.build(cls.tmp / "other", cls.bin, [], MDBOOK, root=cls.repo, url=cls.OTHER)
 
     @classmethod
     def tearDownClass(cls):
@@ -713,12 +710,6 @@ class Front(unittest.TestCase):
                     self.assertEqual("blog" in found.places, there and name in ("index.html", "blog/index.html"))
                     self.assertTrue(there or not said, said)
             self.assertEqual("Blog</a></li>" in (site / "404.html").read_text(), there)
-
-    def test_the_demo_is_there_only_when_the_build_gets_one(self):
-        self.assertTrue((self.other / "demo/index.html").is_file())
-        self.assertIn('href="demo/index.html"', (self.other / "index.html").read_text())
-        self.assertFalse((self.site / "demo").exists())
-        self.assertNotIn("demo/index.html", (self.site / "index.html").read_text())
 
     def test_the_pages_name_the_address_of_the_site(self):
         for site, url in ((self.site, "https://bigbrotr.com/"), (self.other, self.OTHER)):
@@ -815,77 +806,6 @@ class Front(unittest.TestCase):
         page.write_text(was)
         self.assertEqual(len(errors), 1)
         self.assertRegex(errors[0], r"^landing\.md:\d+: no block run:<name> of the guide holds the command: docker compose up$")
-
-
-class Demo(unittest.TestCase):
-    """docs/guide/demo: the demo of the newest release at /demo/ of the site (docs/spec/web.md#demo). GitHub is a program
-    of the test, `gh` on the PATH of the script, which answers with releases.json as the API does, through jq."""
-
-    GH = """#!/bin/sh
-cd "$(dirname "$0")"
-[ ! -e refuses ] || { echo "HTTP 502" >&2; exit 1; }
-case $1 in
-  api) jq -r "$4" releases.json ;;
-  release) cp "$3.tar.gz" "$9/demo.tar.gz" ;;
-esac
-"""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="guide-demo-"))
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.bin, self.site = self.tmp / "bin", self.tmp / "site"
-        self.bin.mkdir()
-        self.site.mkdir()
-        (self.bin / "gh").write_text(self.GH)
-        (self.bin / "gh").chmod(0o755)
-
-    def release(self, tag, day, pages=None, draft=False, link=None):
-        """A release of this day with demo.tar.gz, which holds `pages` and a symbolic link; no pages: another asset."""
-        assets = [{"name": "compose.yaml"}]
-        if pages is not None:
-            assets.append({"name": "demo.tar.gz"})
-            folder = self.tmp / tag
-            for name, text in pages.items():
-                (folder / name).parent.mkdir(parents=True, exist_ok=True)
-                (folder / name).write_text(text)
-            if link:
-                (folder / "link").symlink_to(link)
-            subprocess.run(["tar", "-C", folder, "-czf", self.bin / f"{tag}.tar.gz", "."], check=True)
-        return {"tag_name": tag, "draft": draft, "published_at": None if draft else f"2027-01-{day:02}T00:00:00Z",
-                "assets": assets}
-
-    def run_demo(self, *releases):
-        (self.bin / "releases.json").write_text(json.dumps(list(releases)))
-        env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}")
-        return subprocess.run([str(GUIDE / "demo"), str(self.site)], env=env, capture_output=True, text=True)
-
-    def test_the_newest_published_release_gives_the_demo(self):
-        pages = {"index.html": "new", "relays/index.html": "relays"}
-        r = self.run_demo(self.release("v0.6.0", 1, {"index.html": "old"}), self.release("v0.7.0", 9, pages),
-                          self.release("v0.8.0", 0, {"index.html": "draft"}, draft=True))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual((self.site / "demo/index.html").read_text(), "new")
-        self.assertEqual((self.site / "demo/relays/index.html").read_text(), "relays")
-
-    def test_no_release_or_no_asset_in_the_newest_writes_nothing(self):
-        for releases in [(), (self.release("v0.6.0", 1, {"index.html": "old"}), self.release("v0.7.0", 9))]:
-            r = self.run_demo(*releases)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn("no /demo/", r.stdout)
-            self.assertEqual(list(self.site.iterdir()), [])
-
-    def test_a_failed_call_or_a_wrong_archive_is_an_error_and_writes_nothing(self):
-        for says, release in [("no index.html", self.release("v0.7.0", 1, {"other.html": "x"})),
-                              ("no file and no folder", self.release("v0.8.0", 1, {"index.html": "x"}, link="/etc"))]:
-            r = self.run_demo(release)
-            self.assertNotEqual(r.returncode, 0)
-            self.assertIn(says, r.stderr)
-            self.assertEqual(list(self.site.iterdir()), [])
-        (self.bin / "refuses").touch()
-        r = self.run_demo(self.release("v0.9.0", 1, {"index.html": "x"}))
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("HTTP 502", r.stderr)
-        self.assertEqual(list(self.site.iterdir()), [])
 
 
 if __name__ == "__main__":
