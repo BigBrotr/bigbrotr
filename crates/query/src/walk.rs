@@ -59,8 +59,8 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
-/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
-/// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
+/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
+/// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
 /// The most key ranges of one run in a read of `events` (`by_month`): neighbours in the key of the table. The engine holds
 /// each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the
@@ -1580,8 +1580,9 @@ impl<'q> Reads<'q> {
             }
             // `None`: over the row limit of the user
             let mut sum = Some(0u64);
-            for sql in reads(n, run) {
-                let rows = self.estimated(&sql, f).await?;
+            let sent = reads(n, run);
+            for sql in &sent {
+                let rows = self.estimated(sql, f).await?;
                 sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
                 if !sum.is_some_and(|s| self.has_room(s)) {
                     break;
@@ -1592,7 +1593,10 @@ impl<'q> Reads<'q> {
             }
             if run < n.min(TERMS.into()) {
                 run = TERMS.into();
-                continue;
+                // no month with more rows than a run: the same text has the same estimate
+                if reads(n, run) != sent {
+                    continue;
+                }
             }
             if asked <= 1 {
                 return Err(self.over(sum, fix(f)));

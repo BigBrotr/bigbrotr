@@ -1329,7 +1329,8 @@ async fn the_tail_waits_for_no_other_writer() {
 }
 
 /// The second `created_at` of row `number` of a page over many months: the first second of each of 58 months from 2020-01
-/// on and the second before it, the first and the last ones of 2039 and 2040, then both ends of `created_at`.
+/// on and the second before it, the first second of 2039-12 and its last one, the first one of 2040, then both ends of
+/// `created_at`.
 const OVER_MONTHS: &str = "arrayElement(arrayConcat( \
     arrayMap(k -> toUInt64(toUnixTimestamp(toDateTime('2020-01-01 00:00:00', 'UTC') + toIntervalMonth(intDiv(k, 2))) - k % 2), \
       range(116)), \
