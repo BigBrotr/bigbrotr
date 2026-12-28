@@ -231,7 +231,9 @@ proptest! {
                     Step::Done(end) => break end,
                 }
             };
-            prop_assert!(stopped || end.window == left, "{:?} covers {:?}", left, end);
+            // Else history asks the rest again as if nothing had come of it, for ever.
+            let whole = !stopped || matches!(end.status, Status::Ok | Status::Saturated);
+            prop_assert!(!whole || end.window == left, "{:?} covers {:?}", left, end);
             gaps.extend(end.saturated.iter().map(|g| g.second));
             let inside = events.iter().filter(|e| asked(e, left, None));
             let last = inside.map(|e| e.created_at).min().filter(|_| cut < 20);
