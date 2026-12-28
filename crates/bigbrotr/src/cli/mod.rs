@@ -312,7 +312,6 @@ pub(crate) enum RelayCmd {
         relay: String,
     },
     /// Queue one history window of one relay as a job that collect runs
-    #[command(hide = true)]
     Sync(RelaySyncArgs),
     /// Print the canonical form of URLs under URL rules v1; writes nothing
     Normalize {

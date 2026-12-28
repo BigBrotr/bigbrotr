@@ -6,7 +6,7 @@
 //! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
 //! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
-//! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
+//! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the script of the short line: one_line.rs; the release compose.yaml, and its stack on
 //! real containers: stack.rs, its first start: ready.rs, the memory that `init` proposes for it: memory.rs, the repairs that
 //! its screens print: fixes.rs, how an edit reaches its roles: apply.rs, its backup on a full disk: backup.rs, its
 //! network: network.rs, and what each role of it sends and logs: security_run.rs; the scripts of the builds of hosted CI:
@@ -41,6 +41,7 @@ mod logs;
 mod memory;
 mod moves;
 mod network;
+mod one_line;
 mod postgres;
 mod reader;
 mod ready;

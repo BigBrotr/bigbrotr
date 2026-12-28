@@ -57,7 +57,7 @@ use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::{Gap, PAGE_MAX, PAGE_START};
+use crate::walk::{Gap, PAGE_MAX, PAGE_START, page_max};
 pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
@@ -95,7 +95,8 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
-    /// The most events that a page of a walk asks for (docs/spec/collect.md#req-walk, rule 4).
+    /// The most events that a page of a walk asks for; a small history pool gives less (docs/spec/collect.md#req-walk,
+    /// rule 4).
     pub page_max: usize,
     /// The most that the pace of a host grows to (`addr::Part::requests_per_minute_max`).
     pub requests_per_minute: u32,
@@ -885,6 +886,12 @@ impl Handle {
         self.window(w, class, session, local, Some(Note::Present), None);
     }
 
+    /// A window that the operator asks (`relay sync`, docs/spec/collect.md#relay-sync), for `session`: as `history`, and
+    /// the row says so in its `filter` (`sync`).
+    pub fn sync(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        self.window(w, class, session, local, Some(Note::Sync), None);
+    }
+
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
     /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
     /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
@@ -1290,6 +1297,9 @@ enum Note {
     Audit,
     /// A window below the bottom of history (`Handle::present`).
     Present,
+    /// A window of the operator (`Handle::sync`), anywhere below the clock: it says nothing of where the history of the
+    /// relay begins.
+    Sync,
 }
 
 /// One session while it runs.
@@ -1398,6 +1408,7 @@ impl Running {
             Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
+            Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
             None => {}
         }
         if self.retry.is_some() {
@@ -1515,6 +1526,12 @@ fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
 }
 
 impl<R> Ctx<R> {
+    /// The largest page of a walk that starts now: the history pool gets smaller while collect finds relays.
+    fn page_max(&self) -> usize {
+        let cap = self.pool.size(PoolKind::History);
+        page_max(cap, self.shared.limits.page_max)
+    }
+
     /// The most events that one request asks: `most`, and no more than the `max_limit` that the relay states
     /// (docs/spec/collect.md#stated-limits). 0 is no limit of a relay that serves.
     fn at_most(&self, most: usize) -> usize {

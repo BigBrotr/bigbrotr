@@ -69,25 +69,7 @@
 {%- if let Some(search) = search %}
 <p class="say"><a href="{{ search }}">Search the stored events for these words</a></p>
 {%- endif %}
-<section class="block" id="forms" aria-labelledby="h-forms">
-  <div class="head"><h2 id="h-forms">The forms it takes</h2><span class="aside"><code>nsec1…</code> is refused, never stored</span></div>
-  <table class="tbl own rows mid"><thead><tr><th>Form</th><th>What it is</th><th>Opens</th></tr></thead><tbody>
-  {%- for (forms, what, opens) in [
-    ("64 hex characters", "an event id or a public key", "the event, the author, or a choice of both"),
-    ("note1…, nevent1…", "an event", "the event page; the relay hints are not used"),
-    ("naddr1…, kind:pubkey:d", "a coordinate", "the current version of the coordinate"),
-    ("npub1…, nprofile1…", "a public key", "the author page; the relay hints are not used"),
-    ("nostr:note1…, https://site.example/nevent1…", "one of these inside another text", "the first one in the text; the other site is not asked"),
-    ("wss://…, ws://…, a host name, https://…", "a relay", "what this installation has of the relay; wss:// for a bare host"),
-    ("kind 1, 1, follow list", "a kind, by number or by name", "the page of the kind"),
-    ("#nostr", "a hashtag", "the events with this tag"),
-    ("name@example.org", "a NIP-05 name", "nothing: a NIP-05 name is not resolved. Paste the npub"),
-    ("any other words", "a search", "the events that hold all the words, where the search is on"),
-  ] -%}
-  <tr><td class="w lead"><code>{{ forms }}</code></td><td class="w" data-k="what it is"><span class="say">{{ what }}</span></td><td class="w br" data-k="opens"><span class="say">{{ opens }}</span></td></tr>
-  {%- endfor -%}
-  </tbody></table>
-</section>
+{% include "go-forms.html" %}
 {%- endmatch %}
-<p class="cap">The log of this installation holds no word that was typed into the box.</p>
+<p class="cap">The log of the site holds no word that was typed into the box. The database logs what it is asked, so it keeps the words of a search for 14 days.</p>
 {% endblock %}

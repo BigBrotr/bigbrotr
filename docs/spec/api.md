@@ -832,7 +832,7 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
 - `software`, `version` and `declared_nips` are of the NIP-11 document of the latest `nip11` check of the last 30 days: `null` when that check gave no document, the document does not state them, or there is no such check, as for a relay that is silent for longer; `latest.nip11` of the relay has the latest one of any age.
 - `access`, `writes`, `keeps`, `declared_by` and `dm_without_auth` are the [facts of a choice](#relay-facts), the same in the document of the relay.
 - `removals` gives, for the last complete month before the last closed insert day, the copies that the relay stopped serving, by removal cause ([statistics.md#removal-causes](statistics.md#removal-causes)), the `back` transitions, and `audited`, the ids that the audit compared on the relay in that month, one pass per window (`relay_removal_month`, [statistics.md#relay-removal-month](statistics.md#relay-removal-month)). `unexplained` is the one cause that no rule of the protocol accounts for, and `unexplained_share` is the only share. With `audited` 0 (only a walk found something gone, as on a paged relay) `unexplained_share` is `null` and the surfaces print "not audited". For a month in which no audit of the relay ended and nothing was found gone, `removals` is `null` with `not_audited`: zeros would say that the relay kept everything. `deleted` is `null`, with its word under `removals.deleted`, for a month with a day on which the requests of kind 5 or 62 did not come, or were here without their tags ([statistics.md#not-known](statistics.md#not-known)): an event that a relay deleted on such a request is in `expired` or `unexplained`, and with both 0 the number stands.
-- `history` summarises the relay's `req` and `neg` sessions ([data.md#sessions](data.md#sessions)): `t_from` is the oldest `created_at` that they covered (`null` with none), `covered_share` the share of the window from `[collect] since` to now that they covered, `last_status` the status of the latest one of history. What they covered is by the rule of the `ok` windows of [Coverage](#res-coverage), one function for both, over every method and up to now in place of the end of `complete_to`: the written window of each closed session, also of one that did not end `ok`, as history never asks a covered window again, without the seconds that it read as saturated and without the removed months ([statistics.md#coverage](statistics.md#coverage)). The sessions of every address of the relay count. A revisit of the recent window ([collect.md#recent-walk](collect.md#recent-walk)) covers as any other session, but it is no history, and neither is a live recovery, which covers nothing: they give no `last_status`, and a relay with nothing else has `history: null`. With `since = "all"` the window starts at the oldest `created_at` that a session of the relay asked or covered, as in Coverage, so the share is never over 1. `covered_share` is `null` when nothing is asked for (`since = "none"`). `history` is `null` for a relay that is not collected or was never asked.
+- `history` summarises the relay's `req` and `neg` sessions ([data.md#sessions](data.md#sessions)): `t_from` is how far back what they covered goes with no gap from the oldest `created_at` that its history itself covered (`null` with none), `covered_share` the share of the window from `[collect] since` to now that they covered, `last_status` the status of the latest one of history. What they covered is by the rule of the `ok` windows of [Coverage](#res-coverage), one function for both, over every method and up to now in place of the end of `complete_to`: the written window of each closed session, also of one that did not end `ok`, as history never asks a covered window again, without the seconds that it read as saturated and without the removed months ([statistics.md#coverage](statistics.md#coverage)). The sessions of every address of the relay count. A revisit of the recent window ([collect.md#recent-walk](collect.md#recent-walk)) covers as any other session, but it is no history, and neither is a live recovery, which covers nothing: they give no `last_status`, and a relay with nothing else has `history: null`. A window that the operator asked ([collect.md#relay-sync](collect.md#relay-sync)) covers as any other too, as history never asks it again, but it says nothing of how far history is: it gives no `last_status` and no start. With `since = "all"` the window starts at `t_from`, or at the oldest `created_at` that its history asked when that is older, as in Coverage, so the share is never over 1. `covered_share` is `null` when nothing is asked for (`since = "none"`). `history` is `null` for a relay that is not collected or was never asked.
 - **What is not there yet.** `events_30d` and `seen_on_no_other` are of the last insert day that the statistics job closed. Before the first one they are `null` with `not_yet`, as is `seen_on_no_other` until the job of the month has run for the last complete month; with a month that is not recorded they are `null` with `not_recorded`. A collected relay with no event in the 30 days has `events_30d: 0`; one with no event in the month has `seen_on_no_other: null` and no word, as it has no share. While a table is rebuilt its last good state answers. A value that changes between two pages is no error: the cursor holds the value and the URL of the last item, so that relay can come twice or not at all.
 - `last_check_ms` is the time of the latest census check of the relay that ran (status `ok`, `fail` or `unknown`; a `skip` is not a check that ran), and `last_check_reason` the reason of that check when it is `fail` or `unknown`, `null` after an `ok`. So a relay in a refusal pause, whose checks are `skip` with reason `monitor` ([census.md#cadence](census.md#cadence)), shows its last check before the pause. `country` is the ISO 3166 code of the latest `geo` check of the address that the latest `open` connected to, `null` when not measured and for an address in the CDN ranges; this check can be older than the 30 days of the list, because an address is looked up when it is new and when the edition of the database changes ([census.md#checks](census.md#checks)); `cdn` names the provider of such an address ("behind CDN <provider>", [census.md#geo](census.md#geo)). The filter `country` takes one or more codes (v0.5).
 - `open_p50_ms` is the median `ms` of the `ok` census `open` checks of the last 24 h (start value): TCP connect to upgrade, from this installation ([census.md#checks](census.md#checks)). `state_reason` is the reason of the latest state change (`down-7d` or `refused-30d` for a `dormant` relay).
@@ -1534,7 +1534,7 @@ $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 
 - `by=relay`: one item per canonical relay that history asked, by relay URL; a relay of `relay=` that is in the registry and was never asked has no item, and one that is not in the registry is `404 not-found`. The methods and the accesses (anonymous, with AUTH) are joined: a second is covered when one of them covers it, so a relay read whole with paged requests is whole, whatever NIP-77 gave. `methods` has the same fields for each method that history asked, `neg` before `req`. With `method=` an item is what that method alone gave.
 - `windows` lists the covered and failed windows on the `created_at` axis, the newest first, up to the end of the day `complete_to` and cut to `since` and `until`, merged when adjacent with the same status; a gap between windows was never asked and is unknown. A second that a session covered is in the `ok` window alone; one that a session read as saturated ([data.md#sessions](data.md#sessions)) and none covered is `saturated`; windows of two other statuses can overlap, as two sessions asked the same time in vain. `status` keeps the items that have such a window, each with all its windows; a window that only one of two methods missed is found with `method=`.
-- `covered_share` is the time of the `ok` windows over the time that history asks for: from `[collect] since`, or the first month that `keep` leaves when that is later, to the end of the day `complete_to`, cut to `since` and `until`. With `since = "all"` and no such month it starts at the oldest `created_at` that a session of the relay asked or covered; for a method, at the oldest of its own. It is `null` when nothing is asked for in that range.
+- `covered_share` is the time of the `ok` windows over the time that history asks for: from `[collect] since`, or the first month that `keep` leaves when that is later, to the end of the day `complete_to`, cut to `since` and `until`. With `since = "all"` and no such month it starts at the oldest `created_at` that the history of the relay asked or covered, not a window of `relay sync` apart from it ([collect.md#relay-sync](collect.md#relay-sync)); for a method, at the oldest of its own. It is `null` when nothing is asked for in that range.
 - `refused` counts the sessions of the relay (in `methods`, of the method), on any of its addresses, that ended `refused_auth`, `refused_size` or `refused_age` up to the end of the day `complete_to`. The document does not say which window comes next: the queue of the scheduler is only in the memory of `collect`.
 - `by=month`: one item per `created_at` month that history asks for, up to the month of `complete_to`, the newest first. They start at the month of `[collect] since`, or at the first that `keep` leaves when that is later; with `"all"` and no such month at the oldest month that a session asked, which can be 1970-01: so the newest come first. With `since = "none"` there is no item. Each relay of `relays_collected` ([Denominators](#denominators)) is counted once, in the first of these that holds for it, with the kind-less form: `relays_covered` (its sessions cover at least 90% of the month's window for every kind not skipped, and it could have held events of the month: its oldest event is not younger than the month and its horizons take at most a tenth of it, [statistics.md#coverage](statistics.md#coverage)); `partial` (covered, but less); `refused` (no covering session, and a session over the month ended `refused_auth`, `refused_size` or `refused_age`: the presence reason `refused`); `paused` (no covering session, and a session over the month ended `refused` at a host pause, which covers up to the point reached, [data.md#sessions](data.md#sessions)); `not_asked` (no session over the month yet, or none that gave a second of it or was refused: the presence reason `not_asked`). So `relays_covered + partial + refused + paused + not_asked = relays_collected` (a relay that could not have held the month counts as `partial`). `weighted_share` and `low_coverage` follow [Denominators](#denominators). `events` is the exact count of stored events of the month (`kind_day`).
 - `complete_to` is the last insert day that the job has closed for the tables of the resource (`coverage_month`, `coverage_span`, `kind_day`, `relay_day`), on both forms; before the first one it is `null` and `items` is empty. The items of one page are all of one form. While the job closes the next day, a relay that gained the month on that day is in `partial`: the denominators are those of `complete_to`.
@@ -1786,7 +1786,6 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | type | status | exit | When |
 |---|---|---|---|
 | `usage`, `config` | 400 | 2 | arguments, or a `bigbrotr.toml`, that the command cannot run with |
-| `unbuilt` | 501 | 2 | a command or a flag that this build reads but does not run yet |
 | `relay-url`, `engine-url` | 400 | 2 | a relay URL that the URL rules refuse; an engine URL that is missing or does not parse |
 | `not-applicable` | 400 | 2 | a relay of a network that this installation does not dial: Tor without `"tor"` in `networks`, I2P or Lokinet |
 | `blocked-address` | 400 | 2 | a host whose address the dial guard refuses |
@@ -1949,7 +1948,7 @@ Release: v0.6.
 - From v1.0 they are frozen: a breaking change makes the next major version of the path prefix and of the document names, which lives next to the one before for at least two releases.
 - Before v1.0 the path prefix stays `/v1` and every document name stays `/1`: a change edits version 1 ([README.md#no-trail](README.md#no-trail)).
 - A client must ignore unknown fields, and accept an unknown value of a list that its schema marks `open`.
-- **What changed.** The documentation of each tag has a page "API changes", generated from the difference of `openapi.json` and of the schemas of the documents that only a command prints, between that tag and the tag before: the keys, values, parameters and routes that were added, and before v1.0 those that changed or left, each marked. What holds a new part has the one line of that part, and a new wording is no change. `docs/guide/build` takes both sides from the binaries of the two tags, and the newer one writes the lines (`bigbrotr schema changes`); the page of `dev` is against the newest tag, and that of the first tag says that there is none before. The binary of a tag never changes, so where it lacks a command that the newer one asks, and where the build has the binary of no earlier tag, the page says that the two are not compared. Nobody writes it by hand.
+- **What changed.** The documentation of each tag has a page "API changes", generated from the difference of `openapi.json` and of the schemas of the documents that only a command prints, between that tag and the tag before: the keys, values, parameters (with the least, the most, the start value and the pattern of what they take) and routes that were added, and before v1.0 those that changed or left, each marked. What holds a new part has the one line of that part, and a new wording is no change. `docs/guide/build` takes both sides from the binaries of the two tags, and the newer one writes the lines (`bigbrotr schema changes`); the page of `dev` is against the newest tag, and that of the first tag says that there is none before. The binary of a tag never changes, so where it lacks a command that the newer one asks, and where the build has the binary of no earlier tag, the page says that the two are not compared. Nobody writes it by hand.
 
 Release: v0.7; settled at the tag `0.1.0`; v1.0 (frozen).
 
@@ -2189,98 +2188,11 @@ Release: v0.4 (the page); the rows from the release in the table.
 <a id="sql-recipes"></a>
 ### Recipes
 
-The documentation ships SQL recipes: the fifteen questions below and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe runs in a test against a test database. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers after an export of one installation and its import into another ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3): A01 to A05 and A08 on both installations, A06 and A07 on the first one and, in DuckDB, on the export folder. At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
+The documentation ships SQL recipes: the eighteen questions of [SQL recipes](../guide/sql-recipes.md), whose page is their one home, and the reference analyses ([A01 to A08](#reference-analyses)). Each recipe has a number that never moves, because a problem and a page name it (recipe 12 counts the active authors of a month at an earlier cut, recipe 13 the events that two relays share there). They stand in three groups by what a read costs: lookups (1 to 6), statistics (7, 9 and 15) and scans (8, 10 to 14 and 16 to 18).
 
-```sql
--- 1. One event by id (q-1)
-SELECT id, pubkey, kind, created_at, level, substring(content, 1, 48) AS content
-FROM bb.event_by_id(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b');
+**One dialect for both engines.** A recipe that reads only views of an export folder is written in the words that ClickHouse and DuckDB share (`count(*)`, `count(DISTINCT …)`, `DATE '2026-12-01'`, `ILIKE`, a day as `DATE '1970-01-01'` plus a number of days), and runs on both with one change: a parameter of a view is `name = value` on ClickHouse and `name := value` in DuckDB. The others say "ClickHouse only" in their first line: recipe 3 reads JSON inside a content and recipe 8 interpolates a percentile, for which the two have no common word, and recipe 9 reads the coverage, which no folder has.
 
--- 2. Which relays had it, seen when (q-31, q-32)
-SELECT relay, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
-FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b')
-ORDER BY first_seen LIMIT 6;
-
--- 3. The latest profile of an author (q-23)
-SELECT created_at, JSONExtractString(content, 'name') AS name, JSONExtractString(content, 'nip05') AS nip05
-FROM bb.events_of(author = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742', kinds = [0])
-WHERE created_at <= toUnixTimestamp(now()) + 86400
-ORDER BY created_at DESC, id LIMIT 1;
-
--- 4. Summary of an author (q-7)
-SELECT count() AS events, toDate(toDateTime(min(created_at))) AS first, toDate(toDateTime(max(created_at))) AS last,
-       arraySort(groupUniqArray(kind)) AS kinds
-FROM bb.events_of(author = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742', kinds = []);
-
--- 5. Who mentions a pubkey, by kind, in the last 30 days (q-13)
-SELECT kind, count() AS events, uniqExact(pubkey) AS authors
-FROM bb.tagged(name = 'p', value = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742')
-WHERE created_at >= toUnixTimestamp(now() - INTERVAL 30 DAY)
-GROUP BY kind ORDER BY events DESC;
-
--- 6. Trend of a hashtag, day by day (q-15)
-SELECT toDate(toDateTime(created_at)) AS day, count() AS events
-FROM bb.tagged(name = 't', value = 'bitcoin')
-WHERE created_at >= 1796083200 AND created_at < 1796774400
-GROUP BY day ORDER BY day;
-
--- 7. On how many relays an event was seen at any time, by kind, in one month, with the relays that covered it (q-64)
-SELECT kind, relays, events, relays_covered, relays_collected
-FROM bb.replication
-WHERE month = '2026-11-01' AND kind IN (0, 1, 3, 7, 10002)
-ORDER BY kind, relays;
-
--- 8. Publication delay, live sightings only, by kind, gift wraps left out (q-67)
-SELECT kind, round(quantile(0.5)(d), 2) AS p50_s, round(quantile(0.95)(d), 1) AS p95_s,
-       countIf(d < -60) AS future_dated, count() AS events
-FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at) * 1000) / 1000 AS d
-      FROM bb.sighting WHERE method = 'live' AND import_id IS NULL AND kind != 1059 AND created_at >= 1796083200 AND created_at < 1796774400 GROUP BY id, kind)
-GROUP BY kind ORDER BY events DESC LIMIT 5;
-
--- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty
-SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses
-FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
-ORDER BY month DESC, method LIMIT 12;
-
--- 10. A substring search in the content (q-88): always with a kind and a time range
-SELECT count() AS hits, uniqExact(pubkey) AS authors
-FROM bb.event WHERE kind = 1 AND created_at >= 1790812800
-  AND positionCaseInsensitive(content, 'negentropy') > 0;
-
--- 11. Events of one month in the record that a deletion (NIP-09) or vanish (NIP-62) request marks (q-29)
-SELECT kind, countIf(deletion_requested) AS deletion_requested, countIf(vanish_requested) AS vanish_requested,
-       count() AS events
-FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200
-GROUP BY kind ORDER BY events DESC LIMIT 10;
-
--- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); one-time keys are not authors
-SELECT uniqExact(pubkey) AS authors
-FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind NOT IN (445, 1059)
-  AND insert_day <= '2026-12-01';
-
--- 13. Events of 2026-11 held by two relays, as of the end of insert day 2026-12-01 (q-72)
-SELECT count() AS shared FROM (
-  SELECT id FROM bb.sighting
-  WHERE created_at >= 1793491200 AND created_at < 1796083200 AND import_id IS NULL AND insert_day <= '2026-12-01'
-    AND relay IN ('wss://relay.damus.io', 'wss://nos.lol')
-  GROUP BY id HAVING uniqExact(relay) = 2);
--- 14. Relays that serve restricted kinds to an anonymous reader (collect.md#restricted): local sightings by live or req, without AUTH, per relay and kind
-SELECT relay, kind, uniqExact(id) AS events, min(first_seen) AS first, max(first_seen) AS last
-FROM bb.sighting
-WHERE kind IN (4, 78, 1059, 30078) AND access = 'anon' AND method IN ('live', 'req') AND import_id IS NULL
-  AND created_at >= 1793491200 AND created_at < 1796083200
-GROUP BY relay, kind
-ORDER BY relay, kind;
--- 15. Kinds that one-time keys sign: more than 95% of their keys signed one event in all, and they are more than 1% of all keys; on one key in 16
-WITH signers AS (
-  SELECT pubkey, sum(events) AS signed, groupArray(kind) AS kinds FROM bb.author_kind WHERE pubkey < '1' GROUP BY pubkey)
-SELECT kind, count() AS keys, round(countIf(signed = 1) / keys, 4) AS single_use,
-       round(keys / (SELECT count() FROM signers), 4) AS share_of_keys
-FROM signers ARRAY JOIN kinds AS kind
-GROUP BY kind
-HAVING countIf(signed = 1) > 0.95 * keys AND keys > 0.01 * (SELECT count() FROM signers)
-ORDER BY keys DESC, kind;
-```
+Each recipe runs in a test against a test database, from the page: `recipes::v04_run` and the tests of `crates/store/tests/recipes.rs` compare each with an answer computed apart, and `recipes::run_on_both_engines` compares the rows of `reader` with those of DuckDB over the export of the same record. The reference analyses A01 to A08 are also the reference queries of import. At v0.4 they give equal numbers after an export of one installation and its import into another ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 3): A01 to A05 and A08 on both installations, A06 and A07 on the first one and, in DuckDB, on the export folder. At v1.0 they give the same numbers in ClickHouse after an import at size as DuckDB gives on the export folder ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 18). The catalog row of each question is in [statistics.md#question-map](statistics.md#question-map).
 
 Live `first_seen` is the local receive time, by one clock for every relay: an offset of that clock ([census.md#clock](census.md#clock)) moves each delay after `created_at` in recipe 8, and no difference between two relays. Recipe 3 takes the newest stored version that is not dated more than a day ahead of now. `bb.current_profile` gives the current one of every author by the rule of [data.md#current-state](data.md#current-state), which compares the date with the arrival, and reads the whole kind for it. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured) and its denominators from `relay_kind_month` in under 1 s; the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
@@ -2346,7 +2258,7 @@ GROUP BY pubkey ORDER BY pubkey;
 
 A06 is the one analysis with two forms and one result: an array join has no spelling that both engines share, and a join by `LIKE` does not scale to 1 G events. Both forms give equal results (checked on ClickHouse 26.8 and DuckDB over the same rows). A test that compares ClickHouse with DuckDB ([EXIT v0.4](../EXIT.md#v0.4) row 3, [EXIT v1.0](../EXIT.md#v1.0) row 18) runs the form of each engine. A02 to A08 scan every content and tags column, so at 1 G events a script runs them with `max_execution_time = 3600`, the most that the `reader` profile allows. About 1 event in 10,000 of the test corpus holds `nsec1` (17 k of 167 M; estimate), so a small record can give an empty `S`, and then A04 to A08 compare nothing. A test that uses `S` defines its record so that `S` is not empty ([EXIT v0.4](../EXIT.md#v0.4) row 3), and fails when `S` is empty; a script reports the size of `S` beside the numbers.
 
-Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (recipes 3, 7, 9, 11, 12, 13, 15, the statistics and current-state views, A01 to A08).
+Release: v0.3 (user, base views, recipes 1, 2, 4, 5, 6, 8, 10, 14); v0.4 (the other recipes, the statistics and current-state views, A01 to A08).
 
 <a id="export"></a>
 ## Export files

@@ -529,7 +529,8 @@ fn each_file(s: &mut Screen<'_>, doc: &InitDoc, host: &Host<'_>, style: &Style) 
     s.line(&format!("{ok}{sep}wrote{sep}bigbrotr, README"));
 }
 
-/// A title and its commands. A command longer than a line goes on after a `\`, so it works as pasted.
+/// A title and its commands. A command longer than a line goes on after a `\`, so it works as pasted. Inside a word, as
+/// in a long path or between quotes, a shell takes the line end as a part of it: that command stays one line.
 fn block(s: &mut Screen<'_>, style: &Style, title: &str, commands: &[String]) {
     if !style.tty {
         for command in commands {
@@ -540,7 +541,8 @@ fn block(s: &mut Screen<'_>, style: &Style, title: &str, commands: &[String]) {
     s.line(title);
     for command in commands {
         let command = inert(command);
-        if width(&command) + 2 <= WIDTH {
+        let long_word = command.split(' ').any(|word| width(word) > WIDTH - 6);
+        if width(&command) + 2 <= WIDTH || long_word || command.contains('\'') {
             s.line(&format!("  {command}"));
             continue;
         }

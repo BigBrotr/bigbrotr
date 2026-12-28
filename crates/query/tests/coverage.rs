@@ -636,6 +636,98 @@ async fn one_row_per_relay() {
     assert_eq!(refused(&q, By::Relay, live).await, ["method", "status"]);
 }
 
+// Property: with `since = "all"` the share of a relay starts at the oldest second that its history asked or covered, for a
+// method at the oldest of its own, and a window that the operator asked (`"sync":true`) apart from it moves no start; its
+// time is covered all the same. A method that has only such a window asks for nothing by itself, so it has no share.
+// Source of truth: docs/spec/api.md#res-coverage, the days by hand.
+#[tokio::test]
+async fn a_window_of_the_operator_starts_no_share() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, 0).await;
+    let own = (start(50), start(10));
+    let apart = (start(90), start(89));
+    spans(&db, "1, 'anon', 'req'", &[apart, own], &[], "").await;
+    spans(&db, "1, 'anon', 'neg'", &[apart], &[], "").await;
+    let at = u64::from(D) * DAY;
+    for (id, method, sync, asked, covered) in [
+        (1, "req", false, own.0, own),
+        // it asked nine days more and covered nothing
+        (2, "req", false, start(59), (own.0, own.0)),
+        (3, "req", true, apart.0, apart),
+        (4, "neg", true, apart.0, apart),
+        (5, "neg", true, start(95), (apart.0, apart.0)),
+    ] {
+        let until = covered.1 - 1;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({id}, 1, 'anon', '{method}', '{{\"since\":{asked},\"until\":{until},\"sync\":{sync}}}', {}, {}, {at}, {at}, 'ok')",
+                covered.0, covered.1
+            ),
+        )
+        .await;
+    }
+    close(&db).await;
+    let q = query(&db).await;
+    let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
+    let [one] = items(&doc) else {
+        panic!("{doc:?}");
+    };
+    let [neg, req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    let want = Some(40.0 / 60.0);
+    assert_eq!((one.covered_share, req.covered_share), (want, want));
+    assert_eq!(neg.covered_share, None);
+    assert_eq!(windows(&neg.windows), [(apart.0, apart.1, "ok")]);
+}
+
+// Property: the share of a relay under a `method` filter is that of the method, as its item has the windows of that method
+// alone: what the other method asked in vain further back does not move its start. Source of truth:
+// docs/spec/api.md#res-coverage, the days by hand.
+#[tokio::test]
+async fn a_method_filter_gives_the_share_of_its_method() {
+    let db = database().await;
+    relays(&db, 1).await;
+    config(&db, 0).await;
+    let own = (start(50), start(10));
+    spans(&db, "1, 'anon', 'req'", &[own], &[], "").await;
+    let at = u64::from(D) * DAY;
+    for (id, method, asked, covered) in [
+        (1, "req", own.0, own),
+        // it asked thirty days further back and covered nothing
+        (2, "neg", start(80), (own.0, own.0)),
+    ] {
+        let until = covered.1 - 1;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({id}, 1, 'anon', '{method}', '{{\"since\":{asked},\"until\":{until}}}', {}, {}, {at}, {at}, 'ok')",
+                covered.0, covered.1
+            ),
+        )
+        .await;
+    }
+    close(&db).await;
+    let q = query(&db).await;
+    let f = CoverageFilter {
+        method: Some(Method::Req),
+        ..CoverageFilter::default()
+    };
+    let doc = page(&q, By::Relay, &f, 10, None).await;
+    let [one] = items(&doc) else {
+        panic!("{doc:?}");
+    };
+    let [req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    let want = Some(40.0 / 51.0);
+    assert_eq!((req.covered_share, one.covered_share), (want, want));
+}
+
 // Property (the race: the day closes between two reads): while the job writes the rows of the next day, the checkpoint
 // still names the day before. The words of a month add up, its denominators are those of the day that the document
 // names, a relay that gained its coverage on the next day is no longer "not asked", and no window goes past the day of
