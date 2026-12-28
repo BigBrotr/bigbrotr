@@ -23,7 +23,7 @@
 #   for a runner after the last test, minutes when the 20 of the plan are busy. So a job that hangs must fail, not end
 #   as cancelled: each long step has a timeout-minutes of its own, which fails its job; the one of the job is longer.
 # - The runners (20 on the plan, one queue for the whole organization, in the order of the jobs) are the limit, not the
-#   seconds of a job: each new job costs about 130 s before its first test. Hence 6 shares.
+#   seconds of a job: each new job costs about 130 s before its first test. Hence 8 shares.
 #   The size rule: the longest job of a run on a slow runner (1.3 times the time of a fast one), plus "changed",
 #   stays under 600 s. When it breaks and the longest job is a share, the list part grows, here only, and only when
 #   "tools/gate tests --list N+1" prints a lower largest weight than "--list N"; else the finding goes to the issue
@@ -148,7 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     name: tests ${{ matrix.part }}/${{ strategy.job-total }}
     # The failed tests of each share: the job report reads their lane. The jobs of a matrix share one set of outputs, so
     # each share writes the output of its own number: one line per number of the list part.
@@ -159,6 +159,8 @@ jobs:
       failed_4: ${{ steps.failed.outputs.failed_4 }}
       failed_5: ${{ steps.failed.outputs.failed_5 }}
       failed_6: ${{ steps.failed.outputs.failed_6 }}
+      failed_7: ${{ steps.failed.outputs.failed_7 }}
+      failed_8: ${{ steps.failed.outputs.failed_8 }}
     steps:
       - uses: actions/checkout@v7
       # The tests start images that are not on the runner (the two engines, Caddy, SeaweedFS, Prometheus, Tor). Docker asks

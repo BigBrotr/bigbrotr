@@ -267,122 +267,137 @@ engines() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 51723217486 (2026-12-25). One unit takes up to 1.5 times as long on another
+# slowest test. Here: the run 52371821816 (2026-12-28). One unit takes up to 1.5 times as long on another
 # runner.
 # Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
-# Not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
+# CUTS: a unit that is longer than a share is two units: the tests whose name starts with a letter of the set, and all
+# the others. The second is the complement of the first, so no test is in none or in both. On 2026-12-28 "--test stats"
+# was 10,795 s of 51,867 s, more than a sixth, and "--test deploy" runs 3 tests at a time (.config/nextest.toml), so
+# alone it took 19 min; share 1 took 24 to 35 min in 14 trains, the mean of the six 20 min.
+# The other units are not cut by test (cargo nextest run --partition): measured on 2026-12-20 on hosted runners, the slowest share took
 # 471, 521 and 612 s (runs 50662873293, 50664081215 and 50665471100: by position, by position, by a hash of the test
 # name) against 444 and 435 s by test binary (runs 50661960866 and 50667027669). Each share then builds every test
 # binary (100 to 160 s against 35 to 70 s), and the share that draws postgres::tcp_answers_right_after_up_wait (120
 # PostgreSQL starts, 137 to 262 s) runs it beside 1/N of every other test. A cut by test pays when no test takes
 # minutes.
+CUTS='
+--test stats [a-p]
+--test deploy [a-g]
+'
 WEIGHTS='
---test stats 5085
---test io 4705
---test ops 4050
---bin bigbrotr 3884
---test deploy 2144
---test collect 1514
---test arrival 909
---test lookup 671
---test life 628
---test schema 494
---test web 474
---test http 443
---test rebuild 387
---test presence 335
---test slices 333
---test chain_1 314
---test walk 312
---test census 293
---test chain_2 291
---test plan 285
---test author 281
---test status 268
---test cli 266
---test read 259
---test relay 241
---test chain_3 241
---test search 240
---test chain_5 239
---test chain_4 232
---test loadtest 231
---test party 221
---test event 214
---test cycle 200
---test checks 192
---test serve 161
---test probe 159
---test page 150
---test migrate 147
---test census_epoch 145
---test logs 137
---lib 130
---test dedupe_memory 125
---test coverage 123
---test collect_lock 122
---test generate 118
---test live_pause 111
---test validate 111
---test differential 108
---test pg 101
---test alerts 98
---test incomplete 97
---test sql 88
---test testkit 82
---test catch_all 82
---test query 72
---test collection 71
---test alias 62
---test dedupe 61
---test served 61
---test nip11 59
---test registry 58
---test governor 57
---test count 51
---test recipes 50
---test denominator 47
---test bandwidth 46
---test rank 45
---test canon 42
---test maintain 38
---test live 29
---test run 28
---test neg 28
---test values 28
---test coordination 27
+--test stats [a-p] 6224
+--bin bigbrotr 4814
+--test stats [^a-p] 4571
+--test ops 4173
+--test io 3906
+--test web 3201
+--test collect 2434
+--test deploy [^a-g] 2042
+--test relay 1946
+--test http 1832
+--test deploy [a-g] 1473
+--test schema 1051
+--test life 1019
+--test arrival 1001
+--test lookup 621
+--test read 591
+--test rebuild 506
+--test probe 488
+--test author 480
+--test status 465
+--test serve 447
+--test presence 429
+--test chain_1 422
+--test party 379
+--test slices 334
+--test walk 301
+--test checks 294
+--test census 287
+--test loadtest 282
+--test chain_3 266
+--test chain_2 244
+--test cli 233
+--test chain_5 222
+--test chain_4 210
+--test census_epoch 199
+--test plan 189
+--test generate 185
+--lib 185
+--test search 178
+--test rank 173
+--test coverage 170
+--test count 141
+--test dedupe 119
+--test page 119
+--test cycle 119
+--test event 118
+--test memory 117
+--test alerts 115
+--test testkit 113
+--test collect_lock 113
+--test dedupe_memory 112
+--test collection 101
+--test alias 101
+--test values 95
+--test migrate 94
+--test nip11 93
+--test registry 87
+--test catch_all 86
+--test governor 86
+--test incomplete 85
+--test discover 81
+--test sql 76
+--test live_pause 65
+--test validate 65
+--test denominator 60
+--test recipes 57
+--test query 53
+--test logs 47
+--test monitor 46
+--test canon 43
+--test live 41
+--test bandwidth 41
+--test run 40
+--test served 38
+--test pg 37
+--test neg 36
+--test census_reads 36
+--test user_agent 35
+--test config 35
+--test verify 35
+--test coordination 33
+--test maintain 29
+--test actor 29
 --test census_doors 26
---test verify 26
---test census_reads 24
---test discover 23
---test config 20
---test disk 18
---test monitor 18
---test history_dial 16
---test user_agent 16
---test store 13
---test kinds 12
---test texts 11
---test window 11
---test meta 11
---test doors 9
---test endpoints 9
---test url 9
---test metrics 9
---test limit 7
---test replay 7
---test schemas 6
---test fetch 6
---test resolve 5
---test actor 5
+--test texts 24
+--test url 22
+--test disk 22
+--test store 21
+--test sync 20
+--test places 19
+--test differential 16
+--test meta 16
+--test doors 15
+--test limit 15
+--test window 14
+--test history_dial 14
+--test endpoints 13
+--test resolve 10
+--test kinds 9
+--test config_log 9
+--test replay 9
+--test schemas 8
+--test doc 7
+--test layers 5
+--test metrics 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
 # budget LOG | config. In the root of a checkout (flaky, failed and budget: anywhere).
 units() {
-  WEIGHTS=$WEIGHTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
+  WEIGHTS=$WEIGHTS CUTS=$CUTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
 import json, os, re, subprocess, sys
 
 
@@ -403,6 +418,28 @@ def selector(kind, name):
     if kind in ("bin", "test"):
         return "--%s %s" % (kind, name)
     die("%s %s has test = true: the shares do not handle this kind (an example or a bench)" % (kind, name))
+
+
+def cuts():
+    """The two units of each unit of CUTS: "--test NAME [a-m]" and "--test NAME [^a-m]"."""
+    found = {}
+    for line in os.environ["CUTS"].strip().splitlines():
+        unit, letters = line.rsplit(" ", 1)
+        if not re.fullmatch(r"--test \S+", unit) or not re.fullmatch(r"\[[a-z-]+\]", letters):
+            die("the line %r of CUTS is not --test NAME [LETTERS]" % line)
+        found[unit] = ["%s %s" % (unit, letters), "%s [^%s" % (unit, letters[1:])]
+    return found
+
+
+def whole(unit):
+    """The cargo test selector of a unit: a half of a cut unit has the selector of the unit."""
+    return " ".join(unit.split(" ")[:2])
+
+
+def only(share):
+    """The nextest filter of a share: of a cut unit with one half here, the tests of that half; empty with no such unit."""
+    halves = [u for u in share if len(u.split(" ")) == 3 and sum(whole(v) == whole(u) for v in share) == 1]
+    return " & ".join("not (binary(=%s) & not test(/^%s/))" % tuple(u.split(" ")[1:]) for u in sorted(halves))
 
 
 def all_units():
@@ -427,6 +464,9 @@ def all_units():
                 found.add(selector(t["kind"][0], t["name"]))
             if t.get("doctest"):
                 found.add("--doc")
+    for unit, halves in cuts().items():
+        if unit in found:
+            found = found - {unit} | set(halves)
     return sorted(found)
 
 
@@ -503,15 +543,16 @@ elif mode == "part":
     n = number(sys.argv[3], 1, 64)
     i = number(sys.argv[2], 1, n)
     share = sorted(split(all_units(), n)[0][i - 1])
-    print(" ".join(u for u in share if u != "--doc"))
+    print(" ".join(sorted({whole(u) for u in share if u != "--doc"})))
     print("--doc" if "--doc" in share else "")
+    print(only(share))
 elif mode == "covered":
     ran = set()
     for line in open(sys.argv[2]):
         a = json.loads(line)
         if a.get("reason") == "compiler-artifact" and a["profile"]["test"]:  # a target that cargo compiles as a test
             ran.add(selector(a["target"]["kind"][0], a["target"]["name"]))
-    found = set(all_units()) - {"--doc"}
+    found = {whole(u) for u in all_units()} - {"--doc"}
     if ran != found:
         die("the test units of the shares are not the test targets of cargo: in no unit %s, no test target %s" % (
             sorted(ran - found), sorted(found - ran)))
@@ -520,10 +561,11 @@ elif mode == "weights":
     # test lines of nextest; the binary id is PACKAGE for a library, PACKAGE::NAME for a test target and
     # PACKAGE::bin/NAME for a binary). The doc tests: "Doc-tests CRATE", then "test result: ... finished in Ss".
     seconds, doc = {}, False
-    for status, took, binary, _, final in test_lines(sys.argv[2])[0]:
+    for status, took, binary, test, final in test_lines(sys.argv[2])[0]:
         if not final:
             kind, _, name = binary.partition("::")[2].rpartition("/")
             unit = "--%s %s" % (kind or "test", name) if name else "--lib"
+            unit = next((u for u in cuts().get(unit, []) if re.match(u.rsplit(" ", 1)[1], test)), unit)
             seconds[unit] = seconds.get(unit, 0) + took
     for line in lines(sys.argv[2]):
         r = re.match(r"^test result: .* finished in ([0-9.]+)s$", line)
@@ -685,7 +727,8 @@ share() {
   plan=$(units part "${1%/*}" "${1#*/}")
   targets=$(echo "$plan" | sed -n 1p)  # --lib, --bin NAME, --test NAME
   doc=$(echo "$plan" | sed -n 2p)      # --doc or empty: cargo runs the doc tests alone
-  echo "share $1: $targets $doc"
+  only=$(echo "$plan" | sed -n 3p)     # the filter of the cut units (CUTS), or empty
+  echo "share $1: $targets $doc${only:+ with $only}"
   runner
   start_engines
   # shellcheck disable=SC2086 # the selectors split into words
@@ -693,7 +736,7 @@ share() {
   engines
   red=0
   # shellcheck disable=SC2086
-  if [ -n "$targets" ]; then nextest --no-fail-fast $targets || red=$?; fi
+  if [ -n "$targets" ]; then nextest --no-fail-fast $targets ${only:+-E "$only"} || red=$?; fi
   if [ -n "$doc" ]; then cargo test --workspace --locked --no-fail-fast --doc || red=$?; fi
   return "$red"
 }
@@ -780,6 +823,15 @@ self_test() {
     [ "$(echo "$parts" | tr ' ' '\n' | grep -cx -- --doc)" = 1 ] || fail "6. --doc is not in exactly one of $n shares"
   done
   if (cd "$ws" && units part 3 2) 2> /dev/null; then fail "6. share 3 of 2"; fi
+  # A cut unit: two units, each in one share, with one selector and a filter that is the complement of the other's; in one
+  # share both, with no filter. A line of CUTS that is no test unit stops the gate.
+  got=$(cd "$ws" && CUTS='--test both [a-m]' && units list 40) || fail "6. the list with a cut unit failed"
+  [ "$(echo "$got" | grep -- '--test both' | sort)" = "$(printf '  --test both [%s]\n' a-m ^a-m | sort)" ] || fail "6. a cut unit is not its two halves: $got"
+  got=$(cd "$ws" && CUTS='--test both [a-m]' && for i in $(seq 1 40); do units part "$i" 40; done | grep binary | sort)
+  [ "$got" = "$(printf 'not (binary(=both) & not test(/^[%s]/))\n' ^a-m a-m | sort)" ] || fail "6. the filters of the two halves: $got"
+  got=$(cd "$ws" && CUTS='--test both [a-m]' && units part 1 1)
+  [ "$got" = "$(cd "$ws" && units part 1 1)" ] || fail "6. a share with both halves runs less than the unit: $got"
+  if (cd "$ws" && CUTS='--lib [a-m]' && units list 2) 2> /dev/null; then fail "6. a cut of the unit tests passed"; fi
   # covered reads the messages of cargo clippy --tests --message-format=json: a target that cargo compiles as a test
   # has "test": true in its profile and no executable (clippy links nothing). The units of this workspace pass; a
   # test target in no unit fails; a library that a test target needs (not compiled as a test) is no test target.

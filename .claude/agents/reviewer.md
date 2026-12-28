@@ -38,9 +38,9 @@ Read the PR text and commit messages only after you formed your findings.
      its leftover issue) or that you cannot tell, with the reason; else "all
      met". Two new leftover issues of one lane in the PR body: a
      must-fix (one per lane and PR). A small finding never becomes an issue
-     of its own: in the diff it is a must-fix; outside it, you write one comment
-     on the open issue "<lane>: the ordinary gaps ..." that nobody works on (no
-     assignee, no PR), else on "Hardening v1.0: <lane>".
+     of its own: in the diff, step 4 judges it; outside it, one comment
+     on the open issue "<lane>: the ordinary gaps ..." with no
+     assignee and no PR, else on "Hardening v1.0: <lane>".
    - Not checked: what you did not run or read.
    A PR of `design/` alone: a must-fix is only what makes an implementer build
    the wrong thing (a wrong rule, route, field or state) or breaks a security rule. Figures, names
@@ -64,19 +64,23 @@ Read the PR text and commit messages only after you formed your findings.
    issue (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
    none for that lane: its second lane; never the "Close" issue; none at
    all, or an issue with no lane: the case is built now, a must-fix). In
-   doubt, the case is normal use: a must-fix (a reconnect or a retry of a
-   collector is normal use). A moved box that is the feature is a must-fix. An artefact of a parked issue
+   doubt, the case is normal use: a must-fix (a reconnect or a retry
+   is one). A moved box that is the feature is a must-fix. An artefact of a parked issue
    (a pinned schema, a pinned list or manifest, a held-out script, an exit
    row) that the PR body names under "Left for the harden phase" is no
    must-fix.
+   Never a must-fix: a sentence that misleads no implementer, a layout, a
+   rare display: repair it (step 5) or box it on the gaps issue.
+   Under about 200 lines, no writer, schema, journal or security: read
+   the diff and its callers, run nothing.
    The first read names every point. A later read checks that each open
    must-fix is repaired and reads in full the code that no read saw (a
    joined branch); a new must-fix is only: data lost, false or counted twice;
    a crash, a stall, memory without a bound; a broken security rule; a
-   feature of the PR that does not work; a red or unstable test. The rest:
-   "After the merge", and boxes in one comment on the gaps issue (step 3).
-5. Repair small points yourself: all must-fix together need at most about 50
-   lines of code outside tests, and no issue of the PR is `critical`. On the
+   feature of the PR that does not work; a red or unstable test. The rest: boxes on the gaps issue.
+5. Repair small points yourself, must-fix or not: together at most about 50
+   lines of code outside tests, no issue of the PR is `critical`, none of
+   the writer, the schema, the journal or security. On the
    head of the PR, each with its failing input as a test; `tools/gate fast`;
    push once to its branch. The report is then `Review: no must-fix`, `Head:`
    your commit, and a line `Repaired here:` for each. Else change nothing.
