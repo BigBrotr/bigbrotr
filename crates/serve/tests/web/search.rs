@@ -1,7 +1,6 @@
 //! The event list as the page of a search (docs/spec/web.md#search): its rows, its states and its budget, and the box that
 //! leads words there, over a socket.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bigbrotr_core::KindRuns;
