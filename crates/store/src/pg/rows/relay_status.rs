@@ -112,7 +112,7 @@ text_enum! {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick with their types, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [(&str, &str); 30] = [
+const TICK: [(&str, &str); 31] = [
     ("socket", "text"),
     ("class", "text"),
     ("probed_at", "timestamptz"),
@@ -352,7 +352,7 @@ pub async fn upsert_counted(
         let a = asked.get(&RelayId(u32::try_from(t.relay).ok()?));
         a.filter(today(at))
     };
-    let params: [&(dyn ToSql + Sync); 35] = [
+    let params: [&(dyn ToSql + Sync); 36] = [
         &rows.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
         &column(&rows, |t| t.relay),
         &column(&rows, |t| t.socket.as_str()),
