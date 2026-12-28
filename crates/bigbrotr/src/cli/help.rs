@@ -371,6 +371,23 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "stats relay-census",
+        &[
+            ("stats relay-census", "each of the last 30 days"),
+            ("stats relay-census --by software --month 2026-11", ""),
+        ],
+    ),
+    (
+        "stats one-group",
+        &[
+            ("stats one-group", "each of the last 12 months"),
+            (
+                "stats one-group --month 2026-11 --by country",
+                "the countries of a month",
+            ),
+        ],
+    ),
+    (
         "stats zaps",
         &[
             ("stats zaps", "each of the last 12 months"),

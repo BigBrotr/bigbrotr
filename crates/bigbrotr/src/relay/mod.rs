@@ -12,8 +12,11 @@ pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 
+use std::time::SystemTime;
+
 use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::relay_state::BEING_CHECKED;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::RelayUrl;
@@ -21,7 +24,7 @@ use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{Budget, Query, ReadError};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::Wall;
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Askers, Coordination};
 use bigbrotr_store::lookup::{self, CheckFilter, RelayFilter, SessionFilter};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::pg::rows::relay_status;
@@ -443,10 +446,50 @@ pub(crate) struct UnblockDoc {
     pub(crate) url: String,
     /// The number of the relay.
     pub(crate) relay_id: u32,
-    /// `dormant` after an unblock; the state that the relay kept when it was not `blocked`.
+    /// `active` when the relay was so before its block, else `dormant`; the state that the relay kept when it was not
+    /// `blocked`.
     pub(crate) state: RelayState,
     /// False when the relay was not `blocked`: nothing was written.
     pub(crate) changed: bool,
+    /// What asks the relay next; null when nothing was written.
+    pub(crate) next: Option<NextAsk>,
+}
+
+/// What asks a relay after its unblock. An open list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum NextAsk {
+    /// Collect connects to it at its next read of the registry.
+    Collect,
+    /// The census checks it, within about a minute.
+    Census,
+    /// Nothing: `[collect] relays` is a list without it.
+    NotListed,
+    /// Nothing: `[collect] networks` does not hold its network.
+    NetworkOff,
+    /// Nothing: the role that would ask it does not run.
+    NotRunning,
+}
+
+impl NextAsk {
+    /// Of the relay `url` that is now `state`, by the `config` of this installation and the roles that run.
+    fn of(url: &RelayUrl, state: RelayState, config: &config::Config, askers: Askers) -> NextAsk {
+        let is_listed = match config.measured() {
+            lookup::Relays::Discovered => true,
+            lookup::Relays::List(list) => list.contains(url),
+        };
+        if !is_listed {
+            NextAsk::NotListed
+        } else if !config.networks.contains(&url.network()) {
+            NextAsk::NetworkOff
+        } else if state == RelayState::Active && config.collects() && askers.collect {
+            NextAsk::Collect
+        } else if askers.census {
+            NextAsk::Census
+        } else {
+            NextAsk::NotRunning
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -609,17 +652,19 @@ fn relay_line(url: &str, relay: Option<u32>) -> String {
 }
 
 /// `relay unblock <relay>`: a `blocked` relay goes back, `active` when it was so before the block and else `dormant`,
-/// with the same id, and the next round checks it; a relay in another state is not written; a URL that is no relay
-/// exits 4.
-pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
+/// with the same id, and is asked again at once, by the role that runs; a relay in another state is not written; a URL
+/// that is no relay exits 4.
+pub(crate) fn unblock(input: &str, global: &Global, out: &Out) -> u8 {
     let url = match relay_reference(input, out) {
         Ok(url) => url,
         Err(code) => return code,
     };
     let done = with_coordination(out, |c| async move {
-        c.relay_unblock(&url, &Wall).await.map(|u| (url, u))
+        let unblocked = c.relay_unblock(&url, &Wall).await?;
+        let askers = c.askers(SystemTime::now()).await?;
+        Ok((url, unblocked, askers))
     });
-    let (url, unblocked) = match done {
+    let (url, unblocked, askers) = match done {
         Ok(done) => done,
         Err(code) => return code,
     };
@@ -628,9 +673,11 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
         Unblocked::NotBlocked { relay, state } => (relay, state, false),
         Unblocked::NoRelay => return Failure::no_relay(&url).print(out),
     };
+    let (config, _) = crate::file_to_read(global);
     let doc = UnblockDoc {
         format: UnblockFormat::V1,
         ok: true,
+        next: changed.then(|| NextAsk::of(&url, state, &config, askers)),
         url: url.as_str().to_owned(),
         relay_id: relay.0,
         state,
@@ -641,24 +688,32 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
 
 fn unblocked_text(doc: &UnblockDoc, style: &Style) -> String {
     let relay = relay_line(&doc.url, Some(doc.relay_id));
-    if doc.changed {
-        let state = render::form::word(&doc.state);
-        let of = |state| match state {
-            RelayState::Active => {
-                "a collect that reads it connects to it at its next registry read"
-            }
-            _ => "a census that measures it checks it in its next round",
-        };
-        format!(
-            "{} {relay} · {state} · unblocked, being checked\n  {}\n",
-            style.ok(),
-            of(doc.state)
-        )
-    } else {
-        format!(
-            "{} {relay} · {}, not blocked: nothing changed\n",
-            style.ok(),
-            render::form::word(&doc.state)
-        )
-    }
+    let state = render::form::word(&doc.state);
+    let (is, next) = match doc.next {
+        None => {
+            let ok = style.ok();
+            return format!("{ok} {relay} · {state}, not blocked: nothing changed\n");
+        }
+        Some(NextAsk::Collect) => (
+            BEING_CHECKED,
+            "collect connects to it at its next read of the registry, within a minute",
+        ),
+        Some(NextAsk::Census) => (
+            BEING_CHECKED,
+            "the census checks it within about a minute, and its state is known a few minutes later",
+        ),
+        Some(NextAsk::NotListed) => (
+            "unblocked",
+            "nothing asks it: [collect] relays of bigbrotr.toml is a list without it",
+        ),
+        Some(NextAsk::NetworkOff) => (
+            "unblocked",
+            "nothing asks it: [collect] networks of bigbrotr.toml does not hold its network",
+        ),
+        Some(NextAsk::NotRunning) => (
+            "unblocked",
+            "it is checked once the census runs: bigbrotr status says why it does not",
+        ),
+    };
+    format!("{} {relay} · {state} · {is}\n  {next}\n", style.ok())
 }

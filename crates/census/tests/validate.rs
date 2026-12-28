@@ -1400,7 +1400,7 @@ async fn sockets_read_in_the_turn() {
     let mut checks = Checks::new(&census.net, STILL, None);
     let (holder, checked) = held
         .run(
-            checks.round(&census.store, &census.clock, T0, T0 + 5 * MIN),
+            Box::pin(checks.round(&census.store, &census.clock, T0, T0 + 5 * MIN)),
             async {
                 held.answered(2).await;
                 held.release();
@@ -1529,6 +1529,7 @@ async fn an_ended_round_waits_for_no_turn() {
         .run(
             async {
                 let checked = checks.round(&census.store, &census.clock, T0 - 5 * MIN, T0);
+                let checked = Box::pin(checked);
                 assert_eq!(checked.await.unwrap().rows, Vec::new());
                 held.release();
             },

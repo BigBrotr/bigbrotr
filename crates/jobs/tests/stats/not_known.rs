@@ -117,6 +117,7 @@ async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
         "delay" delay, "deletions" deletions, "overlap" overlap, "arrival-spread" arrival_spread,
         "spot-checks" spot_checks, "deletion-compliance" deletion_compliance, "no-holder-left" no_holder_left,
         "selective-absence" selective_absence, "relay-reach" relay_reach, "summary" summary, "zaps" zaps,
+        "relay-census" relay_census, "one-group" one_group,
     ];
     all.push((
         "cited",

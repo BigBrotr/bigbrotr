@@ -539,7 +539,7 @@ pub struct LimitedRounds {
     /// The span up to now that is counted, as `24h`.
     pub last: String,
     // docs/spec/census.md#health-evidence.
-    /// The rounds whose outcome is `limited`.
+    /// The rounds of the census whose outcome is `limited`, those of `open_success` in this span.
     pub count: u64,
     /// The answer of the last of them; null with `count` 0.
     pub answer: Option<LimitedAnswer>,
