@@ -170,12 +170,15 @@ async fn csv_equals_cli() {
             walked.push(question.to_owned());
         }
     }
-    assert_eq!(files, 16);
-    // a statistic and the registry: the two kinds of cursor
-    assert!(
-        walked.len() > 1 && walked.iter().any(|question| question == "relays"),
-        "{walked:?}"
-    );
+    assert_eq!(files, 18);
+    // the registry and the statistics have a cursor of their own, and the days and the groups of the relays one in the
+    // order of their numbers
+    for question in ["relays", "relay-census", "one-group"] {
+        assert!(
+            walked.iter().any(|of| of == question),
+            "{question}: {walked:?}"
+        );
+    }
 }
 
 /// Property (`http::with_and_compare`): `with=relays` on the list of the events and the key `with` of the body of a POST

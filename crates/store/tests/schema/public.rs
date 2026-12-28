@@ -351,8 +351,7 @@ fn public_reader_is_the_one_of_the_spec() {
 }
 
 /// What the core reads for the operator or for collect alone, each with its use: no grant of the anonymous reader.
-const OF_THE_OPERATOR: [(&str, &str); 3] = [
-    ("hosts", "the counts of `status census`"),
+const OF_THE_OPERATOR: [(&str, &str); 2] = [
     (
         "rank_edges",
         "the graph of the estimates, which serve reads as `reader`",

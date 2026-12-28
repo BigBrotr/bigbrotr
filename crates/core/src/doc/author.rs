@@ -9,7 +9,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Links, Missing, Stored};
+use super::{Links, Missing, RelaysBucket, Stored};
 
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
@@ -47,6 +47,15 @@ pub struct AuthorDoc {
     /// The relays where the author's events are found (`author_relay`), the most events first; null when one of the
     /// events was first written on a day without provenance, for a one-time key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
+    /// On how many relays each event of the last 90 days was seen; null before the first closed day (`not_yet`), for a
+    /// one-time key (`not_measured`), when the record names a relay of none of them (`not_recorded`), when there is none
+    /// and collect does not run (`not_collected`), and alone when it does not fit the budget of the request
+    /// (`over_budget`).
+    pub relays_per_event: Option<RelaysPerEvent>,
+    /// The newest requests of the author to delete, and what the relays did since; null when none is stored and kind 5 is
+    /// not collected (`not_collected`), and it alone when it does not fit the budget of the request (`over_budget`) and
+    /// while the locator is incomplete (`not_measured`).
+    pub deletions: Option<DeletionRequests>,
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
     /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
     pub months: Option<Vec<MonthEvents>>,
@@ -66,6 +75,72 @@ pub struct AuthorDoc {
     pub missing: Missing,
     pub as_of_ms: i64,
     pub links: Links,
+}
+
+/// The events of the author of the last 90 days by the number of relays that this installation saw holding them: at
+/// most the newest 2,000 of that time, those that the outbox check can count, whatever became of them since.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RelaysPerEvent {
+    /// The events counted, the newest first: 2,000 at most.
+    pub events: u64,
+    /// The events of those 90 days, also those over the 2,000.
+    pub of_events: u64,
+    /// Those of `events` of which the record names no relay (`[storage] provenance`, a prune of the sightings, an
+    /// import with none): in no other number here.
+    pub not_recorded: u64,
+    /// The events by the number of relays, the fewest first, in the shape of `bigbrotr.stats.replication/1`.
+    pub buckets: Vec<RelaysBucket>,
+    /// The events seen on one relay only.
+    pub on_one_relay: u64,
+    /// The events with a declared write relay at their `created_at`, by the lists that this installation stored; null, as
+    /// `on_no_declared`, with the word of `relay_list` when it has one and no list of that time is stored with its tags.
+    pub declared: Option<u64>,
+    /// Those of `declared` seen on none of these relays.
+    pub on_no_declared: Option<u64>,
+}
+
+/// The newest deletion requests of the author, 20 at most, and what the relays did since.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeletionRequests {
+    /// The stored deletion requests of the author, also those over the 20.
+    pub requests: u64,
+    /// The newest first.
+    pub items: Vec<DeletionRequest>,
+}
+
+/// A deletion request (kind 5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeletionRequest {
+    /// The event id of the request, lower-case hex.
+    pub id: String,
+    pub created_at: u64,
+    /// The `e` and `a` tags of the request, also those over the ten of `targets`; null when it is stored without its tags.
+    pub named: Option<u64>,
+    /// The first ten of them.
+    pub targets: Vec<DeletionTarget>,
+}
+
+/// What a deletion request names, and the relays that were seen holding it, by what the record says of them after the
+/// request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeletionTarget {
+    /// The id of an `e` tag or the coordinate of an `a` tag.
+    pub target: String,
+    /// The event that it names: for a coordinate its newest version up to the request. Null when no published event of the
+    /// author is stored there.
+    pub event: Option<String>,
+    /// The kind number; null with `event`.
+    pub kind: Option<u16>,
+    /// Relays that did not return the event when asked after the request, or that hold nothing as old as it since; null
+    /// with `event`, as the three below.
+    pub not_returned: Option<u64>,
+    /// Relays that still gave it after the request. A relay may never have received the request.
+    pub still_served: Option<u64>,
+    /// Relays of which only an id came after the request: they said that they have the event and were not asked for it.
+    pub still_announced: Option<u64>,
+    /// The other relays: since the request no copy came from them, and no audit says that they lost it. An answer to a
+    /// request for the event by its id is not read here: `bigbrotr.stats.deletion_compliance/1` counts it.
+    pub not_known: Option<u64>,
 }
 
 /// The current kind 0; `content` is null at `lean` and `meta`.

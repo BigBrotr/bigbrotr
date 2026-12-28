@@ -487,9 +487,9 @@ struct Request {
     id: Html,
     path: String,
     at: Html,
-    /// The relays that had the event: not returned when asked after the request, still served, not known since. `None`: no
-    /// relay had it, nothing says it, or the page does not have them all.
-    since: Option<[u64; 3]>,
+    /// The relays that had the event: not returned when asked after the request, still served, still announced, not known
+    /// since. `None`: no relay had it, nothing says it, or the page does not have them all.
+    since: Option<[u64; 4]>,
 }
 
 fn requests(doc: &EventDoc, seen: &[EventRelay], is_all: bool) -> Vec<Request> {
@@ -508,24 +508,36 @@ fn requests(doc: &EventDoc, seen: &[EventRelay], is_all: bool) -> Vec<Request> {
             at: fmt::created_at(request.created_at),
             since: is_all
                 .then(|| since(seen, ms))
-                .filter(|counts| *counts != [0; 3]),
+                .filter(|counts| *counts != [0; 4]),
         })
     });
     requests.collect()
 }
 
-/// The relays with a sighting, by what the record says of them after `ms`.
-fn since(seen: &[EventRelay], ms: i64) -> [u64; 3] {
-    let mut counts = [0; 3];
+/// The relays with a sighting, by what the record says of them after `ms`. A relay that gave the event since, and after its
+/// last removal, still served it; one that gave its id alone still announced it.
+fn since(seen: &[EventRelay], ms: i64) -> [u64; 4] {
+    let mut counts = [0; 4];
     for item in seen.iter().filter(|item| !item.sightings.is_empty()) {
         let is_lost = item.absent_as_of_ms.is_some_and(|at_ms| at_ms >= ms);
-        let returned = (item.transitions.iter())
-            .any(|t| t.at_ms >= ms && matches!(t.change, TransitionState::Back));
-        let given = item.sightings.iter().any(|s| s.first_seen_ms >= ms);
+        let lost = item
+            .transitions
+            .iter()
+            .rfind(|t| t.change == TransitionState::Gone);
+        let from = lost.map_or(ms, |t| ms.max(t.at_ms.saturating_add(1)));
+        let backs = item.transitions.iter().map(|t| (t.at_ms, t.method));
+        let given = item
+            .sightings
+            .iter()
+            .map(|s| (s.first_seen_ms, Some(s.method)));
+        let methods = backs.chain(given).filter(|(at_ms, _)| *at_ms >= from);
+        let methods: Vec<Method> = methods.filter_map(|(_, method)| method).collect();
         let place = match item.presence {
             PresenceWord::Absent if is_lost => 0,
-            PresenceWord::Served | PresenceWord::Announced if returned || given => 1,
-            _ => 2,
+            PresenceWord::Absent | PresenceWord::Unknown => 3,
+            _ if methods.iter().any(|method| *method != Method::Neg) => 1,
+            _ if !methods.is_empty() => 2,
+            _ => 3,
         };
         if let Some(count) = counts.get_mut(place) {
             *count += 1;
@@ -1254,7 +1266,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::Access;
-    use bigbrotr_core::doc::{EventRelaysDoc, RetentionCause, RetentionProof};
+    use bigbrotr_core::doc::{EventRelaysDoc, RetentionCause, RetentionProof, Transition};
 
     use super::*;
 
@@ -1301,8 +1313,8 @@ mod tests {
         let words = format!("<span class=\"d\">1</span>&nbsp;· <code>deleted</code> {word})");
         assert!(page.as_str().contains(&words), "{page}");
         let audit_ms = 1_796_224_200_000;
-        assert_eq!(since(&relays.items, audit_ms), [1, 0, 0]);
-        assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
+        assert_eq!(since(&relays.items, audit_ms), [1, 0, 0, 0]);
+        assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 0, 1]);
     }
 
     // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login:
@@ -1460,8 +1472,35 @@ mod tests {
         let shown: Vec<_> = rows.iter().map(of).collect();
         assert_eq!(shown, [(gone.session, "horizon", cause)]);
         let since = |ms| super::since(std::slice::from_ref(&item), ms);
-        assert_eq!(since(gone.at_ms), [1, 0, 0]);
-        assert_eq!(since(gone.at_ms + 1), [0, 0, 1]);
+        assert_eq!(since(gone.at_ms), [1, 0, 0, 0]);
+        assert_eq!(since(gone.at_ms + 1), [0, 0, 0, 1]);
+
+        // The relay has it again: a walk got the event, and a set of ids announced it. What came before a removal is over.
+        let back = |method, at_ms| Transition {
+            change: TransitionState::Back,
+            at_ms,
+            session: 1,
+            cause: None,
+            method: Some(method),
+        };
+        let at_ms = gone.at_ms;
+        let of = |transitions: Vec<Transition>, ms| {
+            let mut item = item.clone();
+            (item.presence, item.absent_as_of_ms) = (PresenceWord::Served, None);
+            item.transitions = transitions;
+            super::since(&[item], ms)
+        };
+        for (method, want) in [(Method::Req, [0, 1, 0, 0]), (Method::Neg, [0, 0, 1, 0])] {
+            assert_eq!(of(vec![gone, back(method, at_ms + 1)], at_ms), want);
+        }
+        let lost_between = vec![
+            back(Method::Req, at_ms - 1),
+            gone,
+            back(Method::Neg, at_ms + 1),
+        ];
+        assert_eq!(of(lost_between, at_ms - 1), [0, 0, 1, 0]);
+        let later = vec![back(Method::Neg, at_ms), back(Method::Req, at_ms + 1)];
+        assert_eq!(of(later, at_ms), [0, 1, 0, 0]);
     }
 
     // Property: the parts of a content are its whole text in its order, with each address apart, and a cut falls between

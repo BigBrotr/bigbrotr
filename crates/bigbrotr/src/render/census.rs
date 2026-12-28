@@ -230,7 +230,7 @@ fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     }
     if silent > 0 {
         let silent = counted(style, silent, "active relay", "active relays");
-        let why = "checked less often than every 2 h, no live socket";
+        let why = "not checked every 2 h, no live socket";
         lines.push(vec![format!("{silent} not announced: {why}")]);
     }
     if !lines.is_empty() {
