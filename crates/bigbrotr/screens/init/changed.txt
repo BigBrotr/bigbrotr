@@ -38,7 +38,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
   ! about 793 GB of history with its text index does not fit: 466 GB free, and
     history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of
-    it, large contents that people do not read. Narrower: 180d (about 306 GB).
+    it, large contents that people do not read. Narrower: 180d (about 377 GB).
 
 ? 4/4 Memory for the whole installation (need: 7GB)                   [7GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -60,27 +60,29 @@ these answers do not fit this machine
     to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?                                 [all] 180d
-  → 350 M events: about 133 to 149 GB once, about 22 to 25 GB a month
-    text index about 30 GB once, then about 5.1 GB a month
-    download: at most 1.5 to 3.0 TB once, about 8 to 13 days
+  → 430 M events: about 164 to 183 GB once, about 22 to 25 GB a month
+    of it 35 GB are older profiles, contact and relay lists
+    text index about 37 GB once, then about 5.1 GB a month
+    download: at most 1.8 to 3.7 TB once, about 10 to 16 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 8 months
+    this disk reaches the history guard in about 6 months
 
 ? 4/4 Memory for the whole installation (need: 3GB)                   [3GB]
   → live first: 20 live sockets, then 20 for history
 
 summary
-  history   180 days · about 133 to 149 GB once, then about 22 to 25 GB a month
-  disk      history guard in about 8 months (estimate)
-            text index about 30 GB once, then about 5.1 GB a month
+  history   180 days · about 164 to 183 GB once, then about 22 to 25 GB a month
+            of it 35 GB are older profiles, contact and relay lists
+  disk      history guard in about 6 months (estimate)
+            text index about 37 GB once, then about 5.1 GB a month
             none with --search off
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
-  traffic   live about 230 GB a month · history 1.5 to 3.0 TB once (estimate)
+  traffic   live about 230 GB a month · history 1.8 to 3.7 TB once (estimate)
             to cap it: transfer_per_month in [resources]
   memory    3GB, the computed need · 6.9 GB available
   setup     backup none · notify off · heartbeat off
-            a backup target needs about 181 GB, then about 25 GB a month
+            a backup target needs about 216 GB, then about 25 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml, bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr,
   README

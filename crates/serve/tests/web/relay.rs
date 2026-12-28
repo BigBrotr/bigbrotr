@@ -5,13 +5,18 @@ use std::sync::Arc;
 
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::time::created_month;
+use bigbrotr_core::url::canonical;
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::chain::Wall;
+use bigbrotr_store::coordination::Coordination;
 use serde_json::Value;
 
 use crate::common::{AGENT, OPS, app, asked, get, start};
 use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
-use crate::watched::{ALIAS, ONION, TWIN, cell, hrefs, page, percent, rows, serve, watched, words};
+use crate::watched::{
+    ALIAS, ONION, TWIN, cell, chosen, hrefs, page, percent, rows, serve, watched, words,
+};
 
 const ONE: &str = "/relays/wss/r1.example";
 
@@ -39,6 +44,55 @@ fn second(ms: &Value) -> String {
     let day = web::fmt::day(ms.div_euclid(86_400_000));
     let s = ms.rem_euclid(86_400_000) / 1_000;
     format!("{day} {:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
+}
+
+// Property (`web::relay_choice`): the fact sheet says what a person chooses a relay by in the words of its document: its
+// place among the relays of its network, what it asks for and did with a written event, how far back an audit found it,
+// the live events that came from it first, and the authors that name it. A row that has no value is not drawn, and what was
+// not measured has its word. Source of truth: `/v1/relays/{relay}` over the same socket, and the rows of `chosen` by hand.
+#[tokio::test]
+async fn relay_choice() {
+    let db = chosen().await;
+    let addr = serve(&db).await;
+    let sheet = async |relay: &str| {
+        let found = shown(addr, &format!("/relays/wss/{relay}")).await;
+        words(within(&found, "sheet"))
+    };
+    let (eight, nine) = (sheet("r8.example").await, sheet("r9.example").await);
+    let doc = json(addr, "/v1/relays/wss/r8.example").await;
+    let audited = second(&doc["keeps"]["audited_ms"])[..10].to_owned();
+    for fact in [
+        "Reads: open, as the last check saw".to_owned(),
+        "Writes: stored, kept 24 h".to_owned(),
+        format!("Goes back: 90 d measured audited {audited}"),
+        "Came from it first: 25.0 % of 20 live events of 2026-11".to_owned(),
+        "Declared by: 1,234 authors name it".to_owned(),
+    ] {
+        assert!(eight.contains(&fact), "{fact}: {eight}");
+    }
+    for fact in [
+        "Reads: a login (NIP-42), as it asked here",
+        "Writes: refused",
+        "Goes back: no limit seen",
+        "Declared by: 1 author names it",
+    ] {
+        assert!(nine.contains(fact), "{fact}: {nine}");
+    }
+    for none in ["Came from it first", "Place by that share"] {
+        assert!(!nine.contains(none), "{none}: {nine}");
+    }
+    let place = &json(addr, "/v1/relays/wss/r1.example").await["reach"];
+    let place = format!(
+        "Place by that share: {} of {} clearnet relays with a share",
+        place["place"].as_u64().unwrap(),
+        place["places"].as_u64().unwrap()
+    );
+    let watched = sheet("r1.example").await;
+    assert!(watched.contains(&place), "{place}: {watched}");
+    let one = sheet("r10.example").await;
+    for fact in ["Writes: not tested", "Goes back: not audited"] {
+        assert!(one.contains(fact), "{fact}: {one}");
+    }
 }
 
 // Property (`web::relay_page_blocks`): each block of each tab of a relay that is watched in every way says the fields of
@@ -342,6 +396,43 @@ async fn relay_page_of_each_state() {
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
     }
+}
+
+// Property (`web::relay_unblocked`): a relay that a user blocked and unblocked is "unblocked, being checked" on its page
+// and in the list until a check, with the state that it had, also when its checks failed before the block, and no page
+// says that it is down or checked once a day. One in a run of refusals still refuses, as `relay show` says, in both.
+// Source of truth: docs/spec/census.md#sentence; 10 was active and 19 dormant, and 4 refuses since 10 days.
+#[tokio::test]
+async fn relay_unblocked() {
+    let db = watched().await;
+    let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let failed = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  SELECT id, now() - interval '1 day', state, state, 'unknown', 'failed', 'round', 1 \
+                  FROM relay WHERE id IN (10, 19)";
+    crate::world::pg(&db, failed).await;
+    let urls = ["wss://r10.example", "wss://r19.example"];
+    for url in urls.into_iter().chain(["wss://r4.example"]) {
+        let url = canonical(url).unwrap();
+        user.relay_block(&url, &Wall).await.unwrap();
+        user.relay_unblock(&url, &Wall).await.unwrap();
+    }
+    let addr = serve(&db).await;
+    let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
+    let list = of("/relays?view=directory&scope=known&state=active,dormant&limit=100").await;
+    for (url, state) in urls.iter().zip(["active", "dormant"]) {
+        let page = of(&format!("/relays/{}", url.replacen("://", "/", 1))).await;
+        let said = format!("{state}unblocked, being checked");
+        assert!(page.contains(&said), "{said}: {page}");
+        assert!(!page.contains("once a day"), "{page}");
+        let host = url.strip_prefix("wss://").unwrap();
+        let row = list.rsplit(host).next().unwrap();
+        assert!(row.starts_with(&said), "{host}: {row}");
+    }
+    let refuses = "activerefuses this installation since 20";
+    let page = of("/relays/wss/r4.example").await;
+    assert!(page.contains(refuses), "{page}");
+    let row = list.rsplit("r4.example").next().unwrap();
+    assert!(row.starts_with(refuses), "{row}");
 }
 
 // Property (`web::relay_summary_reads`): the summary names the document of the relay and that of its statistics, and no

@@ -378,6 +378,7 @@ mod tests {
             served: 0,
             depth_limit: None,
             covered,
+            present: Vec::new(),
             revisited: None,
             broad_filters: false,
             probed_at: None,

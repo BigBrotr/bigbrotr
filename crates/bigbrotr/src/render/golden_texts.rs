@@ -6,10 +6,11 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Missing, MissingWord, RelayDoc,
-    RelayState, RelaysDoc, RoleState, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
+    RelayDoc, RelayState, RelaysDoc, RoleState, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Words};
+use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
@@ -28,6 +29,7 @@ use super::examples::{
 };
 use super::form::Listing;
 use super::prune::prune as prune_text;
+use super::refetch::refetch;
 use super::relay::relay;
 use super::screens::{PIPE, Reference, TTY};
 use super::status::{backup_part, relays_part, tests as of_status};
@@ -52,6 +54,68 @@ pub(super) fn references() -> Vec<Reference> {
     all.extend(event_references());
     all.extend(ops_references());
     all
+}
+
+/// What `refetch` plans, starts and stops, and the kinds that it finds nothing of.
+fn refetches() -> [(&'static str, &'static str, RefetchDoc); 6] {
+    let plan = |kind, from: &[&str], (events, no_holder), content_bytes| KindPlan {
+        kind,
+        level: "full".to_owned(),
+        from: Some(from.iter().map(|l| (*l).to_owned()).collect()),
+        events: Some(events),
+        no_holder: Some(no_holder),
+        content_bytes: Some(content_bytes),
+    };
+    let long = plan(30_023, &["lean"], (481_220, 2_317), 1_200_000_000);
+    let notes = plan(1, &["lean", "meta"], (1, 1), 0);
+    let profiles = plan(0, &[], (0, 0), 0);
+    let stopped = KindPlan {
+        from: None,
+        events: None,
+        no_holder: None,
+        content_bytes: None,
+        ..long.clone()
+    };
+    let doc = |action, kinds| RefetchDoc {
+        format: RefetchFormat::V1,
+        ok: true,
+        action,
+        // 2024-01-01
+        since: (action != Action::Cancelled).then_some(1_704_067_200),
+        kinds,
+    };
+    [
+        (
+            "refetch/dry-run",
+            "bigbrotr refetch --kinds 30023 --since 2024-01 --dry-run",
+            doc(Action::Planned, vec![long.clone()]),
+        ),
+        (
+            "refetch/started",
+            "bigbrotr refetch --kinds 30023 --since 2024-01",
+            doc(Action::Started, vec![long.clone()]),
+        ),
+        (
+            "refetch/kinds",
+            "bigbrotr refetch --kinds 30023,1,0 --since 2024-01",
+            doc(Action::Started, vec![long, notes, profiles]),
+        ),
+        (
+            "refetch/none",
+            "bigbrotr refetch --kinds 40-49 --since 2024-01",
+            doc(Action::Started, Vec::new()),
+        ),
+        (
+            "refetch/cancel",
+            "bigbrotr refetch --cancel",
+            doc(Action::Cancelled, vec![stopped]),
+        ),
+        (
+            "refetch/cancel-none",
+            "bigbrotr refetch --cancel",
+            doc(Action::Cancelled, Vec::new()),
+        ),
+    ]
 }
 
 fn relay_references() -> Vec<Reference> {
@@ -93,6 +157,12 @@ fn relay_references() -> Vec<Reference> {
     let show_far = format!("bigbrotr relay show {far}");
     vec![
         Reference::new("relay/list", list, &relay_page(true), relays),
+        Reference::new(
+            "relay/list-detail",
+            format!("{list} -v"),
+            &relay_page(true),
+            relays,
+        ),
         Reference::new("relay/list-largest", list, &largest_list, relays),
         Reference::new(
             "relay/list-empty",
@@ -139,6 +209,8 @@ fn relay_references() -> Vec<Reference> {
             &left_relay(RoleState::Late, 47),
             relay,
         ),
+        Reference::new("relay/show-cdn", show, &cdn_relay(), relay),
+        Reference::new("relay/show-unblocked", show, &unblocked_relay(), relay),
         Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new(
             "relay/show-spent",
@@ -216,6 +288,7 @@ fn login_relay(auth: bool) -> RelayShown {
     relay["health"] = "unknown".into();
     relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
     relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
+    relay["access"] = json!({ "asks": ["auth"], "stated": [], "seen": ["auth"] });
     relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
         "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
     RelayShown {
@@ -279,7 +352,40 @@ fn shown(relay: RelayDoc) -> RelayShown {
     }
 }
 
-/// The first hour of a relay: no check, no session and no row of collect.
+/// A relay behind a CDN that asks for a login in its answers alone, keeps no test event and serves direct messages.
+fn cdn_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["latest"]["open"]["cdn"] = "cloudflare".into();
+    relay["latest"]["net"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "asn": 13335,
+        "as_org": "Cloudflare", "prefix": "203.0.113.0/24", "edge": true });
+    relay["latest"]["ssl"] = json!({ "at_ms": READ_AT, "status": "fail", "reason": "tls", "verify": "expired",
+        "not_after_ms": 1_796_000_000_000_i64, "issuer": "Let's Encrypt" });
+    relay["latest"]["nip11"]["conformance_errors"] = json!(["cors", "type:supported_nips"]);
+    relay["latest"]["nip11"]["declared_nips"] = Value::Null;
+    relay["latest"]["dns"]["aaaa"] = json!(["2001:db8::45"]);
+    relay["access"] =
+        json!({ "asks": ["auth", "payment"], "stated": ["payment"], "seen": ["auth"] });
+    relay["writes"] =
+        json!({ "word": "gone", "age_s": 86_400, "reason": null, "at_ms": READ_AT - 60 * MINUTE });
+    relay["dm_without_auth"] = json!({ "last": "30d", "events": 12, "as_of": "2026-12-08" });
+    relay["missing"] = json!({});
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// A relay that a user unblocked, before anything checked it again.
+fn unblocked_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "unknown".into();
+    relay["state_reason"] = "relay-unblock".into();
+    relay["latest"]["net"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "asn": 64500,
+        "as_org": "Example Hosting", "prefix": "203.0.113.0/24", "edge": false });
+    relay["latest"]["geo"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "country": "DE", "cdn": null });
+    relay["writes"] = json!({ "word": "refused", "age_s": null, "reason": "blocked", "at_ms": READ_AT - 60 * MINUTE });
+    relay["missing"] = json!({});
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// The first hour of a relay: no check, no audit, no session and no row of collect.
 fn new_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.health = Some(Health::Unknown);
@@ -293,13 +399,25 @@ fn new_relay() -> RelayShown {
     let r = &mut doc.received;
     (r.last_24h, r.total) = (0, 0);
     (r.announced.last_24h, r.announced.total) = (0, 0);
-    (doc.latest.open, doc.latest.read) = (None, None);
     doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
     let o = &mut doc.open_success;
     (o.ok, o.limited, o.refused, o.unknown, o.attempted) = (0, 0, 0, 0, 0);
     doc.collection = None;
+    doc.latest = Latest::default();
+    (doc.access, doc.writes, doc.keeps) = (None, None, None);
+    (doc.declared_by, doc.dm_without_auth, doc.reach) = (None, None, None);
+    doc.missing = Missing(
+        [
+            ("access", MissingWord::NotMeasured),
+            ("writes", MissingWord::NotTested),
+            ("keeps", MissingWord::NotAudited),
+            ("declared_by", MissingWord::NotYet),
+        ]
+        .map(|(path, word)| (path.to_owned(), word))
+        .into(),
+    );
     RelayShown {
         relay: doc,
         now: None,
@@ -412,6 +530,7 @@ fn dormant_relay() -> RelayShown {
     doc.refused.words = Some(Words::Refuses);
     doc.state_reason = "refused-30d".to_owned();
     doc.refused.since_ms = Some(1_790_899_200_000);
+    doc.refused.answer = Some(serde_json::from_value(json!({ "blocked": false })).unwrap());
     doc.live = None;
     if let Some(history) = doc.collection.as_mut().and_then(|c| c.history.as_mut()) {
         (history.reach.state, history.reach.state_ms) = (None, None);
@@ -640,6 +759,9 @@ fn ops_references() -> Vec<Reference> {
             prune_text,
         ),
     ];
+    for (name, typed, doc) in refetches() {
+        all.push(Reference::new(name, typed, &doc, refetch));
+    }
     for (name, doc) in [
         ("rebuild/statistics", rebuilt_statistics()),
         ("rebuild/locator", rebuilt_locator()),
@@ -681,6 +803,35 @@ fn relay_item(
         "removals": null, "history": null, "reach": null, "missing": {},
         "links": { "self": "/v1/relays/x" }
     })
+}
+
+/// What a person who chooses a relay asks of it, on the first relays of a page: every fact there, a relay that asks for a
+/// login and refuses, one that sells its writes and keeps by kind; the others were not measured.
+fn facts(items: &mut [Value]) {
+    let asks = |asks: Value| json!({ "asks": asks, "stated": asks, "seen": asks });
+    let written = |word: &str, age: Option<u64>| json!({ "word": word, "age_s": age, "reason": null, "at_ms": 1_796_770_800_000_i64 });
+    let declared = |authors: u64, share: Option<f64>| json!({ "authors": authors, "events_share": share, "as_of": "2026-12-08" });
+    let known = [
+        json!({ "access": asks(json!([])), "writes": written("kept", Some(86_412)),
+                "keeps": { "audited_ms": 1_796_771_000_000_i64, "horizon_s": 7_776_000, "observed_ms": null,
+                           "declared": [{ "time": 31_536_000 }] },
+                "declared_by": declared(41_207, Some(0.64)) }),
+        json!({ "access": asks(json!(["auth"])), "writes": written("refused", None),
+                "keeps": { "audited_ms": 1_796_771_000_000_i64, "horizon_s": null, "observed_ms": null, "declared": null },
+                "declared_by": declared(1, None),
+                "dm_without_auth": { "last": "30d", "events": 1_204, "as_of": "2026-12-08" } }),
+        json!({ "access": asks(json!(["payment"])), "writes": written("readable_late", None),
+                "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null,
+                           "declared": [{ "kinds": [1, 7], "time": 7_776_000 }] },
+                "declared_by": declared(0, None) }),
+    ];
+    let unknown = json!({ "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null, "declared": null },
+                          "missing": { "access": "not_measured", "writes": "not_tested", "keeps.audited_ms": "not_audited" } });
+    let all = known.into_iter().chain(std::iter::repeat(unknown));
+    for (item, facts) in items.iter_mut().zip(all) {
+        let item = item.as_object_mut().unwrap();
+        item.extend(facts.as_object().unwrap().clone());
+    }
 }
 
 /// A page of six relays of 1,482, with the `counts` and the `next` of the `--json` line of docs/spec/cli.md#relay;
@@ -733,6 +884,10 @@ fn relay_page(v04: bool) -> RelaysDoc {
         ),
         relay_item("wss://relay.example.net", "down", None, None, seen(0, None)),
     ];
+    let mut items = items;
+    if v04 {
+        facts(&mut items);
+    }
     serde_json::from_value(json!({
         "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
         "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
@@ -1119,8 +1274,9 @@ fn a_pipe_is_never_cut() {
 }
 
 /// render::relay_list_pipe_has_every_field. Property: in a pipe `relay list` prints every field of each row, separated
-/// by tabs, uncut and with no mark, at any width. Source of truth: docs/spec/cli.md#output, the row "Pipe or file", and
-/// the values of the page.
+/// by tabs, uncut and with no mark, at any width; the last four are what the relay asks, does with an event, keeps, and
+/// how many authors name it, each in its word where it was not measured. Source of truth: docs/spec/cli.md#output, the
+/// row "Pipe or file", and the values of the page.
 #[test]
 fn relay_list_pipe_has_every_field() {
     let mut page = relay_page(true);
@@ -1131,9 +1287,9 @@ fn relay_list_pipe_has_every_field() {
     bare.events_30d = None;
     page.items.push(bare);
     let want = format!(
-        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\n\
-         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\n\
-         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\n"
+        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, 365 d declared\t41207\n\
+         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen\t1\n\
+         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured by this installation\tnot tested\tnot audited\t—\n"
     );
     for width in [80, 200] {
         let pipe = Style {
@@ -1255,7 +1411,7 @@ fn provenance_off_not_recorded() {
     let (_, after) = text.split_once("client nostrudel").unwrap();
     let (marks, after) = after.split_once("\n\n").unwrap();
     assert!(
-        marks.contains("no request of its author to delete it"),
+        marks.contains("no stored request of its author to delete it"),
         "{marks}"
     );
     assert_eq!(after.trim(), "provenance not recorded in this period");
@@ -1738,6 +1894,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         marked: None,
         import: None,
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         samples_months: Vec::new(),
@@ -1806,6 +1963,7 @@ fn pruned_import() -> PruneDoc {
             start_over: Vec::new(),
         }),
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         months: [202_311, 202_312]

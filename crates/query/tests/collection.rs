@@ -16,6 +16,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::session::Status;
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
 use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -428,10 +429,11 @@ async fn said(db: &TempDb, states: &[(u32, &str)], at_ms: i64, more: &str) {
 
 // Property: how far back a relay is comes from what its sessions covered and live read, whatever they asked and whatever
 // `since` is; a session that covered nothing changes only the status, and a revisit covers as any other session, but its
-// status says nothing and it alone is no history. Collect says whether it goes on: with no row there is no word; a state
-// stands with the time of the tick, and `asking` is `stopped` once collect stopped or was killed, or the disk holds
-// history. Up to now counts as read only for two days. Source of truth: docs/spec/api.md#res-relay, the sessions of
-// `installation`, and the wall clock before and after each answer.
+// status says nothing and it alone is no history; a session of the present state of people is no history at all, whatever
+// it covered. Collect says whether it goes on: with no row there is no word; a state stands with the time of the tick,
+// and `asking` is `stopped` once collect stopped or was killed, or the disk holds history. Up to now counts as read only
+// for two days. Source of truth: docs/spec/api.md#res-relay, the sessions of `installation`, and the wall clock before
+// and after each answer.
 #[tokio::test]
 async fn history_reach() {
     let db = installation().await;
@@ -466,6 +468,23 @@ async fn history_reach() {
     for (id, relay) in [(9, 3), (10, 2)] {
         let session = (id, relay, "req");
         self::session(&db, session, &filter, day, (at + 2, at + 3), "interrupted").await;
+    }
+    let c = history(C).await.unwrap();
+    assert_eq!(
+        (c.reach, c.last_status),
+        (of_c(UNCOVERED_C - DAY), Some(Status::Violation))
+    );
+    assert_eq!(history(B).await, None);
+
+    // of C and of B: old profiles and lists alone, down to the first second
+    let mut filter = asked(0, SINCE);
+    (filter["kept"], filter["present"]) = (
+        json!([[0, 0], [3, 3], [62, 62], [10_002, 10_002]]),
+        json!(true),
+    );
+    for (id, relay, status) in [(11, 3, "refused_auth"), (12, 2, "ok")] {
+        let session = (id, relay, "req");
+        self::session(&db, session, &filter, (0, SINCE), (at + 4, at + 5), status).await;
     }
     let c = history(C).await.unwrap();
     assert_eq!(
@@ -1109,6 +1128,24 @@ async fn facts_of_a_choice() {
         let word = &item["missing"]["keeps.audited_ms"];
         assert_eq!(*word == "not_audited", keeps[0].is_null(), "{of}");
     }
+    // the core reads by number what the view of the SQL readers has by URL: one rule
+    let view = "SELECT relay, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay";
+    let target = Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    let view = db.clickhouse().query(&target.statement(view));
+    let mut view: Vec<(String, i64)> = view.fetch_all().await.unwrap();
+    view.sort();
+    let horizon = |i: &RelayItem| Some((i.url.clone(), i.keeps.as_ref()?.horizon_s?));
+    let mut listed_here: Vec<(String, i64)> = items
+        .iter()
+        .filter_map(horizon)
+        .map(|(url, s)| (url, i64::try_from(s).unwrap()))
+        .collect();
+    listed_here.sort();
+    assert_eq!(listed_here, view);
+    assert!(!view.is_empty());
     let first = async |of| value(&collection(&q, of).await.arrived_first);
     let want = json!({"month": "2026-11", "as_of": day, "events": 20, "first": 5, "share": 0.25});
     assert_eq!((first(C).await, first(B).await), (want, Value::Null));

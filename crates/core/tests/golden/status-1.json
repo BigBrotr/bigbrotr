@@ -83,7 +83,8 @@
           "own_fault": 0
         },
         "days_left": null,
-        "end": null
+        "end": null,
+        "present": null
       },
       "bottleneck": "permits",
       "auth_clock_off_s": null
@@ -135,7 +136,8 @@
       "migration": null,
       "waiting": [],
       "waits_for_space": null,
-      "statistics_held_by": null
+      "statistics_held_by": null,
+      "refetch": null
     }
   },
   "stored": 859347126,

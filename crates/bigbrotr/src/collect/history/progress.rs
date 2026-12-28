@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use bigbrotr_core::doc::PresentLeft;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, RelayId, Window};
 
@@ -115,6 +116,7 @@ impl Runner {
             }),
             reached: reached(&far),
             ends: span.and_then(|span| ends(&relays, span)),
+            present: present(&far, inputs.since),
         }
     }
 }
@@ -128,6 +130,17 @@ fn reached(relays: &[Far]) -> Option<String> {
     let top = tops.get(half).filter(|t| **t > 0)?;
     let day = i64::try_from(top / DAY_S).ok()?;
     Some(Date::from_days(day).to_string())
+}
+
+/// The relays that still give the present state of people from before `since`, the first second of history; `None` with
+/// none.
+fn present(relays: &[Far], since: u64) -> Option<PresentLeft> {
+    let left = relays.iter().filter(|r| r.present).count();
+    Some(PresentLeft {
+        before: Date::from_days(i64::try_from(since / DAY_S).ok()?).to_string(),
+        relays: u32::try_from(left).ok().filter(|n| *n > 0)?,
+        alone: relays.iter().all(|r| r.top == 0),
+    })
 }
 
 #[cfg(test)]
@@ -156,6 +169,7 @@ mod tests {
                 t_from: down_to,
                 t_to: top,
             }],
+            present: Vec::new(),
             revisited: None,
             broad_filters: false,
             probed_at: None,
@@ -166,20 +180,58 @@ mod tests {
         }
     }
 
+    /// The inputs of a policy that keeps the present state of people, with `since` as the first second of history.
+    fn since(since: u64) -> Inputs {
+        Inputs {
+            clock: NOW,
+            since,
+            present: true,
+            relays: Vec::new(),
+            busy: HashSet::new(),
+            credit: 1,
+            ways: Ways::default(),
+        }
+    }
+
+    // Property: the relays that gave all since the first day of history and still give the present state from before it
+    // are counted with that day, whatever a lost live connection leaves to ask above; once no relay has a month left they
+    // are alone; with none of them there is nothing to say, and with every second asked for every kind neither. Source of
+    // truth: docs/spec/collect.md#present-state, the windows here.
+    #[test]
+    fn the_second_range_is_said() {
+        let inputs = since(DEC);
+        let of = |relays: &[plan::Relay]| {
+            let far: Vec<Far> = relays.iter().map(|r| plan::how_far(r, &inputs)).collect();
+            present(&far, inputs.since).map(|p| (p.before, p.relays, p.alone))
+        };
+        let [open, first] = [(1, DEC), (2, MAR)].map(|(n, t)| relay(n, t));
+        let mut whole = relay(3, DEC);
+        whole.present = vec![Window {
+            t_from: 0,
+            t_to: DEC,
+        }];
+        let mut restarted = open.clone();
+        restarted.recovered = vec![Window {
+            t_from: NOW - 3_600,
+            t_to: NOW - 3_540,
+        }];
+        let day = || "2023-12-01".to_owned();
+        assert_eq!(of(&[open.clone(), first.clone()]), Some((day(), 1, false)));
+        let both = [open, restarted, whole.clone()];
+        assert_eq!(of(&both), Some((day(), 2, true)));
+        assert_eq!(of(&[whole, first]), None);
+        assert_eq!(of(&[]), None);
+        let all = since(0);
+        assert_eq!(present(&[plan::how_far(&relay(4, 0), &all)], 0), None);
+    }
+
     // Property: the day is the highest one that half of the relays have below them, a relay that is done counts below
     // every day, and there is none once half of them are done; the seconds that a lost live connection leaves to ask
     // above the range of a relay move it to no newer day, and add no month to those that are left. Source of truth:
     // docs/spec/flow.md#history-progress, the windows here.
     #[test]
     fn half_of_the_relays() {
-        let inputs = Inputs {
-            clock: NOW,
-            since: 0,
-            relays: Vec::new(),
-            busy: HashSet::new(),
-            credit: 1,
-            ways: Ways::default(),
-        };
+        let inputs = since(0);
         let far = |r: &plan::Relay| plan::how_far(r, &inputs);
         let of = |relays: &[plan::Relay]| reached(&relays.iter().map(far).collect::<Vec<_>>());
         let [nov, dec, mar, done] =

@@ -38,6 +38,8 @@ pub(crate) struct Relay {
     /// The written windows of its closed `req` and `neg` sessions (`History::covered`). A written window is exactly what
     /// the session covers (docs/spec/collect.md#sessions), so none of it is asked again.
     pub(crate) covered: Vec<Window>,
+    /// The written windows of its sessions of the present state of people (`History::present`).
+    pub(crate) present: Vec<Window>,
     /// The highest top that a revisit covered.
     pub(crate) revisited: Option<u64>,
     /// `relay_status.broad_filters_refused` is true: the relay gets no paged `REQ` walk (docs/spec/collect.md#class).
@@ -62,6 +64,9 @@ pub(crate) struct Inputs {
     pub(crate) clock: u64,
     /// `[collect] since` as a `created_at`; 0 for `"all"`.
     pub(crate) since: u64,
+    /// The policy keeps a kind of the present state of people, which history asks below `since` too
+    /// (docs/spec/collect.md#present-state).
+    pub(crate) present: bool,
     pub(crate) relays: Vec<Relay>,
     /// The relays with a history session, also one that waits for its local set: a relay has one at a time.
     pub(crate) busy: HashSet<RelayId>,
@@ -78,6 +83,8 @@ pub(crate) struct Start {
     pub(crate) relay: RelayId,
     pub(crate) window: Window,
     pub(crate) class: Class,
+    /// It asks the kinds of the present state of people alone.
+    pub(crate) present: bool,
 }
 
 /// The next step of the plan. Credit goes first to the relays in a visit, then to the others, each in order of bytes
@@ -121,20 +128,39 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
             relay: relay.id,
             window,
             class,
+            present: inputs.is_present(window),
         });
         ways.to_mut().take(relay.id);
     }
     starts
 }
 
-/// What history still asks `relay`: the newest stretch that no covered window holds of what it asks (`asks`), whole
-/// (docs/spec/collect.md#history-asks, #recovery-windows). `None`: the relay is done.
-pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
-    gaps(&asks(relay, inputs), &relay.covered).pop()
+impl Inputs {
+    /// `window`, a part of what `left` gives, lies below the bottom of history: there the present state of people alone is
+    /// asked. No window that `left` gives lies on both sides of the bottom.
+    pub(crate) fn is_present(&self, window: Window) -> bool {
+        window.t_to <= self.since
+    }
 }
 
-/// The months of `created_at` that history asks, and those of them with no second left to ask. Each relay counts its
-/// own.
+/// What history still asks `relay`: the newest stretch that no covered window holds of what it asks (`asks`), whole
+/// (docs/spec/collect.md#history-asks, #recovery-windows); then of the range of the present state, which is below
+/// (#present-state). `None`: the relay is done.
+pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    let every = gaps(&asks(relay, inputs), &relay.covered).pop();
+    every.or_else(|| present_left(relay, inputs))
+}
+
+/// The newest stretch left of the range of the present state, whole.
+fn present_left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    let range = present(relay, inputs);
+    let mut covered = relay.covered.clone();
+    covered.extend(&relay.present);
+    gaps(range.as_slice(), &covered).pop()
+}
+
+/// The months of `created_at` that history asks for every kind, and those of them with no second left to ask. Each relay
+/// counts its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Months {
     pub(crate) all: u32,
@@ -154,11 +180,13 @@ pub(crate) struct Far {
     pub(crate) months: Months,
     /// The top of the newest seconds left to ask; 0 with none.
     pub(crate) top: u64,
+    /// None is left, and the relay still gives the present state of people from below.
+    pub(crate) present: bool,
 }
 
 /// How far `relay` is, for all that `status` says of it: the months, the day reached and the days left
-/// (docs/spec/flow.md#history-progress). It counts the range alone. The recovery windows are no measure of history: they
-/// are above it, and after a restart each live relay has one.
+/// (docs/spec/flow.md#history-progress). It counts the range of every kind alone. The recovery windows are no measure of
+/// history: they are above it, and after a restart each live relay has one. The range of the present state is below it.
 pub(crate) fn how_far(relay: &Relay, inputs: &Inputs) -> Far {
     let range = merged(range(relay, inputs).into_iter());
     let gaps = gaps(&range, &relay.covered);
@@ -181,38 +209,23 @@ pub(crate) fn how_far(relay: &Relay, inputs: &Inputs) -> Far {
             done: all - count(&gaps),
         },
         top: gaps.last().map_or(0, |w| w.t_to),
+        present: gaps.is_empty() && present_left(relay, inputs).is_some(),
     }
 }
 
-/// Whether history goes on with `relay`, by the same rule as `left`, whose answer `is_left` gives.
+/// Whether history goes on with `relay`, by the same rule as `left`, whose answer `is_left` gives. A relay that stops
+/// below `since` is `done`: it gave every kind that a count takes, and lacks old profiles and lists alone.
 pub(crate) fn state(relay: &Relay, inputs: &Inputs, is_left: bool) -> HistoryState {
     if is_left {
-        HistoryState::Asking
-    } else if relay.walks_history && relay.class != Class::Live {
-        bottom(relay, inputs).1
-    } else {
-        HistoryState::NotAsked
+        return HistoryState::Asking;
     }
-}
-
-/// The first second that history asks `relay`, and what a relay that is asked down to there is: `done` at the one of
-/// `since`, else stopped by the depth limit or by the highest top of a refused window that stops history.
-fn bottom(relay: &Relay, inputs: &Inputs) -> (u64, HistoryState) {
-    let refused = relay.refused.iter().filter(|r| stops(r, relay));
-    let refused = refused.map(|r| {
-        let state = match r.status {
-            Status::RefusedAuth => HistoryState::RefusedAuth,
-            Status::RefusedSize => HistoryState::RefusedSize,
-            _ => HistoryState::RefusedAge,
-        };
-        (r.top, state)
-    });
-    let depth = relay.depth_limit.map(|t| (t, HistoryState::DepthLimit));
-    // of two at one second the last one counts, and `since` leaves nothing older to ask
-    (refused.chain(depth))
-        .chain([(inputs.since, HistoryState::Done)])
-        .max_by_key(|(t, _)| *t)
-        .unwrap_or((inputs.since, HistoryState::Done))
+    if !relay.walks_history || relay.class == Class::Live {
+        return HistoryState::NotAsked;
+    }
+    match stop(relay) {
+        (t, why) if t > inputs.since => why,
+        _ => HistoryState::Done,
+    }
 }
 
 /// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps
@@ -231,21 +244,49 @@ fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
     merged(std::iter::once(range).chain(recovered))
 }
 
-/// The range of `relay`, from `top`, the start of its first history session, down to `since`, the depth limit and the
-/// highest top of a refused window that stops history; empty when these are above `top`. A `refused_auth` or
-/// `refused_size` window that started before `probed_at` stops nothing: a new probe asks it once more. `None`: the relay
-/// walks no history (`Relay::walks_history`).
+/// The range of `relay` for every kind, from `top`, the start of its first history session, down to `since` or to where
+/// the relay stops history (`stop`); empty when these are above `top`. `None`: the relay walks no history
+/// (`Relay::walks_history`).
 fn range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     if !relay.walks_history {
         return None;
     }
-    let (bottom, _) = bottom(relay, inputs);
     let newest = newest(relay.class, inputs.clock);
     Some(Window {
-        t_from: bottom,
+        t_from: inputs.since.max(stop(relay).0),
         // Never above the clock.
         t_to: relay.top.map_or(newest, |t| t.min(newest)),
     })
+}
+
+/// The second below which history asks `relay` nothing, whatever the kind, and why: its depth limit, or the highest top
+/// of a refused window that stops history. A `refused_auth` or `refused_size` window that started before `probed_at`
+/// stops nothing: a new probe asks it once more. With none it is 0, and nothing older is left out.
+fn stop(relay: &Relay) -> (u64, HistoryState) {
+    let refused = relay.refused.iter().filter(|r| stops(r, relay));
+    let refused = refused.map(|r| {
+        let why = match r.status {
+            Status::RefusedAuth => HistoryState::RefusedAuth,
+            Status::RefusedSize => HistoryState::RefusedSize,
+            _ => HistoryState::RefusedAge,
+        };
+        (r.top, why)
+    });
+    let depth = relay.depth_limit.map(|t| (t, HistoryState::DepthLimit));
+    // of two at one second the last one counts
+    let highest = refused.chain(depth).max_by_key(|(t, _)| *t);
+    highest.unwrap_or((0, HistoryState::Done))
+}
+
+/// The range in which history asks `relay` the present state of people, asked or not: from `since` down to where the
+/// relay stops history. Like the range above it, it never goes above the first history session of the relay.
+fn present(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    let newest = newest(relay.class, inputs.clock);
+    let range = Window {
+        t_from: stop(relay).0,
+        t_to: inputs.since.min(relay.top.unwrap_or(newest)).min(newest),
+    };
+    (inputs.present && relay.walks_history && !range.is_empty()).then_some(range)
 }
 
 /// The `active` path relays of `registry` whose history the reference of their endpoint walks
@@ -417,6 +458,7 @@ mod tests {
             served,
             depth_limit: None,
             covered: Vec::new(),
+            present: Vec::new(),
             revisited: None,
             broad_filters: false,
             probed_at: None,
@@ -431,6 +473,7 @@ mod tests {
         Inputs {
             clock: NOW,
             since: 0,
+            present: false,
             ways: Ways::open(100, relays.iter().map(|r| r.id)),
             relays,
             busy: HashSet::new(),
@@ -449,19 +492,7 @@ mod tests {
     /// refused window stops history: `refused_age` always, `refused_auth` when it started at or after `probed_at`,
     /// `refused_size` so on a relay with the broad-filters flag.
     fn asked_seconds(r: &Relay, inputs: &Inputs) -> Vec<Window> {
-        let mut bottom = inputs.since.max(r.depth_limit.unwrap_or(0));
-        for f in &r.refused {
-            let after_probe = r.probed_at.is_none_or(|p| f.started_ms >= p);
-            let stop = match f.status {
-                Status::RefusedAge => true,
-                Status::RefusedAuth => after_probe,
-                Status::RefusedSize => after_probe && r.broad_filters,
-                _ => false,
-            };
-            if stop {
-                bottom = bottom.max(f.top);
-            }
-        }
+        let bottom = inputs.since.max(stops_at(r));
         let neg = r.class == Class::Nip77;
         let end = inputs.clock - if neg { 600 } else { 0 };
         let top = r.top.unwrap_or(end).min(end);
@@ -475,13 +506,48 @@ mod tests {
         out
     }
 
-    /// Whether history asks `r` any second that no covered window holds: a sweep over `asked_seconds`. None of a relay
-    /// that walks no history (docs/spec/collect.md#one-walk).
+    /// The seconds in which history asks `r` the present state of people alone, read from
+    /// docs/spec/collect.md#present-state: those of its range below `since`, down to where it stops.
+    fn present_seconds(r: &Relay, inputs: &Inputs) -> Vec<Window> {
+        let end = inputs.clock - if r.class == Class::Nip77 { 600 } else { 0 };
+        let top = r.top.unwrap_or(end).min(end).min(inputs.since);
+        let mut out = vec![w(stops_at(r), top)];
+        out.retain(|a| inputs.present && !a.is_empty());
+        out
+    }
+
+    /// The second at which `r` stops history, 0 for none (`asked_seconds`).
+    fn stops_at(r: &Relay) -> u64 {
+        let mut bottom = r.depth_limit.unwrap_or(0);
+        for f in &r.refused {
+            let after_probe = r.probed_at.is_none_or(|p| f.started_ms >= p);
+            let stop = match f.status {
+                Status::RefusedAge => true,
+                Status::RefusedAuth => after_probe,
+                Status::RefusedSize => after_probe && r.broad_filters,
+                _ => false,
+            };
+            if stop {
+                bottom = bottom.max(f.top);
+            }
+        }
+        bottom
+    }
+
+    /// Whether history asks `r` any second that no covered window holds: a sweep over `asked_seconds`, then over
+    /// `present_seconds`. None of a relay that walks no history (docs/spec/collect.md#one-walk).
     fn asks(r: &Relay, inputs: &Inputs) -> bool {
+        let open = |asked: &[Window], covered: &[Window]| {
+            (asked.iter()).any(|a| !all_covered(covered, a.t_from, a.t_to))
+        };
         r.walks_history
-            && asked_seconds(r, inputs)
-                .iter()
-                .any(|a| !all_covered(&r.covered, a.t_from, a.t_to))
+            && (open(&asked_seconds(r, inputs), &r.covered)
+                || open(&present_seconds(r, inputs), &both(r)))
+    }
+
+    /// The windows in which `r` was asked the present state of people: alone, or with every other kind.
+    fn both(r: &Relay) -> Vec<Window> {
+        [&r.covered[..], &r.present].concat()
     }
 
     /// The union of `windows` holds every second of `[from, to)`: a sweep over the windows, not the merge of the plan.
@@ -519,6 +585,7 @@ mod tests {
             relay,
             window,
             class,
+            present,
         } in starts
         {
             assert!(inputs.credit > 0, "a session at credit 0");
@@ -548,13 +615,21 @@ mod tests {
                     "{window:?} spans months"
                 );
             }
-            let asked = asked_seconds(r, inputs);
+            let every = asked_seconds(r, inputs);
+            // The present state comes last: then no second is left that is asked for every kind.
+            let (asked, covered) = if *present {
+                let left = |a: &Window| !all_covered(&r.covered, a.t_from, a.t_to);
+                assert!(!every.iter().any(left), "{window:?} before {every:?}");
+                (present_seconds(r, inputs), both(r))
+            } else {
+                (every, r.covered.clone())
+            };
             // Each second, not one window of `asked`: a gap can span two recovery windows that overlap.
             assert!(
                 all_covered(&asked, window.t_from, window.t_to),
                 "{window:?} outside what history asks, {asked:?}"
             );
-            for c in &r.covered {
+            for c in &covered {
                 assert!(
                     c.is_empty() || c.t_to <= window.t_from || window.t_to <= c.t_from,
                     "{window:?} asks again the covered {c:?}"
@@ -562,7 +637,7 @@ mod tests {
             }
             for a in asked.iter().filter(|a| a.t_to > window.t_to) {
                 assert!(
-                    all_covered(&r.covered, a.t_from.max(window.t_to), a.t_to),
+                    all_covered(&covered, a.t_from.max(window.t_to), a.t_to),
                     "{window:?} is not the newest gap of {asked:?}"
                 );
             }
@@ -582,8 +657,9 @@ mod tests {
         // sessions that end ok, interrupted or with a part of their window, a clock that crosses months), every step
         // keeps the rules of `check_step`: no window is asked that a closed session covered, a relay has one session at
         // a time and each asks its newest gap. While there is credit and a place, a relay with work and no session gets
-        // one, whatever the others do. Source of truth: docs/spec/collect.md#scheduler, #sessions (a written window is
-        // covered), #limits.
+        // one, whatever the others do. A policy that keeps the present state of people asks it below `since`, after the
+        // rest; one that does not asks nothing there. Source of truth: docs/spec/collect.md#scheduler, #sessions (a
+        // written window is covered), #limits, #present-state.
         #[test]
         fn every_step_keeps_the_rules(
             seed in any::<u64>(),
@@ -610,13 +686,15 @@ mod tests {
                 })
                 .collect();
             let mut since = clock - draw(&mut rng) % (900 * DAY);
-            let mut running: Vec<(RelayId, Window)> = Vec::new();
+            let present = draw(&mut rng).is_multiple_of(2);
+            let mut running: Vec<(RelayId, Window, bool)> = Vec::new();
             for _ in 0..40 {
                 let input = Inputs {
                     clock,
                     since,
+                    present,
                     relays: state.clone(),
-                    busy: running.iter().map(|(r, _)| *r).collect(),
+                    busy: running.iter().map(|(r, ..)| *r).collect(),
                     credit: if draw(&mut rng).is_multiple_of(8) { 0 } else { 1 << 30 },
                     ways: Ways::open(
                         usize::try_from(draw(&mut rng) % 6).unwrap(),
@@ -633,12 +711,12 @@ mod tests {
                         prop_assert_eq!(waits, got.contains(&r.id), "{:?}", r);
                     }
                 }
-                running.extend(sessions(&starts));
+                running.extend(starts.iter().map(|s| (s.relay, s.window, s.present)));
                 clock += draw(&mut rng) % 1_500 + if draw(&mut rng).is_multiple_of(10) { 20 * DAY } else { 0 };
                 let mut still = Vec::new();
-                for (id, win) in running.drain(..) {
+                for (id, win, present) in running.drain(..) {
                     if draw(&mut rng).is_multiple_of(2) {
-                        still.push((id, win));
+                        still.push((id, win, present));
                         continue;
                     }
                     let r = state.iter_mut().find(|r| r.id == id).unwrap();
@@ -647,9 +725,13 @@ mod tests {
                         1 => Some(w(win.t_from + draw(&mut rng) % (win.t_to - win.t_from), win.t_to)),
                         _ => None,
                     };
-                    if let Some(c) = written {
-                        r.covered.push(c);
-                        r.top.get_or_insert(c.t_to);
+                    match written {
+                        Some(c) if present => r.present.push(c),
+                        Some(c) => {
+                            r.covered.push(c);
+                            r.top.get_or_insert(c.t_to);
+                        }
+                        None => {}
                     }
                 }
                 running = still;
@@ -821,6 +903,7 @@ mod tests {
             relay: RelayId(1),
             window,
             class,
+            present: false,
         };
         assert_eq!(first, [start(w(DEC, NOW - 600), Class::Nip77)]);
 
@@ -852,6 +935,56 @@ mod tests {
         let steps = next(&input);
         check_step(&input, &steps);
         assert_eq!(sessions(&steps), vec![(RelayId(1), w(NOV, NOV + 10 * DAY))]);
+    }
+
+    // Property: below `since` history asks the present state of people alone, from `since` to the bottom of the relay, once
+    // the rest is covered, and each month once; a policy that keeps none of its kinds asks nothing there. A session of the
+    // present state covers no second for the other kinds: when `since` moves back over it, the month is asked again, for
+    // every kind. What a session of every kind covered is not asked again. The months of history count none of it, and a
+    // relay whose months are done is known to give it still, and is `asking`, until it is done too; that it stops below
+    // `since` takes nothing from `done`. Source of truth: docs/spec/collect.md#present-state, windows by hand.
+    #[test]
+    fn present_state_is_asked_below_since() {
+        const OCT: u64 = NOV - 31 * DAY;
+        const SEP: u64 = OCT - 30 * DAY;
+        let of = |input: &Inputs| -> Vec<(Window, bool)> {
+            let starts = next(input);
+            check_step(input, &starts);
+            starts.iter().map(|s| (s.window, s.present)).collect()
+        };
+        let mut r = relay(1, Class::Paged, 0);
+        r.depth_limit = Some(SEP);
+        let mut input = Inputs {
+            since: DEC,
+            present: true,
+            ..inputs(vec![r])
+        };
+        assert_eq!(of(&input), [(w(DEC, NOW), false)]);
+        input.relays[0].covered = vec![w(DEC, NOW), w(NOV, NOV + 10 * DAY)];
+        input.relays[0].top = Some(NOW);
+        let kept_none = Inputs {
+            present: false,
+            ..input.clone()
+        };
+        assert_eq!(of(&kept_none), []);
+        assert_eq!(of(&input), [(w(NOV + 10 * DAY, DEC), true)]);
+        input.relays[0].present = vec![w(NOV + 10 * DAY, DEC)];
+        assert_eq!(of(&input), [(w(OCT, NOV), true)]);
+        let far = |input: &Inputs| {
+            let r = &input.relays[0];
+            let far = how_far(r, input);
+            let state = state(r, input, left(r, input).is_some());
+            (far.months, far.top, far.present, state)
+        };
+        let done = Months { all: 1, done: 1 };
+        assert_eq!(far(&input), (done, 0, true, HistoryState::Asking));
+        assert_eq!(far(&kept_none), (done, 0, false, HistoryState::Done));
+        input.relays[0].present.push(w(SEP, NOV));
+        assert_eq!(of(&input), []);
+        assert_eq!(far(&input), (done, 0, false, HistoryState::Done));
+        input.since = OCT;
+        assert_eq!(of(&input), [(w(NOV + 10 * DAY, DEC), false)]);
+        assert!(!far(&input).2, "the range of every kind has seconds left");
     }
 
     // Property: hostile inputs end in a step that keeps every rule: reversed and overlapping covered windows, a top
@@ -1235,6 +1368,7 @@ mod tests {
                 relay,
                 window,
                 class,
+                ..
             } in &starts
             {
                 let of = |r: &&mut Relay| r.id == *relay;
@@ -1695,6 +1829,7 @@ mod tests {
             relay: RelayId(6),
             window: w(NOV, DEC),
             class: Class::Paged,
+            present: false,
         };
         assert_eq!(steps, [by_req]);
         size.covered.push(w(NOV, DEC));

@@ -165,6 +165,37 @@ async fn status_clickhouse_down() {
     assert_eq!(asked(addr, "/status?last=year", OPS).await.status, 400);
 }
 
+// Property: with the months of every relay done and the newest profiles and lists from before still coming, the page and
+// the document say so, where the time left would stand. Source of truth: docs/spec/flow.md#history-progress, the row
+// written here.
+#[tokio::test]
+async fn status_says_what_comes_after_the_notes() {
+    let db = TempDb::new().await;
+    let mut row = tick();
+    let mut c = collect(bigbrotr_core::unix_ms(row.at));
+    let h = &mut c["history"];
+    h["months_done"] = h["months"].clone();
+    h["ends"] = Value::Null;
+    h["present"] = json!({ "before": "2026-06-28", "relays": 12, "alone": true });
+    row.stages["collect"] = c;
+    governor::upsert(db.postgres(), &row).await.unwrap();
+    db.postgres().batch_execute(ROLES).await.unwrap();
+    let app = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(app, http::api(), web::with_api(web::pages())).await;
+
+    let doc = asked(addr, "/v1/status", OPS).await.ok();
+    let history = &doc["roles"]["collect"]["history"];
+    assert_eq!(history["days_left"], Value::Null);
+    assert_eq!(
+        history["present"],
+        json!({ "before": "2026-06-28", "relays": 12, "alone": true })
+    );
+    let page = asked(addr, "/status", OPS).await;
+    let said = "<dt>time left</dt><dd class=\"w\">the notes since 2026-06-28 are done<span class=\"note\">the newest \
+                profiles and lists from before still come from <span class=\"d\">12</span>&nbsp;relays</span></dd>";
+    assert!(page.text().contains(said), "{}", page.text());
+}
+
 // Property: the page is of the operator alone, the script asks for nothing but the page itself, and the one parameter
 // has one value. Source of truth: docs/spec/web.md#access, #technology and #status.
 #[tokio::test]

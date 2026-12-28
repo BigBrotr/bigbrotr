@@ -530,7 +530,7 @@ One capability is one module with its name. The table becomes `docs/CODEMAP.md` 
 | Dial guard, `User-Agent` | `net::dial` | collect, census | v0.1; `User-Agent` v0.3 |
 | Per-address limits, the CDN exemption from the shipped `config/cdn-ranges.txt` | `net::addr` | collect, census | v0.2; the range file v0.3 |
 | Refusal class and the shared pause | `core::refusal`, `store::pg` (`relay_status`) | collect, census | v0.2 |
-| Class probe: the five steps, the class and the flags of a relay | `net::probe`; `bigbrotr::probe` (`relay check`: the shared budget, the step-4 ids, the write to `relay_status`) | collect, CLI | v0.2 |
+| Class probe: the five steps, the class and the flags of a relay | `net::probe`; `bigbrotr::probe` (`relay check`: every check of the census by `census::by_hand`, the shared budget, the step-4 ids, the write to `relay_status`) | collect, CLI | v0.2 |
 | Admission: verification, levels, the `encrypted` group | `core::verify`, `core::KindPolicy`; `net::actor` (runs `core::verify::admit` on each copy); `bigbrotr::collect::admit` (filters, dedupe and the open pieces on the admitted copies) | collect | v0.1; levels v0.2 |
 | Dedupe map | `store::dedupe` | collect | v0.2 |
 | Write chain, epochs, cursors | `store::{writer, chain, pg}` | collect | v0.1; `by_arrival` in the `events` step and the number of an epoch v0.4 |

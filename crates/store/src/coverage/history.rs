@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::{RETRY, REVISIT};
+use super::{PRESENT, RETRY, REVISIT};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
@@ -27,6 +27,8 @@ pub struct Closed {
     /// history of its relay: it stops nothing and gives no top, and only what it covers history does not ask again. No
     /// window and no clock tells it apart from a session of history.
     pub revisit: bool,
+    /// It asked the present state of people alone (docs/spec/collect.md#present-state): it covers these kinds and no other.
+    pub present: bool,
     /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
     pub retry: bool,
     /// `since` of its `filter`: the bottom of the window that it asked.
@@ -95,37 +97,18 @@ pub struct Refused {
     pub started_ms: i64,
 }
 
-/// What the closed sessions of one relay say of its history.
+/// The written windows of the sessions that asked one set of kinds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct History {
-    /// The written windows of its history sessions and revisits that lack no id, sorted, each run that overlaps or
-    /// touches as one.
+struct Windows {
+    /// Of those that lack no id, sorted, each run that overlaps or touches as one.
     whole: Vec<Window>,
-    /// The written windows of the others, sorted, each with the start of its last session, Unix milliseconds.
+    /// Of the others, sorted, each with the start of its last session, Unix milliseconds.
     lacking: Vec<(Window, i64)>,
-    /// By `status` and `top`.
-    pub refused: Vec<Refused>,
-    /// The asked windows of its live recoveries that `whole` does not hold yet: history asks them
-    /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
-    pub recovered: Vec<Window>,
-    /// The highest top that a revisit covered.
-    pub revisited: Option<u64>,
-    /// Its first history session with an answer (`Closed::tells`): the start, the id and the top of the window.
-    first: Option<(i64, SessionId, u64)>,
 }
 
-impl History {
-    /// The top of the range of its history: that of its first history session with an answer, as live and the revisits
-    /// bring what is newer. `None`: it had none.
-    pub fn top(&self) -> Option<u64> {
-        self.first.map(|(_, _, top)| top)
-    }
-
-    /// The windows that history does not ask again, when the last probe of the relay was at `probed_at`, Unix
-    /// milliseconds: the written ones, but for that of a session before the probe whose relay did not serve every id
-    /// that it listed there. It is asked once more, as a window that the relay refused
-    /// (docs/spec/collect.md#history-asks).
-    pub fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
+impl Windows {
+    /// What history does not ask again (`History::covered`).
+    fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
         let mut covered = self.whole.clone();
         for (w, started_ms) in &self.lacking {
             if probed_at.is_none_or(|p| *started_ms >= p) {
@@ -133,28 +116,6 @@ impl History {
             }
         }
         covered
-    }
-
-    /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
-    fn add(&mut self, s: &Closed) {
-        if s.history() {
-            self.cover(s);
-            if s.revisit {
-                let top = (!s.window.is_empty()).then_some(s.window.t_to);
-                self.revisited = self.revisited.max(top);
-            } else {
-                let first = s.tells().then_some((s.started_ms, s.id, s.window.t_to));
-                self.first = self.first.into_iter().chain(first).min();
-                self.refuse(s);
-            }
-        }
-        if let Some(w) = s.recovery()
-            && let Err(at) = (self.recovered).binary_search_by_key(&key(&w), key)
-        {
-            self.recovered.insert(at, w);
-        }
-        let whole = &self.whole;
-        self.recovered.retain(|w| !holds(whole, w));
     }
 
     /// The written window of `s`: whole, or lacking the ids that its relay did not serve. A lacking window that a whole
@@ -175,6 +136,74 @@ impl History {
         }
         let whole = &self.whole;
         self.lacking.retain(|(w, _)| !holds(whole, w));
+    }
+}
+
+/// What the closed sessions of one relay say of its history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct History {
+    /// Of its history sessions and revisits.
+    every: Windows,
+    /// Of its sessions of the present state of people, which cover its kinds alone.
+    present: Windows,
+    /// By `status` and `top`.
+    pub refused: Vec<Refused>,
+    /// The asked windows of its live recoveries that `every` does not hold whole yet: history asks them
+    /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
+    pub recovered: Vec<Window>,
+    /// The highest top that a revisit covered.
+    pub revisited: Option<u64>,
+    /// Its first history session with an answer (`Closed::tells`): the start, the id and the top of the window.
+    first: Option<(i64, SessionId, u64)>,
+}
+
+impl History {
+    /// The top of the range of its history: that of its first history session with an answer, as live and the revisits
+    /// bring what is newer. `None`: it had none.
+    pub fn top(&self) -> Option<u64> {
+        self.first.map(|(_, _, top)| top)
+    }
+
+    /// The windows that history does not ask again, when the last probe of the relay was at `probed_at`, Unix
+    /// milliseconds: the written ones, but for that of a session before the probe whose relay did not serve every id
+    /// that it listed there. It is asked once more, as a window that the relay refused
+    /// (docs/spec/collect.md#history-asks).
+    pub fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
+        self.every.covered(probed_at)
+    }
+
+    /// As `covered`, the windows in which the sessions of the present state asked its kinds.
+    pub fn present(&self, probed_at: Option<i64>) -> Vec<Window> {
+        self.present.covered(probed_at)
+    }
+
+    /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
+    fn add(&mut self, s: &Closed) {
+        if s.present {
+            if s.history() {
+                self.present.cover(s);
+                self.refuse(s);
+            }
+            return;
+        }
+        if s.history() {
+            self.every.cover(s);
+            if s.revisit {
+                let top = (!s.window.is_empty()).then_some(s.window.t_to);
+                self.revisited = self.revisited.max(top);
+            } else {
+                let first = s.tells().then_some((s.started_ms, s.id, s.window.t_to));
+                self.first = self.first.into_iter().chain(first).min();
+                self.refuse(s);
+            }
+        }
+        if let Some(w) = s.recovery()
+            && let Err(at) = (self.recovered).binary_search_by_key(&key(&w), key)
+        {
+            self.recovered.insert(at, w);
+        }
+        let whole = &self.every.whole;
+        self.recovered.retain(|w| !holds(whole, w));
     }
 
     /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
@@ -241,8 +270,10 @@ pub struct Coverage {
     relays: HashMap<RelayId, History>,
     /// The sessions of every method that ended in the last 24 h, by their end (`served`, `pace_since`).
     ended: BTreeMap<(i64, SessionId), Ended>,
-    /// Per relay, the events that its history sessions received, and the bytes of all of them together.
+    /// Per relay, the events that its history sessions of every kind received; those of its sessions of the present state
+    /// (`Closed::present`), of all relays together; and the bytes of all of them.
     events: HashMap<RelayId, u64>,
+    present: u64,
     bytes: u64,
 }
 
@@ -252,7 +283,7 @@ struct Ended {
     relay: RelayId,
     started_ms: i64,
     bytes: u64,
-    /// The events of a history session; 0 of another one.
+    /// The events of a history session of every kind; 0 of another one.
     events: u64,
 }
 
@@ -265,8 +296,8 @@ pub struct Received {
     pub bytes: u64,
 }
 
-/// What the history sessions of a relay, or of a host, received in a part of the last 24 h (docs/spec/flow.md
-/// #history-days).
+/// What the history sessions of every kind of a relay, or of a host, received in a part of the last 24 h
+/// (docs/spec/flow.md#history-days).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
     pub events: u64,
@@ -284,7 +315,8 @@ impl Coverage {
         if s.method != SessionMethod::Live {
             self.relays.entry(s.relay).or_default().add(s);
         }
-        let events = if s.receives() { s.found } else { 0 };
+        let of_every = s.receives() && !s.present;
+        let events = if of_every { s.found } else { 0 };
         let ended = Ended {
             relay: s.relay,
             started_ms: s.started_ms,
@@ -295,8 +327,11 @@ impl Coverage {
         let twice =
             s.ended_ms >= oldest_ms && self.ended.insert((s.ended_ms, s.id), ended).is_some();
         if s.receives() && !twice {
-            let sum = self.events.entry(s.relay).or_default();
-            *sum = sum.saturating_add(events);
+            let sum = match of_every {
+                true => self.events.entry(s.relay).or_default(),
+                false => &mut self.present,
+            };
+            *sum = sum.saturating_add(s.found);
             self.bytes = self.bytes.saturating_add(s.bytes);
         }
     }
@@ -304,12 +339,12 @@ impl Coverage {
     pub fn received(&self) -> Received {
         let events = self.events.values();
         Received {
-            events: events.fold(0, |sum, n| sum.saturating_add(*n)),
+            events: events.fold(self.present, |sum, n| sum.saturating_add(*n)),
             bytes: self.bytes,
         }
     }
 
-    /// The events that the history sessions of `relay` received.
+    /// The events that the history sessions of every kind of `relay` received.
     pub fn events(&self, relay: RelayId) -> u64 {
         self.events.get(&relay).copied().unwrap_or(0)
     }
@@ -372,6 +407,7 @@ pub(crate) struct Row {
     pub(crate) of_method: i8,
     pub(crate) of_status: i8,
     pub(crate) revisit: bool,
+    pub(crate) present: bool,
     pub(crate) retry: bool,
     pub(crate) since: Option<u64>,
     pub(crate) t_from: u64,
@@ -389,6 +425,8 @@ pub(crate) struct Note {
     pub(crate) since: Option<u64>,
     #[serde(default)]
     pub(crate) revisit: bool,
+    #[serde(default)]
+    pub(crate) present: bool,
     #[serde(default)]
     pub(crate) retry: bool,
 }
@@ -409,6 +447,7 @@ impl Row {
             },
             status,
             revisit: self.revisit,
+            present: self.present,
             retry: self.retry,
             since: self.since,
             window: Window {
@@ -433,7 +472,8 @@ impl Store {
         let mut rows = self
             .clickhouse()
             .query(&format!(
-                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {RETRY} AS retry, \
+                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {PRESENT} AS present, \
+                   {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \

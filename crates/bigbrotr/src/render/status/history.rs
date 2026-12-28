@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::CollectStatus;
+use bigbrotr_core::doc::{CollectStatus, PresentLeft};
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
@@ -94,10 +94,15 @@ fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Sty
         .months
         .zip(doc.months_done)
         .is_none_or(|(all, done)| done < all);
+    let mut end: Vec<Vec<String>> = Vec::new();
     if c.relays.history_done < c.relays.history && is_left {
         let days = days_left(c).unwrap_or_else(|| not_known(c, doc.as_of_ms).to_owned());
         let set_by = h.end.as_deref().map(sets_the_end);
-        s.row("end", &[std::iter::once(days).chain(set_by).collect()]);
+        end.push(std::iter::once(days).chain(set_by).collect());
+    }
+    end.extend(h.present.as_ref().map(|p| vec![present_left(p, style)]));
+    if !end.is_empty() {
+        s.row("end", &end);
     }
     let mut came: Vec<String> = Vec::new();
     if let Some(n) = h.received_events {
@@ -132,6 +137,21 @@ fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Sty
     .collect();
     if !waits.is_empty() {
         s.row("relays", &[waits]);
+    }
+}
+
+/// What the relays give after the rest: the days before it count none of this (docs/spec/collect.md#present-state).
+fn present_left(p: &PresentLeft, style: &Style) -> String {
+    let (before, relays) = (inert(&p.before), relays(style, p.relays.into()));
+    if p.alone {
+        format!(
+            "the notes since {before} are done; the newest profiles and lists from before still come from {relays}"
+        )
+    } else {
+        format!(
+            "then the newest profiles and lists from before {before}, which {relays} already {}",
+            if p.relays == 1 { "gives" } else { "give" }
+        )
     }
 }
 

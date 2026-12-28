@@ -1,7 +1,7 @@
 //! `stages.collect` of the `governor` row: the part that collect gives the governor at its own 10 s tick, and the
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
-use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, every_key_required};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft, every_key_required};
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +108,8 @@ pub struct History {
     pub waits: HistoryWaits,
     /// `None` while no pace is known.
     pub ends: Option<Ends>,
+    /// `HistoryLeft::present`.
+    pub present: Option<PresentLeft>,
 }
 
 /// The sums of the closed history sessions.

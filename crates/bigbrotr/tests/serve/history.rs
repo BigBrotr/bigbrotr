@@ -55,8 +55,8 @@ fn objects(surfaces: &Surfaces) -> [(&'static str, Value); 3] {
 /// list, the page of the relay and its tab, the comparison, the coverage, the commands and the documents say how far back
 /// it is and that it goes on; with no collect that it stopped, with the day; with nothing left that it is all, and with a
 /// hole never that. A number that rests on an older month has no relay that covered it. Hostile: the one session has no
-/// hole, so each share of what was asked is 1. Source of truth: the one session and the states written here, and the
-/// calendar.
+/// hole, so each share of what was asked is 1; and a session of old profiles and lists alone went down to the first
+/// second. Source of truth: the sessions and the states written here, and the calendar.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_history_that_goes_on_is_complete_nowhere() {
     let db = record::database().await;
@@ -77,6 +77,15 @@ async fn a_history_that_goes_on_is_complete_nowhere() {
     let second = |ms: i64| u64::try_from(ms / 1000).unwrap();
     let (from, to) = (second(now - 20 * DAY), second(now - 10 * 60_000));
     record::session(&db, 1, 1, (from, to), now - HOUR / 2).await;
+    // `since` was a day before it was "all"
+    ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
+         VALUES (3, 1, 'anon', 'req', '{{\"since\":0,\"until\":{},\"kept\":[[0,0],[3,3],[62,62],[10002,10002]],\"present\":true}}', \
+                 0, {from}, fromUnixTimestamp64Milli({at}), fromUnixTimestamp64Milli({at}), 5, 0, 'ok')",
+        from - 1,
+        at = now - HOUR / 2
+    ))
+    .await;
     // an event of three years ago, which live brought: the relay could have held events of every month since
     let first = second(now - 1_100 * DAY);
     let yesterday = now / DAY - 1;

@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
 use bigbrotr_net::verify::Verify;
@@ -270,6 +270,7 @@ pub(super) struct Progress {
     pub(super) received: Option<Received>,
     pub(super) reached: Option<String>,
     pub(super) ends: Option<Ends>,
+    pub(super) present: Option<PresentLeft>,
 }
 
 impl Progress {
@@ -770,6 +771,7 @@ impl Tally {
                 reached: t.run.history.reached.clone(),
                 waits: t.run.history.waits(&reading.seen),
                 ends: t.run.history.ends.clone(),
+                present: t.run.history.present.clone(),
             },
             stages: Stages {
                 sockets: Sockets {
@@ -1286,6 +1288,11 @@ mod tests {
                     days: 3.0,
                 }),
                 all_days: 1.0,
+            }),
+            present: Some(PresentLeft {
+                before: "2024-03-01".to_owned(),
+                relays: 1,
+                alone: false,
             }),
         });
         t.waiting_since(Some(base + 57_000));

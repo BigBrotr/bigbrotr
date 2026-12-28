@@ -50,7 +50,8 @@ pub struct RelayCoverage {
     /// The covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap was
     /// never asked and is unknown.
     pub windows: Vec<Window>,
-    /// The sessions of the relay that ended `refused_auth`, `refused_size` or `refused_age`.
+    /// The sessions of the relay that ended `refused_auth`, `refused_size` or `refused_age`, but for those that asked
+    /// the present state of people alone.
     pub refused: u64,
     /// The same for each method that history asked the relay by, `neg` before `req`.
     pub methods: Vec<MethodCoverage>,
