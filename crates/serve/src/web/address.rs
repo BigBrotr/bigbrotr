@@ -15,7 +15,7 @@ impl Address {
         let is_form = given.iter().any(|(n, v)| !is_tag(n) && v.trim().is_empty());
         let clean = |(name, value): &(String, String)| {
             let value = match name.as_str() {
-                "ids" | "authors" | "kinds" => {
+                "ids" | "authors" | "kinds" | "name" => {
                     let values = value.split(',').map(str::trim).filter(|v| !v.is_empty());
                     values.collect::<Vec<_>>().join(",")
                 }

@@ -228,6 +228,13 @@ mod tests {
         }
     }
 
+    /// The whole columns of a chart: one path has them all, each a part of its own.
+    fn columns(figure: &str) -> usize {
+        let paths = figure.split("<path d=\"").skip(1);
+        let whole = paths.filter_map(|path| path.split_once("\" class=\"bar\""));
+        whole.map(|(d, _)| d.matches('M').count()).sum()
+    }
+
     // Property: an hour with no row is a hatch with its words, never a zero and never a point of a line; the hour of now,
     // whose events are not counted yet, has no column; and an hour with a row and no live event says so. Source of truth:
     // docs/spec/web.md#status, the rows here.
@@ -248,7 +255,14 @@ mod tests {
             panic!("four charts")
         };
         assert!(events.contains("not recorded") && events.contains(">40<"));
-        assert_eq!(events.matches("class=\"bar\"").count(), 2, "{events}");
+        assert_eq!(columns(events), 2, "{events}");
+        // the two hours between them, the second and the third of four, are one hatch over the whole height
+        let hatch = events.split_once(r#"<rect x="25%" width="50%""#);
+        let hatch = hatch.and_then(|(_, rest)| rest.split_once("/>"));
+        assert!(
+            hatch.is_some_and(|(rect, _)| rect.contains("hatchbox")),
+            "{events}"
+        );
         assert!(delay.contains("no live event") && delay.contains("not recorded"));
         assert!(disk.contains("903.4") && memory.contains("1.3"));
         // an hour in which collect began has no disk, and its row stands
@@ -281,7 +295,7 @@ mod tests {
             String::new()
         });
         let days = &days.charts[0].chart;
-        assert_eq!(days.figure.as_str().matches("class=\"bar\"").count(), 1);
+        assert_eq!(columns(days.figure.as_str()), 1);
         assert_eq!(
             days.figure.as_str().matches("class=\"bar-part\"").count(),
             2

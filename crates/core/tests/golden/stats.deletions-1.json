@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.deletions/1",
-  "meaning": "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
+  "meaning": "Published deletion and vanish requests by the month that their author wrote in them, among the events that this installation stored.",
   "params": {},
   "range": {
     "since": "2026-11",
@@ -30,6 +30,16 @@
       "requests": 41
     }
   ],
+  "skipped_kinds": [],
+  "coverage": [
+    {
+      "month": "2026-11",
+      "relays_covered": 1294,
+      "relays_collected": 1482,
+      "weighted_share": 0.91,
+      "low_coverage": false
+    }
+  ],
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,
@@ -48,7 +58,7 @@
     "schema": 8,
     "software": "0.4.0"
   },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
   "next": null,
   "plan": "stats.deletions",
   "cost": {
