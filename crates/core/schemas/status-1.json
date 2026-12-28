@@ -702,7 +702,7 @@
         },
         "history": {
           "title": "History",
-          "description": "When history ends.",
+          "description": "What history received, what holds it now, and when it ends.",
           "$ref": "#/$defs/HistoryLeft"
         },
         "ingest": {
@@ -1011,12 +1011,18 @@
       ]
     },
     "HistoryLeft": {
-      "description": "When history ends.",
+      "description": "What history received, what holds it now, and when it ends.",
       "type": "object",
       "properties": {
+        "bytes_per_s_1h": {
+          "title": "Bytes per s, 1h",
+          "description": "The bytes that collect received in a second for anything but live, in the last hour.",
+          "type": "number",
+          "format": "double"
+        },
         "days_left": {
           "title": "Days left",
-          "description": "Null while collect has run for less than an hour, or no history is left.",
+          "description": "At the pace of the last 24 h: the least that it takes when `end` is the word of a limit. Null while collect has run for less than an hour, while too little came to have a pace, while the disk stops history, and when nothing but `present` is left.",
           "type": [
             "integer",
             "null"
@@ -1026,16 +1032,156 @@
         },
         "end": {
           "title": "End",
-          "description": "The host that sets the end, or `bandwidth`; null with `days_left`.",
+          "description": "What sets the end: the host that takes longest, or the word of `held_by` when all relays share that limit; null with `days_left`.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "held_by": {
+          "title": "Held by",
+          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "present": {
+          "title": "Present",
+          "description": "The second part of history, while a relay gives it; no month, `reached` or `days_left` counts it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PresentLeft"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reached": {
+          "title": "Reached",
+          "description": "Half of the relays have given their history from now down to this day; null when half of them are done.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "received_bytes": {
+          "title": "Received",
+          "description": "The bytes of its answers, without the events that a NIP-77 session asks by id; null with `received_events`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "received_events": {
+          "title": "Received events",
+          "description": "The events that history received since the first start; an event counts once for each relay that sent it. Null before collect has read its sessions.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "waits": {
+          "title": "Waits",
+          "description": "The relays with history left, by what each of them waits for.",
+          "$ref": "#/$defs/HistoryWaits"
         }
       },
       "required": [
+        "received_events",
+        "received_bytes",
+        "bytes_per_s_1h",
+        "reached",
+        "held_by",
+        "waits",
         "days_left",
-        "end"
+        "end",
+        "present"
+      ]
+    },
+    "HistoryWaits": {
+      "description": "The relays with history left, by what each of them waits for.",
+      "type": "object",
+      "properties": {
+        "asked": {
+          "title": "Asked",
+          "description": "It is asked now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "credit": {
+          "title": "Credit",
+          "description": "Nothing starts now: history has no credit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "host_pace": {
+          "title": "Host pace",
+          "description": "Its host had its requests of this minute, or asked for a pause.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "host_pace_at_key": {
+          "title": "Host pace at key",
+          "description": "Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hourly_connections": {
+          "title": "Hourly connections",
+          "description": "It, or its host, had its new connections of this time.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "memory": {
+          "title": "Memory",
+          "description": "The memory of history has no room for its session.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "own_fault": {
+          "title": "Own fault",
+          "description": "The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "relay_wait": {
+          "title": "Relay wait",
+          "description": "Its last session or connection failed, and it is asked again later.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sockets": {
+          "title": "Sockets",
+          "description": "No connection of history is free for it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "asked",
+        "host_pace",
+        "host_pace_at_key",
+        "hourly_connections",
+        "relay_wait",
+        "memory",
+        "sockets",
+        "credit",
+        "own_fault"
       ]
     },
     "Imported": {
@@ -1608,6 +1754,34 @@
         "name",
         "since_ms",
         "fires_ms"
+      ]
+    },
+    "PresentLeft": {
+      "description": "The newest profiles, contact lists and relay lists from before the first day of history, which a relay gives once it has given all since that day.",
+      "type": "object",
+      "properties": {
+        "alone": {
+          "title": "Alone",
+          "description": "Every relay has given all since that day: only these are left.",
+          "type": "boolean"
+        },
+        "before": {
+          "title": "Before",
+          "description": "The first day of history.",
+          "type": "string"
+        },
+        "relays": {
+          "title": "Relays",
+          "description": "The relays that have given all since that day, and still give these.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "before",
+        "relays",
+        "alone"
       ]
     },
     "RankOver": {

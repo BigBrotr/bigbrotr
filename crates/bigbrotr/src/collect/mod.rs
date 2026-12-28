@@ -1745,8 +1745,10 @@ mod tests {
         );
         // What the runner of a run before the pause told.
         let months = scheduler::plan::Months { all: 85, done: 3 };
-        let none = BTreeSet::new;
-        tally.history(none(), none(), BTreeSet::new(), months);
+        tally.history(stages::Progress {
+            months,
+            ..stages::Progress::default()
+        });
         let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
         assert_eq!((before.history.months, before.history.months_done), (85, 3));
         let ch = std::env::var("BB_TEST_CLICKHOUSE")

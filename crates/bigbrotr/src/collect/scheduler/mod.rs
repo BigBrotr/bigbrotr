@@ -8,6 +8,7 @@
 //!   relay is not in the plan's relays (docs/spec/collect.md#history-wait).
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
+//! - `ends`: when history ends (docs/spec/flow.md#history-days).
 //! - `piece`: which ids of its open piece a NIP-77 session asks next, and which its relay does not serve
 //!   (docs/spec/collect.md#nip77, "Bodies").
 //! - `unserved`: what the ids that its relay listed and never served make of the end of a NIP-77 session
@@ -21,6 +22,7 @@
 //!   the hour (docs/spec/collect.md#limits, "History sockets").
 
 pub(crate) mod audit;
+pub(crate) mod ends;
 pub(crate) mod ladder;
 pub(crate) mod piece;
 pub(crate) mod plan;

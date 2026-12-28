@@ -2469,6 +2469,7 @@ impl SessionRecord {
             t_to: self.t_to,
             started_ms: self.started,
             ended_ms: self.ended,
+            found: self.found,
             bytes: self.bytes,
             missing: self.missing,
         }

@@ -36,7 +36,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::stages::LIVE_LAG_S;
+use crate::status::stages::{LIVE_LAG_S, shared_limit};
 use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
@@ -923,7 +923,8 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("import", &[run, vec![when]]);
 }
 
-/// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
+/// `1,211 of 1,812 relays done · at least 9 days left`, or that the disk stops it. Once no more than the present state
+/// from before its first day is left, that stands in place of the days.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
     if doc
         .disk
@@ -934,10 +935,31 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
             style.attention()
         )];
     }
-    history_done(style, c)
+    let mut facts = history_done(style, c);
+    facts.extend(days_left(c));
+    let alone = c.history.present.as_ref().filter(|p| p.alone);
+    facts.extend(alone.map(|p| {
+        format!(
+            "only the newest profiles and lists from before {} are left",
+            inert(&p.before)
+        )
+    }));
+    facts
 }
 
-/// The relays whose history is done, those that history does not ask, and the days left while they are known.
+/// `about 9 days left`, while it is known; `at least` under a limit that all relays share, where the slowest host can take
+/// far longer than all at the pace of all (docs/spec/flow.md#history-days).
+pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
+    let shared = c.history.end.as_deref().and_then(shared_limit).is_some();
+    c.history.days_left.map(|days| match (days, shared) {
+        (0, false) => "less than a day left".to_owned(),
+        (0, true) => "at least some hours left".to_owned(),
+        (days, false) => format!("about {} left", days_words(days)),
+        (days, true) => format!("at least {} left", days_words(days)),
+    })
+}
+
+/// The relays whose history is done, and those that history does not ask.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     let r = &c.relays;
     if r.history == 0 {
@@ -952,10 +974,6 @@ pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     if other > 0 {
         facts.push(format!("{} not asked", count(style, other)));
     }
-    facts.extend(c.history.days_left.map(|days| match days {
-        0 => "less than a day left".to_owned(),
-        days => format!("about {} left", days_words(days)),
-    }));
     facts
 }
 

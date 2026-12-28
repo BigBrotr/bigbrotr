@@ -1155,7 +1155,10 @@ const SILENT: &[(&str, &str, &str)] = &[
         "a part of `status` prints it",
         "/backup/verify/cycle_done /lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
          /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
-         /roles/collect/history/end /roles/collect/ingest/dedupe_hit_share \
+         /roles/collect/history/bytes_per_s_1h /roles/collect/history/held_by /roles/collect/history/present \
+         /roles/collect/history/reached /roles/collect/history/received_bytes \
+         /roles/collect/history/received_events /roles/collect/history/waits \
+         /roles/collect/ingest/dedupe_hit_share \
          /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share \
          /memory/clickhouse/limit_bytes /memory/postgres/limit_bytes",
     ),
@@ -1209,7 +1212,15 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.collect/1",
         "`status` and `status history` print it",
-        "/collect/history /collect/relays/history /collect/relays/history_done",
+        "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/present \
+         /collect/history/reached \
+         /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
+         /collect/relays/history /collect/relays/history_done",
+    ),
+    (
+        "bigbrotr.status.collect/1",
+        "the word for what holds history has it: at its limit it has its own words",
+        "/stages/sockets/history_bytes_60s",
     ),
     (
         "bigbrotr.status.collect/1",
@@ -1284,9 +1295,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.history/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor \
-         /collect/history/days_left /collect/history/end \
-         /collect/ingest /collect/since_ms",
+        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor/delayed_inserts \
+         /collect/governor/wanted /collect/ingest",
     ),
     (
         "bigbrotr.status.census/1",
