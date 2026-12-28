@@ -469,7 +469,7 @@ fn record(c: &mut Columns<'_>) {
             "num",
             about,
         ),
-        None,
+        Some("unexplained_share"),
         |item| item.collected.then(|| cells::gone(item.removals.as_ref())),
     );
     let about = "History covered: the part of the wanted past that history sessions covered, and the oldest month. It says \

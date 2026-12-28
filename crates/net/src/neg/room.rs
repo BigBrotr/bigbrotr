@@ -122,7 +122,9 @@ impl Drop for ListPermit {
 }
 
 fn ids_of(bytes: u64) -> usize {
-    usize::try_from(bytes / ID_BYTES).unwrap_or(usize::MAX).max(1)
+    usize::try_from(bytes / ID_BYTES)
+        .unwrap_or(usize::MAX)
+        .max(1)
 }
 
 #[cfg(test)]

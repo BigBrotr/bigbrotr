@@ -115,12 +115,17 @@ pub(crate) fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
-        "history": { "since": "all", "months": 152208, "months_done": 98204 },
+        "history": { "since": "all", "months": 152208, "months_done": 98204,
+                     "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
+                     "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
+                     "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
                    "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
-                         "history": 180, "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
+                         "history": 397, "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
             "hosts": { "paused": 3, "refusing_24h": 11, "hosts": 1240, "holding": 0 },
             "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
@@ -398,8 +403,12 @@ fn wanted_against_the_memory_of_the_row() {
     const HOLDS: &str =
         " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
+    let full = governor(NOW, None).credit;
     let at = |most: Option<u64>, wanted: i64, credit: i64| {
-        let mut g = governor(NOW, Some(part(NOW)));
+        let mut p = part(NOW);
+        // Below its cap history uses all of the credit.
+        p["stages"]["permits"]["history_bytes"] = json!(if credit < full { credit } else { 0 });
+        let mut g = governor(NOW, Some(p));
         (g.wanted, g.credit) = (wanted, credit);
         let store = g.stages["store"].as_object_mut().unwrap();
         match most {
@@ -411,8 +420,7 @@ fn wanted_against_the_memory_of_the_row() {
         let credit = text::history(&v.history_part().unwrap(), &PIPE);
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
-    let full = governor(NOW, None).credit;
-    let full_speed = "answer\tHistory goes on at full speed.";
+    let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
     let (bottleneck, stages, credit) = at(Some(1_000_000), 900_000, full);
     assert_eq!(bottleneck, "wanted");
     assert!(stages.contains("of 1000000"), "{stages}");
@@ -499,7 +507,9 @@ fn history_part_names_what_holds() {
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     let out = text::history(&calm.history_part().unwrap(), &TTY);
     assert!(
-        out.starts_with("History goes on at full speed. Nothing to do.\n"),
+        out.starts_with(
+            "History is as fast as the relays answer. No setting makes it faster. Nothing to\ndo.\n"
+        ),
         "{out}"
     );
 }
@@ -833,7 +843,7 @@ fn history_says_when_traffic_goes_on() {
     );
     let out = capped(may_10, [1_000, 4, 40, 4]);
     assert!(
-        out.starts_with("answer\tHistory goes on at full speed. Nothing to do.\n"),
+        out.starts_with("answer\tHistory is as fast as the relays answer. No setting makes it faster. Nothing to do.\n"),
         "{out}"
     );
 }

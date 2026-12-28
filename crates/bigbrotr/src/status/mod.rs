@@ -304,10 +304,10 @@ pub(crate) async fn relay_now(
     let rows = read(&mut c, instant(now_ms)).await?;
     let part = (rows.governor.as_ref()).and_then(|g| Some((g, collect_part(g).ok()??)));
     let cold_per_relay = (part.as_ref()).map(|(_, part)| part.sizes.cold_per_relay_bytes);
-    let collect = part.and_then(|(g, part)| {
+    let collect = part.map(|(g, part)| {
         let roles = roles::roles(&rows, Runs::EVERY, Some(&part), now_ms);
         let role = roles.iter().find(|r| r.role == "collect");
-        Some(collect_now(&part, role, g.live, now_ms))
+        collect_now(&part, role, g.live, now_ms)
     });
     let RelayLookup::Row(row) = c.relay(url).await? else {
         return Ok((collect, None));

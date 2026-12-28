@@ -17,7 +17,7 @@ use bigbrotr_core::{Event, EventId, Kind};
 
 use table::Table;
 
-pub use relay::{NewestIds, lost_ids, relay_ids, stored_ids};
+pub use relay::{FirstHeld, NewestIds, first_held, lost_ids, relay_ids, stored_ids};
 
 /// The answer of the dedupe map for the id of an admitted copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

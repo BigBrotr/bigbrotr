@@ -99,6 +99,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) credit_cap_bytes: u64,
     /// Null while the credit is above 0.
     pub(crate) credit_zero_since_ms: Option<i64>,
+    /// The most bytes that history receives in a second; null with no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// The governor's reason of its last change.
     pub(crate) reason: String,
     /// The inputs past their threshold.
@@ -123,6 +125,10 @@ pub(crate) struct HistoryDoc {
     pub(crate) disk_free_bytes: u64,
     /// The free space under which history stops, in bytes.
     pub(crate) history_guard_bytes: u64,
+    /// The connections for history that are open or on their way; null without its part of the row.
+    pub(crate) connections: Option<u32>,
+    /// The most of them for the relays that collect has found; null as `connections`.
+    pub(crate) connections_max: Option<u32>,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
     pub(crate) cold_bytes: Option<u64>,
     /// The most such bytes, half of them for live and half for history; null as `cold_bytes`.
@@ -352,6 +358,7 @@ impl Parts for View {
             credit_bytes: g.credit,
             credit_cap_bytes: g.cap,
             credit_zero_since_ms: g.credit_zero_since_ms,
+            bandwidth_bytes_per_s: self.limits.bandwidth,
             reason: g.reason.clone(),
             held_by: past
                 .into_iter()
@@ -367,6 +374,8 @@ impl Parts for View {
             wanted_max: g.wanted_max,
             disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
+            connections: c.map(|c| c.stages.sockets.history),
+            connections_max: c.map(|c| c.sizes.history_connections),
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
             cold_quota_bytes: c.map(|c| c.sizes.cold_quota_bytes),
             transfer,

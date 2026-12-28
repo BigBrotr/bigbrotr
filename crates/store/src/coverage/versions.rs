@@ -12,7 +12,7 @@ use crate::{Error, Store, ch_error};
 const IDS: usize = 1_000;
 /// The most authors of a kind that a statement names, each a range of the key of `events`. More of them cost more to plan
 /// than a read of the kinds in the months of the ids.
-const AUTHORS: usize = 200;
+pub(super) const AUTHORS: usize = 200;
 
 #[derive(clickhouse::Row, Deserialize)]
 struct Id {
@@ -59,34 +59,14 @@ impl Store {
         let mut newest = HashSet::new();
         for ids in ids.chunks(IDS) {
             let hex: Vec<String> = ids.iter().map(|(_, id)| hex::encode(id.0)).collect();
-            // The locator gives the first bytes of the author, which the key of `events` starts with after the kind.
-            let authors: Vec<(u16, String)> = self
-                .clickhouse()
-                .query(
-                    "SELECT DISTINCT kind, hex(pk4) FROM id_index \
-                     WHERE id8 IN (SELECT toFixedString(unhex(substring(arrayJoin(?), 1, 16)), 8)) \
-                       AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)",
-                )
-                .bind(&hex)
-                .fetch_all()
-                .await
-                .map_err(ch_error(at))?;
-            if authors.is_empty() {
+            let versions = "AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)";
+            let Some(of) = self.keys_of(&hex, versions).await.map_err(ch_error(at))? else {
                 continue;
-            }
-            let of: Vec<String> = if authors.len() <= AUTHORS {
-                let one = |(kind, pk4): &(u16, String)| {
-                    format!("kind = {kind} AND startsWith(pubkey, unhex('{pk4}'))")
-                };
-                authors.iter().map(one).collect()
-            } else {
-                let kinds: HashSet<u16> = authors.iter().map(|(kind, _)| *kind).collect();
-                kinds.iter().map(|kind| format!("kind = {kind}")).collect()
             };
             let seconds: HashSet<u64> = ids.iter().map(|(at, _)| *at).collect();
             let rows: Vec<Id> = self
                 .clickhouse()
-                .query(&sql(&of.join(" OR ")))
+                .query(&sql(&of))
                 .bind(Vec::from_iter(seconds))
                 .bind(&hex)
                 .fetch_all()
@@ -95,5 +75,34 @@ impl Store {
             newest.extend(rows.into_iter().map(|r| EventId(r.id)));
         }
         Ok(newest)
+    }
+
+    /// The condition on the head of the key of `events` that holds the bodies of `ids`, in hex, `and` one more on their
+    /// kinds: the locator gives the first bytes of the author, which the key starts with after the kind. `None`: the
+    /// record has none of them.
+    pub(super) async fn keys_of(
+        &self,
+        ids: &[String],
+        and: &str,
+    ) -> Result<Option<String>, clickhouse::error::Error> {
+        let authors: Vec<(u16, String)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT DISTINCT kind, hex(pk4) FROM id_index \
+                 WHERE id8 IN (SELECT toFixedString(unhex(substring(arrayJoin(?), 1, 16)), 8)) {and}"
+            ))
+            .bind(ids)
+            .fetch_all()
+            .await?;
+        let of: Vec<String> = if authors.len() <= AUTHORS {
+            let one = |(kind, pk4): &(u16, String)| {
+                format!("kind = {kind} AND startsWith(pubkey, unhex('{pk4}'))")
+            };
+            authors.iter().map(one).collect()
+        } else {
+            let kinds: HashSet<u16> = authors.iter().map(|(kind, _)| *kind).collect();
+            kinds.iter().map(|kind| format!("kind = {kind}")).collect()
+        };
+        Ok((!of.is_empty()).then(|| of.join(" OR ")))
     }
 }

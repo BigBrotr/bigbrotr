@@ -173,7 +173,7 @@ impl Claims {
     pub(super) fn need(&mut self, known: Vec<KnownId>, twice: bool) {
         self.twice |= twice;
         if let Some(audited) = &mut self.audited {
-            known.iter().for_each(|k| audited.holds(k.created_at()));
+            (known.iter()).for_each(|k| audited.needs(k.kind(), k.created_at()));
         }
         let announced = Arc::make_mut(&mut self.announced);
         if announced.is_empty() {
@@ -446,7 +446,7 @@ impl Stretch {
     }
 
     /// The session claims to have read every event of `kind` at the second `at`.
-    fn claims(&self, at: u64, kind: Kind) -> bool {
+    pub(super) fn claims(&self, at: u64, kind: Kind) -> bool {
         self.read(at) && self.kinds.claimed(kind)
     }
 
@@ -518,12 +518,19 @@ pub(super) fn missing_known(
     (count, samples::of_months(&missing, seed))
 }
 
-/// The targets of deletion requests that a session asks after its checks (docs/spec/collect.md#spot-checks): those whose
-/// request its relay gave first up to `to_ms`.
+/// The targets of deletion requests that a session asks after its checks (docs/spec/collect.md#spot-checks).
 #[derive(Debug)]
 pub(super) struct Targets {
+    /// `SpotKind::DeletedTarget` alone.
     pub(super) sampled: Sampled,
-    pub(super) to_ms: i64,
+    /// With them every request that its relay gave first up to this time is asked; `None`: they are of earlier ones.
+    pub(super) to_ms: Option<i64>,
+    /// Those of the window of the session that the relay served by id before, asked now or not.
+    pub(super) served: HashSet<EventId>,
+    /// Those asked that a walk did not return.
+    pub(super) missed: HashSet<EventId>,
+    /// Those asked that the record says the relay lost.
+    pub(super) lost: HashSet<EventId>,
 }
 
 /// The ids that one check asks, by their claim.
@@ -531,6 +538,11 @@ pub(super) struct Targets {
 pub(super) struct Sampled(pub(super) Vec<(SpotKind, Vec<Known>)>);
 
 impl Sampled {
+    /// The ids of every claim.
+    pub(super) fn all(&self) -> impl Iterator<Item = &Known> {
+        self.0.iter().flat_map(|(_, ids)| ids)
+    }
+
     /// The ids of the claim `kind`.
     pub(super) fn ids(&self, kind: SpotKind) -> Vec<EventId> {
         let of = self.0.iter().filter(|(k, _)| *k == kind);
