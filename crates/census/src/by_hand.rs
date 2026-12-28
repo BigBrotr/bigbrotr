@@ -1,5 +1,5 @@
 //! Every check of one relay by hand, now, whatever is due (`bigbrotr relay check`, docs/spec/census.md#checks): the
-//! checks of a round on one relay, with the probe of the canary beside them. Nothing is stored: a row counts for the
+//! checks of a round on one relay, and after a failure the probe of the canary. Nothing is stored: a row counts for the
 //! health of a relay only in a round of the census.
 
 use std::net::Ipv6Addr;
@@ -57,9 +57,10 @@ pub struct ByHand {
     pub docs: Vec<DocRow>,
     pub certs: Vec<CertRow>,
     pub infos: Vec<IpInfoRow>,
-    /// What the probe of this host's own network found. After one that failed, a failure of `rows` with no answer of the
-    /// relay is none of the relay: it is `unknown`.
-    pub canary: Probe,
+    /// What the probe of this host's own network found; `None`: the relay answered over each address family that it was
+    /// tried on, which shows the same, and no other relay was asked. After one that failed, a failure of `rows` with no
+    /// answer of the relay is none of the relay: it is `unknown`.
+    pub canary: Option<Probe>,
     /// What the checks say of Tor; `None` for a relay that is not on Tor, or to which no connection went.
     pub tor: Option<OnTor>,
     /// The answer that refused a request or a connection, with the wait in seconds that it asked for, of a relay whose
@@ -104,15 +105,13 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         };
         let places = [PARALLEL, GETS].map(Semaphore::new);
         let started = clock.now_ms();
+        let mut checked = self.every(&relay, clock, &places).await;
         let asks_others = !canary.is_off();
-        let others = async {
-            match asks_others {
-                true => canary.probe(self, store, clock, started).await,
-                false => Ok(Probe::default()),
-            }
+        let probe = match (is_reached(&checked.rows), asks_others) {
+            (true, _) => None,
+            (false, true) => Some(canary.probe(self, store, clock, started).await?),
+            (false, false) => Some(Probe::default()),
         };
-        let (mut checked, probe) = tokio::join!(self.every(&relay, clock, &places), others);
-        let probe = probe?;
         let ran = |r: &CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Skip;
         let tor = match of.url.network() {
             Network::Tor if checked.rows.iter().any(ran) => {
@@ -130,10 +129,11 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         }
         let looked = self.look_all(&checked.rows).await?;
         checked.rows.extend(looked.rows);
-        if !probe.passed() || tor.as_ref().is_some_and(|t| !t.lost.is_empty()) {
+        let is_lost = probe.as_ref().is_some_and(|p| !p.passed());
+        if is_lost || tor.as_ref().is_some_and(|t| !t.lost.is_empty()) {
             let silent = checked.rows.iter_mut().filter(|r| !is_answer(r));
             silent.for_each(canary::unknown);
-        } else if let Some(lost) = probe.lost() {
+        } else if let Some(lost) = probe.as_ref().and_then(Probe::lost) {
             let rows = &mut checked.rows;
             rows.iter_mut().for_each(|r| canary::without(lost, r));
             canary::unreached(rows);
@@ -152,6 +152,17 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             refused: self.net().refused_unseen(),
         })
     }
+}
+
+/// Whether the relay answered each `open` among `rows`, and over each address family that it was tried on.
+fn is_reached(rows: &[CheckRow]) -> bool {
+    let mut opens = rows.iter().filter(|r| r.kind == CheckKind::Open).peekable();
+    let is_made = |r: &CheckRow| {
+        let mut tried = [r.tcp_v4, r.tcp_v6].into_iter().flatten();
+        let answered = r.status == CheckStatus::Ok || is_answer(r);
+        answered && tried.all(|t| !canary::is_failure(t))
+    };
+    opens.peek().is_some() && opens.all(is_made)
 }
 
 /// Whether the relay itself gave the result `r`, an HTTP status or an answer to the `REQ`: that is no fault of this host,

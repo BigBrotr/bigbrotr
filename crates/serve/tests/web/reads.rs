@@ -40,7 +40,7 @@ async fn no_chart_reads_raw_events() {
     let doors = [
         ("/", 17),
         ("/coverage", 15),
-        ("/map", 3),
+        ("/map", 6),
         ("/relays?view=collection", 12),
         ("/relays?view=directory", 12),
         ("/relays/wss/r1.example", 34),
@@ -57,9 +57,9 @@ async fn no_chart_reads_raw_events() {
         ("/stats/events?period=month", 22),
         ("/stats/events?kinds=1", 22),
         ("/stats/events?kinds=1,7&compare=previous", 23),
-        // five of them are the runs of the questions that a job counts by the month, and three say why a question has no
+        // six of them are the runs of the questions that a job counts by the month, and three say why a question has no
         // number: the levels of the periods, the first start of collect, and which of these questions have an item
-        ("/stats", 12),
+        ("/stats", 13),
         ("/stats/summary", 5),
         ("/kinds", 26),
         ("/kinds/1", 30),
@@ -80,8 +80,8 @@ async fn no_chart_reads_raw_events() {
         ("/stats/no-holder-left", 10),
         ("/stats/selective-absence", 9),
         ("/stats/relay-reach", 4),
-        (author.as_str(), 11),
-        (document.as_str(), 7),
+        (author.as_str(), 12),
+        (document.as_str(), 8),
         (latest.as_str(), 4),
     ];
     let mark = "SELECT 'the next page'";

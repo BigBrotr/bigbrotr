@@ -30,8 +30,8 @@ use crate::web::state;
 
 /// The rows of the table of a month; the document has them all.
 const ROWS: usize = 12;
-/// The first number of relays of each column of the histogram: the document has one for each number. The first column is
-/// that of the events that every relay removed, which only the count at the last audit has.
+/// The first number of relays of each of `Bars`: a document has one bucket for each number. The first one is of the
+/// events that every relay removed, which only the count at the last audit has.
 const FROM: [u32; 10] = [0, 1, 2, 3, 6, 11, 21, 51, 101, 201];
 const NOT_RECORDED: &str = "not recorded";
 const HELD: &str = "held_at_last_audit";
@@ -426,40 +426,21 @@ impl OnRelays {
             .flat_map(|item| &item.numbers.buckets)
             .map(|b| b.relays_max)
             .max()?;
-        let from = FROM.into_iter().take_while(|from| *from <= most);
-        let from: Vec<u32> = from
-            .skip_while(|from| *from == 0 && self.ask.count_by != CountBy::HeldAtLastAudit)
-            .collect();
-        let to = |k: usize| from.get(k + 1).map_or(u32::MAX, |next| next - 1);
-        let names = from.iter().enumerate().map(|(k, from)| match to(k) {
-            u32::MAX if *from == most => from.to_string(),
-            u32::MAX => format!("{from} or more"),
-            to if to == *from => from.to_string(),
-            to => format!("{from} to {to}"),
-        });
+        let bars = Bars::up_to(most, self.ask.count_by == CountBy::HeldAtLastAudit);
         let plot = Plot {
             x: Axis::Buckets {
-                names: names.collect(),
+                names: bars.names.clone(),
                 log: false,
                 marks: Vec::new(),
             },
             period: "Relays that had the event",
             unit: "events",
         };
-        let counts = |buckets: &[RelaysBucket]| -> Vec<u64> {
-            let of = |(k, from): (usize, &u32)| {
-                let own = buckets
-                    .iter()
-                    .filter(|b| b.relays_min >= *from && b.relays_max <= to(k));
-                own.map(|b| b.events).sum()
-            };
-            from.iter().enumerate().map(of).collect()
-        };
         let mut names = Vec::new();
         let mut values = Vec::new();
         let mut cells = Vec::new();
         for item in &items {
-            let counts = counts(&item.numbers.buckets);
+            let counts = bars.events(&item.numbers.buckets);
             let mut sum = 0;
             let of = counts.iter().map(|n| {
                 sum += n;
@@ -618,4 +599,48 @@ impl OnRelays {
 /// `30.6 %`.
 fn percent(share: f64) -> String {
     fmt::percent(share).map_or_else(String::new, |share| format!("{share} %"))
+}
+
+/// The columns of a histogram of events by the number of their relays, on every page that has one.
+pub(in crate::web) struct Bars {
+    pub names: Vec<String>,
+    from: Vec<u32>,
+}
+
+impl Bars {
+    /// The columns up to that of `most` relays. `has_none`: with one for the events on no relay.
+    pub(in crate::web) fn up_to(most: u32, has_none: bool) -> Bars {
+        let from = FROM.into_iter().filter(|from| *from > 0 || has_none);
+        let from = from.take_while(|from| *from <= most).collect();
+        let mut bars = Bars {
+            names: Vec::new(),
+            from,
+        };
+        let names = bars.from.iter().enumerate();
+        bars.names = names
+            .map(|(k, from)| match bars.to(k) {
+                u32::MAX if *from == most => from.to_string(),
+                u32::MAX => format!("{from} or more"),
+                to if to == *from => from.to_string(),
+                to => format!("{from} to {to}"),
+            })
+            .collect();
+        bars
+    }
+
+    /// The most relays of the column `k`.
+    fn to(&self, k: usize) -> u32 {
+        self.from.get(k + 1).map_or(u32::MAX, |next| next - 1)
+    }
+
+    /// The events of `buckets` in each column.
+    pub(in crate::web) fn events(&self, buckets: &[RelaysBucket]) -> Vec<u64> {
+        let of = |(k, from): (usize, &u32)| {
+            let own = buckets
+                .iter()
+                .filter(|b| b.relays_min >= *from && b.relays_max <= self.to(k));
+            own.map(|b| b.events).sum()
+        };
+        self.from.iter().enumerate().map(of).collect()
+    }
 }

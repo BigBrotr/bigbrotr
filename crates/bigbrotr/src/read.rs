@@ -12,9 +12,9 @@ use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort, SpotChecksAsk,
-    SummaryAsk, When, Zapped, ZapsAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort,
+    SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
     Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Publication, Query, RankAsk,
@@ -560,6 +560,18 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::RelayCensus(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::relay_census(&core, ask, after, budget).await
+            })
+            .await
+        }
+        Ask::OneGroup(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::one_group(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Zaps(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::zaps(&core, ask, after, budget).await
@@ -650,6 +662,8 @@ enum Ask<'a> {
     NoHolderLeft(NoHolderLeftAsk, &'a Page),
     SelectiveAbsence(SelectiveAbsenceAsk, &'a Page),
     RelayReach(RelayReachAsk, &'a Page),
+    RelayCensus(RelayCensusAsk, &'a Page),
+    OneGroup(OneGroupAsk, &'a Page),
     Zaps(ZapsAsk, &'a Page),
     Relay(RelayAsk),
 }
@@ -966,6 +980,21 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 as_of,
             };
             Ask::RelayReach(ask, page)
+        }
+        StatsCmd::RelayCensus {
+            by, scope, page, ..
+        } => {
+            let ask = RelayCensusAsk {
+                range,
+                by: by.unwrap_or_default(),
+                scope: scope.unwrap_or_default(),
+                as_of,
+            };
+            Ask::RelayCensus(ask, page)
+        }
+        StatsCmd::OneGroup { by, page, .. } => {
+            let by = *by;
+            Ask::OneGroup(OneGroupAsk { range, by, as_of }, page)
         }
         StatsCmd::Zaps {
             target_type,

@@ -4,10 +4,10 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, Asks, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED,
-    GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
-    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, Written, ZapTarget,
-    words,
+    AUTHOR_SHARE, Asks, By, CensusFact, CensusScope, CheckType, Common, Compare, CountBy,
+    GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS,
+    Network, Only, Period, PresenceWord, REACH_DAYS, RELAY_SHARE, Reference, RelayScope,
+    RelayState, RelaysBy, Written, ZapTarget, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -91,6 +91,13 @@ sets! {
         query("since", "From", "The first day or month in which this installation asked: `2026-11-28` or `2026-11`; \
             `all`: from the first one. Without it: the last 12 months.", text()),
         query("until", "To", "The last day or month in which it asked, itself included.", text()),
+        month(),
+    ];
+    /// The same over the ended days of the census.
+    CensusDays = [
+        query("since", "From", "The first ended UTC day or month of the census: `2026-11-28` or `2026-11`; `all`: from \
+            the first one. Without it: the last 30 days.", text()),
+        query("until", "To", "The last day or month, itself included.", text()),
         month(),
     ];
     AsOf = [query("as_of", "As of", "The insert day whose numbers are asked, `2026-12-09`: the same day gives the same \
@@ -201,6 +208,17 @@ sets! {
         query("network", "Network", "The relays of one network: a time over Tor compares with no other.",
             one_of(words::<Network>())),
     ];
+    /// The fact of the census, and of which relays.
+    Fact = [
+        query("by", "Per", "The fact that each item has one value of. Without it: `all`, one item a day.",
+            one_of(CensusFact::EVERY.map(|f| json!(f.as_str())).to_vec())),
+        query("scope", "Scope", "`answered`: the relays that answered a check on the day. `known`: every relay that this \
+            installation knew at its end. Without it: `answered`.",
+            one_of(CensusScope::EVERY.map(|s| json!(s.as_str())).to_vec())),
+    ];
+    InCommon = [query("by", "Per", "One item for each group of relays with the same value of this. Without it: one item \
+        for each of these properties, of all its groups together.",
+        one_of(Common::EVERY.map(|c| json!(c.as_str())).to_vec()))];
     Identifier = [ParameterBuilder::from(query("q", "Identifier", "An id, a key, a coordinate, a NIP-19 text or the \
         URL of a relay.", text())).required(Required::True).build()];
     /// The events of a filter (docs/spec/api.md#query-encoding).
