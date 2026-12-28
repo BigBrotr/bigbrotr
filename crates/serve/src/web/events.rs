@@ -1166,6 +1166,7 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
 mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
 
+    use super::super::html::read;
     use super::*;
 
     fn address(query: &str) -> Address {
@@ -1246,7 +1247,7 @@ mod tests {
             doc.restricted_kinds = vec![4, 78];
             doc.restricted = Some(vec!["ab".repeat(32)]);
         };
-        let page = page_of("since=1", visitor, None);
+        let page = read(&page_of("since=1", visitor, None));
         let line = "The kinds 4, 78 (private messages and the data of applications) are left out, stored or not";
         assert!(
             page.contains(line) && page.contains("Shown only with a token: "),
