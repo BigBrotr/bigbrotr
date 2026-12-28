@@ -885,7 +885,8 @@ fn secrets_readable_under_compose() {
     // The ranking is published, and nobody writes the relays of an event down any more: the census reads the first with no
     // seeds and no memory, and each role has to know the second.
     cases.run("one_count_in_each_container", || {
-        let sql = "INSERT INTO seen VALUES ('live', 38151, '{1,2}', now(), 20000, 38151, 0)";
+        let sql = "INSERT INTO seen VALUES ('live', 38151, '{1,2}', now(), 20000, 38151, 0) \
+                   ON CONFLICT (lane) DO UPDATE SET events = excluded.events, relays = excluded.relays";
         let psql = ["postgres", "psql", "-U", "bigbrotr", "-qc", sql];
         text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
         let said = super::reader::one_count_in_each_container(&release);
