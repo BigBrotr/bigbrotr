@@ -541,6 +541,46 @@ fn no_empty_row() {
     }
 }
 
+// Property: what the first screen of a terminal leaves out stands there with `-v`: the counts of 0, the addresses, and
+// what a disk with room does not need. Source of truth: docs/spec/cli.md#first-screen, rules 5 and 6; the words by hand.
+#[test]
+fn what_moved_is_under_v() {
+    let moved: [(&str, &[&str]); 4] = [
+        (
+            "doctor/doctor",
+            &[
+                "sightings without event 0",
+                "sessions beyond data 0",
+                "relays missing in clickhouse 0",
+                "broken or unexpected parts of record tables 0",
+            ],
+        ),
+        (
+            "reconcile/nothing",
+            &["cursors ", "0 copied to clickhouse", "numbers "],
+        ),
+        (
+            "status/disk-room",
+            &[
+                "disk_free_min = auto",
+                "ClickHouse refuses inserts",
+                "whole months that prune --before",
+                "ways forward",
+            ],
+        ),
+        ("relay/list", &["on 1,103 addresses and 58 CDN addresses"]),
+    ];
+    let all = all();
+    for (name, rows) in moved {
+        let screen = all.iter().find(|s| s.name == name).unwrap();
+        let (first, detail) = (screen.text(&TTY), screen.text(&DETAIL));
+        for row in rows {
+            assert!(!first.contains(row), "{name}: {row}: {first}");
+            assert!(detail.contains(row), "{name}: {row}: {detail}");
+        }
+    }
+}
+
 /// A row of a terminal, `label  fact · fact`, or a line that goes on under one, with no fact that says something.
 fn says_nothing(line: &str) -> bool {
     let line = line.trim_start_matches(['\u{2713}', '\u{2717}', '!']);

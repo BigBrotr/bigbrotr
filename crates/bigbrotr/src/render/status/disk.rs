@@ -34,12 +34,14 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let others: Vec<Fires> = doc
         .alerts
         .iter()
+        .flatten()
         .filter(|a| a.name != LOW)
         .cloned()
         .collect();
     let sentence = told(&others) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), super::DISK, &sentence, next);
-    fires(&mut s, style, &doc.verdict, &doc.alerts, super::DISK);
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    fires(&mut s, style, &doc.verdict, alerts, super::DISK);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {
@@ -114,7 +116,7 @@ const LOW: &str = "DiskLow";
 
 /// The alert fires, also while every threshold is far: the growth reaches the first one in some days.
 fn is_low(doc: &DiskDoc) -> bool {
-    doc.alerts.iter().any(|a| a.name == LOW)
+    doc.alerts.iter().flatten().any(|a| a.name == LOW)
 }
 
 /// No threshold is reached, none holds, and none is near.

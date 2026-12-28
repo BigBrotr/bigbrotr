@@ -25,8 +25,9 @@ pub(crate) struct RelaysDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
-    /// The alerts that fire for this part and that its lists do not say.
-    pub(crate) alerts: Vec<Fires>,
+    /// The alerts that fire for this part and that its lists do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
     /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit`, `spent` and `backoff` are empty.
     pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.

@@ -25,9 +25,10 @@ const SHOWN: usize = 10;
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc, style);
-    let sentence = told(&doc.alerts) + &sentence;
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    let sentence = told(alerts) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
-    fires(&mut s, style, &doc.verdict, &doc.alerts, OWN);
+    fires(&mut s, style, &doc.verdict, alerts, OWN);
     // The pause of a host holds for the census too; the other groups are of the sockets of collect.
     if doc.collects {
         group(

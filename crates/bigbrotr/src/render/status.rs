@@ -165,9 +165,14 @@ pub(crate) fn answer(
 
 /// What the alerts of a part say, a sentence each with the space after it: it stands before the answer of the numbers,
 /// which do not say it.
-pub(super) fn told(alerts: &[Fires]) -> String {
-    let rules = alerts.iter().filter_map(|a| crate::alerts::rule(&a.name));
-    rules.map(|rule| sentence(rule.says) + " ").collect()
+pub(super) fn told(firing: &[Fires]) -> String {
+    let says = |a: &Fires| match a.name.as_str() {
+        // The rule is of every role, up or down; `status collect` tells it of its own restarts alone.
+        alerts::ROLE_DOWN => Some("collect restarts again and again"),
+        name => alerts::rule(name).map(|rule| rule.says),
+    };
+    let said = firing.iter().filter_map(says);
+    said.map(|says| sentence(says) + " ").collect()
 }
 
 /// The alerts that a part tells: the name, what was measured and the ways forward, but for `own`, the command of the

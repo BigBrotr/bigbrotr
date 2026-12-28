@@ -917,11 +917,9 @@ fn because(alert: &Fires) -> Verdict {
 /// Collect keeps up, and each commit takes seconds.
 fn slow_commits() -> CollectDoc {
     let mut doc = stages();
-    doc.alerts = vec![fires(
-        "CommitSlow",
-        "a commit gets up to 22.5 s, 5 s is usual",
-    )];
-    doc.verdict = because(&doc.alerts[0]);
+    let alert = fires("CommitSlow", "a commit gets up to 22.5 s, 5 s is usual");
+    doc.verdict = because(&alert);
+    doc.alerts = Some(vec![alert]);
     doc
 }
 
@@ -930,8 +928,9 @@ fn filling_disk() -> DiskDoc {
     let mut doc = room(false);
     doc.growth_bytes_per_day = Some(300_000_000_000);
     doc.days_to_history_guard = Some(10);
-    doc.alerts = vec![fires("DiskLow", "history guard in 10 days at 300 GB/day")];
-    doc.verdict = because(&doc.alerts[0]);
+    let alert = fires("DiskLow", "history guard in 10 days at 300 GB/day");
+    doc.verdict = because(&alert);
+    doc.alerts = Some(vec![alert]);
     doc
 }
 
@@ -939,7 +938,7 @@ fn filling_disk() -> DiskDoc {
 fn refused_relays() -> RelaysDoc {
     let mut doc = out_of_live();
     let value = "131 of 1204 hosts refused this installation more than once today";
-    doc.alerts = vec![fires("RefusedHigh", value)];
+    doc.alerts = Some(vec![fires("RefusedHigh", value)]);
     doc.verdict = backup_verdict("BackupLate", "last backup 31 h ago");
     doc
 }
@@ -972,6 +971,9 @@ fn a_part_tells_its_alerts() {
             let says = sentence(rule_of(name).unwrap().says);
             let first = match *name {
                 "DiskLow" => "The disk fills up: at this growth",
+                "RoleDown" => {
+                    "Collect restarts again and again. Between two starts a new event is stored 1.9 s after"
+                }
                 _ => &says,
             };
             assert!(answer.starts_with(first), "{name}: {answer}");
@@ -998,7 +1000,7 @@ fn a_part_tells_its_alerts() {
         let verdict = other.clone();
         collect(
             &CollectDoc {
-                alerts,
+                alerts: Some(alerts),
                 verdict,
                 ..stages()
             },
@@ -1009,7 +1011,7 @@ fn a_part_tells_its_alerts() {
         let verdict = other.clone();
         relays_part(
             &RelaysDoc {
-                alerts,
+                alerts: Some(alerts),
                 verdict,
                 ..out_of_live()
             },
@@ -1020,7 +1022,7 @@ fn a_part_tells_its_alerts() {
         let verdict = other.clone();
         disk(
             &DiskDoc {
-                alerts,
+                alerts: Some(alerts),
                 verdict,
                 ..room(false)
             },
@@ -1088,7 +1090,7 @@ fn a_part_tells_the_alert_of_its_role() {
             fix: Vec::new(),
             doc: String::new(),
         }]);
-        Fires::of(&doc, Part::Collect).len()
+        Fires::of(&doc, Part::Collect).unwrap().len()
     };
     for (rule, value, is_told) in [
         ("RoleDown", "collect restarted 5 times in 10 min", 1),
@@ -1108,6 +1110,10 @@ fn a_part_tells_the_alert_of_its_role() {
     ] {
         assert_eq!(told(rule, value), is_told, "{rule}: {value}");
     }
+    // no rule was evaluated yet, or the evaluator stands still: not known, and not none
+    let mut doc: StatusDoc = golden("status");
+    (doc.alerts, doc.warnings) = (None, None);
+    assert_eq!(Fires::of(&doc, Part::Collect), None);
 }
 
 // Property: where no stage is at its limit the last line of `status collect -v` names none, and says of history nothing

@@ -30,8 +30,9 @@ pub(crate) struct CollectDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
-    /// The alerts that fire for this part and that its numbers do not say.
-    pub(crate) alerts: Vec<Fires>,
+    /// The alerts that fire for this part and that its numbers do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
@@ -68,9 +69,13 @@ pub(crate) struct Fires {
 }
 
 impl Fires {
-    /// Those of `doc` that `part` tells, in the order of the verdict.
-    pub(crate) fn of(doc: &StatusDoc, part: Part) -> Vec<Fires> {
-        let firing = doc.alerts.iter().chain(&doc.warnings).flatten();
+    /// Those of `doc` that `part` tells, in the order of the verdict; `None` where `doc` has none evaluated.
+    pub(crate) fn of(doc: &StatusDoc, part: Part) -> Option<Vec<Fires>> {
+        let firing = doc
+            .alerts
+            .as_ref()?
+            .iter()
+            .chain(doc.warnings.iter().flatten());
         // Two rules judge every role, and their value names those that it is of.
         let of_roles = [(CLICKHOUSE_BUSY, " waits "), (ROLE_DOWN, RESTARTED)];
         let is_of_collect = |a: &Alert| {
@@ -85,7 +90,7 @@ impl Fires {
             value: a.value.clone(),
             fix: a.fix.clone(),
         };
-        firing.filter(tells).map(fires).collect()
+        Some(firing.filter(tells).map(fires).collect())
     }
 }
 
@@ -229,8 +234,9 @@ pub(crate) struct DiskDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
-    /// The alerts that fire for this part and that its numbers do not say.
-    pub(crate) alerts: Vec<Fires>,
+    /// The alerts that fire for this part and that its numbers do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
     /// The time of the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// The time of the free space: that of this read, or of that tick where the data folder is not mounted.

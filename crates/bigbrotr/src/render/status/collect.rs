@@ -17,6 +17,7 @@ use super::{
     LABEL, NO_COLLECT, Next, collected, fires, last_tick, memory_high, memory_use, reads_nothing,
     relay_facts, runs, state_mark, told,
 };
+use crate::alerts::ROLE_DOWN;
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
@@ -42,9 +43,10 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
         return s.end();
     }
     let (sentence, next) = answer(doc, style);
-    let sentence = told(&doc.alerts) + &sentence;
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    let sentence = told(alerts) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
-    fires(&mut s, style, &doc.verdict, &doc.alerts, OWN);
+    fires(&mut s, style, &doc.verdict, alerts, OWN);
     head(&mut s, doc);
     if !style.detail {
         plain(&mut s, doc, style);
@@ -110,7 +112,13 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         let (cause, next) = why_late(doc, c);
         return (format!("Collect is behind: {after}. {cause}"), next);
     }
-    (format!("Collect keeps up: {after}. {speed}"), way_on(c))
+    // a collect that starts again and again does not keep up, however short the lag of its last start is
+    let mut alerts = doc.alerts.iter().flatten();
+    let start = match alerts.any(|a| a.name == ROLE_DOWN) {
+        true => "Between two starts",
+        false => "Collect keeps up:",
+    };
+    (format!("{start} {after}. {speed}"), way_on(c))
 }
 
 /// Why live is late, by the stage of the bottleneck rule, and what a person does about it: a key of the file with the way
