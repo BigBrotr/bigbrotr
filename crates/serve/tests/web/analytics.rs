@@ -6,11 +6,14 @@ use std::net::SocketAddr;
 
 use bigbrotr_core::doc::{QUESTIONS, thousands};
 use bigbrotr_store::testkit::TempDb;
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
 use crate::common::{OPS, asked};
 use crate::markup::{Tag, within};
-use crate::questions::{a_year, document, documents, links, open, page, rows, words};
+use crate::questions::{
+    AT_ONCE, a_year, document, documents, links, open, open_keeping, page, rows, words,
+};
 use crate::recorded::{AUTHOR, D};
 use crate::world::{self, R, ch};
 
@@ -152,39 +155,42 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, target: &str) -
     let command = cite.rsplit_once(" · ").unwrap().1;
     let command = format!("in a terminal: {command}");
     assert!(text.contains(&command), "{target}: {command}: {text}");
-    for of in documents(&page) {
-        let doc = asked(addr, &of, OPS).await;
-        assert_eq!(doc.status, 200, "{target}: {of}: {}", doc.text());
-    }
     let path = target.split('?').next().unwrap();
     let own = links(&page)
         .into_iter()
         .filter(|href| href.starts_with(path));
-    for href in own.collect::<BTreeSet<_>>() {
-        let answer = asked(addr, href, OPS).await;
-        assert_eq!(answer.status, 200, "{target}: {href}: {}", answer.text());
-    }
+    let own = own.map(str::to_owned);
     let is_field = |tag: &&Tag| tag.name == "input" && tag.get("type") == Some("text");
-    for tag in page.iter().filter(is_field) {
-        let field = tag.get("name").filter(|name| *name != "q");
+    let door = |tag: &Tag| {
+        let field = tag.get("name").filter(|name| *name != "q")?;
         let value = match field {
-            None => continue,
-            Some("kinds" | "min_answers" | "min_checks") => "7",
-            Some("relay") => "wss://r1.example",
+            "kinds" | "min_answers" | "min_checks" => "7",
+            "relay" => "wss://r1.example",
             // the two of a pair go together
-            Some("relay_a") => "wss://r1.example&relay_b=wss://r2.example",
-            Some("relay_b") => "wss://r1.example&relay_a=wss://r2.example",
-            Some("days") => "30",
-            Some("network") => "tor",
-            Some("group_containment" | "author_share" | "relay_share") => "0.5",
-            Some("group_min_shared") => "1000",
-            Some("as_of") => "2026-12-09",
-            Some(_) => "2026-11",
+            "relay_a" => "wss://r1.example&relay_b=wss://r2.example",
+            "relay_b" => "wss://r1.example&relay_a=wss://r2.example",
+            "days" => "30",
+            "network" => "tor",
+            "group_containment" | "author_share" | "relay_share" => "0.5",
+            "group_min_shared" => "1000",
+            "as_of" => "2026-12-09",
+            _ => "2026-11",
         };
-        let door = format!("/v1{path}?{}={value}", field.unwrap_or_default());
-        let doc = asked(addr, &door, OPS).await;
-        assert_eq!(doc.status, 200, "{door}: {}", doc.text());
-    }
+        Some(format!("/v1{path}?{field}={value}"))
+    };
+    let doors = page.iter().filter(is_field).filter_map(door);
+    let every: BTreeSet<String> = documents(&page)
+        .into_iter()
+        .chain(own)
+        .chain(doors)
+        .collect();
+    let answers = |of: String| async move {
+        let answer = asked(addr, &of, OPS).await;
+        assert_eq!(answer.status, 200, "{target}: {of}: {}", answer.text());
+    };
+    stream::iter(every)
+        .for_each_concurrent(AT_ONCE, answers)
+        .await;
     let sql = within(&page, "cite").iter().filter(|t| t.name == "pre");
     for sql in sql {
         let sql = sql.text.replace("bb.", &format!("{}.bb_", db.name()));
@@ -202,7 +208,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, target: &str) -
 #[tokio::test]
 async fn analytics_pages_from_documents() {
     let db = filled().await;
-    let addr = open(&db).await;
+    let addr = open_keeping(&db).await;
 
     // the time between the arrivals: a chart for each band
     let target = "/stats/arrival-spread";
@@ -438,7 +444,7 @@ async fn analytics_pages_from_documents() {
 #[tokio::test]
 async fn overlap_thresholds_in_url() {
     let db = filled().await;
-    let addr = open(&db).await;
+    let addr = open_keeping(&db).await;
     let start = has_the_form(&db, addr, "overlap", "/stats/overlap").await;
     let of = |page: &[Tag], name: &str| {
         let field = page.iter().find(|tag| tag.get("name") == Some(name));

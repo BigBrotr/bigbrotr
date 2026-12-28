@@ -165,7 +165,7 @@ pub(crate) async fn open(db: &TempDb) -> SocketAddr {
 }
 
 /// `open` with the memory of an installed serve: a page and the documents that it names are one read.
-async fn open_keeping(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open_keeping(db: &TempDb) -> SocketAddr {
     let pages = web::with_api(web::pages());
     start(keeping(db, LOOK).await, http::api(), pages).await
 }
@@ -225,7 +225,7 @@ const PAGES: [(&str, &str, &str); 7] = [
 ];
 
 /// The requests of one test at one time: each waits for the engine, one statement after the other.
-const AT_ONCE: usize = 4;
+pub(crate) const AT_ONCE: usize = 4;
 
 // Property (`web::every_question_has_the_form`): each question page has the question of the core as its title, the closed
 // parts, the cite line of its document byte for byte, and a link to each document that it reads; the form has the fields
