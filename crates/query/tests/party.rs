@@ -214,13 +214,17 @@ async fn a_visitor_pays_the_same_for_the_only_one() {
     Box::pin(pays_the_same(&others)).await;
 }
 
-/// The rows of the estimate of a refusal, and the refusal without them.
-fn estimate_of(mut refused: Value) -> (u64, Value) {
+/// The rows of the estimate of a refusal, and the refusal without them. `is_of_events`: without the `since` that fits
+/// either, which follows from estimates of parts of the range.
+fn estimate_of(mut refused: Value, is_of_events: bool) -> (u64, Value) {
     let rows = refused["estimate"]["rows"].as_u64().unwrap();
     let detail = refused["detail"].as_str().unwrap();
     let detail = detail.replace(&format!(" {rows} rows"), " n rows");
     refused["detail"] = json!(detail);
     refused["estimate"]["rows"] = json!("n");
+    if is_of_events && refused["fits"]["since"].is_u64() {
+        refused["fits"]["since"] = json!("s");
+    }
     (rows, refused)
 }
 
@@ -312,7 +316,7 @@ async fn pays_the_same(others: &[(&str, u64)]) {
                 let refused = q.count(&f, by, small).await.unwrap_err();
                 let refused = serde_json::to_value(refused.problem()).unwrap();
                 assert_eq!(refused["type"], "/docs/problems#query-too-broad", "{json}");
-                let (rows, refused) = estimate_of(refused);
+                let (rows, refused) = estimate_of(refused, is_by_key);
                 said.push((format!("refused {by:?} {json}"), is_by_key, rows, refused));
             }
             let rows = RowCount::new(u64::MAX);
@@ -334,7 +338,7 @@ async fn pays_the_same(others: &[(&str, u64)]) {
                         page.page.next
                     ]),
                 ),
-                Err(e) => estimate_of(serde_json::to_value(e.problem()).unwrap()),
+                Err(e) => estimate_of(serde_json::to_value(e.problem()).unwrap(), is_by_key),
             };
             said.push((format!("short list {json}"), is_by_key, rows, short));
         }
