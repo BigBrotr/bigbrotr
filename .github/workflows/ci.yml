@@ -296,16 +296,17 @@ jobs:
           fi
           BIGBROTR_BUILD_COMMIT=$GITHUB_SHA cargo build --locked --bin bigbrotr
           # By turns, as the slow tests of a class stand side by side: 105 s in place of 333 s on the development host.
-          awk '/^class .*TestCase/ { sub(/\(.*/, "", $2); class = $2 } /^    def test_/ { sub(/\(.*/, "", $2); print class "." $2 }' \
-            docs/guide/test > "$RUNNER_TEMP/site-tests"
+          docs/guide/test --list > "$RUNNER_TEMP/site-tests"
           for i in 0 1 2 3; do
-            docs/guide/test $(awk "NR % 4 == $i" "$RUNNER_TEMP/site-tests") > "$RUNNER_TEMP/site-$i.log" 2>&1 &
+            docs/guide/test -v $(awk "NR % 4 == $i" "$RUNNER_TEMP/site-tests") > "$RUNNER_TEMP/site-$i.log" 2>&1 &
           done
           red=0; for i in 0 1 2 3; do wait -n || red=1; done
-          cat "$RUNNER_TEMP"/site-?.log
           ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p' "$RUNNER_TEMP"/site-?.log | awk '{ n += $1 } END { print n + 0 }')
           echo "$ran of $(wc -l < "$RUNNER_TEMP/site-tests") tests"
           [ "$ran" = "$(wc -l < "$RUNNER_TEMP/site-tests")" ] && [ "$ran" -gt 0 ] && exit "$red"
+      - name: What the tests of the site said, also when one of them hangs
+        if: ${{ !cancelled() }}
+        run: tail -n +1 "$RUNNER_TEMP"/site-?.log || true
 
   # The dependencies of the jobs above, saved for every later run: the push run of dev may skip those jobs, and a cache
   # of another branch serves no other run and takes room from dev's. With an entry for the key (a full match) the job
