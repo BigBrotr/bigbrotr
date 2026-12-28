@@ -295,6 +295,15 @@ async fn a_tag_that_a_kind_can_have_lost() {
     ] {
         by_a_tag(&q, f, found, untagged).await;
     }
+    // with one level for every kind that the file does not name; an ephemeral one stays at `skip`
+    let meta = [(Selector::Kind(Kind(7)), Level::Meta)];
+    for (default, untagged) in [
+        (Level::Skip, json!([7])),
+        (Level::Meta, json!([[0, 19_999], [30_000, 65_535]])),
+    ] {
+        let q = query_storing(&db, KindPolicy::new(&meta, default).unwrap()).await;
+        by_a_tag(&q, r##"{"#p": ["y"]}"##, None, untagged).await;
+    }
     // what a period left without its tags, with the kind at `full` now
     let meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
                 (1, 'all', '{\"default\":\"full\",\"7\":\"meta\"}', 0), (100, 'all', '{\"default\":\"full\"}', 0)";
