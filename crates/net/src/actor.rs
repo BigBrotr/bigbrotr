@@ -1771,14 +1771,7 @@ impl<R> Ctx<R> {
         }
         let at = self.shared.clock.unix_ms();
         if self.status.borrow().failed_run == 0 {
-            match failed {
-                // A relay whose name has no address was not dialled.
-                Some(DialError::Dns(_) | DialError::Blocked { .. }) => {}
-                Some(DialError::Timeout | DialError::Unreachable | DialError::Monitor) => {
-                    self.shared.table.fresh(false);
-                }
-                _ => self.shared.table.fresh(true),
-            }
+            self.shared.table.fresh(&self.url, failed);
         }
         self.note(|s| {
             s.outcome_at_ms = Some(at);

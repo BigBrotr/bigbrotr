@@ -1453,6 +1453,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let Some((open, read)) = self.net.open_read(turn, of, host_sockets).await else {
             return Err(Done::Late);
         };
+        if r.health == Health::Up {
+            self.net.table.fresh(&r.url, open.failure);
+        }
         self.net
             .ended(s, &r.url, status.as_deref(), (&open, read.as_ref()))
             .await;

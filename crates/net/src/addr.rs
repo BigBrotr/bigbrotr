@@ -35,7 +35,7 @@ use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{Network, RelayUrl, reached};
 use tokio::sync::{Notify, mpsc};
 
-use crate::dial::{Outcomes, Tcp};
+use crate::dial::{DialError, Outcomes, Tcp};
 use crate::metrics::{AnswerLabel, NetMetrics};
 use crate::way::Way;
 
@@ -936,9 +936,31 @@ impl Table {
         }
     }
 
-    /// The dial of an actor whose dial before did not fail reached its relay, or did not.
-    pub(crate) fn fresh(&self, passed: bool) {
-        self.inner.state().done.fresh.add(passed);
+    /// A dial to `relay`, whose dial before did not fail, ended with this failure or with none. One that did not go out,
+    /// or that takes another way, says nothing of the path.
+    pub fn fresh(&self, relay: &RelayUrl, failed: Option<DialError>) {
+        let passed = match failed {
+            Some(
+                DialError::NotApplicable
+                | DialError::ProxyUnreachable
+                | DialError::Dns(_)
+                | DialError::Blocked { .. }
+                | DialError::Revisit
+                | DialError::Paused(_),
+            ) => return,
+            Some(DialError::Timeout | DialError::Unreachable | DialError::Monitor) => false,
+            None
+            | Some(
+                DialError::PortClosed
+                | DialError::Tls(_)
+                | DialError::Http(_)
+                | DialError::Closed
+                | DialError::Protocol,
+            ) => true,
+        };
+        if self.on_path(relay) {
+            self.inner.state().done.fresh.add(passed);
+        }
     }
 
     /// From now on the table holds its process to `part`: the census sets `Part::CENSUS` on the table of its process
@@ -1870,8 +1892,15 @@ mod tests {
         race(Some(Tcp::Timeout), Some(Tcp::Monitor));
         race(Some(Tcp::Unreachable), Some(Tcp::Unreachable));
         race(Some(Tcp::Monitor), None);
-        table.fresh(true);
-        table.fresh(false);
+        for failed in [
+            None,
+            Some(DialError::Timeout),
+            Some(DialError::Dns(crate::dial::Dns::NoName)),
+        ] {
+            table.fresh(relay, failed);
+        }
+        let tor = format!("ws://{}d.onion", "c".repeat(55));
+        table.fresh(&bigbrotr_core::url::canonical(&tor).unwrap(), None);
         let tried = |asked, passed| Tried { asked, passed };
         let want = Opens {
             turns: 3,

@@ -15,7 +15,7 @@ use crate::checks::{Net, system_time};
 
 pub(crate) struct Pacer {
     state: Mutex<State>,
-    /// The dials of collect fail: a probe says at once whether the path broke.
+    /// The dials to relays that were up fail: a probe says at once whether the path broke.
     due: Notify,
 }
 

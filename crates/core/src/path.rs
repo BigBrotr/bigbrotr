@@ -18,6 +18,10 @@ pub const KEEP_MS: i64 = 86_400_000;
 pub const SAID_MS: i64 = 900_000;
 /// This many dials tell whether the path still takes them.
 const FRESH_MIN: u64 = 20;
+/// And this many, of which `SURE_IN_20` in 20 passed, that a canary which fails has relays that are down: of a path that
+/// takes 5 dials in 8 one such row in a thousand passes.
+const SURE: u64 = 40;
+const SURE_IN_20: u64 = 17;
 /// After so many rounds in a row that fail at the lowest pace the path is full.
 const FULL_ROUNDS: u32 = 2;
 
@@ -81,7 +85,8 @@ pub struct Opens {
     /// The TCP connections by family. An answer of the relay that its port is closed passed the network too.
     pub v4: Tried,
     pub v6: Tried,
-    /// The dials of collect to relays whose dial before did not fail: a relay that is down counts once.
+    /// The dials of collect to relays whose dial before did not fail, and the checks of relays that were up: a relay that
+    /// is down counts once.
     pub fresh: Tried,
     /// The live sockets that are connected now.
     pub live: u32,
@@ -228,22 +233,20 @@ impl Learner {
         !std::mem::take(&mut self.fresh).passes(2) && self.kept.path == Path::Works
     }
 
-    /// Whether 3/4 of the last `FRESH_MIN` dials passed: a canary that fails beside them has relays that are down, and
-    /// the path is not. At the lowest paces a path that takes too few still lets half of them through.
+    /// Whether the path carries the dials of the roles, whatever the canary says: a canary that fails beside them has
+    /// relays that are down. A path that takes too few still lets more than half of them through, as the pace is at most
+    /// twice what it took. The dials to relays that are down again and again pass on no path, so they do not count.
     fn dials_pass(&self, path: Path) -> bool {
-        let of = |of: fn(&Opens) -> Tried| {
-            let last = self.ticks.iter().rev().map(of);
-            let last = last.fold(Tried::default(), |last, t| match last.asked < FRESH_MIN {
-                true => last.plus(t),
-                false => last,
-            });
-            last.asked >= FRESH_MIN && last.passed * 4 >= last.asked * 3
+        let of = |t: &Opens| match path {
+            Path::BrokenV4 => t.v4,
+            Path::Broken | Path::Works => t.fresh,
         };
-        match path {
-            Path::BrokenV4 => of(|t| t.v4),
-            // Of the dials to relays that are down again and again none passes on a path that works.
-            Path::Broken | Path::Works => of(|t| t.fresh) || of(|t| t.v4.plus(t.v6)),
-        }
+        let last = self.ticks.iter().rev().map(of);
+        let last = last.fold(Tried::default(), |last, t| match last.asked < SURE {
+            true => last.plus(t),
+            false => last,
+        });
+        last.asked >= SURE && last.passed * 20 >= last.asked * SURE_IN_20
     }
 
     /// The probe at the end of a round at `at_ms`.
@@ -609,11 +612,11 @@ mod tests {
         assert_eq!(l.pace(), 1);
     }
 
-    // Property: a canary that fails while the dials of both roles pass, as its own relays are down, breaks no pace, at the
-    // end of a round and inside one, however many opens went out; a pace that broke before goes up beside it. The dials to
-    // relays that are down again and again count for nothing where those of collect to the others pass. A path that lets
-    // 12 of 20 through at 2 a second is broken. Source of truth: docs/spec/collect.md#learned-pace, "Down in one step",
-    // by hand.
+    // Property: a canary that fails while the dials to relays that were up pass, as its own relays are down, breaks no pace,
+    // at the end of a round and inside one, however many opens went out; a pace that broke before goes up beside it. The
+    // dials to relays that are down again and again count for nothing. A path that lets 5 in 8 or 4 in 5 of them through
+    // at 2 a second is broken, and so is one with too few of them to tell. Source of truth: docs/spec/collect.md#learned-pace,
+    // "Down in one step" (34 of 40), by hand.
     #[test]
     fn a_canary_that_fails_alone_breaks_no_pace() {
         let mut l = Learner::new(20, true, Kept::default());
@@ -651,9 +654,27 @@ mod tests {
         feed(&mut l, TICKS, 10, 9);
         l.round(Path::Broken, 1);
         assert_eq!(l.pace(), 2);
-        feed(&mut l, TICKS, 20, 12);
-        l.round(Path::Broken, 2);
-        assert_eq!(l.pace(), 1);
+        for (dials, pace) in [
+            ([(20, 20), (24, 15)], 1),
+            ([(20, 20), (40, 32)], 1),
+            ([(20, 20), (40, 33)], 1),
+            ([(0, 0), (39, 39)], 1),
+            ([(20, 10), (40, 34)], 4),
+        ] {
+            let learned = Some(Learned { pace: 2, ..learned });
+            let kept = Kept { learned, ..kept };
+            let mut l = Learner::new(20, true, kept);
+            let none = [(0, 0); TICKS - 2];
+            for (asked, passed) in none.into_iter().chain(dials) {
+                let fresh = Tried { asked, passed };
+                l.tick(Opens {
+                    fresh,
+                    ..tick(20, 13)
+                });
+            }
+            l.round(Path::Broken, 2);
+            assert_eq!(l.pace(), pace, "{dials:?}");
+        }
     }
 
     // Property: the count of open connections is the reason after two failed rounds in a row at the lowest pace while
