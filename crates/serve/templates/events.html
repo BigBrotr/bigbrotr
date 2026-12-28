@@ -2,7 +2,7 @@
 {% block main %}
 {{ title }}
 {% include "events-form.html" %}
-{% if let Some(notice) = notice %}{{ notice }}{% endif %}
+{% for notice in notices %}{{ notice }}{% endfor %}
 {%- if let Some(rows) = rows %}
 <section class="block" id="list" aria-labelledby="h-list">
   {%- if form.is_by_arrival %}
@@ -15,6 +15,7 @@
   <p class="say">
   {%- match total %}
   {%- when Total::Is(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% if is_filtered %} matches{% endif %}{% else %}events{% if is_filtered %} match{% endif %}{% endif %}
+  {%- when Total::AtLeast(n) %}At least {{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
   {%- when Total::MoreThan(n) %}More than {{ fmt::number(n) }} events{% if is_filtered %} match{% endif %}
   {%- when Total::AtMost(n) %}At most {{ fmt::number(n) }} {% if *n == 1 %}event matches{% else %}events match{% endif %}
   {%- when Total::Stored(n) %}{{ fmt::number(n) }} {% if *n == 1 %}event{% else %}events{% endif %} stored so far

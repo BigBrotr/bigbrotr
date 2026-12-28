@@ -38,4 +38,5 @@ FROM (
     GROUP BY kind, pubkey, created_at, id HAVING fi >= {d1:UInt16}) AS e
   LEFT JOIN (SELECT * FROM arrivals WHERE (created_at, id) IN more) AS a
          ON a.created_at = e.created_at AND a.id = e.id AND a.x = e.fi)
-SETTINGS optimize_aggregation_in_order = 1, join_algorithm = 'full_sorting_merge'
+-- small blocks: a read in order holds one of each part of its tables, as in day_pairs.sql
+SETTINGS optimize_aggregation_in_order = 1, join_algorithm = 'full_sorting_merge', max_block_size = 1024

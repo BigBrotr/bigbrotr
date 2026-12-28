@@ -218,7 +218,7 @@ SELECT family, authors, events, top10 / events AS top10_share FROM bb.author_vol
 
 Statistics view.
 
-The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.
+The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. An event stored at meta names no other and is not counted. Read one reference at a time. A removed month leaves it at the next rebuild.
 
 Answers: Which events did the most different authors reply to, quote, react to, repost or zap on a day?
 
@@ -460,7 +460,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
@@ -1761,9 +1761,9 @@ SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE mont
 | kind | UInt16 | Event kind. |
 | expected | UInt64 | Events that the relay was expected to hold: the denominator of missing_share. |
 | refused_or_never | UInt64 | Expected events that it never served. |
-| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.selective_absence_author
@@ -1789,9 +1789,9 @@ SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_abse
 | expected | UInt64 | Events of the author that the relay was expected to hold: 20 or more. |
 | days | UInt16 | Distinct created_at days of the expected events: 5 or more. |
 | refused_or_never | UInt64 | Expected events that it never served. |
-| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.session

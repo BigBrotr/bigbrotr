@@ -56,6 +56,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             Ok((start, keys)) => (start.config, start.loaded, keys),
             Err(code) => return code,
         };
+    if !config.runs_census() {
+        tracing::info!(
+            "census does not run: [collect] relays names none, and no ranking is sent to a relay"
+        );
+        return 0;
+    }
     let list = first_relays(seeds.as_ref(), &config.relays);
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
@@ -313,7 +319,8 @@ pub(crate) async fn document(
         .await?;
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;
-    Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
+    let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
+    Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))
 }
 
 #[cfg(test)]

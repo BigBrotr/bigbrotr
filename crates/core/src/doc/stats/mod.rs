@@ -102,7 +102,7 @@ pub use replication::{
 pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
     SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceParams,
-    StatedLimit, StatedLimitFields,
+    StatedLimit, StatedLimitFields, known_removed, known_share, not_audited,
 };
 pub use spot_checks::{
     AnnouncedAnswers, ClaimedAbsentAnswers, SpotCheckCounts, SpotChecks, SpotChecksDoc,

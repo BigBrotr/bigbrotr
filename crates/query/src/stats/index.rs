@@ -62,6 +62,8 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         states.extend(self::states(r, &[&tables], is_off).await?.0);
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
+    let periods = r.periods().await?;
+    let first_spread = arrival_spread::first_day(r, done("arrival_spread")).await?;
     // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
     // known that none exists
     let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>| {
@@ -75,8 +77,18 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             lacks.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
-    let can_be_empty =
-        |(_, _, source): &&(_, _, Source)| cause(source, source.kinds, None).is_some();
+    // the same of what a question needs beside its kinds: the references and the targets are in the tags of their events,
+    // and an event has 7 days to arrive on other relays
+    let lacks = |question: Question| match question {
+        Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
+        Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
+        Question::Zaps => zaps::unknown(q),
+        Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
+        _ => None,
+    };
+    let can_be_empty = |(_, built, source): &&(_, &Built, Source)| {
+        cause(source, source.kinds, None).is_some() || lacks(built.question).is_some()
+    };
     let mut can_have = Vec::new();
     for (_, built, source) in of.iter().filter(can_be_empty) {
         let newest = source.tables.newest(built.question, written, done);
@@ -101,7 +113,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         uncounted.extend(why.map(|why| (built.question.word(), why.word())));
     }
     let log = Log::read(r, u16::MAX).await?;
-    let not_yet: BTreeMap<_, _> = log.not_yet(r).await?.into_iter().collect();
+    let lacking: BTreeMap<_, _> = log.missing(r).await?.into_iter().collect();
 
     let mut missing = Missing::default();
     let mut items = Vec::new();
@@ -114,26 +126,21 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
-        // its references are in the tags of their events
-        let unread = match built.question {
-            Question::Cited => cited::unknown(q, Reference::Any),
-            Question::Zaps => cited::unknown(q, Reference::Zap),
-            _ => None,
-        };
-        let why = if newest.is_none() {
-            Some(MissingWord::NotYet)
-        } else if unread.is_some() {
-            unread
-        } else if with_items.contains(word) && !of_census {
-            None
-        } else {
-            cause(source, source.kinds, uncounted.get(word).copied())
+        let wait = uncounted.get(word).copied();
+        let (cause_of_kinds, lacks) = (cause(source, source.kinds, wait), lacks(built.question));
+        let has_items = with_items.contains(word) && !of_census;
+        let why = match built.question {
+            _ if newest.is_none() => Some(MissingWord::NotYet),
+            Question::Cited | Question::Zaps if lacks.is_some() => lacks,
+            _ if has_items => None,
+            Question::ArrivalSpread => cause_of_kinds.or(lacks),
+            _ => lacks.or(cause_of_kinds),
         };
         let now = now(&log, built);
         // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
         let no_now = no_now.and_then(|(name, args)| {
-            let word = cause(source, &kinds_of(args), None).or(not_yet.get(&name).copied())?;
+            let word = cause(source, &kinds_of(args), None).or(lacking.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {
