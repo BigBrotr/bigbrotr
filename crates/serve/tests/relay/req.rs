@@ -393,3 +393,51 @@ async fn a_count_by_a_lost_tag() {
         assert_eq!(client.count(&filters).await, want, "{filters:?}");
     }
 }
+
+// Property: a `COUNT` that names a kind which the installation does not store in full is `approximate` where it finds
+// events, and a `CLOSED` with the kinds where it finds none, never 0; a filter of the other kinds has its number.
+// Source of truth: NIP-45 (`approximate`, and `CLOSED` for a refusal), docs/spec/api.md#archive-relay (the relay serves
+// full events alone), the levels and the bodies of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_of_a_kind_that_is_not_stored_whole() {
+    let db = world().await;
+    let rules = [
+        (Selector::Kind(Kind(7)), Level::Skip),
+        (Selector::Kind(Kind(6)), Level::Lean),
+    ];
+    let kinds = KindPolicy::new(&rules, Level::Full).unwrap();
+    let store = async || db.store_as(&db.reader().await).await;
+    let operator = common::query_storing(&db, store().await, kinds.clone()).await;
+    let visitor = common::query_storing(&db, store().await, kinds).await;
+    let installation = Box::pin(common::installation(&db.postgres_url())).await;
+    let app = App::public(common::access(), operator, visitor, installation);
+    let addr = start(std::sync::Arc::new(app.limited(common::HOUR))).await;
+    let mut client = Client::open(addr).await;
+    let of = |kinds: &[u16], tag: &str| json!({ "kinds": kinds, "#t": [tag] });
+    let number = |count: Value| json!(["COUNT", "s", count]);
+    let closed = |why: &str| json!(["CLOSED", "s", format!("unsupported: {why}")]);
+    let notes = client.req(&whole(&[of(&[1], "nostr")])).await.0.len();
+    let both = client.req(&whole(&[of(&[1, 7], "nostr")])).await.0.len();
+    assert!(notes > 0 && both >= notes);
+    for (filters, want) in [
+        (vec![of(&[1], "none")], number(json!({ "count": 0 }))),
+        (
+            vec![of(&[1, 7], "nostr")],
+            number(json!({ "count": both, "approximate": true })),
+        ),
+        (
+            vec![of(&[1, 7], "none")],
+            closed("kind 7 is not stored in full here"),
+        ),
+        (
+            vec![of(&[1, 6], "none"), of(&[1, 7], "none")],
+            closed("kinds 6, 7 are not stored in full here"),
+        ),
+        (
+            vec![of(&[1], "nostr"), of(&[1, 7], "none")],
+            number(json!({ "count": notes, "approximate": true })),
+        ),
+    ] {
+        assert_eq!(client.count(&filters).await, want, "{filters:?}");
+    }
+}

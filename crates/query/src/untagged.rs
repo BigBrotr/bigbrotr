@@ -1,27 +1,76 @@
 //! The kinds of which a filter by a tag can miss a stored event (docs/spec/statistics.md#untagged): the event was stored
-//! at `meta` and lost the tag, so that it is not found says nothing of it.
+//! at `meta` and lost the tag, so that it is not found says nothing of it. And why a number of the relay can be too
+//! low.
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{KindRange, Sought};
+use bigbrotr_core::doc::{KindRange, Sought, without_tags};
 use bigbrotr_core::policy::KindRuns;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup::Limit;
-use bigbrotr_store::periods::Time;
 
 use crate::doors::{AGAIN, Rest, USE_SQL, refused};
 use crate::{Budget, Filter, Party, Query, ReadError};
 
+/// Why the number of events that a relay has for its filters can be too low (docs/spec/api.md#archive-relay, `COUNT`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lacks {
+    /// The kinds of which it can have lost a tag of a filter.
+    untagged: Vec<KindRange>,
+    /// The kinds that a filter names and that are not stored in full here.
+    in_part: BTreeSet<u16>,
+}
+
+impl Lacks {
+    pub fn join(&mut self, more: Lacks) {
+        for kind in more.untagged {
+            if !self.untagged.contains(&kind) {
+                self.untagged.push(kind);
+            }
+        }
+        self.in_part.extend(more.in_part);
+    }
+
+    /// In one line; `None`: the number is whole.
+    pub fn why(&self) -> Option<String> {
+        let is_said = |kind: &u16| self.untagged.contains(&KindRange::One(*kind));
+        let in_part = self.in_part.iter().filter(|kind| !is_said(kind));
+        let in_part: Vec<String> = in_part.map(u16::to_string).collect();
+        let in_part = match in_part.as_slice() {
+            [] => None,
+            [kind] => Some(format!("kind {kind} is not stored in full here")),
+            kinds => Some(format!(
+                "kinds {} are not stored in full here",
+                kinds.join(", ")
+            )),
+        };
+        let why: Vec<String> = without_tags(&self.untagged)
+            .into_iter()
+            .chain(in_part)
+            .collect();
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+}
+
 impl Query {
-    /// Those of `f` that a relay can serve to `party`.
-    pub async fn untagged_of_relay(
+    /// What the number of a relay for `f` lacks, for `party`. The events that this installation signs are all here,
+    /// whatever the level of their kind.
+    pub async fn lacks_of_relay(
         &self,
         f: &Filter,
         party: &Party,
         budget: Budget,
-    ) -> Result<Vec<KindRange>, ReadError> {
+    ) -> Result<Lacks, ReadError> {
         let is_open = |kind: Kind| !(party.is_empty() && kind.is_restricted());
-        self.untagged_by(f, is_open, Rest::of(budget)).await
+        let is_in_part = |kind: &u16| self.kinds.level(Kind(*kind)) != Level::Full;
+        let mut in_part: BTreeSet<u16> = f.kinds.iter().copied().filter(is_in_part).collect();
+        if !in_part.is_empty() && self.is_of_own_keys(f).await? {
+            in_part.clear();
+        }
+        Ok(Lacks {
+            untagged: self.untagged_by(f, is_open, Rest::of(budget)).await?,
+            in_part,
+        })
     }
 
     /// Those of `f` that this caller gets, each with its number; where `f` names no kind, those of every kind, as ranges.
@@ -51,14 +100,11 @@ impl Query {
             refused(e, Sought::Event, Some(rest.budget), fix.collect())
         })?;
         let ms = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
-        let time = Time {
-            created: ms(f.since.unwrap_or(0).saturating_mul(1_000)),
-            arrived: (
-                ms(f.arrived_since.unwrap_or(0)),
-                ms(f.arrived_until.unwrap_or(u64::MAX)),
-            ),
-        };
-        let is_bare = periods.bare(&self.kinds, time);
+        let arrived = (
+            ms(f.arrived_since.unwrap_or(0)),
+            ms(f.arrived_until.unwrap_or(u64::MAX)),
+        );
+        let is_bare = periods.bare(&self.kinds, arrived);
         let is_lost = |kind: Kind| {
             let mut letters = f.tags.keys();
             letters.any(|letter| !Level::Meta.keeps(kind, *letter))
