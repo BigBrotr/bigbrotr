@@ -1658,9 +1658,9 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
-    // Property: the row of a relay with no live place says why, live budget, address cap or traffic limit, as the runner placed it, and
-    // that of a relay in any other socket state says nothing, also when an older placement names it. Source of truth:
-    // docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
+    // Property: the row of a relay with no live place says why, live budget, address cap or traffic limit, as the runner
+    // placed it, and that of a relay in any other socket state says nothing, also when an older placement names it. Source
+    // of truth: docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
     #[test]
     fn revisit_says_its_reason() {
         let of = |socket, reason: Option<relays::Reason>| {
