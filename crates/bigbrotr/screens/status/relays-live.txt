@@ -1,7 +1,3 @@
 $ bigbrotr status relays
 Every relay is read live. Nothing to do.
-not live  none
-waiting   none
-spent     none
-backoff   none
 more      bigbrotr relay show <relay>

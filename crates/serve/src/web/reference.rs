@@ -7,7 +7,8 @@ use std::sync::LazyLock;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Axis, Counted, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning, schema_of,
+    Axis, Counted, EventsDoc, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning,
+    schema_of,
 };
 use bigbrotr_query::stats;
 use serde_json::{Map, Value};
@@ -15,13 +16,14 @@ use serde_json::{Map, Value};
 use super::head::Context;
 use super::html::Html;
 use super::page::Page;
-use crate::http::{Unread, api};
+use crate::http::{Unread, api, example};
 
 /// `/docs`: every route of the API. Its body is the same for each reader, so it is drawn once.
 pub(super) async fn docs(_: Unread, context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
         let document: Value = serde_json::from_str(&api().openapi()).unwrap_or_default();
         Html::of(&Api {
+            tries: tries(),
             groups: groups(&document),
             version: env!("CARGO_PKG_VERSION"),
         })
@@ -154,6 +156,7 @@ struct Reference {
 #[derive(Template)]
 #[template(path = "reference-api.html")]
 struct Api {
+    tries: Vec<Try>,
     groups: Vec<Group>,
     version: &'static str,
 }
@@ -242,6 +245,56 @@ struct Row {
     label: String,
     default: String,
     meaning: Html,
+}
+
+/// One request that a person can copy, with its answer.
+struct Try {
+    asks: &'static str,
+    /// The block of its route.
+    id: &'static str,
+    /// The path with its query, as the answer names itself.
+    path: String,
+    answer: String,
+}
+
+/// The requests that the reference opens with. Each answer is the example of its document in `/openapi.json`; the next
+/// page is that of the list before it.
+fn tries() -> Vec<Try> {
+    let of = |asks, id, name| {
+        let answer = example(name)?;
+        let doc: Value = serde_json::from_str(answer).ok()?;
+        Some(Try {
+            asks,
+            id,
+            path: doc["links"]["self"].as_str()?.to_owned(),
+            answer: answer.to_owned(),
+        })
+    };
+    let next_page = || {
+        let mut doc: EventsDoc = serde_json::from_str(example("events")?).ok()?;
+        let path = format!("{}&cursor={}", doc.page.links.self_?, doc.page.next.take()?);
+        doc.page.links.self_ = Some(path.clone());
+        (doc.items, doc.read_to) = (Some(Vec::new()), None);
+        Some(Try {
+            asks: "The next page: the `next` of the page before as `cursor`. This one is the last, so its own `next` is null.",
+            id: "get-v1-events",
+            path,
+            answer: serde_json::to_string_pretty(&doc).ok()?,
+        })
+    };
+    let event = "One event, with its presence on the relays and its marks.";
+    let events = "The newest events of an author, two on a page.";
+    let numbers = "One statistic: the events of a kind on each day.";
+    [
+        of(event, "get-v1-events-id", "event"),
+        of(events, "get-v1-events", "events"),
+        of("One relay.", "get-v1-relays-relay", "relay"),
+        of(numbers, "get-v1-stats-events", "stats.events"),
+        next_page(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The groups in the order of a reader: what is here, then the record, then the numbers.

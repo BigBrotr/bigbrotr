@@ -1521,12 +1521,12 @@
           "const": "not_tested"
         },
         {
-          "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
+          "description": "The census or the job that measures it is off, an input kind is stored at `meta`, or no month asked for is one that the monthly job counts by itself.",
           "type": "string",
           "const": "not_measured"
         },
         {
-          "description": "The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.",
+          "description": "The job counts it, and has not come to it: before the first closed insert day, what came after the last, and a month that has not ended.",
           "type": "string",
           "const": "not_yet"
         },

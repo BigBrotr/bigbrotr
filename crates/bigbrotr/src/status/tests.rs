@@ -456,8 +456,9 @@ fn history_part_names_what_holds() {
     assert!(
         out.starts_with(
             "answer\tHistory waits: the database cannot keep up with the writes, mostly because of a slow disk or too \
-             little memory. Full speed comes back below 150 parts, 70 % of the merge threads and 25 % of the time of \
-             a write.\nfix\tbigbrotr config check\n"
+             little memory. It goes on by itself; a higher memory under [resources] in bigbrotr.toml gives it more, \
+             once the file is applied. Full speed comes back below 150 parts, 70 % of the merge threads and 25 % of \
+             the time of a write.\nfix\tbigbrotr config env && docker compose up -d\n"
         ),
         "{out}"
     );
@@ -1619,7 +1620,7 @@ async fn alert_targets() {
     let failed = Some("HTTP 503");
     let first_failed = alert("DiskLow", Some(sent), None, Some((sent + 900_000, failed)));
     for (rows, want, line) in [
-        (vec![], delivery(true, None, None), "on\theartbeat off"),
+        (vec![], delivery(true, None, None), "on"),
         (
             vec![
                 alert("BackupLate", Some(sent), None, Some((sent, None))),
@@ -1632,7 +1633,7 @@ async fn alert_targets() {
                 alert("ChainSlow", None, None, None),
             ],
             delivery(true, Some(sent), None),
-            "on\tlast alert sent 08:44 UTC\theartbeat off",
+            "on\tlast alert sent 08:44 UTC",
         ),
         (
             vec![
@@ -1651,7 +1652,7 @@ async fn alert_targets() {
                 first_failed.clone(),
             ],
             delivery(true, Some(sent), failed),
-            "on\theartbeat off\terror: last alert failed since 08:44 UTC: HTTP 503",
+            "on\terror: last alert failed since 08:44 UTC: HTTP 503",
         ),
     ] {
         let rows: Vec<Alert> = rows.into_iter().chain([beat.clone()]).collect();
@@ -2198,7 +2199,7 @@ fn alerts_of_the_rows() {
     assert_eq!(proof.verdict.fix, ["bigbrotr status backup"]);
     let text = text::status(&late, &PIPE);
     assert!(
-        text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\n"),
+        text.starts_with("verdict\twarn\tBackupLate: last \\u{001b}[31mbackup\\u{202e} 31 h ago\tsince 07:54 UTC\n"),
         "{text}"
     );
     let warned = of(vec![firing("ChainSlow", NOW - hour, "1.9 s")]);
@@ -2824,9 +2825,9 @@ fn a_stopped_collect() {
         );
         let starts = usize::from(verdict != VerdictState::Ok);
         assert_eq!(v.fix.iter().filter(|f| *f == up).count(), starts);
-        // Under the verdict and under the line of the role.
+        // Under the verdict, and not a second time under the line of the role.
         let text = text::status(&doc, &PIPE);
-        assert_eq!(text.matches(up).count(), 2 * starts, "{text}");
+        assert_eq!(text.matches(up).count(), starts, "{text}");
     }
 }
 

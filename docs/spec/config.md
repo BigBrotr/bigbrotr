@@ -997,7 +997,7 @@ Release: v0.1
 The first line is the answer: the count of errors and of warnings, and what to do ([cli.md#first-screen](cli.md#first-screen), rule 5); a line `error:` or `warning:` for each stands under it, then the effects, then the values. It prints:
 
 - the hash of the file and how many keys it sets, and the running roles that the file is not applied to, from the status row of each (`not applied: <roles>`, [How a change is applied](#reload));
-- the values that the file sets, and with `-v` or `--json` every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` for `connections` and `disk_free_min`, with the inputs on a line under the value. A key of `[identity]`, `[census]` or `[census.publish]` that the file does not set has a line only when its default says something: `canary`, `enabled`, and `vantage` while publication is on. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
+- in a pipe the values that the file sets, and with `-v` or `--json` every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` for `connections` and `disk_free_min`, with the inputs on a line under the value. A key of `[identity]`, `[census]` or `[census.publish]` that the file does not set has a line only when its default says something: `canary`, `enabled`, and `vantage` while publication is on. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count (with `"discovered"` the active relays of the registry in `networks`; where the registry is not read, those of the seed list, and the line says `seed list`), networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - with `"tor"` in `networks`, a warning `tor: proxy not reachable, N relays waiting` when the proxy does not answer in 5 s and the registry has active Tor relays ([collect.md#tor](collect.md#tor));
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
@@ -1011,6 +1011,8 @@ The first line is the answer: the count of errors and of warnings, and what to d
 - in an install folder, whether `deploy/` and the `.env` block that `config env` owns match the file, whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder)), and the free space of the data folder. An install folder is a working folder whose `.env` sets `BIGBROTR_DATA` and whose `bigbrotr.toml` is the file that is checked; elsewhere these lines are not printed and `files` of `--json` is `null`, as for a file with an error;
 - in an install folder, each key whose value is another than in the file of the last `config env`, which is the copy in `deploy/config/` ([deploy.md#install-files](deploy.md#install-files)): the key, its old and its new value (a key that a file does not hold has its default) and its line; what a list gains and loses, with the path of a secret relay hidden; and for a level what it does to new events and to the rows already stored ([Changing a level](#change-level)). A raise names the `refetch` command and the derived tables that maintain rebuilds after it ([statistics.md#level-raise](statistics.md#level-raise)). A lower level, and a kind that is no longer collected, give the count of the stored events above the new level, the space of them, and the `prune` command that frees it: the plan of its `--dry-run`. Each command is whole on one line, however long its list of kinds is, so that it can be copied. A key that moves a limit of ClickHouse or PostgreSQL names the engines that Compose makes again. The counts take 15 s at most (start value); after that the check prints the commands alone, and a note says so. The document has these as `changes`, each with the roles that read the key. The line `not applied` is another question: after `config env` no key is left to compare, and the roles that run something older are still named. A copy that is missing or has an error is a note, and no key is named. With no status row read (PostgreSQL down) a note says that no role is compared;
 - an `apply` line, only when the file is not applied to a running role or the generated files are stale: the one way of [How a change is applied](#reload), and under it the roles that it restarts (test `check::apply_line_is_the_one_way`); with a file that stores no kind it says that collect stops (test `config::commands_whole_and_collect_stops`).
+
+**The first screen.** On a terminal with no `-v` it has the answer, the errors and the warnings, the changes, `exposed` with no limits and no kinds of a party, `apply`, what the file costs in three rows (`memory`, `disk`, `traffic`), the notes, `setup`, and the files of the install folder when something is wrong with them. The other rows of the list above stand under `-v`, in a pipe and in `--json`.
 
 Screens, the default installation, then with `-v`: [config/check.txt](../../crates/bigbrotr/screens/config/check.txt), [config/check-detail.txt](../../crates/bigbrotr/screens/config/check-detail.txt). Under `file` stand the changes since the last `config env`, the block `exposed` (what a stranger gets: for a private installation the line `pages, api    with a token only` and the one of the relay interface) and the way to apply the file; then what the values give, then the values.
 
@@ -1032,7 +1034,7 @@ keep        360GB → 2025-11 is the first month kept
             author_relay cover only the months still in the record
 ```
 
-Example, a change; under it stand what the values give and the values: [config/check-change.txt](../../crates/bigbrotr/screens/config/check-change.txt).
+Example, a change; under it stands what the file costs: [config/check-change.txt](../../crates/bigbrotr/screens/config/check-change.txt).
 
 ```
 $ bigbrotr config check
@@ -1040,8 +1042,6 @@ $ bigbrotr config check
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 · not applied: collect, census, serve
-            collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
   collect.kinds."5"           meta → full                 bigbrotr.toml:22
       new and imported events of kind 5 are stored full
@@ -1072,9 +1072,6 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
   relay         with a token only
-                no url in [serve]: a Nostr client cannot log in with its key, so
-                no key of the tokens file opens the relay, and nobody gets
-                direct messages and private app data (kinds 4, 78, 1059, 30078)
 apply       bigbrotr config env && docker compose up -d
             it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
@@ -1084,10 +1081,10 @@ The raises come first, then what goes down, what is no longer collected, what is
 
 Tests: `config::change_block_renders` (the example, line by line), `config::changes_of_levels` (each row of [Changing a level](#change-level)), `config::changes_of_other_keys`, `config::commands_whole_and_collect_stops`, `config::engines_made_again_are_named`, `config::change_level_refetch`, `changes::changes_per_role`, `changes::no_longer_collected` (real engines: the count is that of the test, and the command that is printed runs with `--dry-run`), `changes::role_file_missing`.
 
-Example, the change to public mode (v0.6), whole in [config/check-public.txt](../../crates/bigbrotr/screens/config/check-public.txt):
+Example, the change to public mode (v0.6), with `-v`; the first screen has no line for the limits and for the marked events: [config/check-public.txt](../../crates/bigbrotr/screens/config/check-public.txt):
 
 ```
-$ bigbrotr config check
+$ bigbrotr config check -v
 0 errors, 0 warnings in bigbrotr.toml. It is not applied yet.
 file        hash 9e04d117 · not applied: serve
 changes since the last bigbrotr config env
@@ -1201,7 +1198,7 @@ The hash holds nothing that can be a credential. It takes the backup target as p
 
 Every state that an edit of your files and the two commands can reach, with the file going from A to B:
 
-| State | The role runs | `status` says | The fix |
+| State | The role runs | `status` says (`applied` with `-v`) | The fix |
 |---|---|---|---|
 | no edit | A | `applied` | — |
 | edit, no command; also after a restart, a reboot or `docker compose up -d` alone | A | `not applied: <roles>` · `generated files stale` | the one way |
@@ -1223,7 +1220,6 @@ A generated file that a person changed by hand is outside the table. `config env
 `status` prints the state on lines of its own: the services on the first, what the apply costs, then the generated files, so that every name fits 80 columns ([cli.md#status](cli.md#status)):
 
 ```
-bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
 config    not applied: collect, census, serve, maintain, clickhouse, postgres !
           applying restarts clickhouse and postgres: collection waits for them !
           generated files stale !
