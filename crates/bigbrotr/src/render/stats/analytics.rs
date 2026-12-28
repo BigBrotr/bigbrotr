@@ -1,9 +1,13 @@
-//! The texts of the questions on what the relays give and keep (docs/spec/statistics.md#v08), and of their reach.
+//! The texts of the questions on what the relays give and keep (docs/spec/statistics.md#v08), of their reach, and of how
+//! many there are and what they have in common.
+
+use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, AuthorCell, DeletionCompliance,
-    DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand, MissingWord, NoHolderLeft,
-    NoHolderLeftDoc, NoHolderLeftItem, RelayReach, RelayReachDoc, SelectiveAbsence,
+    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, AuthorCell, CensusFact, CensusScope,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand,
+    MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, OneGroup, OneGroupDoc,
+    OneGroupItem, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc, SelectiveAbsence,
     SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotCheckCounts, SpotChecks, SpotChecksDoc,
     SpreadBucket, StatedLimit,
 };
@@ -11,7 +15,8 @@ use bigbrotr_core::doc::{
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
 use super::super::inert::{inert, inert_line};
 use super::{
-    Answer, Fact, Frame, PLAIN, Paged, length, no_rows, not_recorded, share, some, table, why,
+    Answer, Covered, Fact, Frame, PLAIN, Paged, length, months, no_rows, not_recorded, share, some,
+    table, why,
 };
 use crate::cli::Style;
 
@@ -559,6 +564,180 @@ impl Paged for RelayReachDoc {
             right: &[2, 3, 4, 5, 6, 7],
             from: &[(6, 110), (7, 110)],
             cut: Some(0),
+        };
+        table(s, style, &columns, &rows, listing);
+    }
+}
+
+impl Answer for RelayCensusDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &[])
+    }
+
+    fn facts(&self, _style: &Style) -> Vec<Fact> {
+        let relays = match self.params.scope {
+            CensusScope::Answered => "those that answered a check on the day",
+            CensusScope::Known => "every one that this installation knew at the end of the day",
+        };
+        let mut facts = vec![("relays".to_owned(), vec![relays.to_owned()])];
+        if self.params.by != CensusFact::All {
+            let of = "OF: those whose value is known; one relay can have several values, or none";
+            facts.push((word(&self.params.by), vec![of.to_owned()]));
+        }
+        facts
+    }
+}
+
+impl Paged for RelayCensusDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let by = self.params.by;
+        // On a terminal a column that says the same in each row says nothing.
+        let has_value = !style.tty || by != CensusFact::All;
+        let none = match by {
+            CensusFact::Operator if style.tty => "the keys of one relay each",
+            _ => DASH,
+        };
+        let row = |i: &RelayCensus| {
+            let mut row = vec![inert_line(&i.day)];
+            row.extend(has_value.then(|| i.value.as_deref().map_or(none.to_owned(), inert_line)));
+            row.extend([
+                count(style, i.relays),
+                count(style, i.counted),
+                or_dash(i.share, |part| share(style, part)),
+                count(style, i.addresses),
+                count(style, i.addresses_cdn),
+            ]);
+            row
+        };
+        let items = self.items.iter().flat_map(|items| items.iter());
+        let rows: Vec<Vec<String>> = items.map(row).collect();
+        let name = word(&by).replace('_', " ").to_uppercase();
+        let name: &str = if by == CensusFact::All {
+            "VALUE"
+        } else {
+            &name
+        };
+        let numbers = ["RELAYS", "OF", "SHARE", "ADDRESSES", "BEHIND A CDN"];
+        let header: Vec<&str> = ["DAY"]
+            .into_iter()
+            .chain(has_value.then_some(name))
+            .chain(numbers)
+            .collect();
+        let first = header.len() - numbers.len();
+        let right: Vec<usize> = (first..header.len()).collect();
+        let columns = Columns {
+            header: &header,
+            right: &right,
+            // a relay states its software itself, at any length
+            cut: has_value.then_some(1),
+            ..PLAIN
+        };
+        table(s, style, &columns, &rows, listing);
+    }
+}
+
+impl Answer for OneGroupDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &self.kept)
+    }
+
+    fn coverage(&self) -> Vec<Covered> {
+        months(&self.coverage)
+    }
+
+    fn facts(&self, _style: &Style) -> Vec<Fact> {
+        let items = || self.items.iter().flat_map(|items| items.iter());
+        let without = months_without(items().filter_map(|i| match i {
+            OneGroupItem::NotRecorded(i) => Some(&i.month),
+            OneGroupItem::Counted(_) => None,
+        }));
+        let counted = items().filter_map(|i| match i {
+            OneGroupItem::Counted(i) => Some(i),
+            OneGroupItem::NotRecorded(_) => None,
+        });
+        let (mut unknown, mut no_notes) = (BTreeSet::new(), false);
+        for i in counted {
+            unknown.extend(i.events.is_none().then(|| i.by.as_str()));
+            no_notes |= why(&i.missing, "notes") == Some(MissingWord::NotCollected);
+        }
+        let unknown: Vec<&str> = unknown.into_iter().collect();
+        let dash =
+            |of: &str, word: MissingWord| format!("{of}, where there is a dash: {}", word.label());
+        let mut dashes = Vec::new();
+        if !unknown.is_empty() {
+            dashes.push(dash(&unknown.join(", "), MissingWord::NotMeasured));
+        }
+        if no_notes {
+            dashes.push(dash("notes", MissingWord::NotCollected));
+        }
+        let missing = (!dashes.is_empty()).then(|| ("missing".to_owned(), dashes));
+        let holders = "the relays seen with it here: others may have it too";
+        let holders = ("holders".to_owned(), vec![holders.to_owned()]);
+        [holders]
+            .into_iter()
+            .chain(missing)
+            .chain(without)
+            .collect()
+    }
+}
+
+impl Paged for OneGroupDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let of_groups = self.params.by.is_some();
+        // On a terminal the property that was asked for is the head of its groups; a pipe has both.
+        let has = [!style.tty || !of_groups, !style.tty || of_groups];
+        let counted = |i: &OneGroup| {
+            let names = [
+                i.by.as_str().to_owned(),
+                or_dash(i.name.as_deref(), inert_line),
+            ];
+            let names = names.into_iter().zip(has).filter(|(_, has)| *has);
+            let mut row = vec![inert_line(&i.month)];
+            row.extend(names.map(|(name, _)| name));
+            row.extend([
+                or_dash(i.events, |n| count(style, n)),
+                or_dash(i.share, |part| share(style, part)),
+                or_dash(i.notes, |n| count(style, n)),
+                count(style, i.on_one_relay),
+                count(style, i.not_known),
+            ]);
+            // what the share is of
+            row.extend((!style.tty).then(|| i.of_events.to_string()));
+            row
+        };
+        let by = self.params.by.map(|by| by.as_str().to_uppercase());
+        let names = ["ONE", by.as_deref().unwrap_or("GROUP")];
+        let names = names.into_iter().zip(has).filter(|(_, has)| *has);
+        let numbers = ["EVENTS", "SHARE", "NOTES", "ON ONE RELAY", "NOT KNOWN"];
+        let header: Vec<&str> = ["MONTH"]
+            .into_iter()
+            .chain(names.map(|(name, _)| name))
+            .chain(numbers)
+            .collect();
+        let row = |i: &OneGroupItem| match i {
+            OneGroupItem::Counted(i) => counted(i),
+            OneGroupItem::NotRecorded(i) => {
+                no_numbers(&i.month, header.len() - usize::from(style.tty))
+            }
+        };
+        let items = self.items.iter().flat_map(|items| items.iter());
+        let rows: Vec<Vec<String>> = items.map(row).collect();
+        let first = header.len() - numbers.len();
+        let right: Vec<usize> = (first..header.len()).collect();
+        let columns = Columns {
+            header: &header,
+            right: &right,
+            // a group can be a relay, by its URL
+            cut: Some(first - 1),
+            ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
     }

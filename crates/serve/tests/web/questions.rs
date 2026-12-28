@@ -753,7 +753,8 @@ async fn the_catalogue_is_the_list() {
 
 // Property (`web::stats_index_states`): a question that this installation cannot answer says why in its row, with no number
 // in its place: each one that needs the events where only the census runs, and the deletion requests where the events are
-// stored without their tags. Source of truth: docs/spec/web.md#states and #stats-index.
+// stored without their tags, and what only the census measures where it does not run. Source of truth:
+// docs/spec/web.md#states and #stats-index.
 #[tokio::test]
 async fn the_catalogue_says_why_there_is_no_number() {
     let numbers = async |db: &TempDb, level: Level| -> Vec<(Value, String)> {
@@ -779,12 +780,14 @@ async fn the_catalogue_says_why_there_is_no_number() {
     census.postgres().batch_execute(ROLES).await.unwrap();
     for (question, now) in numbers(&census, Level::Skip).await {
         assert!(!now.starts_with('0'), "{question}: {now}");
-        if question != "relay-reach" {
-            let wanted = "not collected: this installation runs only the census";
-            assert!(now.contains(wanted), "{question}: {now}");
-        }
+        // the two that the census itself answers wait for its first day
+        let of_census = question == "relay-reach" || question == "relay-census";
+        let wanted = "not collected: this installation runs only the census";
+        assert_eq!(now.contains(wanted), !of_census, "{question}: {now}");
     }
     let lean = a_year().await;
+    let no_census = "DELETE FROM role_status WHERE role = 'census'";
+    lean.postgres().batch_execute(no_census).await.unwrap();
     let found = numbers(&lean, Level::Meta).await;
     let (_, now) = found
         .iter()
@@ -798,6 +801,13 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
+    for of_census in ["relay-reach", "relay-census"] {
+        let (_, now) = found.iter().find(|(q, _)| q == of_census).unwrap();
+        assert!(
+            now.contains("the census does not run"),
+            "{of_census}: {now}"
+        );
+    }
     // the first rows of the arrival spread are later than the next count, but on an old installation that has its table
     // to build again
     for table in ["arrival_spread", "config_log"] {

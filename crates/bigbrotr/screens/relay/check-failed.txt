@@ -13,7 +13,7 @@ wss://nos.lol · relay 17 · clearnet
   ssl      ✗ failed: tls · verify expired · Let's Encrypt · expired 2026-11-30
   net      ✓ edge network AS13335 · Cloudflare · 2001:db8::/32
   geo      ✓ DE
-  host     ✓ 3 of 3 well-known relays and DNS answered
+  host     ✓ this relay answered, so the network of this host works
            one-off check: printed, not stored
   live     ✗ REQ {"limit":0} → CLOSED auth-required in 10.0 s
   nip-77   ✗ NEG-OPEN last 1 h, empty set → not reconciled in 30 s

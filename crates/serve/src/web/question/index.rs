@@ -130,7 +130,10 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
         for (path, word) in &doc.missing.0 {
             // `events` or `events.now`
             let question = path.split('.').next().unwrap_or(path);
-            let part = if question == Of::RelayReach.word() {
+            let part = if [Of::RelayReach, Of::RelayCensus]
+                .map(Of::word)
+                .contains(&question)
+            {
                 Part::Census
             } else {
                 Part::Record

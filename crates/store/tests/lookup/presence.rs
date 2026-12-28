@@ -426,12 +426,13 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         answer.3 = removed.map_or("", |r| r.1).to_owned();
         let moved = |m: &&Mv| {
             let is_gone = m.state == "gone";
-            let cause = if is_gone {
-                cause(rec, e, relay, m.at)
-            } else {
-                ""
+            let walked = |s: &Ss| (s.relay, s.id, s.method) == (m.relay, m.session, "req");
+            let how = match is_gone {
+                true => cause(rec, e, relay, m.at),
+                false if rec.sessions.iter().any(walked) => "req",
+                false => "neg",
             };
-            (m.state.to_owned(), m.at, m.session, cause.to_owned())
+            (m.state.to_owned(), m.at, m.session, how.to_owned())
         };
         Some(Said {
             answer,
@@ -520,8 +521,10 @@ fn text(word: &impl serde::Serialize) -> String {
 /// The relay and what one item of a page says of it.
 fn said_by(item: &EventRelay) -> (String, Said) {
     let (relay, answer) = of_item(item);
-    let moved =
-        |t: &bigbrotr_core::doc::Transition| (text(&t.change), t.at_ms, t.session, text(&t.cause));
+    let moved = |t: &bigbrotr_core::doc::Transition| {
+        let how = [text(&t.cause), text(&t.method)].concat();
+        (text(&t.change), t.at_ms, t.session, how)
+    };
     let said = Said {
         gone: !answer.3.is_empty() && !item.sightings.is_empty(),
         moves: item.transitions.iter().map(moved).collect(),
@@ -895,7 +898,7 @@ async fn removal_is_its_proof() {
         }})
     };
     let gone = serde_json::json!({"transition": {
-        "change": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained"
+        "change": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained", "method": null
     }});
     let want = [
         (S0 + 5 * HOUR, gone, Some(S0)),
