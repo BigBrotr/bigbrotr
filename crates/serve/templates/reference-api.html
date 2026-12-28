@@ -24,7 +24,7 @@
 <details class="side aidx">
   <summary><span><b>Paths</b></span><span class="open"></span></summary>
   <nav aria-label="Paths" class="cols">
-    <div><p class="grp">Basics</p><ul><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="/docs/problems">Errors</a></li><li><a class="w" href="/docs/methods">How it is counted</a></li></ul></div>
+    <div><p class="grp">Basics</p><ul><li><a class="w" href="#start">Five requests</a></li><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="/docs/problems">Errors</a></li><li><a class="w" href="/docs/methods">How it is counted</a></li></ul></div>
     {%- for group in groups %}
     <div><p class="grp">{{ group.name }}</p><ul>
     {%- for entry in group.entries %}<li><a href="#{{ entry.id }}"><span class="m">{{ entry.verb }}</span><span class="p">{% for (_, piece) in entry.path %}{{ piece }}{% endfor %}</span></a></li>{% endfor -%}
@@ -33,6 +33,23 @@
   </nav>
 </details>
 <div class="abody">
+<section class="agroup" aria-labelledby="start">
+  <h2 id="start">Five requests</h2>
+  <p>Copy one into a shell. <code>URL</code> is the address of this page up to the host and the port, <code>TOKEN</code> a token of this installation; in the access mode <code>public</code> a request needs no header. The answers are examples: put an id, a key and a relay of your own in the paths.</p>
+  <div class="eps">
+  {%- for one in tries %}
+  <details class="ep"{% if loop.first %} open{% endif %}>
+    <summary><p class="pathline"><b class="verb">GET</b><span class="path">{{ one.path }}</span></p><p class="say">{{ one.asks }}</p></summary>
+    <div class="ep-body">
+      <h3>Request</h3>
+      <pre class="code" tabindex="0">curl -H "Authorization: Bearer $TOKEN" "$URL{{ one.path }}"</pre>
+      <h3>Answer <span class="aside"><a href="#{{ one.id }}">each field</a></span></h3>
+      <pre class="code" data-lang="json" tabindex="0">{{ one.answer }}</pre>
+    </div>
+  </details>
+  {%- endfor %}
+  </div>
+</section>
 <section class="basics block" id="basics" aria-labelledby="h-basics">
   <div class="head"><h2 id="h-basics">Basics</h2><span class="aside">true for every path</span></div>
   <dl class="facts">

@@ -54,7 +54,7 @@ pub(crate) fn about_bytes(n: u64) -> String {
         (1_000_000_000_000, " TB"),
         (1_000_000_000, " GB"),
         (1_000_000, " MB"),
-        (1_000, " KB"),
+        (1_000, " kB"),
     ];
     two_digits(n, &units, " B")
 }
@@ -182,14 +182,15 @@ pub(crate) fn runway(months: u64) -> String {
     }
 }
 
-/// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else as `size`.
+/// Bytes for people in the unit that fits: B, kB and MB, with one decimal below 10 of them; from 1 GB on as `size`.
 pub(crate) fn bytes(b: u64) -> String {
-    if b < 10_000_000 {
-        format!("{:.1} MB", float(b) / 1e6)
-    } else if b < 1_000_000_000 {
-        format!("{} MB", mb(b))
-    } else {
-        size(b)
+    match b {
+        0..1_000 => format!("{b} B"),
+        1_000..10_000 => format!("{:.1} kB", float(b) / 1e3),
+        10_000..999_500 => format!("{} kB", (b + 500) / 1_000),
+        999_500..10_000_000 => format!("{:.1} MB", float(b) / 1e6),
+        10_000_000..1_000_000_000 => format!("{} MB", mb(b)),
+        _ => size(b),
     }
 }
 
@@ -584,6 +585,11 @@ mod tests {
         assert_eq!(gb_short(6_000_000_000), "6");
         assert_eq!(gb_short(6_500_000_000), "6.50");
         assert_eq!(size(3_190_000_000_000), "3.19 TB");
+        let small = [0, 999, 1_000, 9_940, 38_400, 999_499, 999_500];
+        let texts = [
+            "0 B", "999 B", "1.0 kB", "9.9 kB", "38 kB", "999 kB", "1.0 MB",
+        ];
+        assert_eq!(small.map(bytes), texts);
         assert_eq!(bytes(4_150_000), "4.2 MB");
         assert_eq!(bytes(41_499_999), "41 MB");
         assert_eq!(bytes(2_400_000_000), "2.40 GB");
@@ -637,7 +643,7 @@ mod tests {
 
     // Property: an estimate has two digits, rounded half up, also where the rounding reaches the next unit, at 0 and at
     // u64::MAX. Source of truth: docs/spec/cli.md#first-screen (`about 2.2 TB`) and #output (`k`, `M`, then "billion";
-    // KB = 10^3 B), by hand.
+    // kB = 10^3 B), by hand.
     #[test]
     fn estimates_have_two_digits() {
         for (n, want) in [

@@ -213,7 +213,7 @@ pub async fn zaps(
         let of_kind = unknown(q, Reference::Zap);
         let share = share(of_largest, receipts).filter(|_| of_kind.is_none());
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", Reference::Zap.kinds()), &mut missing);
+        let items = frame.known(q, items, ("items", Reference::Zap.kinds()), &mut missing)?;
         let of_list = missing.0.pop().map(|(_, word)| word);
         let of_items = of_kind.or(of_list);
         let of_share = of_items.or(has_unknown.then_some(MissingWord::NotMeasured));

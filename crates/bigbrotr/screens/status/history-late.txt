@@ -1,24 +1,16 @@
 $ bigbrotr status history
 verdict   warn · RoleLate: collect late 47 s: a write takes long
-          fix: bigbrotr status collect
-               docker compose logs collect --tail 50
+          more: bigbrotr status collect
+                docker compose logs collect --tail 50
 Collect runs, and its last tick was 47 s ago: a write takes long. The numbers
 below are of its last tick.
 history   1,211 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2024-03-01
-end       about 6 days left · memory sets the end
+end       at least 6 days left · memory sets the end
 received  8.60 billion events · 2.1 MB/s in the last hour
 relays    214 asked now · 96 held by the pace of the host
           12 without a new connection · 138 failed, asked again later
           141 without a free place
 speed     50 %
-  parts       87 (half speed above 300, none above 600) ✓
-  merges      31 % of their threads busy (half speed above 90 %) ✓
-  writes      1.60 s of each 10 s, 16 % (half speed above 50 %) ✓
-  slowed      not read (half speed above 0)
-  to fetch    12,408 known ids (the memory holds 2,308,752) ✓
-  disk        3.19 TB free (history stops below 17 GB) ✓
-  old months  41 MB not yet written (history waits when its half of 512 MB is
-              full) ✓
-  memory      2.31 GB (history waits at 2.17 GB) !
+more      bigbrotr status history -v

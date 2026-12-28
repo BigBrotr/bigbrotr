@@ -3,16 +3,16 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::FirstCount;
+use bigbrotr_core::doc::{FirstCount, Period};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::lookup::LookupError;
 
 use crate::{Query, Rest};
 
-const DAY_MS: i64 = 86_400_000;
-const COUNTED_MS: i64 = FirstCount::AFTER_MIDNIGHT_MS;
-/// The wait while the first day is being counted (start value).
-const COUNTING_S: u32 = 300;
+pub(crate) const DAY_MS: i64 = 86_400_000;
+pub(crate) const COUNTED_MS: i64 = FirstCount::AFTER_MIDNIGHT_MS;
+/// The wait while the first day or month is being counted (start value).
+pub(crate) const COUNTING_S: u32 = 300;
 /// The command that counts what is stored, with no day closed.
 const MEANWHILE: &str = "bigbrotr query '{}' --count --by kind";
 
@@ -30,8 +30,14 @@ fn first_count(began_ms: Option<i64>, now_ms: i64) -> FirstCount {
         || counted_at(now_ms),
         |began| (began.div_euclid(DAY_MS) + 1) * DAY_MS + COUNTED_MS,
     );
+    wait(Period::Day, at, now_ms)
+}
+
+/// The numbers of the first `period` are there at `at`.
+pub(crate) fn wait(period: Period, at: i64, now_ms: i64) -> FirstCount {
     let wait_ms = at.saturating_sub(now_ms);
     FirstCount {
+        period,
         at_ms: (wait_ms > 0).then_some(at),
         in_s: match u32::try_from(wait_ms / 1_000) {
             Ok(wait) if wait_ms > 0 => wait.max(1),

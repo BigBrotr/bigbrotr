@@ -78,13 +78,17 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             }
         }
     }
-    if !style.tty || style.quiet || listing.more {
+    if !style.tty || listing.more {
+        return s;
+    }
+    // with `-q` too: an empty screen says nothing
+    if let Some(first) = doc.first_count.as_ref().filter(|_| listing.first()) {
+        return first_day(first, style);
+    }
+    if style.quiet {
         return s;
     }
     if listing.first() {
-        if let Some(first) = &doc.first_count {
-            return first_day(first, style);
-        }
         let _ = writeln!(s, "{DASH}  no rows");
     } else if matches!(doc.items, CoverageItems::Months(_)) && style.detail {
         s.push('\n');

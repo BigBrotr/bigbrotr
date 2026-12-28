@@ -2,7 +2,7 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, HistoryWaits, Imported, Missing, MissingWord,
     NextJob, Pending, RoleState, Sightings, StatusDoc,
@@ -730,6 +730,31 @@ fn no_backup() -> BackupDoc {
     doc
 }
 
+/// Publication is on, and one of its relays takes next to nothing.
+fn census_refused() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let of = |relay: &str, taken, refused, untried| PublishRelay {
+        relay: relay.to_owned(),
+        taken,
+        refused,
+        untried,
+        answer: (refused > 0).then(|| "blocked: only members can write here".to_owned()),
+        next_try_ms: (refused > 0).then_some(doc.as_of_ms + 12 * 60_000),
+    };
+    let relays = vec![
+        of("wss://relay.example.org", 1, 40, 0),
+        of("wss://nos.example.net", 38, 0, 3),
+    ];
+    doc.publish = Publish {
+        on: true,
+        events: Some(41),
+        acknowledged: Some(39),
+        waiting: Some(43),
+        relays,
+    };
+    doc
+}
+
 /// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
 fn census_now(running: bool) -> CensusStatusDoc {
     let mut doc = census_doc();
@@ -904,6 +929,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census", "", census_doc()),
         ("status/census-first", "", census_now(true)),
         ("status/census-stopped", "", census_now(false)),
+        ("status/census-refused", "", census_refused()),
         ("status/census-largest", "", largest_census()),
         ("status/census-detail", " -v", census_doc()),
         ("status/census-detail-largest", " -v", largest_census()),
@@ -941,32 +967,34 @@ fn status_first_start() {
 
 // render::status_config_line. Property: the roles that do not run the files stand on one line and the stale generated
 // files on the next, over the one way; four roles fit 80 columns; stale files alone have the one line; with nothing to
-// do there is no line, and the version line says `applied`. Source of truth: the example of
+// do there is no line, and with `-v` the version line says `applied`. Source of truth: the example of
 // docs/spec/config.md#reload.
 #[test]
 fn status_config_line() {
     let doc = first_screen();
-    assert!(status(&doc, &TTY).contains("config 5e1d07c2 applied"));
+    let detail = |doc: &StatusDoc| status(doc, &detailed(TTY));
+    assert!(detail(&doc).contains(" · config 5e1d07c2 applied · "));
+    assert!(!status(&doc, &TTY).contains("5e1d07c2"));
     assert!(!status(&doc, &TTY).contains("\nconfig "));
     let spec = include_str!("../../../../../docs/spec/config.md");
-    let (_, example) = spec.split_once(" · config 7a1d0e4b · ").unwrap();
-    let (version, example) = example.split_once('\n').unwrap();
+    let (_, example) = spec.split_once("```\nconfig    not applied: ").unwrap();
     let (example, _) = example.split_once("```").unwrap();
 
     let doc = not_applied();
     let text = status(&doc, &TTY);
-    assert!(text.contains(example), "{text}");
-    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
     assert!(
-        text.contains(&format!(" · config 7a1d0e4b · {version}\n")),
+        text.contains(&format!("\nconfig    not applied: {example}")),
         "{text}"
     );
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+    let text = detail(&doc);
+    assert!(text.contains(" · config 7a1d0e4b · "), "{text}");
 
     let mut stale = first_screen();
     stale.generated_current = Some(false);
     stale.config_fix.clone_from(&doc.config_fix);
-    let text = status(&stale, &TTY);
-    assert!(text.contains("config 5e1d07c2 applied"), "{text}");
+    let text = detail(&stale);
+    assert!(text.contains(" · config 5e1d07c2 applied · "), "{text}");
     assert!(
         text.contains("\nconfig    generated files stale !\n          fix: "),
         "{text}"
@@ -1232,6 +1260,12 @@ fn what_holds_history_and_the_key() {
         assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
     }
     assert!(of(None, 0).contains("No history is left to fetch."));
+    // Every relay is done, and ids still wait for their body.
+    let mut by_id = stages();
+    let c = by_id.collect.as_mut().unwrap();
+    c.relays.history_done = c.relays.history;
+    c.history.held_by = Some("answers".to_owned());
+    assert!(collect(&by_id, &PIPE).contains("but for events that collect still asks by id."));
     let held = |word: &str, clock_off_s: Option<i64>| {
         let mut doc = stages();
         let c = doc.collect.as_mut().unwrap();
@@ -1240,7 +1274,7 @@ fn what_holds_history_and_the_key() {
         collect(&doc, &PIPE)
     };
     let disk = held("disk", None);
-    assert!(disk.contains("\nfix\tbigbrotr status disk\n"), "{disk}");
+    assert!(disk.contains("\nmore\tbigbrotr status disk\n"), "{disk}");
     let proxy = held("own_fault", None);
     assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
     assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
@@ -1355,7 +1389,7 @@ fn largest_backup() -> BackupDoc {
 
 // render::long_groups_are_cut. Property: on a terminal a group of `status relays` shows its first 10 relays, the count of
 // all and that of the rest, with the command that gives each one; a pipe has one record for each; exactly 10 have no
-// rest, and an empty group says `none`. Source of truth: docs/spec/cli.md#status (the table "Parts").
+// rest, and an empty group has no line, but `none` with `-v`. Source of truth: docs/spec/cli.md#status (the table "Parts").
 #[test]
 fn long_groups_are_cut() {
     let mut doc = out_of_live();
@@ -1364,9 +1398,11 @@ fn long_groups_are_cut() {
     for (n, more) in [(10, false), (1_011, true)] {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
+        assert!(!tty.contains("none"), "{tty}");
+        let detail = relays_part(&doc, &detailed(TTY));
         assert!(
-            tty.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
-            "{tty}"
+            detail.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
+            "{detail}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
         let rest = "\n  1,001 more: bigbrotr status relays --json\n";
@@ -1929,8 +1965,8 @@ fn a_record_of_one_relay() {
     }
 }
 
-// Property: what a person can do about each input that holds history is a command, but for the traffic, which is a
-// decision, and for the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
+// Property: what a person can do about each input that holds history is a larger value in the file and the one way to
+// apply it, but for the disk, whose ways stand on its own screen, and the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
 // truth: docs/spec/flow.md#governor (the inputs).
 #[test]
 fn each_hold_has_its_fix() {
@@ -1942,32 +1978,40 @@ fn each_hold_has_its_fix() {
         cap_bytes: 2_000_000_000_000,
         next_quota_ms: Some(NOW + 86_400_000),
     });
-    for (input, fix) in [
-        (Input::Parts, Some("bigbrotr config check")),
-        (Input::Merges, Some("bigbrotr config check")),
-        (Input::Delayed, Some("bigbrotr config check")),
-        (Input::Chain, Some("bigbrotr config check")),
+    let memory = "a higher memory under [resources] in bigbrotr.toml";
+    for (input, edit) in [
+        (Input::Parts, Some(memory)),
+        (Input::Merges, Some(memory)),
+        (Input::Delayed, Some(memory)),
+        (Input::Chain, Some(memory)),
         (Input::Wanted, None),
-        (Input::Disk, Some("bigbrotr status disk")),
-        (Input::Cold, Some("bigbrotr config check")),
-        (Input::Memory, Some("bigbrotr config check")),
-        (Input::Transfer, Some(APPLY)),
+        (Input::Disk, None),
+        (Input::Cold, Some(memory)),
+        (Input::Memory, Some(memory)),
+        (
+            Input::Transfer,
+            Some("A higher transfer_per_month in bigbrotr.toml"),
+        ),
     ] {
         doc.held_by = vec![input];
-        let text = history(&doc, &PIPE);
-        let fix: Vec<String> = fix.iter().map(|fix| format!("fix\t{fix}")).collect();
+        let text = history(&doc, &detailed(PIPE));
+        let answer = text.lines().next().unwrap();
+        assert!(edit.is_none_or(|edit| answer.contains(edit)), "{answer}");
+        let fix: Vec<String> = edit.iter().map(|_| format!("fix\t{APPLY}")).collect();
         assert_eq!(lines_of(&text, "fix\t"), fix, "{input:?}: {text}");
+        let look = lines_of(&text, "more\tbigbrotr status disk");
+        assert_eq!(look.len(), usize::from(input == Input::Disk), "{text}");
         let marked = text.lines().filter(|l| l.ends_with("\twarning:")).count();
         assert_eq!(marked, 1, "{input:?}: {text}");
     }
-    let transfer = history(&doc, &TTY);
+    let transfer = history(&doc, &detailed(TTY));
     assert!(
         transfer.contains("  traffic     80 GB today (history waits at 80 GB) !\n"),
         "{transfer}"
     );
     doc.held_by.clear();
     (doc.parts_max, doc.merge_pool_share, doc.cold_bytes) = (None, None, None);
-    let text = history(&doc, &PIPE);
+    let text = history(&doc, &detailed(PIPE));
     for input in ["parts", "merges", "old months"] {
         let row = lines_of(&text, &format!("{input}\t"));
         assert!(
@@ -1978,7 +2022,8 @@ fn each_hold_has_its_fix() {
 }
 
 // Property: `status collect` says what limits collect in the words of a person: for each stage that the rule can name, a
-// sentence while live keeps up, with nothing to do, and another one with a command while a new event waits over 5 s.
+// sentence while live keeps up, with nothing to do, and another one while a new event waits over 5 s: what to change with
+// the way to apply it where a person can change it, else that it catches up by itself.
 // Source of truth: the stages of docs/spec/flow.md#status, and the target of the live lag of docs/spec/flow.md#alerts.
 #[test]
 fn collect_says_what_limits_it() {
@@ -1998,13 +2043,17 @@ fn collect_says_what_limits_it() {
         "none",
     ] {
         doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();
+        let behind = match stage {
+            "sockets" | "hosts" | "none" => ": it catches up by itself. Nothing to do.\ncollect\t",
+            _ => " in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && ",
+        };
         for (lag, starts, does) in [
             (
                 5.0,
                 "answer\tCollect keeps up: ",
                 " Nothing to do.\ncollect\t",
             ),
-            (5.1, "answer\tCollect is behind: ", ".\nfix\tbigbrotr "),
+            (5.1, "answer\tCollect is behind: ", behind),
         ] {
             doc.lag.live_p95_s = Some(lag);
             let text = collect(&doc, &PIPE);
@@ -2037,7 +2086,52 @@ fn a_rising_credit_blames_no_database() {
     }
 }
 
-// Property: beside the days stands what sets the end, a host or the limit that all relays share; and with no days stands
+// Property: a credit below its cap that no signal lets rise is said to stand, on both screens, with the first signal that
+// keeps it there: between the calm and the hot limit of each, and while the engine is not read. At a calm tick it gets
+// faster. Source of truth: the dead band of docs/spec/flow.md#governor.
+#[test]
+fn a_credit_that_stands_gets_no_faster() {
+    type Signals = (Option<f32>, Option<f32>, Option<f32>);
+    let says = |(p, m, l): Signals, sentence: &str| {
+        let mut c = part(NOW);
+        c["stages"]["permits"]["history_bytes"] = json!(190_000_000);
+        let mut g = governor(NOW, Some(c));
+        g.credit = g.cap / 20 * 6;
+        (g.p, g.m, g.l) = (p, m, l);
+        let v = build(&rows(g), &derived().limits(), NOW).unwrap();
+        for screen in [
+            collect(&v.collect_part().unwrap(), &PIPE),
+            super::history::history(&v.history_part().unwrap(), &PIPE),
+        ] {
+            assert!(screen.contains(sentence), "{sentence}: {screen}");
+        }
+    };
+    says(
+        (Some(149.0), Some(0.69), Some(0.24)),
+        "History goes on at 30 % of its full speed and gets faster.",
+    );
+    let stays = "History is held at 30 % of its full speed until the database is calmer: ";
+    for (signals, why) in [
+        (
+            (Some(150.0), Some(0.9), Some(0.5)),
+            "150 parts, not under 150.",
+        ),
+        (
+            (Some(149.0), Some(0.71), Some(0.5)),
+            "71 % of its merge threads work, not under 70 %.",
+        ),
+        (
+            (Some(149.0), Some(0.69), Some(0.25)),
+            "its writes take 25 % of the time, not under 25 %.",
+        ),
+        ((None, None, Some(0.1)), "it did not answer the last tick."),
+    ] {
+        says(signals, &format!("{stays}{why}"));
+    }
+}
+
+// Property: beside the days stands what sets the end, a host or the limit that all relays share, and under such a limit
+// they are the least that it takes: the slowest host can take longer than all at the pace of all; and with no days stands
 // why: the first hour, a full disk, or too little that came. Source of truth: docs/spec/flow.md#history-days.
 #[test]
 fn the_end_has_its_limit_or_its_reason() {
@@ -2062,13 +2156,20 @@ fn the_end_has_its_limit_or_its_reason() {
         ("sockets", "the number of its places"),
         ("database", "the database"),
         ("processor", "the processor"),
-        ("credit", "its speed"),
+        ("credit", "the speed of history"),
     ] {
         assert_eq!(
             set_by(word),
-            format!("about 4 days left\t{limit} sets the end")
+            format!("at least 4 days left\t{limit} sets the end")
         );
     }
+    let hours = row(&|c| (c.history.days_left, c.history.end) = (Some(0), Some("sockets".into())));
+    assert!(hours.starts_with("at least some hours left\t"), "{hours}");
+    // Only what a restart left above the range of the relays: no end to tell.
+    let mut doc = history_with_credit();
+    doc.months_done = doc.months;
+    let screen = super::history::history(&doc, &PIPE);
+    assert!(!screen.contains("\nend\t"), "{screen}");
     let why = |change: &dyn Fn(&mut CollectStatus)| {
         row(&|c| {
             (c.history.days_left, c.history.end) = (None, None);

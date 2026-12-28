@@ -102,9 +102,9 @@ fn status(release: &Release) -> Value {
     serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap()
 }
 
-/// Property: each command that only reads ends as in a container of its own, and Docker makes no container for it, also
-/// when more of them come at one time than the service runs: those wait for their turn. A command that needs a file of
-/// the installation, or more memory than the service has, gets a container of its own.
+/// Property: each command that only reads, and a word that is no command, ends as in a container of its own, and Docker
+/// makes no container for it, also when more of them come at one time than the service runs: those wait for their turn. A
+/// command that needs a file of the installation, or more memory than the service has, gets a container of its own.
 fn reads_at_once(release: &Release, made: &mut Made) {
     let id = "0".repeat(64);
     // `status disk` draws the first row of collect alone.
@@ -133,6 +133,10 @@ fn reads_at_once(release: &Release, made: &mut Made) {
         (vec!["completions", "bash"], &[0]),
         (vec!["prune", "--help"], &[0]),
         (vec!["--version"], &[0]),
+        // a word that is no command has its error as fast
+        (vec!["statz"], &[2]),
+        (vec!["relay", "foo"], &[2]),
+        (vec!["config", "chek"], &[2]),
     ]
     .into_iter()
     .unzip();

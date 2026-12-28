@@ -76,7 +76,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
             doc.backoff.iter().map(|b| backoff(style, b, doc.as_of_ms)),
         );
     }
-    s.row("more", &[vec!["bigbrotr relay show <relay>".to_owned()]]);
+    s.more("bigbrotr relay show <relay>");
     s.end()
 }
 
@@ -146,7 +146,8 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
 /// A name and the facts beside it.
 type Item = (String, Vec<String>);
 
-/// On a terminal `head` and the first items under it; in a pipe one record of `label` for each item, or `none`.
+/// On a terminal `head` and the first items under it; in a pipe one record of `label` for each item. An empty group is `none`, with
+/// `-v` alone.
 fn group(
     s: &mut Screen<'_>,
     style: &Style,
@@ -156,7 +157,7 @@ fn group(
 ) {
     let len = items.len();
     if len == 0 {
-        s.row(label, &[vec!["none".to_owned()]]);
+        s.some_row(label, &[vec!["none".to_owned()]]);
         return;
     }
     if !style.tty {

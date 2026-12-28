@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 use bigbrotr_core::service::Service;
+use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{
     DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
@@ -91,47 +92,67 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
             Next::Run(vec!["bigbrotr status relays".to_owned()]),
         );
     }
-    let (speed, cause, fix) = limit(doc, c, style);
-    let next = way_on(c);
+    let speed = why_no_faster(
+        c,
+        doc.limits.bandwidth_bytes_per_s,
+        doc.history_chain_share,
+        style,
+    );
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
-        return (format!("{why} {speed}"), next);
+        return (format!("{why} {speed}"), way_on(c));
     };
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
     if lag > LIVE_LAG_S {
-        let why = format!("Collect is behind: {after}. {cause}");
-        return (why, Next::Run(vec![fix.to_owned()]));
+        let (cause, next) = why_late(doc, c);
+        return (format!("Collect is behind: {after}. {cause}"), next);
     }
-    (format!("Collect keeps up: {after}. {speed}"), next)
+    (format!("Collect keeps up: {after}. {speed}"), way_on(c))
 }
 
-/// What limits collect now: how fast history is, while live keeps up; else why live is late, by the stage of the
-/// bottleneck rule, and then the command to go on with.
-fn limit(doc: &CollectDoc, c: &CollectStatus, style: &Style) -> (String, String, &'static str) {
-    const TABLE: &str = "bigbrotr status collect -v";
-    const CHECK: &str = "bigbrotr config check";
+/// Why live is late, by the stage of the bottleneck rule, and what a person does about it: a key of the file with the way
+/// to apply it, or nothing, because it catches up by itself.
+fn why_late(doc: &CollectDoc, c: &CollectStatus) -> (String, Next) {
+    let raise = || Next::Run(vec![APPLY.to_owned()]);
     let bandwidth = doc.limits.bandwidth_bytes_per_s;
-    let speed = why_no_faster(c, bandwidth, style);
     if let Some(b) = bandwidth.filter(|_| c.history.held_by.as_deref() == Some("bandwidth")) {
-        let cause = format!(
-            "History takes all of your limit: bandwidth, {}/s.",
-            size::text(b)
-        );
-        return (speed, cause, TABLE);
+        let b = size::text(b);
+        let cause =
+            format!("History takes all of your limit: bandwidth, {b}/s. It catches up by itself.");
+        return (cause, Next::Nothing);
     }
-    let (cause, fix) = match c.bottleneck.as_str() {
-        "sockets" => ("The relays answer slowly.", TABLE),
-        "hosts" => ("The relays limit how often they are asked.", TABLE),
-        "permits" => ("The memory for the events on their way is full.", CHECK),
-        "admission" => ("The processor cannot check the signatures faster.", CHECK),
-        "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
-            "The database writes too slowly, mostly because of a slow disk or too little memory.",
-            CHECK,
+    let (cause, next) = match c.bottleneck.as_str() {
+        "sockets" => (
+            "The relays answer slowly: it catches up by itself.",
+            Next::Nothing,
         ),
-        _ => ("Nothing here is at its limit.", TABLE),
+        "hosts" => (
+            "The relays limit how often they are asked: it catches up by itself.",
+            Next::Nothing,
+        ),
+        "permits" => (
+            "The memory for the events on their way is full. If it lasts: a higher memory under [resources] in \
+             bigbrotr.toml, once the file is applied.",
+            raise(),
+        ),
+        "admission" => (
+            "The processor cannot check the signatures faster. If it lasts: fewer relays or kinds in \
+             bigbrotr.toml, once the file is applied.",
+            raise(),
+        ),
+        "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
+            "The database writes too slowly, mostly because of a slow disk or too little memory, and history \
+             slows down by itself. If it lasts: a higher memory under [resources] in bigbrotr.toml, once the file \
+             is applied.",
+            raise(),
+        ),
+        _ => (
+            "Nothing here is at its limit: it catches up by itself.",
+            Next::Nothing,
+        ),
     };
-    (speed, cause.to_owned(), fix)
+    (cause.to_owned(), next)
 }
 
 /// The state of collect; that of one that gives no tick has the age of its numbers.
@@ -173,10 +194,10 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         );
     }
     memory(s, doc, style);
-    s.row("more", &[vec!["bigbrotr status collect -v".to_owned()]]);
+    s.more("bigbrotr status collect -v");
 }
 
-/// The memory of collect beside its limit, and the limits of the engines: no role reads the memory of an engine.
+/// The memory of collect beside its limit, with `-v` the limits of the engines too: no role reads the memory of one.
 fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let of = |name: &str, m: &MemoryUse| {
         let high = if memory_high(m) {
@@ -189,14 +210,12 @@ fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let limit =
         |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
     let m = &doc.memory;
-    s.row(
-        "memory",
-        &[
-            of("collect", &m.collect),
-            limit("clickhouse", m.clickhouse),
-            limit("postgres", m.postgres),
-        ],
-    );
+    let mut lines = vec![of("collect", &m.collect)];
+    if style.detail {
+        lines.push(limit("clickhouse", m.clickhouse));
+        lines.push(limit("postgres", m.postgres));
+    }
+    s.row("memory", &lines);
 }
 
 fn down(doc: &CollectDoc) -> bool {

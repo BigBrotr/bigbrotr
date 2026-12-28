@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
-use super::frame::{Frame, Origin, Reads, Start, Tables, kept_months};
+use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months};
 use super::months::{Row, broken, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
@@ -22,7 +22,7 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["no_holder_left"],
     daily: &[],
     monthly: &[],
-    by_run: Some("month"),
+    by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
 const VIEW: &str = "bb.no_holder_left";
@@ -105,7 +105,7 @@ pub async fn no_holder_left(
     let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
     let items = items.map_err(broken(VIEW))?;
     let mut missing = Missing::default();
-    let items = frame.known(q, items, ("items", &kinds), &mut missing);
+    let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
     let params = NoParams {};
     let page = frame.page(next);
     Ok(NoHolderLeftDoc {

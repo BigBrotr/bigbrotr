@@ -454,10 +454,10 @@ impl Query {
             // a graph that was ranked is of days that were counted, also while their tables are built again
             let is_first = last.is_none() && over.is_none();
             let first = async {
-                Ok(match self.last_day(&["kind_day"], rest).await? {
-                    Err(_) if is_first => Some(Box::new(self.first_count(rest).await?)),
-                    _ => None,
-                })
+                if !is_first || self.last_day(&["kind_day"], rest).await?.is_ok() {
+                    return Ok(None);
+                }
+                Ok(Some(Box::new(self.first_count(rest).await?)))
             };
             let first = rest.within(first).await;
             let first = first.map_err(|e: LookupError| of_rank(e, rest.budget))?;
