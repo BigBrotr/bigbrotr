@@ -515,7 +515,7 @@ fn slices_pack_hours() {
     ];
     for (name, rows, expected) in cases {
         let rows = rows.concat();
-        let got = run::slices(&counted(&rows, 10), 10);
+        let got = run::slices(&counted(&rows, 10).cells(10), 10);
         assert_eq!(got, expected, "{name}");
         let inside = |s: &Slice| rows.iter().filter(|t| (s.a..=s.b).contains(t)).count();
         assert_eq!(got.iter().map(inside).sum::<usize>(), rows.len(), "{name}");
@@ -524,10 +524,27 @@ fn slices_pack_hours() {
             "{name}: a slice above K is one second"
         );
     }
-    // The minutes of an hour above K are missing: the hour stays one slice, and no row is lost.
-    let mut counts = counted(&at(H, 11), 10);
-    counts.minutes.clear();
-    assert_eq!(run::slices(&counts, 10), [slice(H, 2 * H - 1)]);
+    // Smaller slices than the count knew of: an hour goes as if its rows lay evenly in its time, down to one second, and
+    // the seconds that are left go with the next cells.
+    let counts = counted(&[at(H, 8), at(2 * H, 3), at(3 * H, 1)].concat(), 10);
+    let cells = counts.cells(10);
+    let half = H + H / 2;
+    let halves = [
+        slice(H, half - 1),
+        slice(half, 2 * H - 1),
+        slice(2 * H, 4 * H - 1),
+    ];
+    assert_eq!(run::slices(&cells, 4), halves);
+    let rest = [slice(H, H + 3_149), slice(H + 3_150, 4 * H - 1)];
+    assert_eq!(run::slices(&cells, 7), rest);
+    let second = [
+        run::Cell { a: 5, b: 5, n: 9 },
+        run::Cell { a: 6, b: 7, n: 9 },
+    ];
+    assert_eq!(
+        run::slices(&second, 1),
+        [slice(5, 5), slice(6, 6), slice(7, 7)]
+    );
 }
 
 // Property: `count` gives the cells that `slices` needs: the rows of both record tables together, of the insert days
@@ -578,7 +595,7 @@ async fn counts_split_wide_hours() {
     assert_eq!(counts.seconds.len(), 9);
     assert_eq!(counts.seconds[&(HOUR + 90)], 12);
     let mut inside = Vec::new();
-    for s in run::slices(&counts, 10) {
+    for s in run::slices(&counts.cells(10), 10) {
         let n: u64 = db
             .clickhouse()
             .query(

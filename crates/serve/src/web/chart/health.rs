@@ -332,7 +332,7 @@ fn strip(drawing: &mut Drawing, plot: &Plot<'_>, days: &[Option<&Day<'_>>], top:
     };
     let paths = [ground].into_iter().chain(paths);
     if !hatched.is_empty() {
-        drawing.marks.push(Mark::Hatches(hatched));
+        drawing.marks.push(Mark::Hatches("hatchbox", hatched));
     }
     drawing.marks.push(Mark::Paths {
         y: Px(top),

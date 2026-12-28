@@ -377,10 +377,10 @@ impl Group<'_> {
                 source,
             };
             let (days, k) = ((0, self.day), self.limits.k);
-            let slices = pass::fill(self.job, self.session, wanted, days, 0..=u64::MAX, k).await?;
+            let cells = pass::fill(self.job, self.session, wanted, days, 0..=u64::MAX, k).await?;
             for (step, _) in steps {
                 let (job, session) = (self.job, self.session);
-                let made = step::made(job, session, step, days, &slices, self.limits, source);
+                let made = step::made(job, session, step, days, &cells, self.limits, source);
                 place::aside(store, made.await?, aside).await?;
             }
         }
@@ -429,7 +429,7 @@ impl Group<'_> {
                 tables: &tables,
                 days,
             };
-            for slice in slices(&counts, k) {
+            for slice in slices(&counts.cells(k), k) {
                 sliced(self.job, self.session, fill, slice).await?;
             }
         }

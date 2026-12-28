@@ -541,7 +541,8 @@ pub struct RefetchEnded {
 pub struct JobWait {
     /// Its name, as in `next`.
     pub job: String,
-    /// `live`: the live lag is past its target; else the name of the job that runs now.
+    /// `live`: the live lag was past three times its target, and is not back at it; else the name of the job that runs
+    /// now.
     #[serde(rename = "for")]
     pub of: String,
 }

@@ -577,8 +577,13 @@ impl Query {
 
     /// The kinds of `f` that the installation stores at `skip`.
     fn skipped(&self, f: &Filter) -> Vec<u16> {
+        self.skipped_of(&f.kinds)
+    }
+
+    /// Those of `kinds` that the installation stores at `skip`.
+    pub(crate) fn skipped_of(&self, kinds: &[u16]) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
-        f.kinds.iter().copied().filter(is_skipped).collect()
+        kinds.iter().copied().filter(is_skipped).collect()
     }
 
     /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,
