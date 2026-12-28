@@ -265,9 +265,13 @@ document = "author"
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
-routes = ["/v1/rank"]
+routes = ["/rank", "/v1/rank"]
+ask = "/rank"
 document = "rank"
 refused = "not-found"
+[page.on]
+"default" = { says = ["set [rank] seeds"] }
+"empty" = { says = ["set [rank] seeds"] }
 
 [[page]]
 routes = ["/v1/rank"]
@@ -345,7 +349,8 @@ document = "stats.arrival_spread"
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
-routes = ["/v1/stats/cited"]
+routes = ["/stats/cited", "/v1/stats/cited"]
+ask = "/stats/cited"
 document = "stats.cited"
 [page.on]
 "empty" = { refused = "statistics-unavailable" }
@@ -393,7 +398,8 @@ document = "stats.spot_checks"
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
-routes = ["/v1/stats/zaps"]
+routes = ["/stats/zaps", "/v1/stats/zaps"]
+ask = "/stats/zaps"
 document = "stats.zaps"
 [page.on]
 "empty" = { refused = "statistics-unavailable" }
