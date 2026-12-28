@@ -1932,7 +1932,13 @@ impl Stage {
         let gone = of(SampleOutcome::NotServed, &targets.missed);
         let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
         let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
+        // The row of one that is back goes with an `ok` end alone: after another the next session asks them again.
+        let (now, once_ok) = match back.is_empty() {
+            true => (targets.to_ms, None),
+            false => (None, targets.to_ms),
+        };
         hub.proves(session, |p| {
+            p.asked_to_ms = once_ok;
             p.back.extend(back);
             p.gone.extend(gone);
             p.checked |= is_gone;
@@ -1940,7 +1946,7 @@ impl Stage {
         open.samples.extend(rows);
         open.weigh();
         hub.answered(open.relay, came);
-        if let Some(to_ms) = targets.to_ms {
+        if let Some(to_ms) = now {
             hub.targeted(session, open.relay, to_ms);
         }
         for c in came {
@@ -2554,10 +2560,12 @@ impl Stage {
         // Targets whose request did not go out.
         let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
         let proved = self.hub.as_ref().and_then(|h| h.take_proved(e.session));
-        let compared = match (&proved, e.status) {
-            (Some(p), Status::Ok) => p.compared,
-            _ => 0,
-        };
+        let of_ok = proved.as_ref().filter(|_| e.status == Status::Ok);
+        let compared = of_ok.map_or(0, |p| p.compared);
+        let once_ok = of_ok.and_then(|p| p.asked_to_ms);
+        if let (Some(hub), Some(to_ms)) = (&self.hub, once_ok) {
+            hub.targeted(e.session, e.relay, to_ms);
+        }
         if let Some(open) = self.sessions.get_mut(&e.session) {
             open.proved = proved;
         }

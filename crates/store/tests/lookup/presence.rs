@@ -250,7 +250,7 @@ fn record(seed: u64) -> Rec {
         if (s.method, s.status) == ("neg", "ok") && s.t_from < s.t_to && rng.chance(60) {
             let whole = Hz {
                 relay: s.relay,
-                at: s.ended,
+                at: s.started,
                 session: s.id,
                 access: s.access,
                 t_from: s.t_from,
@@ -464,11 +464,11 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
     // window (docs/spec/statistics.md#coverage), whatever its end: it is no reason for refused or not_provable.
     let asked = |s: &Ss| s.since <= ca && s.until.is_some_and(|u| ca <= u);
     // Row `absent`, second part: a closed req or neg session whose written window covers created_at outside a saturated
-    // second, ended by T, the kind not skipped, E not unserved; absent_as_of is the end of the latest such session.
+    // second, ended by T, the kind not skipped, E not unserved; absent_as_of is the latest start of such a session.
     let proving = closed
         .iter()
         .filter(|s| s.t_from <= ca && ca < s.t_to && !skipped(s) && !saturated(s) && !unserved(s))
-        .map(|s| s.ended)
+        .map(|s| s.started)
         .max();
     if let Some(as_of) = proving.filter(|_| !is_replaced) {
         return said(answer("absent", "", Some(as_of)));

@@ -1470,7 +1470,7 @@ async fn presence_reads_removals() {
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     };
-    // address 4 is an alias of relay 2; relay 3 answered a walk over every second at 2 h
+    // address 4 is an alias of relay 2; relay 3 answered a walk over every second from 1 h to 2 h
     for sql in [
         "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'wss://b.example', 'clearnet', 2), (3, 'wss://c.example', 'clearnet', 3), (4, 'ws://b.example', 'clearnet', 2)"
@@ -1480,7 +1480,8 @@ async fn presence_reads_removals() {
         format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
              VALUES (1, 1, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), (2, 2, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), \
-             (3, 3, 'anon', 'req', '{{\"since\":0,\"until\":{C1}}}', 0, {C1}, {S}, {}, 'ok')",
+             (3, 3, 'anon', 'req', '{{\"since\":0,\"until\":{C1}}}', 0, {C1}, {}, {}, 'ok')",
+            h(1),
             h(2),
             S = h(0),
         ),
@@ -1853,7 +1854,7 @@ async fn presence_reads_removals() {
             12 | 13 => "unknown removed - -",
             // The record holds a newer profile, so the walk of the relay says nothing of this one.
             9 => "unknown not_provable - -",
-            _ => "absent - - 2",
+            _ => "absent - - 1",
         };
         let want = [
             format!("wss://a.example {a}"),

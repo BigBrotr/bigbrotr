@@ -7,17 +7,17 @@ WITH
   -- (docs/spec/collect.md#audit-schedule)
   parts AS (
     SELECT relay, id, ended, ins, compared, toYYYYMM(toDateTime(least(t_from, 4294967295))) AS w_month,
-           t_to > lagInFrame(t_from, 1, 0) OVER (PARTITION BY relay, w_month ORDER BY id
+           t_to > lagInFrame(t_from, 1, 0) OVER (PARTITION BY relay, w_month ORDER BY ended, id
                                                 ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS begins
     FROM sessions FINAL
     WHERE method = 'neg' AND status = 'ok' AND compared > 0 AND t_from BETWEEN {a:UInt64} AND {b:UInt64}
       AND toUInt32(ins) + 8 >= {d1:UInt16} AND ins <= {d2:UInt16}),
   passes AS (
-    SELECT relay, id, ended, ins, compared, w_month, sum(begins) OVER (PARTITION BY relay, w_month ORDER BY id) AS pass
+    SELECT relay, id, ended, ins, compared, w_month, sum(begins) OVER (PARTITION BY relay, w_month ORDER BY ended, id) AS pass
     FROM parts),
   -- the ids of a pass up to each of its parts, those of the days before too
   counted AS (
-    SELECT relay, ended, ins, w_month, sum(compared) OVER (PARTITION BY relay, w_month, pass ORDER BY id) AS ids
+    SELECT relay, ended, ins, w_month, sum(compared) OVER (PARTITION BY relay, w_month, pass ORDER BY ended, id) AS ids
     FROM passes)
 SELECT dictGetOrDefault('canon', 'canonical', toUInt64(address), address) AS relay, month, w_month, ins, sum(below), sum(ids)
 FROM (

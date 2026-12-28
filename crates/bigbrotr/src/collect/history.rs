@@ -2632,8 +2632,9 @@ impl Runner {
             }
             let _read = reads.acquire().await;
             audited.reads();
+            let held = std::mem::take(&mut audited.held);
             let (have, claims) = (&audited.have, (access, &audited.kinds, at_ms));
-            let proved = removals::gone(&store, relay, window, have, &audited.held, claims).await;
+            let proved = removals::gone(&store, relay, window, have, held, claims).await;
             let proved = match proved {
                 Ok(p) => Some(audited.proves(p)),
                 Err(e) => {

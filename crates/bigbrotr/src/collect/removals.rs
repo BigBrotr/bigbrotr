@@ -38,8 +38,25 @@ pub(super) struct Holds {
     pub(super) oldest: Option<u64>,
     /// The same for each kind, of those need ids alone: the record has the others.
     of_kind: BTreeMap<Kind, u64>,
+    /// The targets of deletion requests that it served by id, of the window of the audit or not.
+    served: Vec<(Kind, u64)>,
     /// The targets of deletion requests that its list leaves out and of which nothing tells whether it holds them.
     untold: HashSet<EventId>,
+}
+
+impl Holds {
+    /// The relay holds an event of this `created_at`.
+    fn holds(&mut self, created_at: u64) {
+        let oldest = self.oldest.get_or_insert(created_at);
+        *oldest = created_at.min(*oldest);
+    }
+
+    /// The relay holds an event of this kind and `created_at` that is no id of both sides.
+    fn needs(&mut self, kind: Kind, created_at: u64) {
+        self.holds(created_at);
+        let oldest = self.of_kind.entry(kind).or_insert(created_at);
+        *oldest = created_at.min(*oldest);
+    }
 }
 
 /// What the reconciliation of an audit gave, until its final row.
@@ -67,15 +84,12 @@ impl Audited {
 
     /// The relay holds an event of this `created_at`.
     pub(super) fn holds(&mut self, created_at: u64) {
-        let oldest = self.held.oldest.get_or_insert(created_at);
-        *oldest = created_at.min(*oldest);
+        self.held.holds(created_at);
     }
 
     /// The relay holds a need id of this kind and `created_at`.
     pub(super) fn needs(&mut self, kind: Kind, created_at: u64) {
-        self.holds(created_at);
-        let oldest = self.held.of_kind.entry(kind).or_insert(created_at);
-        *oldest = created_at.min(*oldest);
+        self.held.needs(kind, created_at);
     }
 
     pub(super) fn have(&mut self, created_at: u64, id: EventId) {
@@ -93,23 +107,26 @@ impl Audited {
     pub(super) fn targets(&mut self, targets: &Targets, came: &[CheckedId]) -> bool {
         let came: HashMap<EventId, IdOutcome> = came.iter().map(|c| (c.id, c.outcome)).collect();
         let asked: HashMap<EventId, &Known> = targets.sampled.all().map(|k| (k.id, k)).collect();
-        let (mut held, mut is_gone): (Vec<&Known>, bool) = (Vec::new(), false);
+        // One that the record says the relay lost is in no have list, and the relay holds it all the same.
+        let served = asked
+            .values()
+            .filter(|k| came.get(&k.id) == Some(&IdOutcome::Served));
+        self.held
+            .served
+            .extend(served.map(|k| (k.kind, k.created_at)));
+        let mut is_gone = false;
         self.have.retain(|(_, id)| {
-            let of = asked.get(id);
-            if of.is_none() && !targets.served.contains(id) {
+            if !asked.contains_key(id) && !targets.served.contains(id) {
                 return true;
             }
             let outcome = came.get(id);
             let gone = outcome == Some(&IdOutcome::NotServed);
             is_gone |= gone;
-            if outcome == Some(&IdOutcome::Served) {
-                held.extend(of);
-            } else if !gone {
+            if !gone && outcome != Some(&IdOutcome::Served) {
                 self.held.untold.insert(*id);
             }
             gone
         });
-        held.iter().for_each(|k| self.needs(k.kind, k.created_at));
         is_gone
     }
 
@@ -154,6 +171,9 @@ pub(super) struct Proved {
     pub(super) gone: Vec<(u64, EventId)>,
     pub(super) back: Vec<(u64, EventId)>,
     pub(super) horizons: Vec<Horizon>,
+    /// With an `ok` end every target of a deletion request that its relay gave first up to this time is asked: one of them
+    /// is back, and another end writes no row of it (docs/spec/collect.md#spot-checks).
+    pub(super) asked_to_ms: Option<i64>,
     /// What `gone` takes in RAM, and then its rows.
     pub(super) charge: Charge,
 }
@@ -210,9 +230,12 @@ pub(super) async fn gone(
     relay: RelayId,
     window: Window,
     have: &[(u64, EventId)],
-    held: &Holds,
+    mut held: Holds,
     (access, kinds, at_ms): (Access, &AskedKinds, i64),
 ) -> Result<Proved, Error> {
+    let mut served = std::mem::take(&mut held.served);
+    served.retain(|(kind, at)| window.contains(*at) && kinds.claimed(*kind));
+    served.iter().for_each(|(kind, at)| held.needs(*kind, *at));
     let mut lost: BTreeMap<Kind, Vec<(u64, EventId)>> = BTreeMap::new();
     for ids in have.chunks(STEP) {
         let mut given = store.given_by(relay, ids, i64::MAX, access).await?;
@@ -229,7 +252,7 @@ pub(super) async fn gone(
     let whole = held.oldest.unwrap_or(window.t_to).min(window.t_to);
     lost.values_mut().for_each(|ids| ids.sort_unstable());
     let of = (relay, access);
-    let of_kinds = horizons_of_kinds(store, of, (whole, window.t_to), have, held, &lost, at_ms);
+    let of_kinds = horizons_of_kinds(store, of, (whole, window.t_to), have, &held, &lost, at_ms);
     let of_kinds = of_kinds.await?;
     let mut skipped = kinds.not_claimed();
     let mut below = 0;

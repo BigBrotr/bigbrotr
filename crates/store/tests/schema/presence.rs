@@ -472,7 +472,7 @@ const SERVED: i64 = S0 + 100 * HOUR;
 
 /// An id that the `ok` `neg` session covering its created_at counted unserved is unknown, not_provable, on the relay
 /// of that session, with that session as its proof, also when another relay served it or it ends with a zero byte; every other id of the window
-/// (E7 in the same second, and E7 and E8 also share the first 4 and 8 bytes of E1) is absent as of the end of that
+/// (E7 in the same second, and E7 and E8 also share the first 4 and 8 bytes of E1) is absent as of the start of that
 /// session; and a sighting of the id on that relay from a later session makes it served from its first_seen. Source of
 /// truth: the rule of docs/spec/data.md#presence ("E not one of its unserved ids") and the rows written here.
 async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
@@ -503,7 +503,7 @@ async fn unserved_not_absent(db: &TempDb) -> Vec<Case> {
         .unwrap();
     let proof = session(90, "neg", WINDOW.0, WINDOW.1, "ok", 6);
     let unserved = answer(url, "unknown", "not_provable", None, &proof);
-    let absent = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
+    let absent = answer(url, "absent", "", Some(S0), &proof);
     let served = answer(url, "served", "", None, &sighting("req", SERVED));
     vec![
         case("unserved, not served yet", E1, SERVED - 1, unserved.clone()),
@@ -544,7 +544,7 @@ async fn unserved_above_100(db: &TempDb) -> Vec<Case> {
             let want = if missing > 100 || e == E1 {
                 answer(&url, "unknown", "not_provable", None, &proof)
             } else {
-                answer(&url, "absent", "", Some(S0 + 6 * HOUR), &proof)
+                answer(&url, "absent", "", Some(S0), &proof)
             };
             cases.push(case(format!("missing {missing}, 100 listed"), e, AT, want));
         }
@@ -555,15 +555,15 @@ async fn unserved_above_100(db: &TempDb) -> Vec<Case> {
     write_relays(db, &relays).await;
     write_sessions(db, &rows).await;
     let proof = session(94, "req", WINDOW.0, WINDOW.1, "ok", 6);
-    let want = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
+    let want = answer(url, "absent", "", Some(S0), &proof);
     cases.push(case("missing of a req session", E1, AT, want));
     cases
 }
 
 /// A later `ok` `neg` session of the same window in which E1 is not unserved proves the absence of E1 from its end:
-/// before that end E1 is not_provable by the earlier session, after it absent with that end and that session as proof;
-/// before either session ended no session covers the time. Source of truth: docs/spec/data.md#presence ("a session
-/// proves absence at its end") and the rows written here.
+/// before that end E1 is not_provable by the earlier session, after it absent with its start and that session as proof;
+/// before either session ended no session covers the time. Source of truth: docs/spec/data.md#presence (a
+/// session that ended at or before T; "the start of the session that proves it") and the rows written here.
 async fn unserved_later_session(db: &TempDb) -> Vec<Case> {
     let url = "wss://w.example";
     write_relays(db, &[(25, url.to_owned())]).await;
@@ -591,7 +591,7 @@ async fn unserved_later_session(db: &TempDb) -> Vec<Case> {
             "after the later session",
             E1,
             S0 + 9 * HOUR,
-            answer(url, "absent", "", Some(S0 + 8 * HOUR), &later),
+            answer(url, "absent", "", Some(S0), &later),
         ),
     ]
 }
@@ -626,7 +626,7 @@ async fn kind_runs(db: &TempDb) -> Vec<Case> {
         ));
         let proof = session(u64::from(n), "req", t_from, t_to, "ok", 6);
         let want = if proves {
-            answer(&url, "absent", "", Some(S0 + 6 * HOUR), &proof)
+            answer(&url, "absent", "", Some(S0), &proof)
         } else {
             answer(&url, "unknown", "not_provable", None, &proof)
         };
@@ -676,7 +676,7 @@ async fn present_state(db: &TempDb) -> Vec<Case> {
             "not_asked" => "{}".to_owned(),
             _ => session(u64::from(n), "req", from, t_to, status, 6),
         };
-        let as_of = (presence == "absent").then_some(S0 + 6 * HOUR);
+        let as_of = (presence == "absent").then_some(S0);
         let want = answer(&url, presence, reason, as_of, &proof);
         cases.push(case(format!("{status}, {note}"), E1, AT, want));
     }
@@ -1175,7 +1175,7 @@ async fn replaced_version_is_unknown() {
     }
     let proof = session(95, "req", WINDOW.0, WINDOW.1, "ok", 6);
     let unknown = answer(url, "unknown", "not_provable", None, &proof);
-    let absent = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
+    let absent = answer(url, "absent", "", Some(S0), &proof);
     for (id, name, want) in [
         ("91", "an old version, by `current`", &unknown),
         ("92", "the newest one", &absent),

@@ -268,8 +268,8 @@ fn rule(rec: &Rec, e: &Ev, relay: u32, map: u32, t: i64) -> Option<Answer> {
     let proving = closed
         .iter()
         .filter(|s| (s.t_from..s.t_to).contains(&ca) && !is_blind(s));
-    if let Some(ended) = proving.map(|s| s.ended).max() {
-        return Some(("absent".to_owned(), None, Some(ended)));
+    if let Some(started) = proving.map(|s| s.started).max() {
+        return Some(("absent".to_owned(), None, Some(started)));
     }
     // a filter with no `until` asked no window
     let asked: Vec<&Ss> = closed
