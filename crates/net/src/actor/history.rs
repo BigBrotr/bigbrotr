@@ -123,10 +123,8 @@ pub(super) struct History<R> {
     /// What a page of a walk reserves for each event: the mean size of those of the last page that had one, and a quarter
     /// more, at least `EVENT_BYTES_START` (docs/spec/flow.md#permits, item 3).
     event_bytes: usize,
-    /// The bytes of the last message that credit 0 left without a permit: it is of no event that came.
-    past: u64,
-    /// The events that came of the page that credit 0 cut last, until a page comes whole: the next walk starts with a page
-    /// of so many (docs/spec/collect.md#page).
+    /// The events of the page that credit 0 cut last, with the one that did not fit, until a page comes whole: the next walk
+    /// starts with a page of so many (docs/spec/collect.md#page).
     came: Option<usize>,
     /// Where the credit stopped the last walk of history, and the last revisit, with its access (`Walk::goes_on`).
     seams: [Option<(Access, Seam)>; 2],
@@ -338,7 +336,6 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             stood: false,
             unheard: None,
             event_bytes: EVENT_BYTES_START,
-            past: 0,
             came: None,
             seams: [None, None],
         }
@@ -709,16 +706,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         Answer::Refused { open: true } => walk.on_notice(),
                         Answer::Refused { open: false } | Answer::Paused => walk.on_refused(),
                         // Credit 0, and the page is larger than its reservation: what came of it counts in no page. The
-                        // next walk asks no more than that, with a reservation of its size, so it gets on.
+                        // next walk asks that and the event that did not fit, with a reservation of their size, so it gets
+                        // below that event.
                         Answer::Budget => {
-                            let past = if events > 0 { self.past } else { 0 };
-                            let mut came = bytes.saturating_sub(past);
-                            if events < 2 {
-                                // The next page asks two, so its reservation holds the event that did not fit too.
-                                came = came.max(past);
-                            }
-                            self.measured(events.max(1), came);
-                            self.came = Some(events);
+                            self.measured(events + 1, bytes);
+                            self.came = Some(events + 1);
                             walk.on_no_credit();
                         }
                         // The reservation did not come back after the dial.
@@ -839,8 +831,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .max(self.ctx.shared.limits.message_max.saturating_mul(2))
     }
 
-    /// A page brought `events` in `bytes`; for one that brought none, the event that did not fit. The quarter is for a next
-    /// page with somewhat larger events (start value): with the mean alone each second page would not fit.
+    /// A page brought `events` in `bytes`, one that was cut with the event that did not fit. The quarter is for a next page with somewhat larger events (start value): with the mean alone each second page would not fit.
     fn measured(&mut self, events: usize, bytes: u64) {
         let mean = usize::try_from(bytes)
             .unwrap_or(usize::MAX)
@@ -1628,10 +1619,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Read::Limit
             }
-            Carved::NoCredit => {
-                self.past = u64::try_from(text.len()).unwrap_or(u64::MAX);
-                Read::NoCredit
-            }
+            Carved::NoCredit => Read::NoCredit,
         }
     }
 

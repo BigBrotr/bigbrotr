@@ -3680,6 +3680,54 @@ fn answered_by(
     }
 }
 
+/// Rules 2 and 7: page 100 brings the regular check, and it gives the same 113 events of one second as the page before it,
+/// which no page of this relay passed: only the next page can show a cut there. So the check leaves that second out, and a
+/// walk that ends before the next page does not cover it, whatever ends it; a next page with more names it. Source of truth:
+/// the pages, by hand.
+#[test]
+fn regular_check_claims_no_second_in_doubt() {
+    let top = 10_000;
+    let page = |n: u64, count: u64| -> Vec<_> {
+        let events = (0..count).map(|k| (nth(1_000 * n + k), top - n, Kind(1)));
+        events.collect()
+    };
+    let w = Window {
+        t_from: 0,
+        t_to: top + 1,
+    };
+    let in_doubt = || {
+        let mut walk = Walk::new(w, None, PAGE_START).up_to(PAGE_MAX);
+        let pages = u64::from(CHECK_EVERY) - 2;
+        for n in 0..pages {
+            walk.on_page(&page(n, 20 + n % 2), true);
+        }
+        let second = top - pages;
+        for until in [second + 1, second] {
+            assert_eq!(request(&walk).until, until);
+            walk.on_page(&page(pages, 113), true);
+        }
+        let Step::Check { stretch, .. } = walk.next() else {
+            panic!("no check at page {CHECK_EVERY}: {:?}", walk.next());
+        };
+        assert_eq!((stretch.t_from, stretch.t_to), (second + 1, w.t_to));
+        walk.on_check(CheckResult::Passed);
+        (walk, second)
+    };
+    for end in [Walk::on_no_credit, Walk::on_silence, Walk::on_refused] {
+        let (mut walk, second) = in_doubt();
+        end(&mut walk);
+        let Step::Done(end) = walk.next() else {
+            panic!("no end: {:?}", walk.next());
+        };
+        assert_eq!(end.window.t_from, second + 1, "{end:?}");
+    }
+    let (mut walk, second) = in_doubt();
+    assert_eq!(request(&walk).until, second - 1);
+    walk.on_page(&page(200, 113), true);
+    let split = request(&walk);
+    assert_eq!((split.since, split.until), (second, second));
+}
+
 /// A relay that reads 500 events of its store and then leaves some out (its messages for others, its expired events) gives
 /// short answers of many sizes with more below. They show no smaller cut: walk after walk, each from the page that the one
 /// before keeps, returns every event that the relay shows and asks not much more than there are pages. Source of truth:
@@ -4096,53 +4144,51 @@ async fn event_larger_than_a_part_of_the_quota() {
     assert_eq!(turns.iter().map(|t| t.moved).sum::<u64>(), EVENTS);
 }
 
-/// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and its newest event has 10 kB and the one
-/// below it 100 kB. The first page brings one event and is cut at the other; the next walk asks two, and its reservation
-/// holds both, whatever the credit does meanwhile, so it gets below them. Source of truth: the corpus.
+/// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and below the one or three small events of its
+/// newest second it has one of 100 kB. The first page is cut at that one; the next walk asks one event more than came, and
+/// its reservation holds them all, whatever the credit does meanwhile, so it gets below them. Source of truth: the corpus.
 #[tokio::test(start_paused = true)]
-async fn event_much_larger_than_the_one_before_it() {
-    const EVENTS: u64 = 20;
-    let sizes = |n| match EVENTS - n {
-        1 => 10_000,
-        2 => 100_000,
-        _ => 1_000,
-    };
-    let corpus: Vec<_> = (0..EVENTS)
-        .map(|n| fixtures::sized_at(sizes(n), SYNTHETIC_BASE + n))
-        .collect();
-    // Slow, so the credit is 0 before the second event comes.
-    let slow = Hostile::Slow {
-        bytes_per_s: 10_000,
-    };
-    let net = replay(config_replay(corpus, vec![slow])).await;
-    let mut run = spawn_kept(net.addr(0), 20, limits());
-    let mut left = Window {
-        t_from: SYNTHETIC_BASE,
-        t_to: SYNTHETIC_BASE + EVENTS,
-    };
-    let mut ends = Vec::new();
-    for session in 101..109 {
-        run.pool.credit().set(POOL_BYTES);
-        run.actor
-            .history(left, Class::Paged, SessionId(session), None);
-        let end = loop {
-            match run.next().await {
-                Report::Copy { .. } => _ = run.pool.credit().set(0),
-                Report::Checkpoint { session, .. } => {
-                    run.actor.check(session, Vec::new());
-                }
-                Report::SessionEnd(end) => break end,
-                _ => {}
-            }
+async fn event_much_larger_than_the_ones_before_it() {
+    const TOP: u64 = SYNTHETIC_BASE + 20;
+    for newest in [vec![10_000], vec![1_000, 1_001, 1_002]] {
+        let small = (0..18).map(|n| fixtures::sized_at(1_000, SYNTHETIC_BASE + n));
+        let large = fixtures::sized_at(100_000, TOP - 2);
+        let top = newest.iter().map(|b| fixtures::sized_at(*b, TOP - 1));
+        let corpus: Vec<_> = small.chain([large]).chain(top).collect();
+        // Slow, so the credit is 0 before the second event comes.
+        let slow = Hostile::Slow {
+            bytes_per_s: 10_000,
         };
-        left.t_to = end.window.t_from;
-        ends.push(SYNTHETIC_BASE + EVENTS - left.t_to);
-        if left.is_empty() {
-            break;
+        let net = replay(config_replay(corpus, vec![slow])).await;
+        let mut run = spawn_kept(net.addr(0), 20, limits());
+        let mut left = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: TOP,
+        };
+        let mut ends = Vec::new();
+        for session in 101..111 {
+            run.pool.credit().set(POOL_BYTES);
+            run.actor
+                .history(left, Class::Paged, SessionId(session), None);
+            let end = loop {
+                match run.next().await {
+                    Report::Copy { .. } => _ = run.pool.credit().set(0),
+                    Report::Checkpoint { session, .. } => {
+                        run.actor.check(session, Vec::new());
+                    }
+                    Report::SessionEnd(end) => break end,
+                    _ => {}
+                }
+            };
+            left.t_to = end.window.t_from;
+            ends.push(TOP - left.t_to);
+            if left.is_empty() {
+                break;
+            }
         }
+        assert!(ends[1] > 0, "{newest:?}: covered after each walk: {ends:?}");
+        assert!(left.is_empty(), "{newest:?}: {ends:?}");
     }
-    assert!(ends[1] > 0, "the seconds covered after each walk: {ends:?}");
-    assert!(left.is_empty(), "{ends:?}");
 }
 
 /// Restricted: a part of the quota that is used within the first step of the credit, 5% of the smallest history cap of

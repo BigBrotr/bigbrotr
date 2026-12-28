@@ -484,10 +484,7 @@ impl Walk {
             Mode::Split(split) => split.second.saturating_add(1),
             Mode::Check { .. } | Mode::End(_) => self.checked,
         };
-        // Only a page below a second in doubt can show that the relay cut it, and none goes out: the walk does not claim it.
-        let doubt = self.short.as_ref().filter(|s| self.in_doubt(s.count));
-        let doubt = doubt.and_then(|short| short.complete.as_ref());
-        let walked = doubt.map_or(walked, |(second, _)| walked.max(second.saturating_add(1)));
+        let walked = self.read_from(walked);
         if let Mode::Walk { until } = self.mode
             && (1..CUT_MIN).contains(&self.seen.len())
         {
@@ -745,6 +742,14 @@ impl Walk {
         self.advance(below);
     }
 
+    /// The start of what a walk that got down to `walked` has read. Only a page below a second in doubt can show that the
+    /// relay cut it, so until one comes that second is not read.
+    fn read_from(&self, walked: u64) -> u64 {
+        let doubt = self.short.as_ref().filter(|s| self.in_doubt(s.count));
+        let doubt = doubt.and_then(|short| short.complete.as_ref());
+        doubt.map_or(walked, |(second, _)| walked.max(second.saturating_add(1)))
+    }
+
     /// The second of `split` is a gap.
     fn name(&mut self, mut split: Split) {
         split.filled.sort_unstable();
@@ -761,7 +766,7 @@ impl Walk {
         // [walked, to) is read now, but for the gaps.
         let walked = until.map_or(self.window.t_from, |u| u + 1);
         let stretch = Window {
-            t_from: walked,
+            t_from: self.read_from(walked),
             t_to: self.checked,
         };
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
