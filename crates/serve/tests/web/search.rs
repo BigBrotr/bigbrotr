@@ -54,11 +54,13 @@ pub(crate) async fn indexed(select: &str) -> TempDb {
 async fn five() -> TempDb {
     let texts =
         "['zebra crossing', 'zebra', 'crossing of a zebra', 'a crossing', 'ZEBRA crossing here']";
-    indexed(&format!(
+    let db = indexed(&format!(
         "SELECT 1795000000 + n AS at, unhex(repeat(leftPad(toString(n), 2, '0'), 32)) AS id, content \
          FROM (SELECT {texts} AS t) ARRAY JOIN t AS content, arrayEnumerate(t) AS n"
     ))
-    .await
+    .await;
+    located(&db).await;
+    db
 }
 
 /// The ids of the rows of the list on a page, in their order.
