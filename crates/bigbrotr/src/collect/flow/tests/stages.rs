@@ -397,8 +397,8 @@ async fn in_the_row() {
 
     // A job's tick: the row moves on, its `collect` part stays.
     let mut job = Governor::new(
-        Pool::new(0, calm().max, 0).credit(),
-        calm(),
+        Pool::new(0, calm().cap, 0).credit(),
+        calm().governor,
         bigbrotr_store::transfer::Received::default(),
         watch::channel(governor::ChainTimes::default()).1,
         watch::channel(None).1,
@@ -575,11 +575,11 @@ async fn rule_values_from_state() {
         table: Some((table.clone(), clock)),
     };
     // One calm tick gives a credit of 50 MB, far above the page of the walk.
-    let limits = governor::Limits {
-        max: 1 << 30,
+    let limits = Governed {
+        cap: 1 << 30,
         ..calm()
     };
-    let credit = limits.max / 20;
+    let credit = limits.cap / 20;
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
@@ -681,8 +681,8 @@ async fn a_dial_that_waits_is_no_pace_of_its_host() {
         table: Some((table.clone(), clock)),
     };
     // One calm tick gives a credit far above the page of the walk.
-    let limits = governor::Limits {
-        max: 1 << 30,
+    let limits = Governed {
+        cap: 1 << 30,
         ..calm()
     };
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;

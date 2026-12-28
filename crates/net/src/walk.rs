@@ -22,6 +22,13 @@ const CUT_MIN: usize = 20;
 /// The least that a request reserves for each event it can get, and what a page reserves at a relay that has brought none
 /// yet (docs/spec/flow.md#permits, item 3).
 pub const EVENT_BYTES_START: usize = 2_500;
+/// The largest page while the history pool has `cap` bytes, with `most` as the key `page_max`: a page reserves at most
+/// 1/16 of them, so 16 relays with the largest page read beside each other at every memory.
+pub fn page_max(cap: u64, most: usize) -> usize {
+    let part = usize::try_from(cap / 16).unwrap_or(usize::MAX);
+    (part / EVENT_BYTES_START).clamp(PAGE_START, most.max(PAGE_START))
+}
+
 /// A spot check of the walked stretch goes out after so many pages, or so many events, whichever comes first
 /// (docs/spec/collect.md#spot-checks, start values).
 pub const CHECK_EVERY: u32 = 100;

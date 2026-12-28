@@ -342,6 +342,8 @@ A name of this section is the name that a surface takes. Where a built document,
 | no holder left | events that no audited holder still returns | `stats.no_holder_left` | "no audited holder still has it" | `stats no-holder-left` | A C W S | "lost from Nostr" |
 | selective absence | expected events of some authors that a relay does not return, with the other explanations | `stats.selective_absence`; `explanations` | the label of [web.md#stats](web.md#stats) | `stats selective-absence` | A C W S | "censorship", "evidence" |
 | relay reach | per relay: reachable, unreachable and unknown time, and latency, from this installation | `stats.relay_reach`; `reach` | "Reachable, 30 d" | `stats relay-reach` | A C W S | "uptime report", one score |
+| relay census | how many relays there were on an ended day, or have one value of a fact: of those that answered a check, or of every known one | `stats.relay_census`; `params.by`, `params.scope`; `relays`, `counted` | "Relays that answered" | `stats relay-census` | A C W S | "online relays", "market share" |
+| one group | the events whose every relay, among those on which this installation saw them, has one host, address, autonomous system, country, network, operator or software in common | `stats.one_group`; `params.by`; `on_one_relay`, `not_known` | "Seen on one group of relays alone" | `stats one-group` | A C W S | "centralised", "at risk" |
 | zap receipt amounts | amounts that zap receipts state, unverified; a whole number of millisatoshi in a document, sats on a terminal and a page | `stats.zaps`; `msat`, `p50_msat`, `receipts` | "Receipt amounts (unverified)" | `stats zaps` | A C W S | "zaps sent", "volume" |
 | rank | the scaled value (0 to 100) of a key in the newest converged run | `rank`, `score`, `position`, `run`; `bigbrotr.rank/1`, `bigbrotr.rank_estimate/1` | "rank 25 · run 412 of 2026-12-09" | `rank [<key>]`, `rank --from` | A C W S X | "reputation", "trust score" |
 
@@ -466,6 +468,9 @@ client accepts a value that it does not know.
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
+| fact of the census | `params.by` of `relay-census` | `all`, `state`, `health`, `network`, `source`, `country`, `asn`, `cdn`, `ipv6`, `software`, `version`, `nip_declared`, `nip_tested`, `requires`, `retention_declared`, `read`, `write`, `tls_verify`, `tls_issuer`, `operator` | yes |
+| scope of the census | `params.scope` of `relay-census` | `answered`, `known` | no |
+| property in common | `by` of `one-group`, `params.by` | `host`, `address`, `asn`, `country`, `network`, `operator`, `software` | yes |
 | axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day`, `asked_at`, `census_day` | yes |
 | counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
 | earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |

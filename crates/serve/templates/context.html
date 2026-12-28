@@ -17,7 +17,7 @@ A BigBrotr installation
 </span>
 {%- match context.reader -%}
 {%- when Reader::Token { ops, .. } -%}
-<span class="who">{% if *ops %}<a class="verdict" href="/status">status {{ context.verdict_shown() }}{% if let Some(reason) = context.reason() %} <span class="d">{{ reason }}</span>{% endif %}</a>· operator {% endif %}<form class="out" action="/logout" method="post"><button>log out</button></form></span>
+<div class="who">{% if *ops %}<a class="verdict" href="/status">status {{ context.verdict_shown() }}{% if let Some(reason) = context.reason() %} <span class="d">{{ reason }}</span>{% endif %}</a>· operator {% endif %}<form class="out" action="/logout" method="post"><button>log out</button></form></div>
 {%- when Reader::Stranger -%}
 <span class="who">private mode</span>
 {%- when Reader::Visitor -%}

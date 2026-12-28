@@ -343,7 +343,6 @@ fn transfer_governor(
     m: metrics::StoreMetrics,
 ) -> (Governor, Writer) {
     let limits = Limits {
-        max: MAX,
         disk_free_min: DiskFreeMin::Bytes(0),
         transfer_per_month,
     };
@@ -773,7 +772,6 @@ async fn fed_governor(
         ..Inputs::default()
     });
     let limits = Limits {
-        max: MAX,
         disk_free_min: DiskFreeMin::Bytes(0),
         transfer_per_month: 0,
     };
@@ -1352,7 +1350,6 @@ async fn go_ahead_alone_equals_collect_tick() {
             let a = row::read(db.postgres()).await.unwrap().unwrap();
             let pool = Pool::new(MB, MAX, MB);
             let limits = Limits {
-                max: MAX,
                 disk_free_min: min,
                 transfer_per_month: 0,
             };
@@ -1509,7 +1506,6 @@ async fn row_carries_disk_free_min() {
     let largest = serde_json::json!({"table": "grow", "partition": "1", "bytes": bytes});
     let governor = |disk_free_min| {
         let limits = Limits {
-            max: MAX,
             disk_free_min,
             transfer_per_month: 0,
         };

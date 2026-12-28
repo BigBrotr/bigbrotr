@@ -36,10 +36,11 @@ pub(super) fn on_the_plan() -> Wiring {
         runner_starts: true,
         discovered: true,
         every: Duration::from_millis(50),
-        sockets: Sockets {
+        follow: Sockets {
             live: 0,
             history: 20,
-        },
+        }
+        .follow(),
         ..Wiring::default()
     }
 }
@@ -1016,10 +1017,11 @@ async fn audits_leave_half_of_the_pool() {
             let by_pages = (START_S, SessionMethod::Req);
             asks::covered_by(&db, n, *relay, &[(from, START_S)], by_pages).await;
         }
-        runner.setup.sockets = Sockets {
+        runner.parts.follow = Sockets {
             live: 0,
             history: 4,
-        };
+        }
+        .follow();
         runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
         runner.parts.credit.set(64 << 20);
         for step in 1..=2 {

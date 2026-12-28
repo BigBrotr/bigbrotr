@@ -57,7 +57,7 @@ use crate::neg::{self, ListPermit, ListRoom};
 use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
-use crate::walk::{Gap, PAGE_MAX, PAGE_START};
+use crate::walk::{Gap, PAGE_MAX, PAGE_START, page_max};
 pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
@@ -95,7 +95,8 @@ pub struct Limits {
     /// The largest WebSocket message of a socket, and inside a NIP-77 session (docs/spec/flow.md#path, step 2).
     pub message_max: usize,
     pub neg_message_max: usize,
-    /// The most events that a page of a walk asks for (docs/spec/collect.md#req-walk, rule 4).
+    /// The most events that a page of a walk asks for; a small history pool gives less (docs/spec/collect.md#req-walk,
+    /// rule 4).
     pub page_max: usize,
     /// The most that the pace of a host grows to (`addr::Part::requests_per_minute_max`).
     pub requests_per_minute: u32,
@@ -1515,6 +1516,12 @@ fn created_at(copy: Result<&Admitted, Reject>) -> Option<u64> {
 }
 
 impl<R> Ctx<R> {
+    /// The largest page of a walk that starts now: the history pool gets smaller while collect finds relays.
+    fn page_max(&self) -> usize {
+        let cap = self.pool.size(PoolKind::History);
+        page_max(cap, self.shared.limits.page_max)
+    }
+
     /// The most events that one request asks: `most`, and no more than the `max_limit` that the relay states
     /// (docs/spec/collect.md#stated-limits). 0 is no limit of a relay that serves.
     fn at_most(&self, most: usize) -> usize {

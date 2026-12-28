@@ -34,8 +34,8 @@ probe     on · 24 h: 9,999,999,999,999 relays written
 publish   on · 9,999,999,999,999 events kept
           9,999,999,999,999 of their sends acknowledged
           9,999,999,999,999 waiting
-          9,999,999,999,999 active relays not announced: checked less often than
-          every 2 h, no live socket
+          9,999,999,999,999 active relays not announced: not checked every 2 h,
+          no live socket
 canary    pool of 9, asked now:
           wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           wss://relay.damus.io · wss://relay.primal.net

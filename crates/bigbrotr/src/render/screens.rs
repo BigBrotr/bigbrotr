@@ -886,6 +886,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/as_of",
     ),
     (
+        "bigbrotr.stats.one_group/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.overlap/1",
         "the citation has the oldest day of the rows, `/docs/methods#overlap` the rule of a group",
         "/groups/group_containment /groups/group_min_shared /items/*/as_of /items/*/form",
@@ -1022,7 +1027,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.event_relays/1",
         "the proof has the session, the instant and the cause; `--json` what led to it",
         "/items/*/first_seen_ms /items/*/sightings/*/session /items/*/transitions \
-         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/retention/access \
+         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/transition/method \
+         /items/*/proof/retention/access \
          /items/*/proof/retention/t_from",
     ),
     (

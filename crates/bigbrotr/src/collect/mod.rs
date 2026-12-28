@@ -30,6 +30,7 @@ mod relays;
 mod removals;
 mod rows;
 mod scheduler;
+mod share;
 mod spot;
 mod stages;
 
@@ -40,7 +41,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
@@ -58,7 +59,7 @@ use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::client::Places;
 use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{Recent, fallback};
+use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
@@ -192,7 +193,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits {
-        page_max: derived.collect.page_max(config.page_max),
+        page_max: config.page_max,
         requests_per_minute: config.requests_per_minute,
         ..Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX))
     };
@@ -215,7 +216,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             Some(Ok(seeds)) => seeds.order(),
             Some(Err(_)) | None => HashMap::new(),
         }),
-        sockets: relays::Sockets::of(&derived.collect),
         traffic,
         since,
         keep: config.keep.clone(),
@@ -304,12 +304,13 @@ struct Started {
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
-/// `bandwidth` with the gap between two opens of the role, and what the collect share holds.
+/// `bandwidth` with the gap between two opens of the role, and the collect share with what it holds for the relays of the
+/// file or of the seed list.
 type Pools = (
     (Pool, ListRoom),
     governor::Limits,
     (Option<u64>, Duration),
-    config::Collect,
+    (config::CollectShare, config::Collect),
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
@@ -349,7 +350,7 @@ async fn run(
         ),
         flow::limits(derived, disk_free_min),
         (derived.bandwidth, derived.collect_gap),
-        derived.collect,
+        (derived.share, derived.collect),
     );
     let inputs = Inputs {
         ch,
@@ -396,7 +397,8 @@ impl Inputs<'_> {
         waiting: Option<Waiting>,
     ) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let ((pool, lists), governed, (bandwidth, gap), share) = self.pools.clone();
+        let (pools, governed, (bandwidth, gap), (share, sizes)) = self.pools.clone();
+        let share = share::Share::new(share, sizes, pools);
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
@@ -442,8 +444,6 @@ impl Inputs<'_> {
             bottom,
         } = started;
         let store = Arc::new(store);
-        let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
-        let map_of_flow = Arc::clone(&map);
         let guard = self.reach.config.guard(engines, self.reach.tor.clone());
         let (live_lists, policy, identity) = beside;
         // Ends with this run of the role: a paused role writes no row.
@@ -468,8 +468,8 @@ impl Inputs<'_> {
                 block: Mutex::new(writers.live.session_ids()),
             }),
             ((self.admitting.0, policy), live_lists, identity),
-            admit::fingerprints(&map),
-            (bandwidth, gap, provenance, lists),
+            admit::fingerprints(&share.map),
+            (bandwidth, gap, provenance, share.lists.clone()),
             (Arc::new(TokioClock::default()), &handles.net),
         );
         shared.table.own_hosts(self.reach.config.own_hosts.clone());
@@ -488,22 +488,21 @@ impl Inputs<'_> {
         let writers = writers.map(|w| {
             w.with_inputs(chain::Inputs {
                 hot: Hot::Recent,
-                cold_quota: share.cold_total / 2,
+                cold_quota: share.cold_quota.clone(),
                 clock: Arc::new(chain::Wall),
             })
             .with_provenance(self.setup.logged.provenance)
         });
-        let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay);
+        let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay.clone());
         let (to_chains, items) = chain::queues(&writers);
         // The credit starts at 0; its rise wakes the history runner (docs/spec/flow.md#history-start).
         let (wake, waked) = watch::channel(());
         let mut chain = tokio::spawn(chain::run(items, writers, acks, told));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
-        let account = memory::Account::new(share.lists);
         let (hub, toward, checks) = admit::Hub::new();
         let of_stop = tally.clone();
-        let hub = hub.with_account(account.clone());
+        let hub = hub.with_account(share.account.clone());
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
@@ -513,7 +512,7 @@ impl Inputs<'_> {
             listed,
             metrics: handles.admission.clone(),
             queue_max: fallback::BATCH,
-            map,
+            map: Arc::clone(&share.map),
             shares: shares.clone(),
             hub: Some(hub.clone()),
             refused: Some(refused),
@@ -548,10 +547,9 @@ impl Inputs<'_> {
         let (ask, mut asked) = oneshot::channel();
         let summary = flow::Summary {
             tally: tally.clone(),
-            pool: pool.clone(),
+            share: share.clone(),
+            table: shared.table.clone(),
             net: handles.net.clone(),
-            map: map_of_flow,
-            account,
             gauges: handles.collect.clone(),
             verify,
         };
@@ -573,6 +571,10 @@ impl Inputs<'_> {
         );
         let runner = history::Runner::new(
             history::Parts {
+                follow: {
+                    let share = share.clone();
+                    Box::new(move |relays| share.follow(relays))
+                },
                 store: Arc::clone(&store),
                 bottom,
                 hub,
@@ -581,7 +583,7 @@ impl Inputs<'_> {
                 actors: Arc::clone(&actors),
                 board,
                 spawn: {
-                    let (shared, pool) = (shared.clone(), pool.clone());
+                    let (shared, pool) = (shared.clone(), share.pool.clone());
                     Box::new(move |id, url, stored, live| {
                         let (shared, pool, sinks) = (shared.clone(), pool.clone(), sinks.clone());
                         match live {
@@ -602,7 +604,7 @@ impl Inputs<'_> {
                 lookup: lookup(guard, Arc::clone(&self.resolver)),
                 shares,
                 ids: Arc::clone(&shared.ids),
-                credit: pool.credit(),
+                credit: share.pool.credit(),
                 table: shared.table.clone(),
                 tally,
                 wake: waked,
@@ -989,7 +991,7 @@ fn governed_flow(
     metrics: &StoreMetrics,
     summary: flow::Summary,
 ) -> flow::Flow {
-    let wanted = Pool::new(0, limits.max, 0).credit();
+    let wanted = summary.share.wanted.credit();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let received = Received::default();
@@ -1004,7 +1006,7 @@ fn governed_flow(
         metrics.clone(),
     )
     .with_wanted({
-        let account = summary.account.clone();
+        let account = summary.share.account.clone();
         move || {
             let ids = board.all_waiting();
             governor::InMemory {
@@ -1013,11 +1015,11 @@ fn governed_flow(
             }
         }
     });
-    let account = summary.account.clone();
+    let account = summary.share.account.clone();
     flow::Flow {
         governor,
         steer: flow::Steer::new(
-            summary.pool.credit(),
+            summary.share.pool.credit(),
             wanted,
             wake,
             actors,
@@ -1667,7 +1669,6 @@ mod tests {
             listed: Some(BTreeSet::new()),
             networks: config.networks.clone(),
             seeds: Arc::default(),
-            sockets: relays::Sockets::of(&derived.collect),
             traffic: LiveTraffic::default(),
             since: derived.since.first_s(),
             keep: config.keep.clone(),
@@ -1788,7 +1789,7 @@ mod tests {
                 ),
                 flow::limits(&derived, config.disk_free_min),
                 (None, derived.collect_gap),
-                derived.collect,
+                (derived.share, derived.collect),
             ),
             setup: setup_of(&config, &derived),
             tally: tally.clone(),

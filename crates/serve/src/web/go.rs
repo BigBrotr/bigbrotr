@@ -6,11 +6,12 @@ use askama::Template;
 use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bigbrotr_core::doc::{AuthorDoc, EventDoc, SearchSurface};
+use bigbrotr_core::doc::{AuthorDoc, EventDoc};
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, escape};
 use bigbrotr_core::{EventId, Kind, PubKey, shell_word};
 use bigbrotr_query::resolve::Target;
+use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{NOT_SHOWN, ReadError};
 
 use super::address::Address;
@@ -109,8 +110,8 @@ async fn judge(visit: &Visit, input: &str) -> Result<Way, Problem> {
         Target::Broken => Way::Page(Answer::Broken),
         Target::Text if input.is_empty() => Way::Page(Answer::Forms),
         Target::Text => match visit.query().search_state().await? {
-            (_, true) => Way::To(list("search", input.to_owned())),
-            (state, false) => Way::Page(Answer::NoSearch(state)),
+            search if search.reads => Way::To(list("search", input.to_owned())),
+            search => Way::Page(Answer::NoSearch(search)),
         },
     })
 }
@@ -185,7 +186,7 @@ enum Answer {
     /// The box is empty: the forms that it takes.
     Forms,
     /// Words to search, and no search now.
-    NoSearch(SearchSurface),
+    NoSearch(SearchNow),
     Secret,
 }
 
@@ -430,12 +431,15 @@ fn notice(answer: &Answer, needs_token: bool) -> Option<Html> {
                 "A character is missing or wrong. Copy the id again, from its first character to its last.",
             )],
         ),
-        Answer::NoSearch(SearchSurface::Building) => note(
+        Answer::NoSearch(SearchNow {
+            progress: Some(progress),
+            ..
+        }) => note(
             "These are words, and the search is not ready yet",
-            vec![Html::text(
-                "This installation is still building the index of the words. Until then the box opens one thing by its \
-                 identifier.",
-            )],
+            vec![fmt::said(&format!(
+                "This installation is still building the index of the words ({progress} %). Until its first month is \
+                 ready the box opens one thing by its identifier."
+            ))],
         ),
         Answer::NoSearch(_) => note(
             "These are words, and the search is off on this installation",

@@ -649,11 +649,9 @@ pub async fn month(store: &Store, at: SystemTime) -> Result<MonthCount, Error> {
 }
 
 // docs/spec/config.md#resources.
-/// What the configuration sets for the governor.
+/// What the configuration sets for the governor. The history cap is that of its credit (`Credit::cap`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The history cap, bytes.
-    pub max: u64,
     pub disk_free_min: DiskFreeMin,
     /// `transfer_per_month`, bytes; 0 is no limit.
     pub transfer_per_month: u64,
@@ -763,7 +761,6 @@ impl Governor {
     /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor.
     fn alone(disk_free_min: DiskFreeMin) -> Governor {
         let limits = Limits {
-            max: 0,
             disk_free_min,
             transfer_per_month: 0,
         };
@@ -837,7 +834,9 @@ impl Governor {
         let month = month.at(at).add(live, history);
         self.month = Some(month);
         let used = month.waits(cap, at);
-        let max = self.limits.max;
+        // The cap gets smaller while collect finds relays.
+        let max = self.credit.cap();
+        self.state.credit = self.state.credit.min(max);
         // The chain in flight first: the writer publishes the time of a chain before it ends the flight, so a chain
         // that ends between the two reads is in one of them.
         let running = *self.chain_running.borrow();

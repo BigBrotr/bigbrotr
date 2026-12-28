@@ -73,9 +73,9 @@ async fn live_opened(role: &mut Role, relays: &[RelayId]) {
 
 /// The limits of the governor under which one calm tick gives a credit that holds the reservation of a page of a walk
 /// (500 events of 2,500 B): 5% of 64 MiB.
-fn wide() -> governor::Limits {
-    governor::Limits {
-        max: 64 << 20,
+fn wide() -> Governed {
+    Governed {
+        cap: 64 << 20,
         ..calm()
     }
 }
@@ -88,7 +88,7 @@ fn past_bucket() -> i64 {
 }
 
 /// The role with the actors, the table and the `live` rows on `clock`.
-async fn role_on(db: &TempDb, clock: &Moved, limits: governor::Limits) -> Role {
+async fn role_on(db: &TempDb, clock: &Moved, limits: Governed) -> Role {
     let wiring = Wiring {
         hot: Hot::Every,
         cold_quota: store_chain::COLD_QUOTA_MAX,

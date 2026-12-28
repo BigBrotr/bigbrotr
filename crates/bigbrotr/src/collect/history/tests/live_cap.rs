@@ -30,8 +30,8 @@ async fn counted(db: &TempDb, used: u64) {
 
 // live_cap::the_month_stays_under_the_cap. Property: of four relays whose live traffic is above the cap the last two lines
 // of the seed list leave live, whose rows say `traffic_limit`; an event that such a relay alone gets is in the record
-// after its revisit. When the month has used the cap no relay is live; the next month brings back what it holds; and
-// with cap 0 every relay is live. Source of truth: the numbers above by hand, the live subscriptions that the replay
+// after its revisit. The live places of the relays that leave are free for history. When the month has used the cap no relay
+// is live; the next month brings back what it holds; and with cap 0 every relay is live. Source of truth: the numbers above by hand, the live subscriptions that the replay
 // relays count, `sightings` and `relay_status` by SQL. Restricted: a cap that is used.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_month_stays_under_the_cap() {
@@ -51,14 +51,23 @@ async fn the_month_stays_under_the_cap() {
     for (relay, _) in &relays {
         write_class(&db, *relay, Class::Nip77).await;
     }
+    let asked = Arc::new(Mutex::new((0, 0)));
+    let follow = |asked: &Arc<Mutex<(u64, u64)>>| -> Follow {
+        let sockets = Sockets {
+            live: 4,
+            history: 20,
+        };
+        let (asked, follow) = (Arc::clone(asked), sockets.follow());
+        Box::new(move |relays| {
+            *asked.lock().unwrap() = (relays.live, relays.history);
+            follow(relays)
+        })
+    };
     let wiring = |cap, first_step| Wiring {
         plan_net: true,
         runner_starts: true,
         discovered: true,
-        sockets: Sockets {
-            live: 4,
-            history: 20,
-        },
+        follow: follow(&asked),
         seeds: relays.iter().map(|(_, url)| url.clone()).collect(),
         traffic: LiveTraffic::same(cap, DAY),
         first_step,
@@ -70,6 +79,7 @@ async fn the_month_stays_under_the_cap() {
     let mut role = Role::start_with(&db, &relays, since, wiring(CAP, 0)).await;
     role.until("two live relays", || async { live() == [1, 1, 0, 0] })
         .await;
+    assert_eq!(*asked.lock().unwrap(), (2, 4));
     let out = relays[3].0;
     let late = synthetic_at(1, START_S - 20 * 3_600);
     net.publish(3, late[0].clone());

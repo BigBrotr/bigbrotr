@@ -33,6 +33,7 @@ mod reads;
 mod recorded;
 mod relay;
 mod relays;
+mod search;
 mod status;
 mod story;
 mod watched;
