@@ -9,7 +9,7 @@ use axum::extract::State;
 use bigbrotr_core::doc::{
     By, Change, CollectionRole, FirstCount, Headline, Health, Last, MissingWord, Moved, Period,
     RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
-    StatsSummaryDoc, StatusDoc, StatusHoursDoc, SummaryItem,
+    StatsSummaryDoc, StatusDoc, StatusHour, StatusHoursDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
@@ -38,6 +38,8 @@ const KINDS: usize = 5;
 /// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
 const MONTHS: i64 = 13;
 const DAYS: i64 = 30;
+/// The hours of the chart of hours at most.
+const HOURS: usize = 24;
 /// The changes that the page tells; the summary has them all.
 const CHANGES: usize = 6;
 
@@ -106,8 +108,8 @@ pub(super) async fn home(
     if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
         let hours = async {
-            // from the first closed day on, its events by day stand there
-            if !collects || known.day().is_some() {
+            // until the first closed day has its events, which stand there then
+            if !collects || !known.of(Headline::EventsDay).is_empty() {
                 return None;
             }
             app.installation.hours(Last::Day).await.ok()
@@ -306,7 +308,9 @@ impl Known {
     /// No event is stored.
     fn is_empty(&self) -> bool {
         let has_kinds = self.kinds.as_ref().is_some_and(|k| !k.kinds.is_empty());
-        self.day().is_none() && self.stored().is_none() && !has_kinds
+        // the days of an installation that only checks are of its relays
+        let has_days = self.collects && self.day().is_some();
+        !has_days && self.stored().is_none() && !has_kinds
     }
 }
 
@@ -434,6 +438,8 @@ impl HomePage {
         }
         let views: &[&str] = if known.months.is_some() {
             &["PostgreSQL: relays", "bigbrotr.headline_log", "bb.kind_day"]
+        } else if known.only_checks && known.days.is_some() {
+            &["PostgreSQL: relays, status rows", "bigbrotr.headline_log"]
         } else {
             &["PostgreSQL: relays, status rows", "bb.event"]
         };
@@ -733,16 +739,15 @@ fn since(seen: &Seen, as_of_ms: i64) -> Html {
     struct Since {
         at: Html,
     }
-    let at = began(seen, as_of_ms);
+    let at = began(seen.since_ms, as_of_ms);
     Html::of(&Since { at })
 }
 
 /// `08:33 UTC`, with the date from the second day on.
-fn began(seen: &Seen, as_of_ms: i64) -> Html {
-    let is_today = fmt::day_of(seen.since_ms) == fmt::day_of(as_of_ms);
-    match is_today {
-        true => fmt::said(&format!("{} UTC", fmt::clock(seen.since_ms, To::Minute))),
-        false => fmt::instant(seen.since_ms, To::Minute),
+fn began(at_ms: i64, as_of_ms: i64) -> Html {
+    match fmt::day_of(at_ms) == fmt::day_of(as_of_ms) {
+        true => fmt::said(&format!("{} UTC", fmt::clock(at_ms, To::Minute))),
+        false => fmt::instant(at_ms, To::Minute),
     }
 }
 
@@ -757,10 +762,18 @@ fn by_hour_of(doc: &StatusHoursDoc, seen: &Seen) -> Option<(Html, Chart)> {
     struct ByHour {
         at: Option<Html>,
     }
-    doc.items.iter().find(|item| item.events.is_some())?;
-    let is_whole = doc.from_ms <= seen.since_ms;
-    let at = is_whole.then(|| began(seen, doc.as_of_ms));
-    Some((Html::of(&ByHour { at }), movement::events(doc).chart))
+    // maintain can have written rows for hours before the first event
+    let is_before = |(k, item): &(i64, &StatusHour)| {
+        item.events.is_none() && doc.from_ms + k * doc.step_ms <= seen.since_ms
+    };
+    let before = (1..).zip(&doc.items).take_while(is_before).count();
+    let mut own = doc.clone();
+    own.items.drain(..before);
+    own.from_ms += i64::try_from(before).unwrap_or(0) * doc.step_ms;
+    own.items.iter().find(|item| item.events.is_some())?;
+    let is_day = doc.items.len() == HOURS && doc.from_ms > seen.since_ms;
+    let at = (!is_day).then(|| began(seen.since_ms.max(doc.from_ms), doc.as_of_ms));
+    Some((Html::of(&ByHour { at }), movement::events(&own).chart))
 }
 
 /// The events that the record has got, with the one count of their sightings and how fast they come.
@@ -779,7 +792,7 @@ fn stored_tile(context: &Context, known: &Known, status: &StatusDoc, stored: u64
         Some(fmt::said(&format!("on relays: {count} sightings{until}")))
     });
     let label = match status.seen {
-        None if known.only_imports() => "Events imported",
+        None => "Events imported",
         _ => "Events stored",
     };
     Tile {
@@ -845,9 +858,14 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
         return None;
     }
     let is_known = doc.scope == RelayScope::Known;
-    let (of_these, rest) = match is_known {
-        true => (" checked by the census", "&scope=known"),
-        false => ("", ""),
+    // the total has relays that no check has judged yet, so the words of the census stand in a line of their own
+    let (of_these, by_census, rest) = match is_known {
+        true => (
+            " known",
+            Some(Html::text("checked by the census")),
+            "&scope=known",
+        ),
+        false => ("", None, ""),
     };
     let words = format!(
         "of {}{of_these}, {} down{}",
@@ -860,7 +878,9 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
     );
     Some(Tile {
         href: context.to("/relays", &format!("?health=up{rest}")),
-        lines: vec![fmt::said(&words)],
+        lines: std::iter::once(fmt::said(&words))
+            .chain(by_census)
+            .collect(),
         ..Tile::of(Html::text("Relays up, now"), fmt::number(up))
     })
 }
