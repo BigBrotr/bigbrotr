@@ -19,7 +19,7 @@ collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 
             34.1 % of its live events came here from it first in 2026-11
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
             unexplained 112 (under 0.1 % of 1,220,400 audited) · back 12
-keeps       90 d measured · audited 2026-12-08
+keeps       90 d measured, kind 7: 30 d · audited 2026-12-08
             states that it keeps kinds 1 7: 90 d, 365 d
 access      asks for nothing
 writes      not tested

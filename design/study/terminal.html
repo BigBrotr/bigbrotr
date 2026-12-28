@@ -130,7 +130,7 @@ census    <span class="ok">●</span> running   last check 12 min ago
 maintain  <span class="ok">●</span> idle      next: backup in 2 h 10 min <span class="dim">·</span> verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
+history   1,211 of 1,812 relays done <span class="dim">·</span> at least 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
 backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> last proven 12 d ago
 alerts    none <span class="dim">·</span> ended in the last 24 h: none
@@ -146,7 +146,7 @@ census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done · about 9 days left
+history   1,211 of 1,812 relays done · at least 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
@@ -162,7 +162,7 @@ census    * running   last check 12 min ago
 maintain  * idle      next: backup in 2 h 10 min | verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays | today 1.2 M | yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done | about 9 days left
+history   1,211 of 1,812 relays done | at least 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
 backup    s3 | last ok 3 h ago | last proven 12 d ago
 alerts    none | ended in the last 24 h: none
@@ -2604,9 +2604,9 @@ $ echo $?
     "served": 6,
     "announced": 1,
     "absent": 12,
-    "gone": null,
+    "gone": 0,
     "unknown": 2085,
-    "gone_by_cause": null,
+    "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
     "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 }
   }
 }
@@ -2618,7 +2618,7 @@ $ echo $?
 <ul>
 <li><code>format</code> names the document and its major version: <code>bigbrotr.event/1</code>. Within a major version keys are only added.</li>
 <li><code>presence</code> counts over the <code>2,104</code> collected relays: 6 + 1 + 12 + <code>2,085</code>, and <code>unknown_by_reason</code> adds up to <code>unknown</code>. With <code>--absence</code> each item carries its <code>proof</code>: the session that covered the time and ended <code>ok</code>.</li>
-<li><code>null</code> means unknown or not measured, never 0: here <code>gone</code>, because no audit has run yet. A value missing for a known cause is named in <code>missing</code>.</li>
+<li><code>null</code> means unknown or not measured, never 0. A value missing for a known cause is named in <code>missing</code>.</li>
 <li><code>created_at</code> in integer seconds, as in Nostr; every time BigBrotr measured in milliseconds, with the suffix <code>_ms</code>. Ids and the author in hex.</li>
 <li>A document is printed on one line; <code>jq</code> makes it readable and picks the keys shown here.</li>
 </ul></div></div>
