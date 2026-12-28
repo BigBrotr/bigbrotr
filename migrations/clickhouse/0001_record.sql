@@ -510,6 +510,7 @@ WITH if(JSONHas(filter, 'kept'),
 SELECT ins AS day, relay, access, method,
        groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
+  AND NOT JSONExtractBool(filter, 'present')
 GROUP BY day, relay, access, method;
 
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
@@ -2164,12 +2165,14 @@ WITH
                                                    arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
              JSONExtract(note, 'skipped', 'Array(Tuple(Int64, Int64))'))
    FROM (SELECT any(filter) AS note, JSONExtract(note, 'kept', 'Array(Tuple(Int64, Int64))') AS kept
-         FROM (SELECT filter FROM bigbrotr.sessions WHERE method IN ('req', 'neg') AND started < cut
+         FROM (SELECT filter FROM bigbrotr.sessions
+               WHERE method IN ('req', 'neg') AND started < cut AND NOT JSONExtractBool(filter, 'present')
                ORDER BY started DESC, id DESC LIMIT 1))) AS skipped,
   -- the canonical relays that collect read up to the cut, each with the last time
   (SELECT groupArray((r, last)) FROM (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
-     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
+     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions
+           WHERE started < cut AND NOT JSONExtractBool(filter, 'lost') GROUP BY relay
            UNION ALL
            SELECT relay, max(at) FROM bigbrotr.checks
            WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
@@ -2512,7 +2515,7 @@ SELECT c.kind AS kind, lower(hex(c.pubkey)) AS pubkey, c.d AS d, c.w.1 AS create
        toUInt64(c.versions) AS versions,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current') AS as_of
 FROM bigbrotr.current AS c FINAL
-COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild.';
+COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.';
 
 -- The rows of the current versions of one replaceable kind, for the three views below. Not a view of bb.
 CREATE OR REPLACE VIEW current_rows AS
@@ -3298,7 +3301,9 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence_author GROUP BY month)
-COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
+  -- the table holds the cells of an author whom prune --author removed until it is built again
+  AND concat('"', lower(hex(t.author)), '"') NOT IN (SELECT arg FROM bigbrotr.prune_log WHERE what = 'author')
+COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more, without those that prune --author removed. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
 
 -- v0.10: the graph.
 
@@ -3807,7 +3812,7 @@ WITH
    FROM bigbrotr.sessions FINAL
    WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}
      AND method IN ('req', 'neg') AND status != 'open' AND t_from < t_to AND JSONHas(filter, 'until')
-     AND ins <= last_day) AS own,
+     AND NOT JSONExtractBool(filter, 'present') AND ins <= last_day) AS own,
   -- the removed months as created_at windows, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1. The step cuts
   -- them out of the spans too, on the insert day of the removal.
   (SELECT groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),

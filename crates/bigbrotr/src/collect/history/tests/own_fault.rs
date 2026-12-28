@@ -34,7 +34,7 @@ async fn ends(
         walks: None,
         pages: 0,
     });
-    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class));
+    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class, false));
     let charge = Charge::default();
     assert!(
         runner

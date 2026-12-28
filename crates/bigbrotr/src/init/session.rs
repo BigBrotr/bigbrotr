@@ -490,6 +490,7 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         estimate.once().unwrap_or_default(),
         estimate.monthly().unwrap_or_default()
     )];
+    facts.extend(estimate.present());
     if let Some(Ok(text)) = &draft.derived.text
         && disk.index_month > 0
     {

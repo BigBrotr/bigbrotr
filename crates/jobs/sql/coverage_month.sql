@@ -18,7 +18,8 @@ WITH
     -- as in coverage_span.sql; the row of an insert that was sent twice counts once
     FROM sessions
     WHERE ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND method IN ('req', 'neg') AND status != 'open'
-      AND JSONHas(filter, 'until') AND r BETWEEN {lo:UInt32} AND {hi:UInt32}
+      AND JSONHas(filter, 'until') AND NOT JSONExtractBool(filter, 'present')
+      AND r BETWEEN {lo:UInt32} AND {hi:UInt32}
     LIMIT 1 BY id),
   -- the written window of each session, cut to each month that it asked: [a, b), empty when b <= a
   asked AS (

@@ -114,7 +114,7 @@ impl Author<'_> {
         let state = match (run, &ranked) {
             (Some(_), _) => RankState::NotInTheGraph,
             (None, _) if !self.q.ranks => RankState::NoSeeds,
-            (None, _) => match self.q.unranked().await? {
+            (None, _) => match self.q.unranked(self.rest).await? {
                 RankSurface::OverTheMemoryBound => RankState::OverTheMemoryBound,
                 RankSurface::ComputedAnew => RankState::ComputedAnew,
                 _ => RankState::NoConvergedRun,

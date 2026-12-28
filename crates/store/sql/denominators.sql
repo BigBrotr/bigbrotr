@@ -45,7 +45,8 @@ WITH
       FROM (SELECT relay, access, method, t_from, t_to, filter,
                    arrayJoin(arrayFilter(x -> t_from < x.4 AND t_to > x.3, months)) AS x
             FROM sessions FINAL
-            WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ins <= {T:UInt16}))
+            WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ins <= {T:UInt16}
+              AND NOT JSONExtractBool(filter, 'present')))
     GROUP BY r, access, method, m),
   -- the oldest event of each relay, with its day in relay_day
   oldest AS (
