@@ -1702,6 +1702,7 @@ fn own_forms() -> Vec<(&'static str, String)> {
     let rank = |value| Rank {
         name: ONION,
         link: None,
+        counted: None,
         value,
         before: Some(u64::MAX),
     };
@@ -3038,6 +3039,7 @@ fn ranked_list() {
         .map(|(name, i)| Rank {
             name,
             link: (i == 1).then_some("/kinds"),
+            counted: (i == 1).then_some("/events"),
             value: 2_600 - 100 * i,
             before: match i {
                 2 => Some(3),
@@ -3083,6 +3085,8 @@ fn ranked_list() {
             .iter()
             .any(|t| t.name == "a" && t.get("href") == Some("/kinds"))
     );
+    let counted = found.iter().find(|t| t.get("href") == Some("/events"));
+    assert_eq!(counted.unwrap().text, "2,500");
 
     // the same column with the change of the value
     let changed = Ranking {
@@ -3645,6 +3649,7 @@ fn names_are_text() {
         let rank = Rank {
             name,
             link: Some("/stats/clients"),
+            counted: None,
             value: 3,
             before: None,
         };

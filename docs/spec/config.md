@@ -550,7 +550,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 | `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
-| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
+| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)), and live is on as many relays as the limit holds ([flow.md#live-cap](flow.md#live-cap)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 | `requests_per_minute` | a whole number from 1 to 120 | the most requests of collect to one relay host in any minute; each host gets the pace that its answers show ([collect.md#pace](collect.md#pace)) | v0.3 |
@@ -582,7 +582,7 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
-`transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
+`transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there), and the relays that are live ([flow.md#live-cap](flow.md#live-cap)). When the expected live traffic is over the limit, fewer relays are live and the others are read each hour or each day: `init`, `config check` and `status` say on how many of them live is. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
 
 <a id="quiet-hour"></a>**`quiet_hour`.** The time at which maintain starts its heavy daily jobs: the ranking, the backup and its verify, compaction, the round of `keep` and the monthly work, and once a week the scrub ([code.md#maintain-jobs](code.md#maintain-jobs)). A backup that is due while a long job runs waits for its end, until one hour after `quiet_hour` at most; then it goes between two steps of that job. It does not wait for a job that stands still itself, under a disk guard or behind a late live ([flow.md#jobs-wait](flow.md#jobs-wait)). Two kinds of work do not wait for it. The statistics of a day are computed from 00:15 UTC on, when the day has ended. What the record needs to answer in full starts at once: the rebuild of a table or of a read index, the rewrite of a heavy migration, the index of the search, and the first ranking after `[rank] seeds` changed. A job that missed its hour, because maintain was down or because the key changed to an hour that has passed since its last run, starts at once. The offset is a number and no name of a zone: a name needs the zone files, and summer time moves the hour by one, which this key can bear. The days of the statistics stay days in UTC. Tests: `config::cores_and_quiet_hour_are_checked`, `jobs::due_times`.
 
@@ -1251,7 +1251,7 @@ Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
 
 The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. One key acts on stored rows, and it is off by default: `keep` removes the oldest months. No key acts on an event because its author took it back: only the command does ([Marked events](#marked)).
 
-Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
+Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)). Two exceptions: `--author` takes that author out of them ([data.md#stays-removed](data.md#stays-removed)), and `--import` starts their rebuild without the rows of that import.
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 
@@ -1290,7 +1290,7 @@ The file has no author or id filter. What `--author` or `--id` removed stays awa
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
-Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `prune::marked::rewrites_keep_statistics` (the same tables after `--provenance`, `--marked`, `--kinds [--to]`, `--id` and `--author`); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
+Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `prune::marked::rewrites_keep_statistics` (the same tables after `--provenance`, `--marked`, `--kinds [--to]` and `--id`, and after `--author` without the rows of that author); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
 
 Release: v0.3 (`--before`), v0.5 (the other forms)
 
@@ -1487,8 +1487,8 @@ relays = "discovered"                # every active relay; the census adds new o
 memory = "7GB"                       # the whole installation; computed need for these answers: 6.2 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
-# bandwidth = "5MB/s"                # history and audit only; live is never limited
-# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
+# bandwidth = "5MB/s"                # the ceiling of history and audit; the live traffic comes beside it
+# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate), and less keeps fewer relays live
 # quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]

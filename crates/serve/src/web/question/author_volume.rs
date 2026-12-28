@@ -208,7 +208,7 @@ impl Asks for Volume {
 }
 
 impl Volume {
-    fn periods(doc: &AuthorVolumeDoc) -> Periods<'_> {
+    pub(super) fn periods(doc: &AuthorVolumeDoc) -> Periods<'_> {
         Periods {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
@@ -360,10 +360,12 @@ impl Volume {
         let items = parts.items.as_ref().filter(|items| !items.is_empty())?;
         let row = |item: &AuthorVolume| {
             let n = &item.numbers;
+            let mut keys = Cell::from(fmt::number(n.authors));
             let name = match (item.group.kind, item.group.family, &item.group.nip) {
                 (Some(kind), ..) => {
                     let href = own.to(&["cursor"], &[("kinds", &kind.to_string())]);
-                    Cell::name(&kind_said(kind), Some(href))
+                    keys = Cell::counted(fmt::number(n.authors), href);
+                    Cell::kind(context, kind)
                 }
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];
@@ -377,14 +379,14 @@ impl Volume {
                 (None, None, None) => Cell::name("every kind", None),
             };
             let numbers = [
-                fmt::number(n.authors),
                 fmt::number(n.events),
                 fmt::number(n.in_no_other),
                 fmt::share(n.top10_share),
                 fmt::share(n.top100_share),
                 fmt::share(n.top1000_share),
             ];
-            [name].into_iter().chain(numbers.map(Cell::from)).collect()
+            let first = [name, keys].into_iter();
+            first.chain(numbers.map(Cell::from)).collect()
         };
         let table = Table {
             what: "The keys and the events of each kind, NIP or family",

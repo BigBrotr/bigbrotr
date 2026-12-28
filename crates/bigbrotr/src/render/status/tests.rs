@@ -5,7 +5,7 @@
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
+    OpenPrune, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -55,7 +55,7 @@ fn first_start() -> StatusDoc {
     }
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
-        "live": 412, "beyond_live_budget": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
+        "live": 412, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
         "history": 1812, "history_done": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
@@ -421,7 +421,28 @@ pub(super) fn a_prune_runs() -> StatusDoc {
     let mut doc = first_screen();
     waits(&mut doc.roles.collect);
     doc.verdict = prune_verdict();
+    doc.prune = Some(OpenPrune {
+        what: "author".to_owned(),
+        started_ms: doc.as_of_ms - 40_000,
+    });
     doc
+}
+
+// Property: the line of an action of `prune` that has not ended says what ends it when it stopped in the middle: maintain,
+// and where no maintain runs its start or the next prune. Source of truth: docs/spec/data.md#stays-removed.
+#[test]
+fn what_ends_a_stopped_prune() {
+    let mut doc = a_prune_runs();
+    let line = "if it stopped, maintain ends it in minutes when nothing holds it up";
+    assert!(status(&doc, &PIPE).contains(line));
+    for state in [RoleState::Stopped, RoleState::Stale] {
+        doc.roles.maintain.as_mut().unwrap().state = state;
+        let text = status(&doc, &PIPE);
+        let line = "if it stopped, a start of maintain or the next prune ends it";
+        assert!(text.contains(line), "{text}");
+    }
+    doc.prune = None;
+    assert!(!status(&doc, &PIPE).contains("if it stopped"));
 }
 
 /// The memory of history is full, and a history whose collect is late.
@@ -564,7 +585,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
-        "relays": { "live": 1804, "beyond_live_budget": 2, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
+        "relays": { "live": 1804, "beyond_live_budget": 2, "beyond_traffic": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
                     "history": 1812, "history_done": 1211 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
@@ -1151,7 +1172,7 @@ fn largest_first_screen() -> StatusDoc {
     let traffic = doc.traffic.as_mut().unwrap();
     traffic.cap_bytes = 999_000_000_000_000;
     traffic.month_bytes = Some(998_900_000_000_000);
-    traffic.cap_reached_ms = Some(doc.as_of_ms + 1);
+    traffic.cap_reached = true;
     let disk = doc.disk.as_mut().unwrap();
     (disk.used_bytes, disk.volume_bytes) = (999_000_000_000_000, 999_000_000_000_000);
     let memory = &mut doc.memory.collect;
@@ -1273,13 +1294,14 @@ fn largest_history() -> HistoryDoc {
     let mut held = slow_history();
     (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
-    // Live alone uses the rest of the month: the longest sentence.
+    // Live alone uses the rest of the month: the longest sentence, beside the longest numbers.
     held.transfer = Some(DayTransfer {
         today_bytes: LARGEST,
-        quota_bytes: 0,
+        quota_bytes: LARGEST,
+        come_bytes: LARGEST,
         month_bytes: LARGEST,
         cap_bytes: 999_000_000_000_000,
-        next_quota_ms: Some(NOW),
+        goes_on_ms: Some(NOW + 2 * 86_400_000),
     });
     held
 }
@@ -1371,7 +1393,7 @@ fn long_groups_are_cut() {
         assert!(!tty.contains("none"), "{tty}");
         let detail = relays_part(&doc, &detailed(TTY));
         assert!(
-            detail.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
+            detail.contains("\nnot live  none\nwaiting   none\nspent     none\nbackoff   1"),
             "{detail}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
@@ -1914,7 +1936,7 @@ fn no_collect_is_to_run() {
         let relays = relays_part(&relays, &TTY);
         assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
         assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");
-        for label in ["daily", "backoff"] {
+        for label in ["not live", "backoff"] {
             assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
         }
         for text in [&screen, &disk, &relays] {
@@ -2019,9 +2041,10 @@ fn each_hold_has_its_fix() {
     doc.transfer = Some(DayTransfer {
         today_bytes: 80_000_000_000,
         quota_bytes: 80_000_000_000,
+        come_bytes: 80_000_000_000,
         month_bytes: 900_000_000_000,
         cap_bytes: 2_000_000_000_000,
-        next_quota_ms: Some(NOW + 86_400_000),
+        goes_on_ms: Some(NOW + 86_400_000),
     });
     let memory = "a higher memory under [resources] in bigbrotr.toml";
     for (input, edit) in [
@@ -2051,7 +2074,9 @@ fn each_hold_has_its_fix() {
     }
     let transfer = history(&doc, &detailed(TTY));
     assert!(
-        transfer.contains("  traffic     80 GB today (history waits at 80 GB) !\n"),
+        transfer.contains(
+            "  traffic     80 GB today (history waits at 80 GB now, at 80 GB in the day) !\n"
+        ),
         "{transfer}"
     );
     doc.held_by.clear();

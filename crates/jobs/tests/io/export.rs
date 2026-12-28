@@ -1892,7 +1892,8 @@ async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreEr
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
-// collect does not stop, and beside the lowering of the marked events, whose row is as `prune --marked` writes it
+// collect does not stop, beside one that found no event of its author, whose row names no table, and beside the lowering of
+// the marked events, whose row is as `prune --marked` writes it
 // (docs/spec/data.md#small-record). Source of truth: the folder that was written before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_takes_nothing() {
@@ -1927,6 +1928,11 @@ async fn a_prune_takes_nothing() {
             .await
             .unwrap();
         exec(&db, &lowers(2, "done")).await;
+        let found_nothing = format!(
+            "INSERT INTO prune_log VALUES (3, now64(3), 'author', '\"{}\"', [], 'done', 3, 0, now64(3))",
+            "ab".repeat(32)
+        );
+        exec(&db, &found_nothing).await;
     };
     let during = export_beside(&db, command(&dir.join("during")), "events", refused).await;
     assert_eq!(during.unwrap().0, before);
@@ -2597,7 +2603,9 @@ async fn delta_reads_as_one() {
             .seen(2, "req", T + 2 * DAY, one)
             .seen(3, "live", T + 2 * DAY, one),
         known.seen(1, "live", T + 2 * DAY, one),
-        ev(5, &x, DEC + 1, 91, one).tag(&["e", &id(80).to_uppercase()]),
+        ev(5, &x, DEC + 1, 91, one).tag(&["e", &id(80)]),
+        // no id: the rule of a mark takes 64 lower-case hex digits, and this one has an `A`
+        ev(5, &x, DEC + 1, 95, one).tag(&["e", &id(90).to_uppercase()]),
         // another author, and a coordinate up to the second of the request
         ev(5, &y, DEC + 1, 92, one).tag(&["e", &id(81)]),
         ev(5, &x, DEC - 1, 93, one).tag(&["a", &format!("30023:{x}:a:b")]),

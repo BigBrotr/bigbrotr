@@ -81,8 +81,9 @@ use bigbrotr_store::Store;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coverage::{Closed, Coverage, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
-use bigbrotr_store::pg::{self, rows::job};
+use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::writer::{Acked, SessionMethod};
+use bigbrotr_store::{governor, pg};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, sleep_until};
@@ -90,6 +91,7 @@ use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 use super::admit::{self, Hub, NegCheck, SpotCheck, Toward};
 use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
+use super::live_cap::{self, Choice};
 use super::memory::{self, Charge, Lists};
 use super::refetch::Refetch;
 use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
@@ -106,6 +108,7 @@ use super::scheduler::ways::Ways;
 use super::spot::{self, Sampled};
 use super::stages;
 use super::sync::{Came, Syncs};
+use crate::config::live_cap::{LiveTraffic, Priced};
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
 use crate::probe;
@@ -174,6 +177,8 @@ pub(super) struct Setup {
     /// The line of each URL in the seed list, for the order of the live places.
     pub(super) seeds: Arc<HashMap<String, usize>>,
     pub(super) sockets: Sockets,
+    /// `transfer_per_month`, and what each relay is expected to send live.
+    pub(super) traffic: LiveTraffic,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
     /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
@@ -360,6 +365,8 @@ pub(super) struct Runner {
     /// The relays that collect reads, and why each of them without a live place has none, at the last read of the
     /// registry.
     placed: Placement,
+    /// The relays that `transfer_per_month` takes out of live; `None` before the first read of the month.
+    live_cap: Option<Choice>,
     /// The first read of the registry has started its actors, which "collect starts" counts: from now on the start of
     /// an actor is a change, with a line of its own.
     started: bool,
@@ -452,6 +459,7 @@ impl Runner {
             parts,
             setup,
             placed: Placement::default(),
+            live_cap: None,
             started: false,
             full: HashMap::new(),
             ending: HashMap::new(),
@@ -774,6 +782,7 @@ impl Runner {
             e.next = None;
         }
         self.full.retain(|r, _| collected.contains_key(r));
+        self.choose_live(&collected).await?;
         let placed = self.place(&collected);
         self.say(&placed);
         let turns = self.turns(&collected).await;
@@ -845,6 +854,54 @@ impl Runner {
             || self.runs.values().any(|r| r.relay == relay)
     }
 
+    /// Chooses which of `collected` are live under `transfer_per_month`, when a choice is due (docs/spec/flow.md#live-cap).
+    async fn choose_live(
+        &mut self,
+        collected: &BTreeMap<RelayId, (RelayUrl, u32)>,
+    ) -> Result<(), bigbrotr_store::Error> {
+        let cap = self.setup.traffic.cap;
+        if cap == 0 {
+            return Ok(());
+        }
+        let (store, now) = (&self.parts.store, self.now);
+        let count = governor::month(store, now).await?;
+        let left = count.day_part(cap, now);
+        let choice = match &mut self.live_cap {
+            Some(choice) => choice,
+            none => none.insert(Choice::new(store.out_for_traffic().await?)),
+        };
+        let pace = match choice.due(&count, left, now) {
+            Some(pace) => pace,
+            None if choice.is_short(collected.keys().copied()) => None,
+            None => return Ok(()),
+        };
+        let ids: Vec<RelayId> = collected.keys().copied().collect();
+        let probes = store.probes(&ids).await?;
+        let classes: HashMap<RelayId, Class> = (probes.into_iter())
+            .filter_map(|p| Some((p.relay, p.probe.class?)))
+            .collect();
+        let measured = store.live_day_bytes().await?;
+        let shares = self.parts.shares.week(unix_ms(now)).unwrap_or_default();
+        let seed = |url: &RelayUrl| self.setup.seeds.get(url.as_str()).copied();
+        let seeds: Vec<Option<usize>> = collected.values().map(|(url, _)| seed(url)).collect();
+        let days = self.setup.traffic.days(&seeds);
+        let said: Vec<(RelayId, u64)> = collected.keys().copied().zip(days).collect();
+        let days = live_cap::day_bytes(&said, &measured);
+        let relays = collected.iter().filter_map(|(relay, (url, _))| {
+            let (day, is_measured) = *days.get(relay)?;
+            Some(Priced {
+                relay: *relay,
+                day,
+                is_measured,
+                class: classes.get(relay).copied(),
+                alone: shares.get(relay).copied().unwrap_or(0.0),
+                seed: seed(url),
+            })
+        });
+        choice.choose(relays.collect(), (left, pace), count.day, now);
+        Ok(())
+    }
+
     /// The live places of `collected` (`relays::place`). A live part whose dial found no place on its addresses gives
     /// its own back; those addresses are looked up, so the relay takes a place again only when one of them has room.
     fn place(&mut self, collected: &BTreeMap<RelayId, (RelayUrl, u32)>) -> Placement {
@@ -893,7 +950,8 @@ impl Runner {
             });
         }
         let budget = self.setup.sockets.split(candidates.len()).live;
-        let placed = relays::place(&candidates, budget, LIVE_SOCKETS);
+        let is_out = |relay| self.live_cap.as_ref().is_some_and(|c| c.is_out(relay));
+        let placed = relays::place(&candidates, is_out, budget, LIVE_SOCKETS);
         self.full.retain(|r, _| !placed.live.contains(r));
         placed
     }
@@ -952,14 +1010,14 @@ impl Runner {
     /// One log line for each reason, when the number of the relays with no live place for it changes.
     fn say(&self, placed: &Placement) {
         let count = |p: &Placement, why| p.revisit.values().filter(|r| **r == why).count();
-        for why in [Reason::LiveBudget, Reason::AddressCap] {
+        for why in [Reason::LiveBudget, Reason::AddressCap, Reason::TrafficLimit] {
             let relays = count(placed, why);
             if relays != count(&self.placed, why) {
                 tracing::info!(
                     relays,
                     reason = why.as_str(),
                     live = placed.live.len(),
-                    "relays with no live socket: history and the daily revisit read them"
+                    "relays with no live socket: history and the revisits read them"
                 );
             }
         }
@@ -998,12 +1056,14 @@ impl Runner {
                 page: probed.and_then(|p| p.page),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
+            // Also of a relay with no live place: its revisits go on from there (`unread`).
+            let gap_from_ms = match self.parts.board.gap_of(relay) {
+                Some(from) => from,
+                None => self.parts.store.cursor(relay).await?,
+            };
+            self.parts.board.gap(relay, gap_from_ms);
             if live {
-                stored.gap_from_ms = match self.parts.board.gap_of(relay) {
-                    Some(from) => from,
-                    None => self.parts.store.cursor(relay).await?,
-                };
-                self.parts.board.gap(relay, stored.gap_from_ms);
+                stored.gap_from_ms = gap_from_ms;
             }
             if self.started {
                 tracing::debug!(relay_id = relay.0, live, "relay active: its actor starts");
@@ -1842,6 +1902,11 @@ impl Runner {
                 let whole = self.wholes.get(&r.id).copied();
                 let last = revisit::Last {
                     whole: whole.filter(|top| self.live_reads(r.id, *top, last.top)),
+                    unread: self.unread(r.id, last.top),
+                    early: match self.setup.traffic.cap {
+                        0 => 0,
+                        _ => revisit::EARLY_S,
+                    },
                     ..last
                 };
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);
@@ -1925,6 +1990,15 @@ impl Runner {
         let coming = self.coming.values().filter_map(|c| c.revisit.as_ref());
         let of_runs = self.runs.values().filter_map(|r| r.revisit.as_ref());
         coming.chain(of_runs).filter(|r| r.audit).count()
+    }
+
+    /// `revisit::Last::unread` of `relay`, whose sessions covered up to `top`; `None` with a live place, whose gap a
+    /// recovery asks, and before any session.
+    fn unread(&self, relay: RelayId, top: Option<u64>) -> Option<u64> {
+        let top = top.filter(|_| !self.placed.live.contains(&relay))?;
+        let live = self.parts.board.gap_of(relay).flatten();
+        let live = live.and_then(|ms| u64::try_from(ms / 1_000).ok());
+        Some(top.max(live.unwrap_or(0)).saturating_sub(3_600))
     }
 
     /// Whether live has read `relay` with no break since `second`, so each event that came to it since then came to
@@ -2267,6 +2341,8 @@ impl Runner {
                         // As its row (`net::actor::Handle::recent`): what the quarter cut stays unknown.
                         revisit.window = e.window;
                     }
+                } else if e.status == Status::NoCredit {
+                    self.walks.stopped(host, revisit.at, e.pages);
                 }
             }
             // The session behind the login asks the window once more, and says how it went; and what a fault of this

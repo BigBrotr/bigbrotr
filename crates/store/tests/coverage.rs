@@ -3021,3 +3021,52 @@ async fn lacking_window_is_asked_after_the_next_probe() {
     );
     assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
 }
+
+// Property: what a relay sends live in a day is the mean of its closed live sessions of the 7 days before its last end. A
+// session that a kill cut has no count, so it lowers no mean, and one that is open, one of history, or less than an hour
+// of live gives no number. Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, and
+// docs/spec/flow.md#live-cap ("What a relay sends"), by hand.
+#[tokio::test]
+async fn live_day_bytes_of_the_closed_sessions() {
+    let db = TempDb::without_fsync().await;
+    let now = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    );
+    let now = now.unwrap();
+    let live = |id, relay, hours: (i64, i64), bytes, status| Row {
+        method: "live",
+        started_ms: now - hours.0 * H,
+        ended_ms: now - hours.1 * H,
+        bytes,
+        ..req(id, relay, 0, 0, now, status)
+    };
+    let rows = [
+        live(1, 1, (30, 6), 2_400, "ok"),
+        live(2, 1, (6, 0), 1_200, "interrupted"),
+        // 9 days before the last end of the relay.
+        live(3, 1, (240, 216), 9_000_000, "ok"),
+        live(4, 2, (30, 6), 2_400, "ok"),
+        live(5, 2, (6, 0), 0, "interrupted"),
+        live(6, 3, (30, 0), 0, "interrupted"),
+        live(7, 4, (1, 0), 0, "open"),
+        Row {
+            started_ms: now - H / 2,
+            ..live(8, 5, (1, 0), 1_000, "ok")
+        },
+        Row {
+            method: "req",
+            ..live(9, 6, (30, 6), 2_400, "ok")
+        },
+    ];
+    for r in &rows {
+        insert(db.clickhouse(), r).await;
+    }
+    let days = db.store_as("collect").await.live_day_bytes().await.unwrap();
+    assert_eq!(
+        days,
+        HashMap::from([(RelayId(1), 2_880), (RelayId(2), 2_400)])
+    );
+}

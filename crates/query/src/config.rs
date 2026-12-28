@@ -191,6 +191,8 @@ pub struct TrafficPlan {
     pub bandwidth_bytes_per_s: Option<u64>,
     /// `null`: no limit.
     pub transfer_per_month_bytes: Option<u64>,
+    /// About how many relays that limit leaves live, by the seed list; `null`: every one.
+    pub live_relays: Option<u64>,
 }
 
 // docs/spec/config.md#filters.

@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod analytics;
 mod author;
 mod chart;
 #[allow(dead_code)] // each test binary uses its part
@@ -17,6 +18,7 @@ mod frame;
 mod go;
 mod home;
 mod installation;
+mod kinds;
 mod links;
 mod map;
 mod markup;

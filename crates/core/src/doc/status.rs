@@ -81,6 +81,9 @@ pub struct StatusDoc {
     pub sightings: Sightings,
     /// The import that started last; null with none.
     pub imported: Option<Imported>,
+    /// The action of `bigbrotr prune` or `keep` that has not ended, of several the first; null with none, and while
+    /// ClickHouse does not answer.
+    pub prune: Option<OpenPrune>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
@@ -303,6 +306,17 @@ pub struct Imported {
     pub ok: Option<bool>,
 }
 
+// docs/spec/data.md#prune-restart.
+/// An action that takes a part out of the record. It runs, or it stopped in the middle, and maintain goes on with it: until
+/// its end an answer can hold a part of what it removes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenPrune {
+    /// Its form, never what it removes: `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or
+    /// `import`.
+    pub what: String,
+    pub started_ms: i64,
+}
+
 // docs/spec/statistics.md#sighting-count.
 /// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its
 /// relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time
@@ -381,8 +395,8 @@ pub struct Traffic {
     pub month_bytes: Option<u64>,
     /// The most bytes of a month: `transfer_per_month`.
     pub cap_bytes: u64,
-    /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
-    pub cap_reached_ms: Option<i64>,
+    /// The cap has no bytes left: until the next month no relay is live and history waits.
+    pub cap_reached: bool,
 }
 
 /// The status row of the census: its last check and the health of the active relays.
@@ -696,6 +710,9 @@ pub struct CollectRelays {
     pub live: u32,
     /// No live socket for the memory or the per-address cap: read by the daily `req` revisit.
     pub beyond_live_budget: u32,
+    // docs/spec/flow.md#live-cap.
+    /// No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.
+    pub beyond_traffic: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
     /// Of `connecting`: the relays that wait for their first connection since collect started.

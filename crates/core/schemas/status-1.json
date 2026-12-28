@@ -188,6 +188,18 @@
         "$ref": "#/$defs/Pending"
       }
     },
+    "prune": {
+      "title": "Prune",
+      "description": "The action of `bigbrotr prune` or `keep` that has not ended, of several the first; null with none, and while ClickHouse does not answer.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenPrune"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "roles": {
       "title": "Roles",
       "description": "Keyed by role name; a role that does not run is absent.",
@@ -301,6 +313,7 @@
     "seen",
     "sightings",
     "imported",
+    "prune",
     "traffic",
     "lag",
     "disk",
@@ -579,6 +592,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "beyond_traffic": {
+          "title": "Beyond traffic",
+          "description": "No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "connecting": {
           "title": "Connecting",
           "description": "The relays that collect connects to now.",
@@ -649,6 +669,7 @@
       "required": [
         "live",
         "beyond_live_budget",
+        "beyond_traffic",
         "connecting",
         "first_dial",
         "first_dial_s",
@@ -1588,6 +1609,27 @@
         "at_ms"
       ]
     },
+    "OpenPrune": {
+      "description": "An action that takes a part out of the record. It runs, or it stopped in the middle, and maintain goes on with it: until its end an answer can hold a part of what it removes.",
+      "type": "object",
+      "properties": {
+        "started_ms": {
+          "title": "Started",
+          "description": "The time of the start, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "what": {
+          "title": "What",
+          "description": "Its form, never what it removes: `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or `import`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "started_ms"
+      ]
+    },
     "Pending": {
       "description": "A rule whose condition holds, and which fires when it has held for the hold time of the rule.",
       "type": "object",
@@ -2417,14 +2459,10 @@
           "format": "uint64",
           "minimum": 0
         },
-        "cap_reached_ms": {
+        "cap_reached": {
           "title": "Cap reached",
-          "description": "When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "int64"
+          "description": "The cap has no bytes left: until the next month no relay is live and history waits.",
+          "type": "boolean"
         },
         "month_bytes": {
           "title": "Month",
@@ -2440,7 +2478,7 @@
       "required": [
         "month_bytes",
         "cap_bytes",
-        "cap_reached_ms"
+        "cap_reached"
       ]
     },
     "Verdict": {
