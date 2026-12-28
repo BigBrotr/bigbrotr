@@ -108,7 +108,7 @@ pub(crate) async fn a_year() -> TempDb {
     db
 }
 
-fn words(tags: &[Tag]) -> String {
+pub(crate) fn words(tags: &[Tag]) -> String {
     said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -127,7 +127,7 @@ fn note_of(doc: &Value, month: &str) -> &'static str {
     }
 }
 
-fn count(n: &Value) -> String {
+pub(crate) fn count(n: &Value) -> String {
     thousands(n.as_u64().unwrap())
 }
 
@@ -169,7 +169,7 @@ async fn open_keeping(db: &TempDb) -> SocketAddr {
     start(keeping(db, LOOK).await, http::api(), pages).await
 }
 
-async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
+pub(crate) async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
     let answer = asked(addr, target, OPS).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     let bytes = answer.text().len();
@@ -178,7 +178,7 @@ async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
 }
 
 /// The documents that a page names, in its order.
-fn documents(page: &[Tag]) -> Vec<String> {
+pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
     let cite = links(within(page, "cite"));
     let of_api = cite.into_iter().filter(|href| href.starts_with("/v1/"));
     of_api

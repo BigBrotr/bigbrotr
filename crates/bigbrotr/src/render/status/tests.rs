@@ -5,7 +5,7 @@
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
+    OpenPrune, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -439,7 +439,28 @@ pub(super) fn a_prune_runs() -> StatusDoc {
     let mut doc = first_screen();
     waits(&mut doc.roles.collect);
     doc.verdict = prune_verdict();
+    doc.prune = Some(OpenPrune {
+        what: "author".to_owned(),
+        started_ms: doc.as_of_ms - 40_000,
+    });
     doc
+}
+
+// Property: the line of an action of `prune` that has not ended says what ends it when it stopped in the middle: maintain,
+// and where no maintain runs its start or the next prune. Source of truth: docs/spec/data.md#stays-removed.
+#[test]
+fn what_ends_a_stopped_prune() {
+    let mut doc = a_prune_runs();
+    let line = "if it stopped, maintain ends it in minutes when nothing holds it up";
+    assert!(status(&doc, &PIPE).contains(line));
+    for state in [RoleState::Stopped, RoleState::Stale] {
+        doc.roles.maintain.as_mut().unwrap().state = state;
+        let text = status(&doc, &PIPE);
+        let line = "if it stopped, a start of maintain or the next prune ends it";
+        assert!(text.contains(line), "{text}");
+    }
+    doc.prune = None;
+    assert!(!status(&doc, &PIPE).contains("if it stopped"));
 }
 
 /// The memory of history is full, and a history whose collect is late.

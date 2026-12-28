@@ -40,6 +40,8 @@ async fn every_read_without_a_token() {
         "/",
         "/map",
         "/coverage",
+        "/kinds",
+        "/kinds/1",
         "/events",
         "/events?kinds=1&since=2026-11-01",
         "/events?relay=wss://r1.example",

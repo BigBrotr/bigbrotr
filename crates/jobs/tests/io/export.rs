@@ -1892,7 +1892,8 @@ async fn held_by(db: &TempDb, dir: &Dir, action: &Action, name: &str) -> StoreEr
 }
 
 // Property: an export goes on beside a prune that writes no row, because the file still collects the month or because
-// collect does not stop, and beside the lowering of the marked events, whose row is as `prune --marked` writes it
+// collect does not stop, beside one that found no event of its author, whose row names no table, and beside the lowering of
+// the marked events, whose row is as `prune --marked` writes it
 // (docs/spec/data.md#small-record). Source of truth: the folder that was written before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prune_takes_nothing() {
@@ -1927,6 +1928,11 @@ async fn a_prune_takes_nothing() {
             .await
             .unwrap();
         exec(&db, &lowers(2, "done")).await;
+        let found_nothing = format!(
+            "INSERT INTO prune_log VALUES (3, now64(3), 'author', '\"{}\"', [], 'done', 3, 0, now64(3))",
+            "ab".repeat(32)
+        );
+        exec(&db, &found_nothing).await;
     };
     let during = export_beside(&db, command(&dir.join("during")), "events", refused).await;
     assert_eq!(during.unwrap().0, before);

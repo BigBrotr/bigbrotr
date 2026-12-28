@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{
 };
 use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
-use super::blocks::{Notice, Source, failed};
+use super::blocks::{Notice, Source, Tile, Tiles, failed};
 use super::chart::{self, Axis, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
 use super::fmt::{self, Reading, To};
 use super::go;
@@ -280,30 +280,6 @@ impl Known {
     }
 }
 
-/// A headline number: what it counts, its value, its change and its last periods.
-struct Tile {
-    label: Html,
-    /// The page of the number, where this serve has it.
-    href: Option<String>,
-    value: Html,
-    change: Option<Html>,
-    chart: Option<Html>,
-    lines: Vec<Html>,
-}
-
-impl Tile {
-    fn of(label: Html, value: Html) -> Tile {
-        Tile {
-            label,
-            href: None,
-            value,
-            change: None,
-            chart: None,
-            lines: Vec::new(),
-        }
-    }
-}
-
 /// What an installation with no complete month has so far.
 struct SoFar {
     since: Option<Html>,
@@ -325,7 +301,7 @@ struct Kind {
 struct HomePage {
     page: Page,
     field: Html,
-    tiles: Vec<Tile>,
+    tiles: Option<Html>,
     so_far: Option<SoFar>,
     /// The events of the last days.
     days: Option<Html>,
@@ -423,7 +399,10 @@ impl HomePage {
         let changes = known.months.iter().flat_map(|doc| &doc.changes);
         HomePage {
             field: go::field("", Some("Open an event, an author, a relay or a kind")),
-            tiles,
+            tiles: (!tiles.is_empty()).then(|| {
+                let what = "The headline numbers";
+                Tiles { what, tiles }.into()
+            }),
             so_far,
             days: by_day.map(|chart| chart.figure),
             families,
@@ -609,6 +588,7 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
     let rows: Vec<Rank<'_>> = named
         .iter()
         .map(|(name, link, value)| Rank {
+            counted: None,
             name,
             link: link.as_deref(),
             value: *value,
