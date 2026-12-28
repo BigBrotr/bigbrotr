@@ -160,7 +160,31 @@ impl Ss {
     }
 }
 
-/// A record: the registry, bodies, sightings, sessions, connection rows of collect, prune actions and collect starts.
+/// One `gone` row of `transitions`, or a `back`.
+#[derive(Clone, Debug)]
+pub(crate) struct Mv {
+    pub(crate) id: String,
+    pub(crate) created_at: u64,
+    pub(crate) relay: u32,
+    pub(crate) at: i64,
+    pub(crate) state: &'static str,
+    pub(crate) session: u64,
+}
+
+/// One `retention` row: a horizon.
+#[derive(Clone, Debug)]
+pub(crate) struct Hz {
+    pub(crate) relay: u32,
+    pub(crate) at: i64,
+    pub(crate) session: u64,
+    pub(crate) access: &'static str,
+    pub(crate) t_from: u64,
+    pub(crate) t_min: u64,
+    pub(crate) skipped: Vec<(u16, u16)>,
+}
+
+/// A record: the registry, bodies, sightings, sessions, removals, connection rows of collect, prune actions and collect
+/// starts.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Rec {
     pub(crate) relays: Vec<(u32, String)>,
@@ -169,6 +193,8 @@ pub(crate) struct Rec {
     pub(crate) unindexed: Vec<String>,
     pub(crate) sightings: Vec<Sg>,
     pub(crate) sessions: Vec<Ss>,
+    pub(crate) moves: Vec<Mv>,
+    pub(crate) horizons: Vec<Hz>,
     /// (relay, at): a connection row of collect in `checks`.
     pub(crate) checks: Vec<(u32, i64)>,
     /// (id, at, months): a `prune_log` row of the form `months`, still running.
@@ -328,6 +354,44 @@ impl Rec {
             out.push(format!(
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, \
                  missing, unserved) VALUES {}",
+                rows.join(", ")
+            ));
+        }
+        if !self.moves.is_empty() {
+            let row = |m: &Mv| {
+                let (id, at) = (&m.id, ms(m.at));
+                format!(
+                    "({}, unhex('{id}'), {}, {at}, '{}', {})",
+                    m.created_at, m.relay, m.state, m.session
+                )
+            };
+            let rows: Vec<String> = self.moves.iter().map(row).collect();
+            out.push(format!(
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+                rows.join(", ")
+            ));
+        }
+        if !self.horizons.is_empty() {
+            let row = |h: &Hz| {
+                let at = ms(h.at);
+                let runs: Vec<String> = h
+                    .skipped
+                    .iter()
+                    .map(|(a, b)| format!("({a}, {b})"))
+                    .collect();
+                format!(
+                    "({}, {at}, {}, '{}', {}, {}, 1, [{}])",
+                    h.relay,
+                    h.session,
+                    h.access,
+                    h.t_from,
+                    h.t_min,
+                    runs.join(", ")
+                )
+            };
+            let rows: Vec<String> = self.horizons.iter().map(row).collect();
+            out.push(format!(
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES {}",
                 rows.join(", ")
             ));
         }

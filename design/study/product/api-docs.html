@@ -183,8 +183,8 @@
   ],
   "provenance": "all",
   "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12,
-                "gone": null, "unknown": 2085,
-                "gone_by_cause": null,
+                "gone": 0, "unknown": 2085,
+                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5,
                                        "restricted_kind": 0, "removed": 0 } },
   "next": "eyJrIjpbMTgxMjAxMzkwMTAzMCwid3NzOi8vbm9zLmxvbCJdLCJmIjoiN2MxYSJ9",
@@ -192,7 +192,7 @@
   "as_of_ms": 1812014043104
 }</pre>
 </figure>
-      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>gone</code> is <code>null</code> before the first audit.</p>
+      <p class="cap">The next page: the same request with <code>&amp;cursor=</code> and the value of <code>next</code>. <code>gone_by_cause</code> adds up to <code>gone</code>.</p>
 
       <h3>Example <span class="aside">relays that did not have it, and relays that nobody can speak for</span></h3>
 <!-- term:api-sightings-absent:colour --><pre class="term cols-80 l73" tabindex="0"><span class="p">$</span> curl -s \
@@ -221,7 +221,7 @@
         <tbody>
           <tr><td class="lead">presence</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">provenance was off when the event arrived</td></tr>
           <tr><td class="lead">presence.absent</td><td class="w br kv" data-k="0:">no closed session proves that a relay lacked it</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
-          <tr><td class="lead">presence.gone</td><td class="w br kv" data-k="0:">no relay that served it stopped serving it</td><td class="w br kv" data-k="null:">no audit has run yet</td></tr>
+          <tr><td class="lead">presence.gone</td><td class="w br kv" data-k="0:">no audit found it gone from a relay that served it</td><td class="w br kv hide-n" data-k="null:">–</td></tr>
           <tr><td class="lead"><span class="pre">items[].</span>delay_ms</td><td class="w br kv" data-k="0:">first seen in the millisecond of <code>created_at</code></td><td class="w br kv" data-k="null:">not a <code>live</code> sighting</td></tr>
           <tr><td class="lead">next</td><td class="w br kv hide-n" data-k="0:">–</td><td class="w br kv" data-k="null:">this is the last page</td></tr>
         </tbody>

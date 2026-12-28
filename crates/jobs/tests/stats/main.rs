@@ -27,6 +27,7 @@ mod headline;
 mod health;
 mod holder_month;
 mod holders;
+mod horizons;
 mod id_checks;
 mod level_raise;
 mod memory;

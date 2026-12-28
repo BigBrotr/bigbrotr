@@ -22,7 +22,7 @@ use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::testkit::{self, INSERT_INTO, TempDb};
-use bigbrotr_store::writer::{Ack, Change, SessionMethod, SessionRow, Stream};
+use bigbrotr_store::writer::{Ack, Change, Retention, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
 
 use chain_common::*;
@@ -1229,9 +1229,9 @@ mod writer {
     // Property: a transition or a horizon goes only into the epoch that holds the `ok` final row of its session on its
     // relay. With another final status, the open row alone, no row, or the row of another relay, the commit refuses the
     // epoch: no row in either engine, and nothing acknowledged, also when it is sent again. With the `ok` row, both
-    // tables and `sessions.compared` land with it. A chain that gets a transition of another relay than its session's
-    // ends with that error. Source of truth: docs/spec/data.md#transitions and the rows read by SQL against the values
-    // sent.
+    // tables and `sessions.compared` land with it, every horizon of the session. A chain that gets a transition of
+    // another relay than its session's ends with that error. Source of truth: docs/spec/data.md#transitions and the
+    // rows read by SQL against the values sent.
     #[tokio::test]
     async fn transitions_need_ok_final_row() {
         use bigbrotr_core::doc::TransitionState::{Back, Gone};
@@ -1299,7 +1299,13 @@ mod writer {
         let mut good = epoch(Some((r, Status::Ok)));
         good.push_transition(gone);
         good.push_transition(back);
-        good.push_retention(horizon);
+        good.push_retention(horizon.clone());
+        good.push_retention(Retention {
+            t_min: 1_600_000_900,
+            n: 4,
+            skipped: vec![(0, 0), (2, u16::MAX)],
+            ..horizon
+        });
         testkit::seal(&mut good, SEAL_MS, W_MS);
         w.commit(&good).await.unwrap();
         let mut want = vec![transition_row(&gone), transition_row(&back)];
@@ -1307,24 +1313,14 @@ mod writer {
         assert_eq!(transitions(&db).await, want);
         assert_eq!(
             retentions(&db).await,
-            [(
-                r.0,
-                ENDED_MS,
-                7,
-                "anon".to_owned(),
-                1_600_000_000,
-                1_600_000_500,
-                3
-            )]
+            [(1_600_000_500, 3), (1_600_000_900, 4)].map(|(t_min, n)| {
+                (r.0, ENDED_MS, 7, "anon".to_owned(), 1_600_000_000, t_min, n)
+            })
         );
-        assert_eq!(
-            ch_count(
-                &db,
-                "SELECT count() FROM retention WHERE skipped = [(20000, 29999)]"
-            )
-            .await,
-            1
-        );
+        for of in ["skipped = [(20000, 29999)] AND kind IS NULL", "kind = 1"] {
+            let rows = format!("SELECT count() FROM retention WHERE {of}");
+            assert_eq!(ch_count(&db, &rows).await, 1, "{of}");
+        }
         assert_eq!(
             ch_count(
                 &db,

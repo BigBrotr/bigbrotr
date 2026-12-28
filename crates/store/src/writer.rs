@@ -124,8 +124,8 @@ pub struct Epoch {
     samples: Vec<SampleRecord>,
     /// The `transitions` rows, each beside the `ok` final row of its session (`unproved`).
     transitions: Vec<TransitionRecord>,
-    /// The `retention` row of each session that has one, by session, beside the `ok` final row of that session.
-    retention: BTreeMap<u64, RetentionRecord>,
+    /// The `retention` rows of the sessions that found a horizon, each beside the `ok` final row of its session.
+    retention: Vec<RetentionRecord>,
     /// The relay and the status of each session whose final row is in the epoch: the sessions that may have samples,
     /// and those with status `ok` transitions and a retention row.
     finals: HashMap<u64, (u32, Status)>,
@@ -195,7 +195,7 @@ impl Epoch {
             checks: Vec::new(),
             samples: Vec::new(),
             transitions: Vec::new(),
-            retention: BTreeMap::new(),
+            retention: Vec::new(),
             finals: HashMap::new(),
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
@@ -437,9 +437,9 @@ impl Epoch {
         self.transitions.push(TransitionRecord::from(t));
     }
 
-    /// The `retention` row of a session, under the rule of `push_transition`. A session has one: a second replaces it.
+    /// A `retention` row, under the rule of `push_transition`: a session has one for each horizon that it found.
     pub fn push_retention(&mut self, r: Retention) {
-        self.retention.insert(r.session.0, RetentionRecord::from(r));
+        self.retention.push(RetentionRecord::from(r));
     }
 
     /// An error for an epoch of which no row may be written: a row of one relay with provenance `off`, or a
@@ -474,7 +474,7 @@ impl Epoch {
             .map(|t| ("transitions", t.session, t.relay));
         let retention = self
             .retention
-            .values()
+            .iter()
             .map(|r| ("retention", r.session, r.relay));
         transitions
             .chain(retention)
@@ -538,7 +538,7 @@ impl Epoch {
         for t in &mut self.transitions {
             t.ins = self.ins;
         }
-        for r in self.retention.values_mut() {
+        for r in &mut self.retention {
             r.ins = self.ins;
         }
     }
@@ -1958,7 +1958,7 @@ impl Writer {
     /// The `retention` rows, one INSERT whose token names the epoch: `retention` is a plain `MergeTree`, and the engine
     /// skips an insert with a token that it has taken, so an epoch sent again adds no second row.
     async fn insert_retention(&self, epoch: &Epoch) -> Result<u64, Error> {
-        let rows: Vec<&RetentionRecord> = epoch.retention.values().collect();
+        let rows: Vec<&RetentionRecord> = epoch.retention.iter().collect();
         if rows.is_empty() {
             return Ok(0);
         }
@@ -2558,6 +2558,7 @@ impl SessionRecord {
             t_to: self.t_to,
             started_ms: self.started,
             ended_ms: self.ended,
+            found: self.found,
             bytes: self.bytes,
             missing: self.missing,
         }

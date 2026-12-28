@@ -22,6 +22,9 @@ of 6,000,000,000,051 collected relays, at 2027-05-14 09:41:12 UTC
   ● served    40
   ◐ announced 11
   ○ absent    1,000,000,000,000 · at the last check
+              gone 1,000,000,000,000: retention 459,999,999,990, superseded
+              120,000,000,001, deleted 130,000,000,002, expired 140,000,000,003,
+              unexplained 150,000,000,004
   ◌ unknown   5,000,000,000,000 · not asked 1,000,000,000,000
               refused 1,000,000,000,000 · not provable 1,000,000,000,000
               restricted kind 1,000,000,000,000 · removed 1,000,000,000,000
