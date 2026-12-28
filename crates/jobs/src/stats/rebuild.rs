@@ -1145,7 +1145,7 @@ impl Rebuild<'_> {
         }
         // Before the rows go: a run that stops here leaves them to the next one, which finds no copy of them.
         statistics::forget(self.job.store, name, &filled.dropped).await?;
-        place::exchange(self.job.store, filled.next).await?;
+        place::exchange(self.job.store, filled.next, filled.read.done).await?;
         (self.tell)(Said::InPlace);
         if in_parts {
             place::drop_part(self.job.store, name).await?;
@@ -1232,7 +1232,7 @@ impl Rebuild<'_> {
         if keeps {
             statistics::forget(self.job.store, step.table, &without).await?;
         }
-        place::exchange(self.job.store, next).await?;
+        place::exchange(self.job.store, next, read.done).await?;
         (self.tell)(Said::InPlace);
         if let Some(prune) = last_prune {
             let name = pruned_of(step.table);
@@ -1371,7 +1371,7 @@ impl Rebuild<'_> {
                     }
                     self.session.prove().await?;
                 }
-                place::replace_partition(self.job.store, next, partition).await?;
+                place::replace_partition(self.job.store, next, partition, self.last.into()).await?;
             }
         }
         Ok(())

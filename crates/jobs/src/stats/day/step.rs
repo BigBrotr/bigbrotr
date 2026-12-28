@@ -680,13 +680,13 @@ async fn in_place(
     match step.place {
         Place::Attach => {
             session.prove().await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Once => {
             session
                 .change(job, step.table, |row| row.state = State::Failed)
                 .await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Whole => {
             session.prove().await?;
@@ -698,7 +698,7 @@ async fn in_place(
                     .await?;
                 keep_sources(session, step).await?;
             }
-            place::exchange(job.store, next).await?;
+            place::exchange(job.store, next, days.1.into()).await?;
         }
     }
     session

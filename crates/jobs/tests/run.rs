@@ -680,13 +680,13 @@ async fn place_is_one_statement() {
     exec(&db, "INSERT INTO day_next VALUES (202601, 'a', 2, 2)").await;
     exec(&db, "INSERT INTO day_next VALUES (202602, 'b', 3, 2)").await;
     assert_eq!(parts(&db, "day_next").await, 2);
-    place::attach(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     let day = cells(&[(202_601, "a", 1), (202_601, "a", 2), (202_602, "b", 3)]);
     assert_eq!(months(&db, "day").await, day);
     // The next step begins with no row of the last one, and has none to attach.
     let next = place::next(store, "day").await.unwrap();
     assert_eq!(months(&db, "day_next").await, []);
-    place::attach(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, day);
     let attach = "ATTACH PARTITION ALL FROM day_next";
     assert_eq!(changes(&db, "ALTER TABLE day ", 2).await, [attach, attach]);
@@ -704,7 +704,7 @@ async fn place_is_one_statement() {
     let next = place::next(store, "monthly").await.unwrap();
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'a', 5)").await;
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'b', 6)").await;
-    place::replace_partition(store, next, 202_602)
+    place::replace_partition(store, next, 202_602, 0)
         .await
         .unwrap();
     let kept = (202_601, "x", 1);
@@ -715,7 +715,7 @@ async fn place_is_one_statement() {
     // A run with no row for the month: the month goes, and once more with nothing left to drop.
     for _ in 0..2 {
         let next = place::next(store, "monthly").await.unwrap();
-        place::replace_partition(store, next, 202_602)
+        place::replace_partition(store, next, 202_602, 0)
             .await
             .unwrap();
         assert_eq!(months(&db, "monthly").await, cells(&[kept]));
@@ -732,7 +732,7 @@ async fn place_is_one_statement() {
     // A whole table.
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202603, 'c', 9, 3)").await;
-    place::exchange(store, next).await.unwrap();
+    place::exchange(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
     let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'day_next'";
     let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
@@ -767,16 +767,16 @@ async fn a_refused_step_changes_nothing() {
         let next = place::next(store, "day").await.unwrap();
         exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
         let refused = match way {
-            0 => place::attach(&limited, next).await,
-            1 => place::replace_partition(&limited, next, 202_601).await,
-            _ => place::exchange(&limited, next).await,
+            0 => place::attach(&limited, next, 0).await,
+            1 => place::replace_partition(&limited, next, 202_601, 0).await,
+            _ => place::exchange(&limited, next, 0).await,
         };
         denied(refused.unwrap_err());
         assert_eq!(months(&db, "day").await, before);
     }
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
-    place::attach(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     assert_eq!(
         months(&db, "day").await,
         cells(&[(202_601, "a", 1), (202_601, "b", 2)])
@@ -813,12 +813,12 @@ async fn place_passes_the_drop_limits() {
         let plain = plain.query("DROP TABLE monthly_next").execute().await;
         let next = place::next(&store, "monthly").await?;
         exec(&db, "INSERT INTO monthly_next VALUES (202601, 'b', 2)").await;
-        place::replace_partition(&store, next, 202_601).await?;
+        place::replace_partition(&store, next, 202_601, 0).await?;
         let next = place::next(&store, "monthly").await?;
-        place::replace_partition(&store, next, 202_602).await?;
+        place::replace_partition(&store, next, 202_602, 0).await?;
         let replaced = months(&db, "monthly").await;
         let next = place::next(&store, "monthly").await?;
-        place::exchange(&store, next).await?;
+        place::exchange(&store, next, 0).await?;
         Ok::<_, bigbrotr_jobs::Error>((plain, replaced))
     }
     .await;

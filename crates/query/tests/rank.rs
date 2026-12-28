@@ -226,6 +226,31 @@ async fn list_document() {
     assert_eq!(both[0], both[1]);
 }
 
+// Property: a page passes over the position of an author who was removed and whom nobody follows, and the walk goes on
+// after it, also where a page would have no other key. Source of truth: the rows of the fixture without that key.
+#[tokio::test]
+async fn a_walk_passes_over_a_removed_key() {
+    let db = database().await;
+    let run_7 = small(7);
+    run_7.write(&db).await;
+    let mut left = items(&run_7);
+    left.retain(|key| ![8, 11].contains(&key.position));
+    run(&db, "DELETE FROM rank WHERE position IN (8, 11)").await;
+    let q = query(&db).await.ranking(true);
+    for limit in [1, 2, 3, 7, 10, 12] {
+        let (mut found, mut after) = (Vec::new(), None);
+        loop {
+            let doc = page(&q, &RankAsk::default(), limit, after.as_deref()).await;
+            found.extend(doc.items);
+            after = doc.page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found, left, "{limit}");
+    }
+}
+
 // Property: a walk of every page size gives each key once, over the end of the keys above 1 / nodes too. A walk that
 // began before a newer run came ends in its own run, and is refused when that run is gone; so are a cursor whose
 // position no page gave, one cut by hand and one of another filter. Source of truth: the rows of the fixtures.

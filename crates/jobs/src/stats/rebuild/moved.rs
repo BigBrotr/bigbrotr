@@ -519,7 +519,7 @@ impl Group<'_> {
         session
             .change(self.job, table, |row| row.state = State::Rebuilding)
             .await?;
-        place::exchange(self.job.store, next).await?;
+        place::exchange(self.job.store, next, self.day.into()).await?;
         session
             .change(self.job, table, |row| {
                 row.state = State::Ok;

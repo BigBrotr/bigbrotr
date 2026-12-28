@@ -1451,7 +1451,7 @@ CREATE TABLE IF NOT EXISTS rank_runs (
   nodes        UInt32 COMMENT 'Keys of an edge and the seeds.' CODEC(ZSTD(3)),
   listed       UInt32 COMMENT 'Nodes whose follow list at the cut has known tags.' CODEC(ZSTD(3)),
   dangling     UInt32 COMMENT 'Nodes that follow nobody.' CODEC(ZSTD(3)),
-  edges        UInt64 COMMENT 'Follows at the cut.' CODEC(ZSTD(3)),
+  edges        UInt64 COMMENT 'Follows at the cut, without those of an author who was removed.' CODEC(ZSTD(3)),
   aged_lists   UInt32 COMMENT 'Listed nodes whose list is older than 365 days at the cut.' CODEC(ZSTD(3)),
   passes       UInt16 COMMENT 'Passes of the computation.' CODEC(ZSTD(3)),
   l1           Float64 COMMENT 'Change of the scores in the last pass.' CODEC(ZSTD(3)),
@@ -4048,10 +4048,11 @@ WITH
   event.1 AS known, event.2 AS gone, event.3 AS ca, event.4 AS k, event.5 AS author, event.7 AS expires,
   toYYYYMM(toDateTime(least(ca, 4294967295), 'UTC')) AS month,
   -- the actions that removed the event or its sightings: how many, the last start day of one that still runs (0: none
-  -- runs), and the newest. An id row names the event, so it holds also when no table knows the id any more. A kind row
-  -- with no month and an author row end at their start: a body that is here and newer came after them.
+  -- runs), and the newest, where one that found nothing, so names no table, comes after every other. An id row names the
+  -- event, so it holds also when no table knows the id any more. A kind row with no month and an author row end at their
+  -- start: a body that is here and newer came after them.
   (SELECT (count(), toUInt16(toDate(maxIf(at, state = 'running'), 'UTC')),
-           argMax((id, toString(what), toUnixTimestamp64Milli(at)), id))
+           argMax((id, toString(what), toUnixTimestamp64Milli(at)), (notEmpty(tables), id)))
    FROM bigbrotr.prune_log FINAL
    WHERE if(what = 'id', position(arg, concat('"', lower(hex(eid)), '"')) > 0,
             known = 1 AND multiIf(

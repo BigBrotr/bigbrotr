@@ -1191,6 +1191,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         sightings: Sightings::none(MissingWord::NotRead),
         // `view` fills it: no rule judges it.
         imported: None,
+        // In ClickHouse too.
+        prune: None,
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
