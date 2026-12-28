@@ -9,12 +9,12 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
 use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round, Stays};
 use bigbrotr_jobs::stats::run::Job;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -944,6 +944,90 @@ async fn few_rows_stay() {
     rig.removes(&four, at + 4 * DAY, "2026-01").await;
     assert_eq!(rig.announced().await, None);
     rig.holds_all_but(&["202601", "202602"]).await;
+}
+
+// Property: a month that a round removes keeps the newest profile of an author, with its sighting and its transition, and
+// loses the one before it. No later round announces that month for what stays, with a duration or with a size under all
+// data, and the plan counts it among the data. Source of truth: docs/spec/data.md#present-state, and the two profiles
+// signed here.
+#[tokio::test]
+async fn a_profile_stays() {
+    let mut rig = Rig::new().await;
+    let author = &keys()[0];
+    let profile = |day: u64| {
+        let at = MONTHS[0].1 + day * DAY;
+        signed(author, at, Kind(0), Vec::new(), format!("profile {day}"))
+    };
+    rig.arrive("once", vec![profile(3)], SEAL_MS).await;
+    rig.arrive("stays", vec![profile(4)], SEAL_MS).await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+    rig.holds_all_but(&["202601", "once"]).await;
+    rig.removes(&keep, JULY + 2 * DAY, "2026-02").await;
+    let plan = rig.quiet(&keep, JULY + 3 * DAY).await;
+    assert_eq!(plan.next, removal("2026-03", JULY + 32 * DAY));
+    assert_eq!(rig.announced().await, None);
+
+    rig.rebuilt().await;
+    let keep = size(rig.bytes().await - 1);
+    rig.quiet(&keep, JULY + 4 * DAY).await;
+    let row = announced("2026-03", JULY + 5 * DAY, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&keep, JULY + 5 * DAY, "2026-03").await;
+    rig.holds_all_but(&["202601", "202602", "202603", "once"])
+        .await;
+    let keep = size(1);
+    let over = rig.bytes().await;
+    let plan = rig.quiet(&keep, JULY + 6 * DAY).await;
+    assert_eq!((plan.asked, plan.next), (false, None));
+    assert!(
+        plan.above
+            .is_some_and(|above| above.abs_diff(over) < over / 10)
+    );
+}
+
+// Property: a month below the bottom that holds only what history asks there is no removal: a profile, the one that it
+// replaced and a request to vanish come for 2025-03, and no round announces or takes that month, copies its statistics or
+// queues a rebuild. With one note it goes as any other, and leaves the newest profile and its request. Failing input: a
+// record whose `since` lies years above the oldest profile, and `keep` as a duration. Source of truth:
+// docs/spec/config.md#keep, and the events signed here.
+#[tokio::test]
+async fn a_month_of_the_present_state_is_no_removal() {
+    let mut rig = Rig::of(600).await;
+    let author = &keys()[0];
+    let at = month("2025-03").start_s();
+    let sign = |day: u64, kind: u16, tags: Vec<Vec<String>>| {
+        signed(
+            author,
+            at + day * DAY,
+            Kind(kind),
+            tags,
+            format!("day {day}"),
+        )
+    };
+    let newest = sign(4, 0, Vec::new());
+    let every = vec![vec!["relay".to_owned(), "ALL_RELAYS".to_owned()]];
+    let below = vec![newest, sign(5, 62, every)];
+    rig.arrive("stays", below, SEAL_MS).await;
+    rig.arrive("once", vec![sign(3, 0, Vec::new())], SEAL_MS)
+        .await;
+    let keep = months(6);
+    let plan = rig.quiet(&keep, JULY).await;
+    assert!(!plan.asked, "{plan:?}");
+    assert_eq!(rig.announced().await, None);
+    assert_eq!(rig.log().await, []);
+    let queued = "SELECT count(*) FROM job WHERE name LIKE 'rebuild:%' AND state <> 'done'";
+    let queued = rig.db.postgres().query_one(queued, &[]).await.unwrap();
+    assert_eq!(queued.get::<_, i64>(0), 0);
+
+    rig.arrive("once", synthetic_at(1, at + 6 * DAY), SEAL_MS)
+        .await;
+    rig.quiet(&keep, JULY + DAY).await;
+    let row = announced("2025-03", JULY + 2 * DAY, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&keep, JULY + 2 * DAY, "2025-03").await;
+    rig.holds_all_but(&["once"]).await;
 }
 
 // Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before

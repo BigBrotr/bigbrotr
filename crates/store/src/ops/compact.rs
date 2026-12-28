@@ -596,7 +596,8 @@ pub async fn snapshot(store: &Store) -> Result<u64, Error> {
         .query(
             "SELECT table, partition_id, min_block_number, max_block_number, rows FROM system.parts \
              WHERE active AND rows > 0 AND NOT has_lightweight_delete AND database = currentDatabase() AND table IN \
-               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
+               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record' \
+                AND NOT endsWith(name, '_next')) \
              ORDER BY table, partition_id, min_block_number",
         )
         .fetch_all()

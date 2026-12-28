@@ -1115,9 +1115,9 @@ fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String
 // Property: a row of `delay_first` in a month that stays needs the other events of its burst, which can be in a removed
 // month. So after `prune --before 2024-11` both forms of its rebuild say that rows of other months can go, the plan of
 // `--drop-removed` though no row of October is in the table; with no month removed neither says so. A row of `relay_lag` or
-// `relay_first` needs the relay list of its author, and the prune took that of October from the record alone: the row of
-// December stays as it was after a rebuild of the lists and of both. Source of truth: docs/spec/statistics.md#delay-first,
-// #write-relay-span and docs/spec/cli.md#rebuild.
+// `relay_first` needs the relay list of its author, and the prune took that of October, which a list of January replaced,
+// from the record alone: the row of December stays as it was after a rebuild of the lists and of both. Source of truth:
+// docs/spec/statistics.md#delay-first, #write-relay-span and docs/spec/cli.md#rebuild.
 #[tokio::test]
 async fn rows_that_need_a_removed_month() {
     const OCTOBER: u64 = NOVEMBER - 31 * 86_400;
@@ -1128,16 +1128,18 @@ async fn rows_that_need_a_removed_month() {
     const FIRST: &str = "SELECT concat(toString(declared), ' ', toString(sum(arrived_live))) FROM relay_first FINAL \
                          WHERE toYYYYMM(month) = 202412 GROUP BY declared";
     let (db, collect) = observed().await;
-    record::ch(
-        &db,
-        &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
-             VALUES (10002, unhex('{}'), {OCTOBER}, unhex('{}'), [['r', '{A}']], 0, 'full', {INS})",
-            record::hex_of(0xaa, 0),
-            record::hex_of(0xee, 99)
-        ),
-    )
-    .await;
+    for (n, at) in [(99, OCTOBER), (98, JANUARY + 86_400)] {
+        record::ch(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+                 VALUES (10002, unhex('{}'), {at}, unhex('{}'), [['r', '{A}']], 0, 'full', {INS})",
+                record::hex_of(0xaa, 0),
+                record::hex_of(0xee, n)
+            ),
+        )
+        .await;
+    }
     let of_author = async || rows(&db, LAG).await.contains("202412 1");
     let first = async || rows(&db, FIRST).await;
     for of in [
@@ -1173,7 +1175,7 @@ async fn rows_that_need_a_removed_month() {
     let shown = ran(&db, &collect, &["rebuild", "delay_first"]).await;
     assert!(shown.starts_with(OTHERS), "{shown}");
     let lists = "SELECT toString(count()) FROM events WHERE kind = 10002";
-    assert_eq!(rows(&db, lists).await, BTreeSet::from(["0".to_owned()]));
+    assert_eq!(rows(&db, lists).await, BTreeSet::from(["1".to_owned()]));
     for of in [
         &["rebuild", "write_relay_span"],
         &["rebuild", "relay_lag"],

@@ -135,6 +135,8 @@ fn union(mut windows: Vec<Window>) -> Vec<Window> {
 #[derive(Debug, PartialEq)]
 struct Said {
     covered: Vec<Window>,
+    /// The windows of the sessions that asked the present state of people alone.
+    present: Vec<Window>,
     /// The refused tops, each with its status and the newest start.
     refused: BTreeMap<(u8, u64), i64>,
     recovered: Vec<Window>,
@@ -149,6 +151,7 @@ impl From<History> for Said {
             refused: h.refused.iter().map(of).collect(),
             top: h.top(),
             covered: h.covered(None),
+            present: h.present(None),
             recovered: h.recovered,
             revisited: h.revisited,
         }
@@ -160,8 +163,10 @@ impl From<History> for Said {
 fn said(rows: &[Row], relay: u32) -> Said {
     let closed = |r: &Row| r.relay == relay && r.status != "open" && r.t_to > 0;
     let rows: Vec<Row> = latest(rows).into_iter().filter(closed).collect();
+    let (present, every): (Vec<&Row>, Vec<&Row>) =
+        (rows.iter().filter(|r| history(r))).partition(|r| r.filter.contains(r#""present":true"#));
     let (revisits, asks): (Vec<&Row>, Vec<&Row>) =
-        (rows.iter().filter(|r| history(r))).partition(|r| r.filter.contains(r#""revisit":true"#));
+        (every.iter()).partition(|r| r.filter.contains(r#""revisit":true"#));
     let covers = |r: &&Row| {
         (r.t_from < r.t_to).then_some(Window {
             t_from: r.t_from,
@@ -170,7 +175,7 @@ fn said(rows: &[Row], relay: u32) -> Said {
     };
     let covered = union(asks.iter().chain(&revisits).filter_map(covers).collect());
     let mut refused = BTreeMap::new();
-    for r in &asks {
+    for r in asks.iter().chain(&present) {
         if r.filter.contains(r#""retry":true"#) {
             continue;
         }
@@ -206,6 +211,7 @@ fn said(rows: &[Row], relay: u32) -> Said {
         revisited: revisits.iter().filter_map(covers).map(|w| w.t_to).max(),
         top: first.map(|r| r.t_to),
         covered,
+        present: union(present.iter().filter_map(covers).collect()),
     }
 }
 
@@ -381,10 +387,22 @@ fn cases() -> Vec<Row> {
         filter: r#"{"since":1400,"until":1499,"retry":true}"#.to_owned(),
         ..req(17, 1, 1_500, 1_500, AT - 5 * H, "refused_auth")
     });
+    // The present state of people: apart from what the others covered, but a refusal counts as any other.
+    let present = |r: Row| Row {
+        filter: r#"{"kept":[[0,0],[3,3],[10002,10002]],"present":true}"#.to_owned(),
+        ..r
+    };
+    rows.extend([
+        present(req(18, 1, 10, 90, AT - 40 * H, "ok")),
+        present(req(19, 1, 90, 120, AT - 3 * H, "ok")),
+        present(req(32, 1, 5, 5, AT - 4 * H, "refused_age")),
+        present(req(33, 3, 10, 20, AT - 4 * H, "ok")),
+    ]);
     rows
 }
 
-// Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
+// Property: per relay, the union of the written windows of the closed history sessions, apart from it that of those that
+// asked the present state of people alone (`"present":true`), which give the relay no top, the tops that `refused_age`,
 // `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
 // with a key (`"retry":true`), the top of the first history session with an answer, and the bytes of the sessions that
 // ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
@@ -426,7 +444,14 @@ async fn reads_sessions() {
         ((Status::RefusedAuth, 1_000), AT - 7 * H),
         ((Status::RefusedSize, 2_000), AT - 8 * H),
         ((Status::RefusedAge, 3_000), AT - 9 * H),
+        ((Status::RefusedAge, 5), AT - 5 * H),
     ];
+    let present = Window {
+        t_from: 10,
+        t_to: 120,
+    };
+    assert_eq!(first.present, [present]);
+    assert_eq!(said(&rows, 3).top, None);
     assert_eq!(
         first.refused,
         BTreeMap::from(refused.map(|((s, top), at)| ((u8::from(s), top), at)))
@@ -595,7 +620,8 @@ mod ram {
         relay: usize,
         method: SessionMethod,
         recovery: bool,
-        revisit: bool,
+        /// What its `filter` says of it.
+        mark: &'static str,
         /// The hours of the asked window, and how many of them the session covers from the top.
         top: u64,
         hours: u64,
@@ -612,7 +638,7 @@ mod ram {
             relay,
             method: SessionMethod::Req,
             recovery: false,
-            revisit: false,
+            mark: "",
             top: 30,
             hours: 4,
             reached: 4,
@@ -649,22 +675,30 @@ mod ram {
             SessionMethod::Neg,
             SessionMethod::Live,
         ]);
+        let mark = prop::sample::select(vec![
+            "",
+            r#","revisit":true"#,
+            r#","kept":[[0,0],[3,3]],"present":true"#,
+        ]);
         (
-            (0..RELAYS, method, prop::bool::weighted(0.3), any::<bool>()),
+            (0..RELAYS, method, prop::bool::weighted(0.3), mark),
             (1..40_u64, 1..8_u64, 0..=8_u64),
             (status, 0..1_000_u64, prop::bool::weighted(0.2)),
         )
             .prop_map(
                 |(
-                    (relay, method, recovery, revisit),
+                    (relay, method, recovery, mark),
                     (top, hours, reached),
                     (status, bytes, cold),
                 )| {
                     Draw {
                         relay,
                         method,
-                        recovery: recovery && method == SessionMethod::Req,
-                        revisit,
+                        // No recovery asks the present state.
+                        recovery: recovery
+                            && method == SessionMethod::Req
+                            && !mark.contains("present"),
+                        mark,
                         top,
                         hours,
                         reached,
@@ -698,7 +732,7 @@ mod ram {
             _ => (hour(d.top + d.hours.min(d.reached)), end),
         };
         let until = if d.recovery { end } else { end - 1 };
-        let mark = if d.revisit { r#","revisit":true"# } else { "" };
+        let mark = d.mark;
         SessionRow {
             method: d.method,
             filter: format!(r#"{{"since":{since},"until":{until}{mark}}}"#),
@@ -2016,14 +2050,14 @@ async fn revisits_apart() {
     );
 }
 
-// Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
-// `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
-// newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
-// more than one of them. `audited_parts` gives the audit that stopped above the bottom alone. Neither a walk, a revisit
-// of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
-// earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
-// whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
-// docs/spec/collect.md#audit-schedule and #spot-checks.
+// Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is
+// what `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of
+// the newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window
+// over more than one of them. `audited_parts` gives the audit that stopped above the bottom alone. Neither a walk, a
+// revisit of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom
+// nor an earlier one is it, and neither is a session of the present state of people. `last_ok` is the newest history
+// session of a relay that ended `ok` and started before an instant, whatever its method. Read as the user `collect`.
+// Source of truth: the rows below, by hand from docs/spec/collect.md#audit-schedule and #spot-checks.
 #[tokio::test]
 async fn audits_apart() {
     let db = TempDb::new().await;
@@ -2056,6 +2090,8 @@ async fn audits_apart() {
             t_to: november + 1,
             ..row(12, 4, "neg", "{}", october - 1, 4, "ok")
         },
+        // It compared three kinds.
+        row(13, 5, "neg", r#"{"present":true}"#, october, 4, "ok"),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -2089,7 +2125,7 @@ async fn audits_apart() {
         Some(hour(11))
     );
     assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
-    assert_eq!(collect.last_ok(RelayId(5), hour(0)).await.unwrap(), None);
+    assert_eq!(collect.last_ok(RelayId(6), hour(0)).await.unwrap(), None);
 }
 
 // Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the
