@@ -83,12 +83,13 @@ pub struct Beside {
 
 /// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state and by
 /// network, then `checks`, the state log and what `outward` has on. `pools` are those of the census (`[census]
-/// canary`, the seed list of its release), so the pool is the one that its probe had.
+/// canary`, the seed list of its release), so the pool is the one that its probe had. `measured` is the list of
+/// `[collect] relays`.
 pub async fn beside(
     store: &Store,
     s: &CensusStatus,
     pools: &mut Pools,
-    outward: &Outward,
+    (outward, measured): (&Outward, &Relays),
     as_of_ms: i64,
 ) -> Result<Beside, LookupError> {
     let registry = store.census_relays().await?.relays;
@@ -120,7 +121,7 @@ pub async fn beside(
     };
     let (own_events, not_announced) = match outward.publish {
         true => {
-            let silent = not_announced(store, &registry, outward, now).await?;
+            let silent = not_announced(store, &registry, (outward, measured), now).await?;
             (Some(store.own_events(now).await?), Some(silent))
         }
         false => (None, None),
@@ -149,12 +150,13 @@ pub async fn beside(
     })
 }
 
-/// The `active` relays that are checked too rarely to be announced and have no live socket of collect that would carry
-/// their event (`nip66::announced`): of these no event says whether they are up.
+/// The `active` relays that `measured` does not hold, which no role asks, and those that are checked too rarely to be
+/// announced and have no live socket of collect that would carry their event (`nip66::announced`): of these no event
+/// says whether they are up.
 async fn not_announced(
     store: &Store,
     registry: &[CensusRelay],
-    outward: &Outward,
+    (outward, measured): (&Outward, &Relays),
     now: SystemTime,
 ) -> Result<u64, bigbrotr_store::Error> {
     // With every kind at `skip` the socket states of the rows are those of an earlier file.
@@ -165,8 +167,12 @@ async fn not_announced(
     };
     let on = active_on(registry);
     let part = pace::host_part(outward.collects);
+    let listed = measured.urls().map(HashSet::<&str>::from_iter);
     let active = registry.iter().filter(|r| r.state == RelayState::Active);
     let silent = active.filter(|r| {
+        if listed.as_ref().is_some_and(|l| !l.contains(r.url.as_str())) {
+            return true;
+        }
         let relays = on.get(&r.host).copied().unwrap_or(1);
         let interval_s = outward
             .own_hosts
@@ -579,8 +585,8 @@ pub struct Publish {
     /// Their sends that wait for a first try or a retry.
     pub waiting: Option<u64>,
     // docs/spec/nip66.md#cadence.
-    /// The `active` relays that get no event, up or not: their host has so many relays that each is checked less often
-    /// than every 2 h, and collect holds no live socket to them.
+    /// The `active` relays that get no event, up or not: `[collect] relays` is a list without them, or their host has so
+    /// many relays that each is checked less often than every 2 h, and collect holds no live socket to them.
     pub not_announced: Option<u64>,
     /// Their sends by relay, the most refused first; `[]` while it is off.
     pub relays: Vec<PublishRelay>,

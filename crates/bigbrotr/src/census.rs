@@ -318,7 +318,7 @@ pub(crate) async fn document(
         .census_status(measured, SystemTime::now(), false)
         .await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, &outward, as_of).await?;
+    let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;
     let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
     Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))
 }
