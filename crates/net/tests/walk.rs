@@ -121,7 +121,8 @@ proptest! {
     /// Rule 7: walks that the credit stops after one whole page each, each from where the one before stopped, end: they cover
     /// the window second by second, bring every event of it, and at most every second one covers nothing, the one that
     /// saw a second first. No page of `page` events lies inside one second here: such a second takes a walk with more
-    /// pages. The bound of the walks is two for each second with events, and the last one.
+    /// pages. The relay cuts at `page`, and that is known. The bound of the walks is two for each second with events, and
+    /// the last one.
     #[test]
     fn one_page_a_walk_gets_on(events in relay_content(), page in 2..=500usize, w in window()) {
         let mut seconds: HashMap<u64, usize> = HashMap::new();
@@ -130,7 +131,7 @@ proptest! {
             .filter(|e| {
                 let n = seconds.entry(e.created_at).or_default();
                 *n += 1;
-                *n < page.min(20)
+                *n < page
             })
             .collect();
         let relay = FakeRelay::new(&events, page);
@@ -174,20 +175,25 @@ proptest! {
         }
     }
 
-    /// Rules 2 and 7: whatever the relay cuts its answers at (20 events or more, unknown to the first walk), and wherever the
-    /// credit stops each walk, after some whole pages or in the middle of one, what the walks cover is read or named: every
-    /// event of a covered second came, or its second is a gap. A restart of collect loses where a walk stopped, at random.
+    /// Rules 2 and 7: whatever the relay cuts its answers at (unknown to the first walk), and wherever the credit stops each
+    /// walk, after some whole pages or in the middle of one, what the walks cover is read or named: every event of a covered
+    /// second came, or its second is a gap. The look below a second in doubt goes out or not, and a restart of collect loses
+    /// where a walk stopped, at random. The one exception is rule 2 itself: under 20 events of the last second of a window
+    /// that has nothing below count as all of it.
     #[test]
     fn stopped_walks_claim_what_they_read(
         events in relay_content(),
-        cut in 20..=600usize,
+        cut in prop_oneof![1..20usize, 20..=600usize],
         w in window(),
-        stops in collection::vec((0..5usize, proptest::option::of(0..600usize), any::<bool>()), 40),
+        stops in collection::vec(
+            (0..5usize, proptest::option::of(0..600usize), any::<bool>(), any::<bool>()),
+            40,
+        ),
     ) {
         let relay = FakeRelay::new(&events, cut);
         let (mut left, mut ids, mut gaps) = (w, HashSet::new(), HashSet::new());
         let (mut page, mut kept, mut came, mut seam) = (PAGE_START, None, None, None);
-        for (pages, half, restarts) in stops {
+        for (pages, half, looks, restarts) in stops {
             let mut walk = Walk::new(left, None, kept.unwrap_or(page));
             if kept.is_none() {
                 walk = walk.up_to(PAGE_MAX);
@@ -196,10 +202,13 @@ proptest! {
             if let Some(seam) = &seam {
                 walk = walk.goes_on(seam);
             }
-            let mut whole = 0;
+            let (mut whole, mut stopped) = (0, false);
             let end = loop {
                 match walk.next() {
-                    Step::Request(f) if whole >= pages => {
+                    // A page that was cut takes the socket with it.
+                    Step::Request(_) if stopped && (half.is_some() || !looks) => walk.on_no_credit(),
+                    Step::Request(f) if whole >= pages && !stopped => {
+                        stopped = true;
                         if let Some(half) = half {
                             let got = relay.answer(&f);
                             let got = &got[..half.min(got.len().saturating_sub(1))];
@@ -220,9 +229,11 @@ proptest! {
                 }
             };
             gaps.extend(end.saturated.iter().map(|g| g.second));
+            let inside = events.iter().filter(|e| asked(e, left, None));
+            let last = inside.map(|e| e.created_at).min().filter(|_| cut < 20);
             for e in events.iter().filter(|e| end.window.contains(e.created_at)) {
                 prop_assert!(
-                    ids.contains(&e.id) || gaps.contains(&e.created_at),
+                    ids.contains(&e.id) || gaps.contains(&e.created_at) || last == Some(e.created_at),
                     "{:?} covers {:?}, which did not come", end.window, e
                 );
             }
@@ -3680,6 +3691,60 @@ fn answered_by(
     }
 }
 
+/// Rules 2 and 7: the credit stops a walk right after a second came twice, with 10 events and no larger answer before. The
+/// walk looks below it with one small page first. A relay that cuts at 10 has more below, so the walk does not cover that
+/// second; one that has no more is read to the end of the window. With no answer to that page, or none allowed, the second
+/// is not covered. Source of truth: the two relays, by hand.
+#[test]
+fn stop_after_a_second_of_few_events() {
+    let s = 1_000;
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let above = Window { t_from: s + 1, ..w };
+    let second = |count: u64| (0..count).map(|n| ev(n, s, 1));
+    let below = (0..5).map(|n| ev(100 + n, 900, 1));
+    let cut = FakeRelay::new(&second(40).chain(below).collect::<Vec<_>>(), 10);
+    let whole = FakeRelay::new(&second(10).collect::<Vec<_>>(), 500);
+    let in_doubt = |relay: &FakeRelay| {
+        let mut walk = Walk::new(w, None, PAGE_START).up_to(PAGE_MAX);
+        for _ in 0..2 {
+            let page = relay.answer(&request(&walk));
+            assert_eq!(page.len(), 10);
+            walk.on_page(&page, true);
+        }
+        walk
+    };
+    let end = |walk: &mut Walk| loop {
+        match walk.next() {
+            Step::Check { .. } => walk.on_check(CheckResult::Passed),
+            Step::Done(end) => break (end.status, end.window),
+            Step::Request(f) => panic!("one page more: {f:?}"),
+        }
+    };
+    for (relay, want) in [(&cut, (Status::NoCredit, above)), (&whole, (Status::Ok, w))] {
+        let mut walk = in_doubt(relay);
+        walk.on_no_credit();
+        let look = request(&walk);
+        assert_eq!((look.since, look.until, look.limit), (0, s - 1, 20));
+        walk.on_page(&relay.answer(&look), true);
+        if matches!(walk.next(), Step::Request(_)) {
+            walk.on_no_credit();
+        }
+        assert_eq!(end(&mut walk), want);
+
+        let mut walk = in_doubt(relay);
+        walk.on_no_credit();
+        walk.on_no_credit();
+        assert_eq!(end(&mut walk), (Status::NoCredit, above));
+
+        let mut walk = in_doubt(relay);
+        walk.on_last_page();
+        assert_eq!(end(&mut walk), (Status::NoCredit, above));
+    }
+}
+
 /// Rules 2 and 7: page 100 brings the regular check, and it gives the same 113 events of one second as the page before it,
 /// which no page of this relay passed: only the next page can show a cut there. So the check leaves that second out, and a
 /// walk that ends before the next page does not cover it, whatever ends it; a next page with more names it. Source of truth:
@@ -3713,7 +3778,15 @@ fn regular_check_claims_no_second_in_doubt() {
         walk.on_check(CheckResult::Passed);
         (walk, second)
     };
-    for end in [Walk::on_no_credit, Walk::on_silence, Walk::on_refused] {
+    let ends: [fn(&mut Walk); 3] = [
+        |walk| {
+            walk.on_no_credit();
+            walk.on_no_credit();
+        },
+        Walk::on_silence,
+        Walk::on_refused,
+    ];
+    for end in ends {
         let (mut walk, second) = in_doubt();
         end(&mut walk);
         let Step::Done(end) = walk.next() else {
@@ -4142,6 +4215,33 @@ async fn event_larger_than_a_part_of_the_quota() {
     let turns = &got[0];
     assert!(turns.iter().skip(1).all(|t| t.moved > 0), "{turns:?}");
     assert_eq!(turns.iter().map(|t| t.moved).sum::<u64>(), EVENTS);
+}
+
+/// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy. The walk gets the
+/// same 3 twice, and nothing larger ever came, so it looks below them with one page of 20 events and a permit past the
+/// credit: it reads the relay to the end of the window, and gives the permit back. Source of truth: the corpus.
+#[tokio::test(start_paused = true)]
+async fn look_below_a_second_goes_out_at_credit_0() {
+    let corpus: Vec<_> = [800, 801, 802]
+        .map(|bytes| fixtures::sized_at(bytes, SYNTHETIC_BASE + 50))
+        .to_vec();
+    let net = replay(config_replay(corpus, Vec::new())).await;
+    let mut run = spawn_at(Some(net.addr(0)), None);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 100,
+    };
+    run.actor.history(w, Class::Paged, SessionId(101), None);
+    let end = loop {
+        match run.next().await {
+            Report::Copy { .. } => _ = run.pool.credit().set(0),
+            Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+            Report::SessionEnd(end) => break end,
+            _ => {}
+        }
+    };
+    assert_eq!((end.status, end.window, end.found), (Status::Ok, w, 3));
+    assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
 /// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and below the one or three small events of its
