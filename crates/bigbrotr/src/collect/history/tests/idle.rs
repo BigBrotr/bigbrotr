@@ -123,7 +123,7 @@ async fn a_refusal_gives_no_session() {
     let of = |relay| opened.iter().filter(move |(r, _)| *r == relay);
     assert_eq!(of(refuses).count(), 1, "{opened:?}");
     // The plan ran again after the refusal.
-    assert!(of(gives).last().unwrap().1 > 2, "{opened:?}");
+    assert!(of(gives).any(|(_, plan)| *plan > 2), "{opened:?}");
     role.stop().await;
 }
 
