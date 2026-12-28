@@ -24,7 +24,7 @@ on:
   push:
     tags: ["v*.*.0"]
   release:
-    types: [published]
+    types: [published, released]   # released: also a pre-release that becomes a full release
   schedule:
     - cron: "23 5 3 * *"
   workflow_dispatch:
