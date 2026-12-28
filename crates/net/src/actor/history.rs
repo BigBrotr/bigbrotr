@@ -831,7 +831,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .max(self.ctx.shared.limits.message_max.saturating_mul(2))
     }
 
-    /// A page brought `events` in `bytes`, one that was cut with the event that did not fit. The quarter is for a next page with somewhat larger events (start value): with the mean alone each second page would not fit.
+    /// A page brought `events` in `bytes`, one that was cut with the event that did not fit. The quarter is for a next page
+    /// with somewhat larger events (start value): with the mean alone each second page would not fit.
     fn measured(&mut self, events: usize, bytes: u64) {
         let mean = usize::try_from(bytes)
             .unwrap_or(usize::MAX)
