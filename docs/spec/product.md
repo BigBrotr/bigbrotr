@@ -145,7 +145,7 @@ Constraints are not users. Little disk, a shared machine, a monthly traffic cap 
 |---|---|---|
 | Little disk | the time window, not the kinds: `--since`, then `keep` by size (v0.4) | [config.md#example-small-disk](config.md#example-small-disk) |
 | A machine shared with other services | `--memory`: it defaults to the need, never to a share of the RAM; with less memory, fewer relays live or `--relays seeds:N` | [config.md#example-shared](config.md#example-shared) |
-| A monthly traffic cap | `transfer_per_month`; `init` and `config check` print the expected live traffic next to it | [config.md#resources](config.md#resources) |
+| A monthly traffic cap | `transfer_per_month`: it holds for live too, with fewer relays live and the others read each hour or each day; `init` and `config check` print the expected live traffic next to it | [config.md#resources](config.md#resources) |
 | Small memory | the smallest supported memory is what the services need together, `"3GB"` at the default keys, which holds the best 63 relays of the seed list with their full history pool (`--relays seeds:63`), and 107 live sockets for the whole network; below it `config check` refuses, and on a machine with less available memory `init` writes nothing and exits 2 | [config.md#defaults](config.md#defaults) |
 
 The first answer of each, with the command that gives it:

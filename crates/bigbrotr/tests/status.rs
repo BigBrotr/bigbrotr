@@ -76,7 +76,7 @@ fn ms(t: SystemTime) -> i64 {
 fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
+        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
@@ -282,7 +282,7 @@ async fn document_from_rows() {
     );
 }
 
-// status::relays_and_backup_parts. Property: `status relays` names a relay of the daily revisit, a paused host with the
+// status::relays_and_backup_parts. Property: `status relays` names a relay out of live, a paused host with the
 // answer that refused, and a relay in backoff with its last error, each in its own group, and `status backup` the error
 // of the last backup beside the one that is complete; both read PostgreSQL alone, in a session that may only read. A
 // relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. The
@@ -414,7 +414,7 @@ async fn relays_and_backup_parts() {
     assert_eq!(doc["backoff"][0]["attempts"], 4);
     let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
     for line in [
-        "daily\twss://small.example.net\tover the limit of live relays at one address\n",
+        "not live\twss://small.example.net\tover the limit of live relays at one address\n",
         "waiting\tpaused.example.net\twaits (rate limit)\t429\tends in ",
         "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
@@ -427,7 +427,7 @@ async fn relays_and_backup_parts() {
         text.contains("\nbackoff\twss://down.example.net\t"),
         "{text}"
     );
-    for none in ["\ndaily\t", "\nwaiting\t", "\nspent\t"] {
+    for none in ["\nnot live\t", "\nwaiting\t", "\nspent\t"] {
         assert!(!text.contains(none), "{none}: {text}");
     }
 

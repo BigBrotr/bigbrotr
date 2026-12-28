@@ -180,6 +180,27 @@ impl Store {
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
     }
 
+    /// The bytes that each relay sends live in a day (docs/spec/flow.md#live-cap): the mean of the last 7 days in which it
+    /// was live, of its closed live sessions of the last 90 days. A session that a kill cut has no count, so it says
+    /// nothing: every other one has the bytes of its `EOSE` at least. A relay that was live for less than an hour is not
+    /// here.
+    pub async fn live_day_bytes(&self) -> Result<HashMap<RelayId, u64>, Error> {
+        let rows: Vec<(u32, u64)> = self
+            .clickhouse()
+            .query(
+                "SELECT relay, toUInt64(sum(bytes) * 86400 / sum(s)) FROM ( \
+                   SELECT relay, bytes, ended, dateDiff('second', started, ended) AS s, \
+                     max(ended) OVER (PARTITION BY relay) AS last \
+                   FROM sessions FINAL \
+                   WHERE method = 'live' AND status != 'open' AND bytes > 0 AND started >= now() - INTERVAL 90 DAY) \
+                 WHERE ended > last - INTERVAL 7 DAY GROUP BY relay HAVING sum(s) >= 3600",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the live bytes of each relay"))?;
+        Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
+    }
+
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
     /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
     /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
