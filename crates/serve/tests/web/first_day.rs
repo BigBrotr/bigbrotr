@@ -12,9 +12,11 @@ use bigbrotr_core::{KindRuns, Level, unix_ms};
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::web;
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lane;
@@ -99,6 +101,10 @@ pub(crate) async fn first_hour() -> TempDb {
     );
     ch(&db, &sighted).await;
     recorded::located(&db).await;
+    // the data are of this minute too: a page of months ends with the month of the data
+    let written = "UPDATE batch SET w = $1";
+    let now = SystemTime::now();
+    db.postgres().execute(written, &[&now]).await.unwrap();
 
     collecting(&db).await;
     db.postgres()
@@ -199,6 +205,258 @@ async fn first_hour_has_numbers() {
         "{text}"
     );
     assert!(!coverage.iter().any(|t| t.is("filters")), "{text}");
+}
+
+/// The labels and the numbers of the tiles of a page, in their order.
+fn tiles(page: &[Tag]) -> Vec<(String, String)> {
+    let of = |class: &str| -> Vec<String> {
+        let mut found = Vec::new();
+        for at in (0..page.len()).filter(|at| page[*at].is(class)) {
+            let end = page[at..].iter().position(|tag| tag.name == "/p").unwrap();
+            found.push(words(&page[at..at + end]));
+        }
+        found
+    };
+    of("fig-label").into_iter().zip(of("fig-num")).collect()
+}
+
+// Property (`web::home_in_the_first_hour`): with no closed day the home has the new events by hour, those of the document of
+// the hours with the hour of now, and says since when; the largest kinds with the same time, the relays that are up now, and
+// the hour of the first statistics. Before the first row of an hour there is no empty chart. Source of truth:
+// `/v1/status/hours`, `/v1/status` and `/v1/stats` over the same socket, and the rows written here.
+#[tokio::test]
+async fn home_in_the_first_hour() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let text = words(&tags(get(addr, "/").await.text()));
+    assert!(!text.contains("New events by hour"), "{text}");
+
+    // the record began now, so its first day is counted in the coming night
+    ch(&db, "TRUNCATE TABLE config_log").await;
+    let began = r#"INSERT INTO config_log (at, provenance, levels, since) VALUES (now64(3), 'all', '{"default":"full"}', 0)"#;
+    ch(&db, began).await;
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    for (ago, events) in [(2, 1), (1, 3), (0, 5)] {
+        let hour = Hour {
+            at: SystemTime::now() - Duration::from_secs(ago * 3_600),
+            tables: 1_000,
+            disk_free: None,
+            memory: None,
+            events: Some(events),
+            delay_ms: None,
+        };
+        assert!(c.put_hour(&hour).await.unwrap());
+    }
+    let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
+    let status = asked(addr, "/v1/status", OPS).await.ok();
+    let first = asked(addr, "/v1/stats", OPS).await.ok()["first_count"]["at_ms"].clone();
+    let moment = |ms: &serde_json::Value| {
+        let s = ms.as_i64().unwrap() / 1000;
+        bigbrotr_core::time::created(u64::try_from(s).unwrap())
+    };
+    let since = &moment(&status["seen"]["since_ms"])[11..16].to_owned();
+    let events: Vec<&serde_json::Value> = hours["items"].as_array().unwrap().iter().collect();
+    let events: Vec<String> = events
+        .iter()
+        .filter_map(|item| item["events"].as_u64())
+        .map(bigbrotr_core::doc::thousands)
+        .collect();
+    assert_eq!(events[..2], ["2", "2"], "{hours}");
+    for is_operator in [false, true] {
+        let home = match is_operator {
+            true => asked(addr, "/", OPS).await,
+            false => get(addr, "/").await,
+        };
+        let page = tags(home.text());
+        let text = words(&page);
+        for wanted in [
+            "New events by hour, since".to_owned(),
+            "The largest kinds so far, since".to_owned(),
+            // the day stands before it when the first hour goes over a midnight
+            format!("{since} UTC"),
+            "Relays up, now".to_owned(),
+            format!(
+                "come back at {} UTC",
+                moment(&first)[..16].replace('T', " ")
+            ),
+        ] {
+            assert!(text.contains(&wanted), "{wanted}: {text}");
+        }
+        let chart = words(within(&page, "hours"));
+        assert!(chart.contains(&format!("{since} UTC")), "{chart}");
+        let rows = crate::questions::rows(&page, "nums-events");
+        let shown: Vec<&String> = rows
+            .iter()
+            .map(|row| &row[1])
+            .filter(|cell| !cell.contains("not"))
+            .collect();
+        assert_eq!(shown, events.iter().collect::<Vec<_>>(), "{rows:?}");
+        let json = page
+            .iter()
+            .any(|tag| tag.get("href") == Some("/v1/status/hours"));
+        assert_eq!(json, is_operator);
+    }
+}
+
+/// The row of the hour `ago` hours before now, with the count of `events`.
+pub(crate) async fn hour(db: &TempDb, ago: u64, events: Option<u64>) {
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let hour = Hour {
+        at: SystemTime::now() - Duration::from_secs(ago * 3_600),
+        tables: 1_000,
+        disk_free: None,
+        memory: None,
+        events,
+        delay_ms: None,
+    };
+    assert!(c.put_hour(&hour).await.unwrap());
+}
+
+/// The events by hour that the home shows.
+fn by_hour(page: &[Tag]) -> Vec<String> {
+    let rows = crate::questions::rows(page, "nums-events");
+    rows.into_iter().map(|row| row[1].clone()).collect()
+}
+
+// Property (`web::home_in_the_first_hour`): the first tick of maintain is before the first epoch of collect, so the row of
+// the first hour has no count, and the home has the events of that hour all the same: in it, and in the one after it. The
+// hours before the first event are no column, and an installation of some hours does not say "the last 24 hours". Source of
+// truth: the first rows of an installation of 28 December 2026 (09:13:49 with no count, the first epoch at 09:13:51), and
+// the counts here.
+#[tokio::test]
+async fn home_from_the_first_minute() {
+    let db = first_hour().await;
+    let since = "UPDATE seen SET since = $1";
+    let now = SystemTime::now();
+    db.postgres().execute(since, &[&now]).await.unwrap();
+    hour(&db, 0, None).await;
+    let addr = serve(&db).await;
+    let page = tags(get(addr, "/").await.text());
+    let text = words(&page);
+    assert!(text.contains("New events by hour, since"), "{text}");
+    assert_eq!(by_hour(&page), ["7"], "{text}");
+
+    // maintain ran three hours before collect gave the first event
+    for ago in [3, 2, 1] {
+        hour(&db, ago, None).await;
+    }
+    let page = tags(get(addr, "/").await.text());
+    assert_eq!(by_hour(&page), ["7"], "{}", words(&page));
+
+    let db = first_hour().await;
+    hour(&db, 1, None).await;
+    hour(&db, 0, Some(5)).await;
+    let addr = serve(&db).await;
+    let page = tags(get(addr, "/").await.text());
+    assert_eq!(by_hour(&page), ["5", "2"], "{}", words(&page));
+
+    // the first row is of the hour after the first event
+    let db = first_hour().await;
+    hour(&db, 0, Some(5)).await;
+    let addr = serve(&db).await;
+    let page = tags(get(addr, "/").await.text());
+    let text = words(within(&page, "hours"));
+    assert_eq!(by_hour(&page), ["2"], "{text}");
+    assert!(!text.contains("the last 24 hours"), "{text}");
+}
+
+// Property (`web::home_by_shape`): each installation opens with the number of what it does: one that only checks relays with
+// those that are up of all that it knows and their last days, one that holds imports with the events imported, an ordinary
+// one with the events; and no tile says 0 for a thing that the installation does not do. Source of truth: the documents of
+// the counts over the same socket, the rows written here, and docs/spec/web.md#home.
+#[tokio::test]
+async fn home_by_shape() {
+    let ordinary = first_hour().await;
+    let page = tags(asked(serve(&ordinary).await, "/", OPS).await.text());
+    let own = tiles(&page);
+    let events = ("Events stored".to_owned(), count(&EVENTS.into()));
+    assert_eq!(
+        (&own[0], &*own[1].0),
+        (&events, "Relays up, now"),
+        "{own:?}"
+    );
+
+    let skips = async |db: &TempDb| {
+        let store = db.store_as(&db.reader().await).await;
+        let core = query_storing(db, store, KindPolicy::all(Level::Skip)).await;
+        let pages = web::with_api(web::pages());
+        start(private(db, core).await, http::api(), pages).await
+    };
+
+    // the census alone: the same relays, of which collect reads none
+    let census = first_hour().await;
+    let nothing = "DELETE FROM seen";
+    census.postgres().batch_execute(nothing).await.unwrap();
+    for table in ["events", "sightings"] {
+        ch(&census, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    let answered = "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+         SELECT toDate(now()) - 1, 'relays_answered', toDate(now()) - 1 - number, 2 + number, 0, 0, 0, now64(3) FROM numbers(3)";
+    ch(&census, answered).await;
+    let addr = skips(&census).await;
+    let page = tags(asked(addr, "/", OPS).await.text());
+    let (own, text) = (tiles(&page), words(&page));
+    let counts = "/v1/relays/count?by=health&scope=known";
+    let doc = asked(addr, counts, OPS).await.ok();
+    assert_eq!(
+        own,
+        [("Relays up, now".to_owned(), "2".to_owned())],
+        "{text}"
+    );
+    // one of them is not checked yet, so not all are "checked by the census"
+    let of = format!(
+        "of {} known, 1 down, 1 not checked yet or not sure",
+        count(&doc["total"])
+    );
+    assert!(text.contains(&of), "{of}: {text}");
+    assert!(text.contains("checked by the census"), "{text}");
+    assert!(page.iter().any(|tag| tag.get("href") == Some(counts)));
+    let link = page
+        .iter()
+        .find(|tag| tag.get("href") == Some("/relays?health=up&scope=known"));
+    assert!(link.is_some(), "{text}");
+    let days: Vec<String> = crate::questions::rows(&page, "nums-relays-answered")
+        .into_iter()
+        .map(|row| row[1].clone())
+        .collect();
+    assert_eq!(days, ["4", "3", "2"], "{text}");
+    for absent in ["Events stored", "Events seen", "0 events", "New events"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+    // the place Events stays closed with the days of the census there, and the source of these days is named
+    let place = page.iter().find(|t| t.text == "Events" && t.name == "a");
+    assert_eq!(place.unwrap().get("aria-disabled"), Some("true"), "{text}");
+    assert!(text.contains("bigbrotr.headline_log"), "{text}");
+    assert!(!text.contains("bb.event"), "{text}");
+
+    // a record of imports alone
+    let imports = TempDb::new().await;
+    recorded::canon_loader(&imports).await;
+    recorded::events(&imports, 3).await;
+    governor::upsert(imports.postgres(), &tick()).await.unwrap();
+    let job = r#"DELETE FROM batch; DELETE FROM seen; INSERT INTO job (name, state, checkpoint) VALUES
+        ('import:1', 'done', '{"started_ms": 1, "events": {"new": 3}, "new_before": 0}')"#;
+    imports.postgres().batch_execute(job).await.unwrap();
+    let page = tags(asked(skips(&imports).await, "/", OPS).await.text());
+    let (own, text) = (tiles(&page), words(&page));
+    assert_eq!(
+        own,
+        [("Events imported".to_owned(), "3".to_owned())],
+        "{text}"
+    );
+    assert!(
+        text.contains("holds imported data and asks no relay"),
+        "{text}"
+    );
+    // collect is to run, and every event so far came by import
+    let page = tags(asked(serve(&imports).await, "/", OPS).await.text());
+    let own = tiles(&page);
+    assert_eq!(
+        own,
+        [("Events imported".to_owned(), "3".to_owned())],
+        "{}",
+        words(&page)
+    );
 }
 
 // Property (`web::author_of_today_has_a_name`): the page of an author whose events all came today, with no closed day,
