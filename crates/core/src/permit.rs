@@ -157,8 +157,8 @@ impl Pool {
         })
     }
 
-    /// A permit for `bytes` from the room of the history pool, whatever its credit: for the spot check of what a walk read
-    /// before the credit stopped it (docs/spec/collect.md#spot-checks). The cap of the pool holds for it, so the credit
+    /// A permit for `bytes` from the room of the history pool, whatever its credit: for what a walk still asks once the
+    /// credit stopped it, a small page and its spot check (docs/spec/collect.md#check-permit). The cap of the pool holds for it, so the credit
     /// moves no byte of the memory. `None` when the pool has no room now: no one waits for such a permit.
     pub fn try_take_past_credit(&self, bytes: u64) -> Option<Permit> {
         let kind = PoolKind::History;
