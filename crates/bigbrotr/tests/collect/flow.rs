@@ -759,7 +759,10 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, done:
         .replacen("[resources]\n", "[resources]\nbandwidth = \"20KB/s\"\n", 1)
         .replacen("since = \"3 days\"", "since = \"40 days\"", 1);
     assert!(limited.contains("20KB/s") && limited.contains("40 days"));
-    std::fs::write(&file.1, limited).unwrap();
+    // Below `since` history asks for the present state of people, a session at each step of 30 s: seven for a relay that
+    // has none of it.
+    let kinds = "\n[collect.kinds]\n\"0\" = \"skip\"\n\"3\" = \"skip\"\n\"10002\" = \"skip\"\n";
+    std::fs::write(&file.1, limited + kinds).unwrap();
     env.push(("BB_TEST_TICK", "1".to_owned()));
     let newest = now_s();
     // `since` is the start of a day, which can end while the test runs.

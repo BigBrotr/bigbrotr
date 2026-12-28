@@ -366,6 +366,16 @@ async fn outbox_record() -> TempDb {
         ),
     )
     .await;
+    // Nor does the row of a month that a restore lost.
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES (50, 5, 'anon', 'req', '{{\"since\":0,\"lost\":true}}', 0, 0, {at}, {at}, 'ok')",
+            at = ago(3)
+        ),
+    )
+    .await;
     // the events up to 12 days ago are below the horizon of r4, all are below the one of r10, and below one of r4 whose
     // audit asked none of their kinds
     for (relay, t_min, skipped) in [

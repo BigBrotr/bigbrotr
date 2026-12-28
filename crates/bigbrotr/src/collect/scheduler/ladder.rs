@@ -370,6 +370,7 @@ mod tests {
             served,
             depth_limit: Some(from),
             covered: Vec::new(),
+            present: Vec::new(),
             revisited: None,
             broad_filters: false,
             probed_at: None,
@@ -435,6 +436,7 @@ mod tests {
             let mut input = Inputs {
                 clock,
                 since: 0,
+                present: false,
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1 << 30,
@@ -594,6 +596,7 @@ mod tests {
             let input = Inputs {
                 clock: NOW,
                 since: 0,
+                present: false,
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1,
@@ -692,6 +695,7 @@ mod tests {
             let input = Inputs {
                 clock: NOW,
                 since: 0,
+                present: false,
                 relays: Vec::new(),
                 busy: HashSet::new(),
                 credit: 1,
@@ -810,6 +814,7 @@ mod tests {
         let input = Inputs {
             clock,
             since: 0,
+            present: false,
             relays: planned,
             busy: HashSet::new(),
             credit: 1,

@@ -44,7 +44,7 @@ The room of a disk ends when it reaches the free space that BigBrotr keeps: then
 space of yours.
 
 A disk of 250 GB is the smallest, not a comfortable one: it does not hold the first size. It has room for about 2 months of
-the best 20 relays with a month of history, no large content and no search, about 47 GB once and 47 GB a month:
+the best 20 relays with a month of history, no large content and no search, about 70 GB once and 47 GB a month:
 `init --yes --relays seeds:20 --since 30d --content-max 16KiB --search off`. The last table below has what each of these
 answers leaves out.
 
@@ -78,7 +78,7 @@ serve = "850MB"
 
 | What is short | What to change | What you lose |
 |---|---|---|
-| Disk | `--since 180d`: a shorter history | older events |
+| Disk | `--since 180d`: a shorter history | older events, but not the newest profile, contact list and relay list of an author |
 | Disk | `--content-max 16KiB`: no large content of the kinds that people do not read | the content of those events: files and states of programs |
 | Disk | `--search off`: no index of the text | the search for words |
 | Disk | `--store lean`: no content; the id, the author, the time, the tags and the signature stay | the text of the events |

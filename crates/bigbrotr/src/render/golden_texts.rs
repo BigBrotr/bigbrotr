@@ -1397,7 +1397,7 @@ fn provenance_off_not_recorded() {
     let (_, after) = text.split_once("client nostrudel").unwrap();
     let (marks, after) = after.split_once("\n\n").unwrap();
     assert!(
-        marks.contains("no request of its author to delete it"),
+        marks.contains("no stored request of its author to delete it"),
         "{marks}"
     );
     assert_eq!(after.trim(), "provenance not recorded in this period");
