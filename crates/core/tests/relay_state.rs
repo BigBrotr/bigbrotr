@@ -725,6 +725,7 @@ fn says(r: &Relay, checks: &[Round]) -> String {
     let tried: Vec<(i64, bool)> = checks.iter().filter_map(failed).collect();
     sentence(&Standing {
         state: r.state,
+        reason: "",
         health: Some(r.health),
         copy_of: Some("wss://real.example"),
         silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
@@ -801,6 +802,7 @@ fn three_words() {
     assert_eq!(says(&of(RelayState::Dormant), &[]), "it does not answer");
     let census_off = sentence(&Standing {
         state: RelayState::Active,
+        reason: "",
         health: None,
         copy_of: None,
         silent_since_ms: None,
@@ -816,6 +818,7 @@ fn three_words() {
     let asks = |health| {
         let of = Standing {
             state: RelayState::Active,
+            reason: "",
             health,
             copy_of: None,
             silent_since_ms: None,
@@ -830,6 +833,38 @@ fn three_words() {
         assert_eq!(asks(health), login, "{health:?}");
     }
     assert_eq!(asks(Some(Health::Down)), "it does not answer");
+    // `relay unblock` says it until a check: no text says before it that the relay gave no answer.
+    let unblocked = |state, health, silent_since_ms| {
+        sentence(&Standing {
+            state,
+            reason: "relay-unblock",
+            health,
+            copy_of: None,
+            silent_since_ms,
+            refused: None,
+            login: false,
+            failing: None,
+        })
+    };
+    let (unknown, waits) = (Some(Health::Unknown), "unblocked, being checked");
+    assert_eq!(unblocked(RelayState::Active, unknown, None), waits);
+    assert_eq!(unblocked(RelayState::Dormant, unknown, None), waits);
+    // No check comes for a relay that nothing measures.
+    for state in [RelayState::Active, RelayState::Dormant] {
+        let none = "its health is not measured by this installation";
+        assert_eq!(unblocked(state, None, None), none);
+    }
+    for (state, health, since, said) in [
+        (RelayState::Active, Some(Health::Up), None, "it answers"),
+        (
+            RelayState::Dormant,
+            unknown,
+            Some(T0),
+            "it does not answer since 2025-12-06 05:46 UTC",
+        ),
+    ] {
+        assert_eq!(unblocked(state, health, since), said);
+    }
 }
 
 #[test]

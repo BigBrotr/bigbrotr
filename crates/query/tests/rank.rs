@@ -302,7 +302,8 @@ async fn a_walk_stays_in_its_run() {
 
 // Property (`rank::states`): with no seeds, also where an earlier file had some and left its run, the answer is
 // `404 not-found` with the text and the steps that set them; with seeds and no converged run it is
-// `503 rank-unavailable` with the state, the last run and the seconds to wait: before the first counted day the whole
+// `503 rank-unavailable` with the state, the last run of the record, whatever maintain says of it, and the seconds to wait:
+// before the first counted day the whole
 // time to it, 300 s while it is being counted and once a day is counted; with a graph over the bound it names its
 // nodes, its edges, the need and the bound; after a run whose keys are gone it says that the ranking is computed anew and
 // after what. Source of truth: docs/spec/api.md#res-rank and the rows written here.
@@ -357,22 +358,24 @@ async fn states() {
 
     // a run says that days were counted: with none now, as after a restore, it is no first day
     run(&db, "TRUNCATE TABLE derived_state").await;
-    let last = json!({"run": 3, "as_of": "2026-12-09", "started_ms": 1, "ended_ms": 2, "converged": false,
-                      "passes": 500, "l1": 0.25, "nodes": 6, "edges": 9});
-    maintain_says(
-        &db,
-        &json!({"state": "no_converged_run", "in_force": null, "last": last, "over": null}),
-    )
-    .await;
-    let (status, _, problem) = refusal(&q, &all, None).await;
-    let shown = &problem["last"];
-    assert_eq!(
-        (status, &shown["run"], &shown["passes"]),
-        (503, &json!(3), &json!(500)),
-        "{problem}"
-    );
-    assert_eq!(problem["retry_after_s"], 3600);
-    assert!(problem.get("first_count").is_none(), "{problem}");
+    let cut = "INSERT INTO rank_runs (run, as_of, passes, converged) VALUES (2, toUInt16(toDate('2026-12-09')), 500, 0)";
+    run(&db, cut).await;
+    let last = json!({"run": 2, "as_of": "2026-12-09", "passes": 500, "converged": false});
+    // before maintain has read the runs, and after
+    for row in [
+        Value::Null,
+        json!({"state": "no_converged_run", "in_force": null, "last": last, "over": null}),
+    ] {
+        maintain_says(&db, &row).await;
+        let (status, _, problem) = refusal(&q, &all, None).await;
+        assert_eq!(
+            (status, &problem["state"], &problem["last"]),
+            (503, &json!("no_converged_run"), &last),
+            "{problem}"
+        );
+        assert_eq!(problem["retry_after_s"], 3600);
+        assert!(problem.get("first_count").is_none(), "{problem}");
+    }
 
     let over = json!({"as_of": "2026-12-10", "nodes": 600, "edges": 900, "need_bytes": 18000, "bound_bytes": 17999});
     maintain_says(
@@ -396,12 +399,20 @@ async fn states() {
     };
     assert_eq!(refusal(&q, &one, None).await.0, 503);
 
-    // A run whose keys are gone, as after a restore; the row of maintain is from before it until its first tick.
+    // A run whose keys are gone, as after a restore; the row of maintain is from before it until its first tick, or says
+    // nothing yet.
     small(3).write(&db).await;
     run(&db, "ALTER TABLE rank DROP PARTITION 3").await;
-    let last = json!({"run": 3, "as_of": "2026-12-09", "passes": 80, "converged": true});
-    for (state, in_force) in [("ready", json!(3)), ("computed_anew", Value::Null)] {
-        let row = json!({"state": state, "in_force": in_force, "last": last, "over": null, "due_ms": null});
+    let run_3 =
+        |passes: u16| json!({"run": 3, "as_of": "2026-12-09", "passes": passes, "converged": true});
+    // the fixture has 41 passes
+    let (last, said) = (run_3(41), run_3(80));
+    let row = |state: &str, in_force: Value| json!({"state": state, "in_force": in_force, "last": said, "over": null, "due_ms": null});
+    for row in [
+        row("ready", json!(3)),
+        row("computed_anew", Value::Null),
+        Value::Null,
+    ] {
         maintain_says(&db, &row).await;
         for ask in [&all, &one] {
             let (status, exit, problem) = refusal(&q, ask, None).await;

@@ -6,7 +6,8 @@ use tokio_postgres::GenericClient;
 use tokio_postgres::types::ToSql;
 
 use super::get;
-use crate::{Error, pg_error};
+use crate::pg::Again;
+use crate::{Error, Store, pg_error};
 
 /// The failed attempts after which an id leaves (docs/spec/data.md#postgresql).
 pub const ATTEMPTS: u8 = 3;
@@ -69,6 +70,13 @@ pub async fn count_job(c: &impl GenericClient, job: i64) -> Result<i64, Error> {
         .await
         .map_err(pg_error(at))?;
     get(&row, 0, at)
+}
+
+/// `count_job` on the connection of the store: `status` says how many events of the job are done.
+pub async fn left(store: &Store, job: i64) -> Result<u64, Error> {
+    let read = async |pg: &tokio_postgres::Client| count_job(pg, job).await;
+    let rows = store.postgres_run(Again::Always, read).await?;
+    Ok(u64::try_from(rows).unwrap_or(0))
 }
 
 /// The rows of every job: few, as each job bounds its own (docs/spec/collect.md#refetch).

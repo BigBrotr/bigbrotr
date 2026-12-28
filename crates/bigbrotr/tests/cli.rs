@@ -3040,10 +3040,13 @@ async fn refetch_reads_the_file() {
     };
     let plan = ["--kinds", "30023", "--dry-run"];
     let text = refetch(&plan, 0);
-    assert!(text.contains("kind 30023 → lean · 0 events"), "{text}");
+    assert!(
+        text.contains("kind 30023 lean\t0 events below it"),
+        "{text}"
+    );
     let doc: Value = serde_json::from_str(&refetch(&[&plan[..], &["--json"]].concat(), 0)).unwrap();
     assert_eq!(doc["format"], "bigbrotr.refetch/1");
-    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "events": 0, "no_holder": 0}]);
+    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "from": [], "events": 0, "no_holder": 0, "content_bytes": 0}]);
     assert_eq!((&doc["action"], &doc["kinds"]), (&"planned".into(), &kinds));
     let refused: Value =
         serde_json::from_str(&refetch(&["--kinds", "30023", "--json"], 2)).unwrap();
@@ -3700,10 +3703,10 @@ mod host {
         let agents: Vec<_> = sent.iter().map(|r| r.header("user-agent")).collect();
         let own = bigbrotr_net::USER_AGENT.strip_suffix(')').unwrap();
         let want = format!("{own}; mailto:ops@example.org)");
-        assert_eq!(agents, [Some(want.as_str())]);
+        assert_eq!(agents, [Some(want.as_str()); 3]);
     }
 
-    // Property: `relay check` against a replay relay counts its new connection in the `conns_day` of the relay, not
+    // Property: `relay check` against a replay relay counts its new connections in the `conns_day` of the relay, not
     // of another relay of its host with a lower id; with the host's 60 connections taken, or the host paused, it exits
     // 1 with the end of the wait named, a minute later for the connections, and opens no socket; with PostgreSQL
     // unreachable it opens none either: no dial without its count. It writes no `checks` row. Its upgrade carries the
@@ -3741,15 +3744,15 @@ mod host {
                 .get(0)
         };
 
-        // The first connection of the relay's row.
+        // The first connections of the relay's row: the open of the checks, the `GET` of the document, the class probe.
         let (code, doc) = probe(&db, &pg, &url).await;
         assert_eq!(code, Some(0), "{doc}");
         assert_eq!(doc["class"], "paged");
-        assert_eq!(upgrades(), 1);
+        assert_eq!(upgrades(), 2);
         let sent = net.counters(0).http;
         let agents: Vec<_> = sent.iter().map(|r| r.header("user-agent")).collect();
-        assert_eq!(agents, [Some(bigbrotr_net::USER_AGENT)]);
-        assert_eq!(conns().await, 1);
+        assert_eq!(agents, [Some(bigbrotr_net::USER_AGENT); 3]);
+        assert_eq!(conns().await, 3);
 
         // Restricted: no PostgreSQL, no count, no dial.
         let closed = format!(
@@ -3763,7 +3766,7 @@ mod host {
             (Some(1), Some("/docs/problems#store-unavailable")),
             "{doc}"
         );
-        assert_eq!(upgrades(), 1);
+        assert_eq!(upgrades(), 2);
 
         // The host with its 60 taken, all by the other relay. A case in which one can be back runs again.
         let c = Coordination::connect(&pg).await.unwrap();

@@ -172,9 +172,10 @@ async fn a_new_state_is_read() {
     assert_eq!(checks().await, 200);
 }
 
-// Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of an author, from memory after its
-// removal, though no state of a table changes with it. Source of truth: the event 1 and the author of the world, and
-// docs/spec/data.md#prune (its rows are hidden at once).
+// Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of a person, from memory after its
+// removal, though no state of a table changes with it; an author whom a `prune --author` takes is in no answer from the
+// start of the action on, not among the authors and not in their number. Source of truth: the event 1 and the author of
+// the world, docs/spec/data.md#prune (its rows are hidden at once) and #stays-removed.
 #[tokio::test]
 async fn a_removed_event_is_gone() {
     let db = world().await;
@@ -186,9 +187,12 @@ async fn a_removed_event_is_gone() {
     assert!(event().await.is_object());
     let authors = async || {
         let doc = document(addr, "/v1/stats/selective-absence").await;
-        doc["authors"].as_array().unwrap().len()
+        let items = doc["items"].as_array().unwrap().iter();
+        let told = items.map(|item| item["authors_standing_out"].as_u64().unwrap());
+        (doc["authors"].as_array().unwrap().clone(), told.sum())
     };
-    assert_eq!(authors().await, 1);
+    let (cells, told): (Vec<Value>, u64) = authors().await;
+    assert_eq!((cells.len(), told), (1, 1));
     let receivers = async || {
         let doc = document(addr, "/v1/stats/zaps?target_type=p").await;
         // the month stays for its receipts without their tags, with no target
@@ -198,13 +202,16 @@ async fn a_removed_event_is_gone() {
     assert_eq!(receivers().await, 1);
     for gone in [
         format!("DELETE FROM events WHERE id = unhex('{}')", id(1)),
-        "DELETE FROM selective_absence_author WHERE true".to_owned(),
+        format!(
+            "INSERT INTO prune_log VALUES (1, now64(3), 'author', '{}', ['events'], 'running', 0, 0, now64(3))",
+            cells[0]["author"]
+        ),
         "DELETE FROM zap_month WHERE true".to_owned(),
     ] {
         db.clickhouse().query(&gone).execute().await.unwrap();
     }
     assert_eq!(event().await, Value::Null);
-    assert_eq!(authors().await, 0);
+    assert_eq!(authors().await, (Vec::new(), 0));
     assert_eq!(receivers().await, 0);
 }
 

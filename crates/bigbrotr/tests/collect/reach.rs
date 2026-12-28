@@ -3,6 +3,7 @@
 //! read with SQL.
 
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::Kind;
@@ -62,20 +63,31 @@ async fn read(db: &TempDb, env: &[(&str, String)], args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// `net`, whose relay 0 closes each live `REQ` before an `AUTH` with `NO`, and serves every other request.
+/// `net`, whose relay 0 closes each live `REQ` before an `AUTH` with `NO`, and serves every other request. The relay
+/// answers such a `REQ` too, for an id that no event has, and the tap turns its answer into the refusal: so the `CLOSED`
+/// comes after the challenge, which the relay sends first on each connection. An answer of the tap alone can overtake
+/// it, and a refusal with no challenge gets the next filter in place of an `AUTH` (docs/spec/collect.md#live-filter).
 async fn members_only(net: &bigbrotr_replay::Handle) -> (Tap, Vec<String>) {
-    let member = AtomicBool::new(false);
+    let member = Arc::new(AtomicBool::new(false));
+    let logged_in = member.clone();
     let play = Play {
         up: Box::new(move |text| {
             if text.starts_with(r#"["AUTH""#) {
                 member.store(true, Ordering::SeqCst);
             }
             if text.starts_with(r#"["REQ","live""#) && !member.load(Ordering::SeqCst) {
-                return Up::Answer(format!(r#"["CLOSED","live","{NO}"]"#));
+                let none = "0".repeat(64);
+                return Up::Pass(format!(r#"["REQ","live",{{"ids":["{none}"]}}]"#));
             }
             Up::Pass(text.to_owned())
         }),
-        ..Play::pass()
+        down: Box::new(move |text| {
+            let answers = [r#"["EOSE","live""#, r#"["CLOSED","live""#];
+            if answers.iter().any(|a| text.starts_with(a)) && !logged_in.load(Ordering::SeqCst) {
+                return Some(format!(r#"["CLOSED","live","{NO}"]"#));
+            }
+            Some(text.to_owned())
+        }),
     };
     let tap = Tap::play(net.addr(0), play).await;
     let url = format!("ws://r0.replay.test:{}", tap.addr.port());

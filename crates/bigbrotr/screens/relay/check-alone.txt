@@ -1,0 +1,23 @@
+$ bigbrotr relay check ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
+ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion · relay 17
+           tor
+  open     ! not known: this side can be at fault: timeout · 30 s
+  read     not run: a check before it gave nothing
+  write    not run: write_probe = false
+  nip11    ! not known: this side can be at fault · 30 s
+  http     not run: a check before it gave nothing
+  dns      not run: it means nothing for this relay
+  ssl      not run: it means nothing for this relay
+  net      not run: it means nothing for this relay
+  geo      not run: it means nothing for this relay
+  host     ! no well-known relay was asked: a failure can be one of this host
+           no other Tor relay was asked: not known whether Tor works
+           one-off check: printed, not stored
+  class    ✗ no class:
+           ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
+           is not reached
+           it is silent, and no other Tor relay could be asked, so it is not
+           known whether Tor works; no class was written; its connections,
+           requests and refusals are counted
+           bigbrotr relay check
+           ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
