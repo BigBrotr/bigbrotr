@@ -662,7 +662,14 @@ fn the_bar_hides_what_is_closed() {
             .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
-    let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
+    let public = [
+        "/relays",
+        "/events",
+        "/stats",
+        "/coverage",
+        "/rank",
+        "/about",
+    ];
     let mut all = web::with_api(web::pages());
     for path in public {
         if !all.mounted().has(path) {
