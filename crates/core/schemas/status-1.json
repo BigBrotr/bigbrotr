@@ -1348,6 +1348,18 @@
             }
           ]
         },
+        "refetch": {
+          "title": "Refetch",
+          "description": "What `bigbrotr refetch` asks again of the relays; null when none waits or runs and none has ended.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Refetches"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "since_ms": {
           "title": "Since",
           "description": "The time since which it is so, in Unix milliseconds.",
@@ -1412,7 +1424,8 @@
         "migration",
         "waiting",
         "waits_for_space",
-        "statistics_held_by"
+        "statistics_held_by",
+        "refetch"
       ]
     },
     "Memory": {
@@ -1766,6 +1779,162 @@
           "type": "string",
           "const": "computed_anew"
         }
+      ]
+    },
+    "RefetchEnded": {
+      "description": "A refetch that ended.",
+      "type": "object",
+      "properties": {
+        "ended_ms": {
+          "title": "Ended",
+          "description": "The time of the end, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "events": {
+          "title": "Events",
+          "description": "The events below the level at its start.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "title": "Kind",
+          "description": "The kind number.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "no_holder": {
+          "title": "No holder",
+          "description": "Those with no known relay to ask.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "not_served": {
+          "title": "Not served",
+          "description": "The events that no relay gave: those that hold them were asked in vain, or none could be asked for an hour.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "raised": {
+          "title": "Raised",
+          "description": "The rows that got richer.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "kind",
+        "ended_ms",
+        "events",
+        "raised",
+        "not_served",
+        "no_holder"
+      ]
+    },
+    "RefetchOpen": {
+      "description": "A refetch that waits or runs.",
+      "type": "object",
+      "properties": {
+        "done": {
+          "title": "Done",
+          "description": "Those of them that are done: a relay gave the event, those that hold it were asked for it in vain, or none of them could be asked for an hour.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events": {
+          "title": "Events",
+          "description": "The events below the level at its start; null while it waits.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "kind": {
+          "title": "Kind",
+          "description": "The kind number.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "no_holder": {
+          "title": "No holder",
+          "description": "Those with no known relay to ask, so far.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "started_ms": {
+          "title": "Started",
+          "description": "When its first step ran; null while it waits.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        }
+      },
+      "required": [
+        "kind",
+        "started_ms",
+        "events",
+        "done",
+        "no_holder"
+      ]
+    },
+    "Refetches": {
+      "description": "The refetches: the one that runs, the kinds behind it, and the last one that ended.",
+      "type": "object",
+      "properties": {
+        "behind": {
+          "title": "Behind",
+          "description": "The kinds that wait behind it, in the order in which they run.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "ended": {
+          "title": "Ended",
+          "description": "The last one that ended by itself, not by a cancel; null before the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefetchEnded"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "open": {
+          "title": "Open",
+          "description": "The first one that is not done; null when there is none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefetchOpen"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "open",
+        "behind",
+        "ended"
       ]
     },
     "RoleState": {

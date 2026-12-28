@@ -27,7 +27,7 @@ pub(crate) const NOW: &str =
 
 /// What each of the first relays is, beside the healthy others:
 /// 1 is watched in every way; 2 has two of three checks failed in 24 h; 3 refuses since 3 days and 4 since 10; 5 is
-/// behind a CDN; 6 was not checked for longer than its evidence holds; 7 is down; 21 is on Tor.
+/// behind a CDN; 6 was not checked for longer than its evidence holds; 7 is down; 19 is dormant since 3 days; 21 is on Tor.
 pub(crate) async fn watched() -> TempDb {
     let db = world().await;
     canon_loader(&db).await;
@@ -50,6 +50,9 @@ pub(crate) async fn watched() -> TempDb {
                  UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 6; \
                  UPDATE relay SET health = 'down' WHERE id = 7";
     pg(&db, words).await;
+    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  VALUES (19, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
+    pg(&db, asleep).await;
 
     let since = |days: i64| now - days * DAY;
     world::rounds(&db, since(12), now, &[]).await;
@@ -168,6 +171,66 @@ async fn days_of_health(db: &TempDb, now: i64) {
          FROM (SELECT number AS back FROM numbers(1, 30)) AS b ARRAY JOIN [1, 2, 21] AS relay WHERE back != 10"
     );
     ch(db, &sql).await;
+}
+
+/// `watched` where 8 and 9 have every fact that a person chooses a relay by: 8 is open, kept the event of the write probe
+/// and goes 90 days back; 9 asks for a login, refuses the event, has no limit seen and gave direct messages before.
+pub(crate) async fn chosen() -> TempDb {
+    let db = watched().await;
+    let now = unix_ms(SystemTime::now());
+    let day = i64::from(D) * DAY;
+    let check = |relay: u32, kind: &str, at: i64, (status, reason): (&str, &str), event: &str| {
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, probe_event) \
+             VALUES ('{kind}', {relay}, {relay}, fromUnixTimestamp64Milli({at}), 1, 1, 1, '{status}', '{reason}', {event})"
+        )
+    };
+    let event = format!("unhex('{}')", "07".repeat(32));
+    let wrote = now - 25 * HOUR;
+    let audit = |id: u32, relay: u32| {
+        let (from, ended) = ((day - 100 * DAY) / 1_000, day / 1_000 - 600);
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
+             VALUES ({id}, {relay}, 'anon', 'neg', '{{\"since\":{from},\"until\":{0}}}', {from}, {0}, {0}, {ended}, \
+               'ok', 100)",
+            ended - 60
+        )
+    };
+    let sql = [
+        check(8, "write", wrote, ("ok", ""), &event),
+        check(8, "stored", wrote + MIN, ("ok", ""), &event),
+        check(8, "retained", wrote + 24 * HOUR, ("ok", ""), &event),
+        check(9, "write", wrote, ("fail", "blocked"), &event),
+        check(9, "read", now - MIN, ("fail", "auth-required"), "NULL"),
+        audit(900, 8),
+        audit(901, 9),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+             VALUES (8, {0} - 600, 900, 'anon', {0} - 100 * 86400, {0} - 600 - 90 * 86400, 4)",
+            day / 1_000
+        ),
+        format!(
+            "INSERT INTO relay_list_stats (class, key, authors, declarations, write_authors, read_authors, as_of) \
+             VALUES ('relay', '8', 1234, 1300, 1234, 9, {D}), ('relay', '9', 1, 1, 1, 0, {D})"
+        ),
+        format!(
+            "INSERT INTO restricted_served (relay, month, kind, ins, events) \
+             VALUES (9, '2026-11-01', 4, {D} - 3, 3)"
+        ),
+        format!(
+            "INSERT INTO relay_first (relay, month, declared, ins, arrived_first, arrived_live) \
+             VALUES (8, '2026-11-01', 'yes', {D} - 12, 5, 20)"
+        ),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT arrayJoin(['relay_list_stats', 'restricted_served', 'relay_first', 'relay_removal_month']), {D}, 1, \
+                    max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
+    ];
+    for sql in sql {
+        ch(&db, &sql).await;
+    }
+    db
 }
 
 /// A serve with the pages and the API over `db`: a request without a token is one of a visitor.

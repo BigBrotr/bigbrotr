@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, Nip11VersionDoc, Nip11VersionsDoc, ProblemField, RelayCountsDoc, RelayDoc,
-    RelaysBy, RelaysDoc, SessionsDoc, Sought,
+    CheckItem, ChecksDoc, EventDoc, Nip11VersionDoc, Nip11VersionsDoc, ProblemField,
+    RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc, Sought,
 };
 use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
@@ -16,6 +16,7 @@ use bigbrotr_store::lookup::{
     self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter,
     SessionFilter,
 };
+use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
@@ -449,6 +450,15 @@ pub(crate) fn of_relay(
         LookupError::NoRelay => ReadError::NoRelay { url: url.clone() },
         e => refused(e, Sought::Relay, Some(budget), fix),
     }
+}
+
+/// The items of `rows`, the checks of one relay that no round stores (`relay check`), in the words of `Query::checks`,
+/// with the documents, the certificates and the places that they name.
+pub fn checks_by_hand(
+    rows: &[CheckRow],
+    stored: (&[DocRow], &[CertRow], &[IpInfoRow]),
+) -> Result<Vec<CheckItem>, ReadError> {
+    lookup::checks_by_hand(rows, stored).map_err(|e| from_lookup(e, Sought::Relay))
 }
 
 /// The error of a lookup of `what` that ran under `budget` (`None`: under the limits of SQL). `fix` is for a read that

@@ -10,8 +10,20 @@ active    2,183 relays on 1,186 addresses and 64 CDN addresses
 dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
           checked once a day · down 16,880 · refuse 24
 blocked   3 relays
+clearnet  up 1,712 · down 331 · dormant 16,612 · median open 188 ms
+tor       up 21 · down 14 · dormant 292 · median open 1,910 ms
 vantage   v4 and v6 · geohash u0 · AS 24940
           every latency and "unreachable" is from here
 checks    265,180 rows · rounds unknown 0
+last 24 h discovered 525 · validated 61 · aliases found 212
+          went down 38 · came back 44
+no relay  1,204 URLs in 30 d · no-name 812 · timeout 240 · http 96 · tls 56
+probe     on · 24 h: 412 relays written · write ok 388 · not ok 24
+publish   on · 2,115 events kept · 4,230 of their sends acknowledged
+          12 waiting
+          68 active relays not announced: checked less often than every 2 h, no
+          live socket
+publish   wss://relay.damus.io · 2,115 taken · 6 wait for the first try
+publish   wss://relay.primal.net · 2,115 taken · 6 wait for the first try
 canary    pool of 9, asked now:
           wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net
