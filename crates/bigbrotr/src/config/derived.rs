@@ -959,39 +959,6 @@ mod tests {
         assert_eq!((c.live, c.history_pool), (40, 100));
     }
 
-    // TEMPORARY-TABLE
-    #[test]
-    fn print_the_table() {
-        for bandwidth in [5 * MB, 100 * MB] {
-            for gb in [8, 10, 16] {
-                let bytes = Split::of(gb * GB, &Layout::default()).collect;
-                for relays in [723, 1_560, 5_000] {
-                    let share = CollectShare {
-                        bytes,
-                        bandwidth: Some(bandwidth),
-                        connections: Connections::Auto,
-                    };
-                    let c = share.split(Demand::of(relays));
-                    let mb = |b: u64| b / 1_000_000;
-                    let fixed = MESSAGE_POOL + WORKING_MEMORY;
-                    println!(
-                        "TABLE | {} MB/s | {gb} GB | {} MB | {relays} | {} | {} | {} MB | {} MB | {} MB | {} MB | {} MB | {} MB |",
-                        bandwidth / MB,
-                        mb(bytes),
-                        c.live,
-                        c.history_pool,
-                        mb(c.sockets() * SOCKET),
-                        mb(fixed),
-                        mb(c.rest),
-                        mb(c.map_bytes),
-                        mb(c.history_cap),
-                        mb(c.sockets() * SOCKET + fixed + c.rest)
-                    );
-                }
-            }
-        }
-    }
-
     // Property (#2955): a registry that grows takes no live place back, also where a small `connections` gives the
     // history floor more with each relay; and live gets the places of a smaller history pool only as its connections end,
     // so both never pass the most. Source of truth: docs/spec/flow.md#sizes-follow.

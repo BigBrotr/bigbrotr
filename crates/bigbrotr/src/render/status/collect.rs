@@ -189,10 +189,16 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
             };
             let sockets = &stages.sockets;
             s.row(
-                "connections",
+                "open",
                 &[vec![
-                    format!("live {}", of(sockets.live, sizes.live_connections)),
-                    format!("history {}", of(sockets.history, sizes.history_connections)),
+                    format!(
+                        "{} connections for live",
+                        of(sockets.live, sizes.live_connections)
+                    ),
+                    format!(
+                        "{} for history",
+                        of(sockets.history, sizes.history_connections)
+                    ),
                 ]],
             );
         }
@@ -536,6 +542,10 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     }
                 ))
                 .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
+                .chain(
+                    doc.sizes
+                        .map(|s| format!("a relay at most {}", bytes(s.cold_per_relay_bytes))),
+                )
                 .collect(),
             ],
         ),

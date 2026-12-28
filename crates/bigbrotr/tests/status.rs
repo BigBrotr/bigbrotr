@@ -1878,10 +1878,10 @@ async fn connections_open_and_most() {
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let text = stdout(&bigbrotr(&["status", "collect"], &env));
-    let line = text.lines().find(|l| l.starts_with("connections"));
+    let line = text.lines().find(|l| l.starts_with("open"));
     assert_eq!(
         line,
-        Some("connections\tlive 18 of 1560\thistory 397 of 400"),
+        Some("open\t18 of 1560 connections for live\t397 of 400 for history"),
         "{text}"
     );
     let text = stdout(&bigbrotr(&["status", "collect", "-v"], &env));

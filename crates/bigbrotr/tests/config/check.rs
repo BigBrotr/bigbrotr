@@ -2329,7 +2329,7 @@ fn the_connections_follow_the_registry() {
         let path = file("the-registry", &text);
         let env = |name: &str| url.clone().filter(|_| name == "BIGBROTR_POSTGRES_URL");
         let machine = large_machine();
-        let doc = crate::config_check(&path, Some(Ok(of(relays))), env, &machine, true, &[]);
+        let doc = crate::config_check(&path, Some(Ok(of(relays))), env, &machine, false, &[]);
         assert_eq!(doc.exit(), 0, "{resources}");
         let short = doc.warnings.iter();
         let short = short.filter(|w| ["out-of-live", "history-pool"].contains(&w.rule.as_str()));
