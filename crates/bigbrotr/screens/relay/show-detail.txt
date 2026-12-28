@@ -24,9 +24,8 @@ cold        6.2 MB (live and history at most 32 MB each)
             oldest unconfirmed 2027-05-12 08:50:02 UTC
 wanted      0 ids
 written     2027-05-12 08:53:58 UTC
-received    544,918 in the sessions that ended in the last 24 h · 0 announced
-            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
-            1 session is open, not counted yet
+received    544,918 in the last 24 h · 0 announced
+            1,733,207 in all · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %

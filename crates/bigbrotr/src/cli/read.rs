@@ -437,6 +437,11 @@ pub(crate) enum StatsCmd {
         /// The least number of shared events that joins them (default 10000)
         #[arg(long, value_name = "N")]
         group_min_shared: Option<u64>,
+        /// The pairs between so many relays alone, those with the most events of the month: 2 to 1000
+        #[arg(long, value_name = "N", conflicts_with_all = ["relay", "relay_a", "relay_b"])]
+        largest: Option<u16>,
+        #[command(flatten)]
+        order: Order,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -467,6 +472,8 @@ pub(crate) enum StatsCmd {
         asked: Asked,
         #[command(flatten)]
         kinds: Kinds,
+        #[command(flatten)]
+        order: Order,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -501,6 +508,8 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         kinds: Kinds,
         #[command(flatten)]
+        order: Order,
+        #[command(flatten)]
         page: Page,
         #[command(flatten)]
         file: AsFile,
@@ -530,6 +539,8 @@ pub(crate) enum StatsCmd {
         /// It stands out only where the missing share of the relay and kind is below this one: 0 to 1 (default 0.1)
         #[arg(long, value_name = "SHARE", value_parser = parse_share)]
         relay_share: Option<f64>,
+        #[command(flatten)]
+        order: Order,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -791,6 +802,12 @@ pub(crate) struct KindGroups {
     pub(crate) by: Option<GroupedBy>,
     #[command(flatten)]
     pub(crate) families: Families,
+    #[command(flatten)]
+    pub(crate) order: Order,
+}
+
+#[derive(clap::Args, Debug)]
+pub(crate) struct Order {
     /// start: the oldest first (default); events: the most events first, within one period
     #[arg(long, value_enum)]
     pub(crate) sort: Option<Sort>,

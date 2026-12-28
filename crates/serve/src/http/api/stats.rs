@@ -17,8 +17,8 @@ use bigbrotr_core::time::End;
 
 use super::given::{
     Against, Answered, AsOf, AskedPeriods, CensusDays, CitedBy, CountedBy, Fact, Grouped,
-    Headlines, InCommon, Kinds, Measured, OfKinds, OfRelay, OneRelay, Overlap, PagedOrFile,
-    Periods, StandingOut, ZappedOnes,
+    Headlines, InCommon, Kinds, Measured, MostFirst, OfKinds, OfRelay, OneRelay, Overlap,
+    PagedOrFile, Periods, StandingOut, ZappedOnes,
 };
 use super::{Answer, Listed};
 use crate::http::params::{self, Page, Params};
@@ -219,32 +219,10 @@ async fn deletions(caller: Caller, mut p: Params) -> Listed<DeletionsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/overlap",
-    params(Overlap, Periods, AsOf, PagedOrFile)
+    params(Overlap, Periods, MostFirst, AsOf, PagedOrFile)
 )]
 async fn overlap(caller: Caller, mut p: Params) -> Listed<OverlapDoc> {
-    let start = OverlapAsk::default();
-    let relay = p.one("relay", params::relay);
-    let (a, b) = (
-        p.one("relay_a", params::relay),
-        p.one("relay_b", params::relay),
-    );
-    for (one, other, missing) in [(&a, &b, "relay_b"), (&b, &a, "relay_a")] {
-        if one.is_some() && other.is_none() {
-            p.refuse(missing, "a pair needs relay_a and relay_b");
-        }
-    }
-    let ask = OverlapAsk {
-        range: range(&mut p),
-        relay,
-        pair: a.zip(b),
-        group_containment: p
-            .one("group_containment", share)
-            .unwrap_or(start.group_containment),
-        group_min_shared: p
-            .one("group_min_shared", params::number)
-            .unwrap_or(start.group_min_shared),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = overlap_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::overlap(caller.query(), &ask, paging(&page), caller.budget());
@@ -273,12 +251,13 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
 #[utoipa::path(
     get,
     path = "/v1/stats/arrival-spread",
-    params(Periods, Kinds, AsOf, PagedOrFile)
+    params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
 async fn arrival_spread(caller: Caller, mut p: Params) -> Listed<ArrivalSpreadDoc> {
     let ask = ArrivalSpreadAsk {
         range: range(&mut p),
         kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page_or_file();
@@ -295,16 +274,7 @@ async fn arrival_spread(caller: Caller, mut p: Params) -> Listed<ArrivalSpreadDo
     params(AskedPeriods, OfRelay, Answered, AsOf, PagedOrFile)
 )]
 async fn spot_checks(caller: Caller, mut p: Params) -> Listed<SpotChecksDoc> {
-    let start = SpotChecksAsk::default();
-    let ask = SpotChecksAsk {
-        range: range(&mut p),
-        relay: p.one("relay", params::relay),
-        min_answers: p
-            .one("min_answers", params::number)
-            .unwrap_or(start.min_answers),
-        sort: p.one("sort", params::word).unwrap_or_default(),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = spot_checks_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::spot_checks(caller.query(), &ask, paging(&page), caller.budget());
@@ -316,15 +286,10 @@ async fn spot_checks(caller: Caller, mut p: Params) -> Listed<SpotChecksDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/deletion-compliance",
-    params(Periods, OfRelay, Kinds, AsOf, PagedOrFile)
+    params(Periods, OfRelay, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
 async fn deletion_compliance(caller: Caller, mut p: Params) -> Listed<DeletionComplianceDoc> {
-    let ask = DeletionComplianceAsk {
-        range: range(&mut p),
-        relay: p.one("relay", params::relay),
-        kinds: p.list("kinds", params::number),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = deletion_compliance_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::deletion_compliance(caller.query(), &ask, paging(&page), caller.budget());
@@ -355,18 +320,10 @@ async fn no_holder_left(caller: Caller, mut p: Params) -> Listed<NoHolderLeftDoc
 #[utoipa::path(
     get,
     path = "/v1/stats/selective-absence",
-    params(Periods, OfRelay, Kinds, StandingOut, AsOf, PagedOrFile)
+    params(Periods, OfRelay, Kinds, StandingOut, MostFirst, AsOf, PagedOrFile)
 )]
 async fn selective_absence(caller: Caller, mut p: Params) -> Listed<SelectiveAbsenceDoc> {
-    let start = SelectiveAbsenceAsk::default();
-    let ask = SelectiveAbsenceAsk {
-        range: range(&mut p),
-        relay: p.one("relay", params::relay),
-        kinds: p.list("kinds", params::number),
-        author_share: p.one("author_share", share).unwrap_or(start.author_share),
-        relay_share: p.one("relay_share", share).unwrap_or(start.relay_share),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = selective_absence_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::selective_absence(caller.query(), &ask, paging(&page), caller.budget());
@@ -381,16 +338,7 @@ async fn selective_absence(caller: Caller, mut p: Params) -> Listed<SelectiveAbs
     params(OfRelay, Measured, AsOf, PagedOrFile)
 )]
 async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
-    let start = RelayReachAsk::default();
-    let ask = RelayReachAsk {
-        days: p.one("days", params::number).unwrap_or(start.days),
-        min_checks: p
-            .one("min_checks", params::number)
-            .unwrap_or(start.min_checks),
-        network: p.one("network", params::word),
-        relay: p.one("relay", params::relay),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = relay_reach_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::relay_reach(caller.query(), &ask, paging(&page), caller.budget());
@@ -455,6 +403,88 @@ async fn zaps(caller: Caller, mut p: Params) -> Listed<ZapsDoc> {
     let doc = stats::zaps(caller.query(), &ask, paging(&page), caller.budget());
     let doc = doc.await?;
     Ok(List::of(page, caller.query().source(), doc))
+}
+
+/// What a request asks of the pairs of relays.
+pub(crate) fn overlap_of(p: &mut Params) -> OverlapAsk {
+    let start = OverlapAsk::default();
+    let relay = p.one("relay", params::relay);
+    let (a, b) = (
+        p.one("relay_a", params::relay),
+        p.one("relay_b", params::relay),
+    );
+    for (one, other, missing) in [(&a, &b, "relay_b"), (&b, &a, "relay_a")] {
+        if one.is_some() && other.is_none() {
+            p.refuse(missing, "a pair needs relay_a and relay_b");
+        }
+    }
+    OverlapAsk {
+        range: range(p),
+        relay,
+        pair: a.zip(b),
+        largest: p.one("largest", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        group_containment: p
+            .one("group_containment", share)
+            .unwrap_or(start.group_containment),
+        group_min_shared: p
+            .one("group_min_shared", params::number)
+            .unwrap_or(start.group_min_shared),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+/// What a request asks of the answers to spot checks.
+pub(crate) fn spot_checks_of(p: &mut Params) -> SpotChecksAsk {
+    let start = SpotChecksAsk::default();
+    SpotChecksAsk {
+        range: range(p),
+        relay: p.one("relay", params::relay),
+        min_answers: p
+            .one("min_answers", params::number)
+            .unwrap_or(start.min_answers),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+/// What a request asks of the targets of deletion requests.
+pub(crate) fn deletion_compliance_of(p: &mut Params) -> DeletionComplianceAsk {
+    DeletionComplianceAsk {
+        range: range(p),
+        relay: p.one("relay", params::relay),
+        kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+/// What a request asks of the expected events.
+pub(crate) fn selective_absence_of(p: &mut Params) -> SelectiveAbsenceAsk {
+    let start = SelectiveAbsenceAsk::default();
+    SelectiveAbsenceAsk {
+        range: range(p),
+        relay: p.one("relay", params::relay),
+        kinds: p.list("kinds", params::number),
+        author_share: p.one("author_share", share).unwrap_or(start.author_share),
+        relay_share: p.one("relay_share", share).unwrap_or(start.relay_share),
+        sort: p.one("sort", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+/// What a request asks of the reach of the relays.
+pub(crate) fn relay_reach_of(p: &mut Params) -> RelayReachAsk {
+    let start = RelayReachAsk::default();
+    RelayReachAsk {
+        days: p.one("days", params::number).unwrap_or(start.days),
+        min_checks: p
+            .one("min_checks", params::number)
+            .unwrap_or(start.min_checks),
+        network: p.one("network", params::word),
+        relay: p.one("relay", params::relay),
+        as_of: p.one("as_of", insert_day),
+    }
 }
 
 pub(crate) fn range(p: &mut Params) -> Range {

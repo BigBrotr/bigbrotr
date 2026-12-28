@@ -1048,6 +1048,8 @@ struct Open {
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
+    /// The other copies so far: `found` of its final row (`Board::found`).
+    found: u64,
     /// What a NIP-77 session holds until its end: its `neg` sightings, its open piece, its have sample. `None` for any
     /// other session.
     claims: Option<Claims>,
@@ -1081,6 +1083,7 @@ impl Open {
             started_ms: 0,
             pending: 0,
             out_of_filter: 0,
+            found: 0,
             claims: None,
             walked: None,
             charge: Charge::default(),
@@ -1522,6 +1525,7 @@ impl Stage {
             self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
         }
+        open.found += 1;
         if let Some(walked) = open.walked.as_mut() {
             let grows = walked.len() == walked.capacity();
             walked.push((
@@ -2334,14 +2338,20 @@ impl Stage {
     }
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
-        self.count_waiting();
+        self.count_open();
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due).await?;
         self.advance(now - GRACE_MS).await
     }
 
-    /// The ids that wait for a body, by relay, for the board, and since when the oldest open piece waits.
-    fn count_waiting(&self) {
+    /// What the open sessions hold, by relay, for the board: their copies so far, the ids that wait for a body, and since
+    /// when the oldest open piece waits.
+    fn count_open(&self) {
+        let mut found: HashMap<RelayId, BTreeMap<u64, u64>> = HashMap::new();
+        for (id, o) in self.sessions.iter().filter(|(_, o)| o.opened) {
+            found.entry(o.relay).or_default().insert(id.0, o.found);
+        }
+        self.board.found(found);
         let running = self.sessions.values().filter_map(|o| {
             let piece = o.claims.as_ref()?.piece.as_ref()?;
             Some((o.relay, piece.len(), piece.since_ms))

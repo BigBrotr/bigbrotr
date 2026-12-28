@@ -859,6 +859,8 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             relay_b,
             group_containment,
             group_min_shared,
+            largest,
+            order,
             page,
             ..
         } => {
@@ -867,6 +869,8 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 range,
                 relay: url(relay)?,
                 pair: url(relay_a)?.zip(url(relay_b)?),
+                largest: *largest,
+                sort: sorted(order),
                 group_containment: group_containment.unwrap_or(start.group_containment),
                 group_min_shared: group_min_shared.unwrap_or(start.group_min_shared),
                 as_of,
@@ -884,11 +888,14 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
-        StatsCmd::ArrivalSpread { kinds, page, .. } => {
+        StatsCmd::ArrivalSpread {
+            kinds, order, page, ..
+        } => {
             let kinds = kinds.kinds.clone();
             let ask = ArrivalSpreadAsk {
                 range,
                 kinds,
+                sort: sorted(order),
                 as_of,
             };
             Ask::ArrivalSpread(ask, page)
@@ -911,12 +918,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             Ask::SpotChecks(ask, page)
         }
         StatsCmd::DeletionCompliance {
-            relay, kinds, page, ..
+            relay,
+            kinds,
+            order,
+            page,
+            ..
         } => {
             let ask = DeletionComplianceAsk {
                 range,
                 relay: url(&relay.relay)?,
                 kinds: kinds.kinds.clone(),
+                sort: sorted(order),
                 as_of,
             };
             Ask::DeletionCompliance(ask, page)
@@ -935,6 +947,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
             kinds,
             author_share,
             relay_share,
+            order,
             page,
             ..
         } => {
@@ -945,6 +958,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 kinds: kinds.kinds.clone(),
                 author_share: author_share.unwrap_or(start.author_share),
                 relay_share: relay_share.unwrap_or(start.relay_share),
+                sort: sorted(order),
                 as_of,
             };
             Ask::SelectiveAbsence(ask, page)
@@ -1017,11 +1031,14 @@ fn grouped(kinds: &args::Kinds, groups: &args::KindGroups) -> (GroupsAsk, Sort) 
         kinds: kinds.kinds.clone(),
         families: groups.families.family.clone(),
     };
-    let sort = match groups.sort {
+    (ask, sorted(&groups.order))
+}
+
+fn sorted(order: &args::Order) -> Sort {
+    match order.sort {
         None | Some(args::Sort::Start) => Sort::Start,
         Some(args::Sort::Events) => Sort::Events,
-    };
-    (ask, sort)
+    }
 }
 
 impl From<args::SpotCheckSort> for SpotCheckSort {

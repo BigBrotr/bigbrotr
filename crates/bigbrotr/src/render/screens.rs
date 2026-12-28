@@ -527,7 +527,7 @@ fn no_empty_row() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    for row in ["alerts\tnone", "last ok\tnone yet", "daily\tnone"] {
+    for row in ["alerts\tnone", "last ok\tnone yet", "not live\tnone"] {
         assert!(under_v.contains(row), "{row}: {under_v:?}");
     }
 }

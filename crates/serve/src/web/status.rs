@@ -470,7 +470,8 @@ impl StatusPage<'_> {
         let r = &c.relays;
         let backoff = "the connection failed; the next try waits longer each time";
         let paused = "the host refused, and is asked again when its pause ends";
-        let revisit = "beyond the live budget or the cap of an address";
+        let revisit = "beyond the live budget, the cap of an address or the traffic limit";
+        let revisits = r.beyond_live_budget.saturating_add(r.beyond_traffic);
         let spent = "the shared budget of new connections is spent; the next one comes in minutes";
         [
             ("live", r.live, "an open live subscription"),
@@ -483,7 +484,7 @@ impl StatusPage<'_> {
                 r.refusing,
                 "refused rounds for days",
             ),
-            ("daily revisit only", r.beyond_live_budget, revisit),
+            ("read each hour or each day", revisits, revisit),
         ]
     }
 

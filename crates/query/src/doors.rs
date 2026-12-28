@@ -273,6 +273,15 @@ impl Query {
             .map_err(|source| unread(what, source))
     }
 
+    /// The last insert day of the statistics, days since 1970-01-01; `None` before the first one.
+    pub async fn counted_to(&self, budget: Budget) -> Result<Option<u16>, ReadError> {
+        let rest = Rest::of(budget);
+        let day = rest.within(self.last_day(&["kind_day"], rest)).await;
+        let fix = vec![USE_SQL.to_owned()];
+        let day = day.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?;
+        Ok(day.ok())
+    }
+
     /// The last insert day that the statistics job has ended for each of `tables`, or the first of them that has none.
     pub(crate) async fn last_day(
         &self,

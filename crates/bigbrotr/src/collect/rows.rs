@@ -52,7 +52,7 @@ use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
-use super::stages::{States, Tally};
+use super::stages::{States, TRAFFIC, Tally};
 use crate::config::REQUESTS_MAX;
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
@@ -73,6 +73,8 @@ pub(super) struct Board {
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
     /// The ids that wait for a body (`relay_status.wanted`).
     wanted: Arc<Mutex<Wanted>>,
+    /// The copies so far of each open session of each relay (`relay_status.open_found`).
+    found: Arc<Mutex<HashMap<RelayId, BTreeMap<u64, u64>>>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
@@ -298,6 +300,15 @@ impl Board {
 
     fn wanted(&self) -> MutexGuard<'_, Wanted> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The copies so far of each open session, by its id, of each relay.
+    pub(super) fn found(&self, open: HashMap<RelayId, BTreeMap<u64, u64>>) {
+        *self.found_of() = open;
     }
 
     /// The ids in the open pieces of each relay.
@@ -645,6 +656,7 @@ impl Rows {
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
+        let found = self.board.found_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -660,6 +672,7 @@ impl Rows {
                     judged: judged.get(relay).copied(),
                     wanted: wanted.of(relay),
                     revisit: revisit.get(relay).copied(),
+                    found: found.get(relay).map(|open| serde_json::json!(open)),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -708,9 +721,15 @@ impl Rows {
         // A relay with no actor because of the 403 rule still refuses this installation.
         let out = self.board.barred().out.clone();
         let refused = Socket::Refused.as_str();
+        let of_traffic = self.board.revisit_of().clone();
+        let of_traffic = |relay| of_traffic.get(relay) == Some(&relays::Reason::TrafficLimit);
+        let word = |relay, s: &Status| match s.socket {
+            Socket::Revisit if of_traffic(relay) => TRAFFIC,
+            socket => socket.as_str(),
+        };
         let relays = snapshots
             .iter()
-            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes, s.host_wait))
+            .map(|(relay, s)| (relay, word(relay, s), s.credit_bytes, s.host_wait))
             .chain(out.iter().map(|relay| (relay, refused, 0, false)));
         for (relay, socket, credit_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
@@ -929,8 +948,8 @@ fn shares_left(
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
-/// wait for a body, why it has no live place (`None`: it has one, NULL)
-/// and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// wait for a body, why it has no live place (`None`: it has one, NULL), the copies so far of its open sessions (`None`:
+/// none is open, NULL) and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -939,6 +958,7 @@ struct Ours {
     judged: Option<After>,
     wanted: u64,
     revisit: Option<relays::Reason>,
+    found: Option<serde_json::Value>,
     no_other: Option<f64>,
 }
 
@@ -1002,10 +1022,12 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
     }
     t.seen_on_no_other = ours.no_other.map(real);
+    t.open_found = ours.found;
     let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
     t.revisit_reason = reason.map(|r| match r {
         relays::Reason::LiveBudget => relay_status::RevisitReason::LiveBudget,
         relays::Reason::AddressCap => relay_status::RevisitReason::AddressCap,
+        relays::Reason::TrafficLimit => relay_status::RevisitReason::TrafficLimit,
     });
     t
 }
@@ -1279,6 +1301,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: None,
+                found: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
@@ -1646,9 +1669,9 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
-    // Property: the row of a relay with no live place says why, live budget or address cap, as the runner placed it, and
-    // that of a relay in any other socket state says nothing, also when an older placement names it. Source of truth:
-    // docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
+    // Property: the row of a relay with no live place says why, live budget, address cap or traffic limit, as the runner
+    // placed it, and that of a relay in any other socket state says nothing, also when an older placement names it. Source
+    // of truth: docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
     #[test]
     fn revisit_says_its_reason() {
         let of = |socket, reason: Option<relays::Reason>| {
@@ -1660,6 +1683,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: reason,
+                found: None,
                 no_other: None,
             };
             tick(7, None, &snapshot(socket, Outcome::Answered), ours).revisit_reason
@@ -1709,6 +1733,7 @@ pub(super) mod tests {
                 judged: Some(After { class, depth_limit }),
                 wanted: 0,
                 revisit: None,
+                found: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);
