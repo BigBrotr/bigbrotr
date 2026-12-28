@@ -159,9 +159,9 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
     }
 }
 
-/// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow`
-/// of v0.3 (#1895), `DiskSyncLate`. The clause of its condition cell that the rule holds, and the input that the clause names, set in
-/// the units of `Start`.
+/// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556), `CommitSlow` of
+/// v0.3 (#1895) and `DiskSyncLate`. The clause of its condition cell that the rule holds, and the input that the clause
+/// names, set in the units of `Start`.
 type Set = fn(&mut Inputs, f64);
 const PROBES: [(&str, usize, Set); 12] = [
     ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
@@ -460,8 +460,8 @@ fn hold_by_hand(name: &str) -> u64 {
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
 // `TextIndexStopped` of v0.9, `ClickHouseBusy`, `LiveStopped` and `DiskSyncLate` of v1.0, once each; each has the
-// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
-// `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
+// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start
+// value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {

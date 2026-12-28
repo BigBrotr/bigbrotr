@@ -1029,6 +1029,9 @@ mod one_sync {
             called.fetch_add(1, Ordering::SeqCst);
             answers.recv().unwrap()
         });
+        // A merge would make one row of the two copies that an epoch sent again leaves (`sent`).
+        let stop = "SYSTEM STOP MERGES events";
+        db.clickhouse().query(stop).execute().await.unwrap();
         let relays = relays(&db, 2).await;
         (db, Disk { answer, calls }, relays)
     }

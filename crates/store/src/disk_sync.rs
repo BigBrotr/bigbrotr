@@ -239,9 +239,11 @@ impl DiskSync {
 
     /// The end of the writes since `since`, which nobody waits for: a call comes in `EVERY` at most.
     pub(crate) fn ended(&self, since: Since) -> Ended {
+        // The number first: a call that begins between the two covers these rows, and none may come after it.
         let begun = |c: &Arc<Caller>| {
+            let begun = c.calls.begun.load(Ordering::SeqCst);
             let _ = c.asked.send(Ask::Later);
-            c.calls.begun.load(Ordering::SeqCst)
+            begun
         };
         Ended {
             since,

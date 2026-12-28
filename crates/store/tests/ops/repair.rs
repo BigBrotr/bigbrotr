@@ -516,7 +516,8 @@ async fn merge_cut(db: &TempDb, table: &str, is_older: bool) {
         "cd {path}.. && cp -r {path} detached/broken-on-start_{partition}_{first}_{last}_1 && touch -d {time} {partition}_*"
     );
     let made = std::process::Command::new("docker")
-        .args(["exec", &host, "sh", "-c", &script])
+        // A folder of root would hold the drop of the test database for ever.
+        .args(["exec", "--user", "clickhouse", &host, "sh", "-c", &script])
         .status()
         .unwrap();
     assert!(made.success(), "docker exec {host}");
