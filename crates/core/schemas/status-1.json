@@ -154,6 +154,18 @@
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
     },
+    "network": {
+      "title": "Network",
+      "description": "What the network carries of new connections, once it carried less than the configuration asks for; null while nothing broke it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NetworkPace"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "not_applied": {
       "title": "Not applied",
       "description": "The services that run something else than the files say, the engines too, which `docker compose up -d` starts again; null when none was compared.",
@@ -296,6 +308,7 @@
     "sightings",
     "imported",
     "traffic",
+    "network",
     "lag",
     "disk",
     "memory",
@@ -1547,6 +1560,67 @@
           "type": "string",
           "const": "not_scanned"
         }
+      ]
+    },
+    "NetworkPace": {
+      "description": "The new connections that the path of the network carries, as the census learned it from the relays that prove its own network.",
+      "type": "object",
+      "properties": {
+        "broke_ms": {
+          "title": "Broke",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "broke_per_s": {
+          "title": "Broke per",
+          "description": "The pace that broke the path last, and when; null when none did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "broken": {
+          "title": "Broken",
+          "description": "The last probe of the census reached nothing: the network takes no new connection now. Of IPv4 at least.",
+          "type": "boolean"
+        },
+        "connections_per_s": {
+          "title": "Connections per",
+          "description": "The new connections a second of all roles together now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "connections_per_s_max": {
+          "title": "Connections per s max",
+          "description": "The most of them: `new_connections_per_second`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "holds": {
+          "title": "Holds",
+          "description": "The connections that were open while the path took no new one at the lowest pace: about as many as the network holds. Null while it takes them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "broken",
+        "connections_per_s",
+        "connections_per_s_max",
+        "broke_per_s",
+        "broke_ms",
+        "holds"
       ]
     },
     "NextJob": {
