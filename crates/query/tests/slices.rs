@@ -11,8 +11,8 @@ use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    A1, ALL, ANSWER, INS, Read, Reads, T0, arrive, bodies, budget, database, direct, estimated,
-    filter, ids_of, merge, next_of, now, path_of, query, rebuild, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Read, Reads, T0, anonymous, arrive, bodies, budget, database, direct,
+    estimated, filter, ids_of, merge, next_of, now, path_of, query, rebuild, rows, run, too_broad,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -235,8 +235,46 @@ async fn a_sorted_range_in_several_cuts() {
     assert!(most <= 2_010_000, "{most}");
 }
 
+// Property: a sorted read cuts no hour, for what is over the ends of a slice can be more ends: 2,500,000 rows of the hour
+// before the last one are one read, with the 12 events of one author among them. Source of truth: a direct query over
+// `events`, and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_crowded_hour_is_one_slice() {
+    let db = database().await;
+    let end = now() - 3_700;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{end} - number * 240");
+    let row = ["if(number % 2 = 0, 1, 7)", &author, &at, "[]"];
+    bodies(&db, "few", 12, row).await;
+    rebuild(&db, &ALL).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_time SELECT if(number % 2 = 0, 1, 7), {end} - number % 3000, \
+             substring(SHA256(toString(number)), 1, 8), unhex('{}') FROM numbers(2500000)",
+            &A2[..8]
+        ),
+    )
+    .await;
+    merge(&db, &["by_time"]).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"authors": ["{A1}"], "kinds": [1, 7]}}"#));
+    let path = path_of(&f, Table::ByTime);
+    let reads = Reads::from_now(&db).await;
+    let page = q.events_by(&f, Newest::OfAnyDate, None, path, ANSWER);
+    assert_eq!(ids_of(&page.await.unwrap()), direct(&db, "1").await);
+    let reads = reads.of(&db, "by_time").await;
+    let large: Vec<u64> = reads
+        .iter()
+        .map(|r| r.rows)
+        .filter(|n| *n > 100_000)
+        .collect();
+    assert!(large.len() == 1 && large[0] >= 2_500_000, "{reads:?}");
+}
+
 // Property: the page of a relay reads and estimates no month that it has not reached, and finds the places of its events
-// among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. Source of truth: the first second of
+// among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. The largest pages after each other
+// have all of them, for a reader with no token too. Source of truth: the first second of
 // the month before the newest event, `system.query_log`, as admin, with the granule of 1,024 rows of the DDL of `by_time`,
 // and a direct query over `events`.
 #[tokio::test]
@@ -283,18 +321,20 @@ async fn a_relay_opens_the_months_that_its_page_reaches() {
     }
     let places = reads.of(&db, "by_time").await;
     assert!((1..=3 * 1_024).contains(&rows(&places)), "{places:?}");
-    // and a page that needs all months has them all
-    let mut got = ids_of(&page);
-    let mut after = next_of(&page);
-    while let Some(at) = after {
-        let page = q
-            .events(&f, Newest::OfAnyDate, Some(&at), ANSWER)
-            .await
-            .unwrap();
-        got.extend(ids_of(&page));
-        after = next_of(&page);
+    let f = filter(r#"{"relay": "wss://r1.example.com", "limit": 500}"#);
+    for q in [q, anonymous(&db).await] {
+        let (mut got, mut after) = (Vec::new(), None);
+        loop {
+            let page = q.events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER);
+            let page = page.await.unwrap();
+            got.extend(ids_of(&page));
+            after = next_of(&page);
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(got, direct(&db, "1").await);
     }
-    assert_eq!(got, direct(&db, "1").await);
 }
 
 // Property: a path whose key holds one value stops at its `LIMIT`: the newest page of a kind reads a few granules of
