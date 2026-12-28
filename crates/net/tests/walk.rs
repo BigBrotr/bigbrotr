@@ -4217,30 +4217,46 @@ async fn event_larger_than_a_part_of_the_quota() {
     assert_eq!(turns.iter().map(|t| t.moved).sum::<u64>(), EVENTS);
 }
 
-/// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy. The walk gets the
-/// same 3 twice, and nothing larger ever came, so it looks below them with one page of 20 events and a permit past the
-/// credit: it reads the relay to the end of the window, and gives the permit back. Source of truth: the corpus.
+/// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy of each walk. The
+/// first walk has one page. The second gets the same 3, and nothing larger ever came, so it looks below them with one page
+/// of 20 events and a permit past the credit: it reads the relay to the end of the window, and gives the permit back.
+/// Source of truth: the corpus.
 #[tokio::test(start_paused = true)]
 async fn look_below_a_second_goes_out_at_credit_0() {
+    let second = SYNTHETIC_BASE + 50;
     let corpus: Vec<_> = [800, 801, 802]
-        .map(|bytes| fixtures::sized_at(bytes, SYNTHETIC_BASE + 50))
+        .map(|bytes| fixtures::sized_at(bytes, second))
         .to_vec();
     let net = replay(config_replay(corpus, Vec::new())).await;
     let mut run = spawn_at(Some(net.addr(0)), None);
-    let w = Window {
+    let mut left = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 100,
     };
-    run.actor.history(w, Class::Paged, SessionId(101), None);
-    let end = loop {
-        match run.next().await {
-            Report::Copy { .. } => _ = run.pool.credit().set(0),
-            Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
-            Report::SessionEnd(end) => break end,
-            _ => {}
-        }
+    let above = Window {
+        t_from: second + 1,
+        ..left
     };
-    assert_eq!((end.status, end.window, end.found), (Status::Ok, w, 3));
+    let rest = Window {
+        t_to: second + 1,
+        ..left
+    };
+    for (session, want) in [(101, (Status::NoCredit, above)), (102, (Status::Ok, rest))] {
+        run.pool.credit().set(POOL_BYTES);
+        run.actor
+            .history(left, Class::Paged, SessionId(session), None);
+        let end = loop {
+            match run.next().await {
+                Report::Copy { .. } => _ = run.pool.credit().set(0),
+                Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
+                Report::SessionEnd(end) => break end,
+                _ => {}
+            }
+        };
+        assert_eq!((end.status, end.window), want);
+        assert_eq!(end.found, 3);
+        left.t_to = end.window.t_from;
+    }
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 

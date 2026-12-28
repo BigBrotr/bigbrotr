@@ -130,7 +130,11 @@ fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Sty
         (w.memory, "without memory"),
         (w.sockets, "without a free place"),
         (w.credit, "held until history goes on"),
-        (w.own_fault, "held by a fault of this host"),
+        (
+            w.own_fault.saturating_sub(w.own_fault_clock),
+            "held by the Tor proxy",
+        ),
+        (w.own_fault_clock, "held by the clock of this host"),
     ]
     .into_iter()
     .filter(|(relays, _)| *relays > 0)

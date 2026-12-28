@@ -1469,7 +1469,7 @@ fn largest_history() -> HistoryDoc {
         sockets: u32::MAX,
         credit: u32::MAX,
         own_fault: u32::MAX,
-        own_fault_clock: u32::MAX,
+        own_fault_clock: u32::MAX / 2,
     };
     // Live alone uses the rest of the month: the longest sentence, beside the longest numbers.
     held.transfer = Some(DayTransfer {

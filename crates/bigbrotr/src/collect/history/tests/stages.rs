@@ -378,10 +378,20 @@ async fn the_last_connection_of_a_host() {
         relays.push((id, url));
     }
     for (left, want) in [(2, (2, 0, 0)), (1, (1, 1, 0))] {
+        let sockets = || net.counters(0).upgrades.len();
+        let before = sockets();
         let (mut runner, _reports) =
             runner_over(&db, &relays, Some(OCT_1), Guard::default(), None).await;
         runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
         runner.parts.credit.set(CREDIT);
+        // Live takes a connection of the host for each relay first.
+        tokio::time::timeout(DEADLINE, async {
+            while sockets() < before + relays.len() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("live did not connect");
         let (table, url) = (runner.parts.table.clone(), &relays[0].1);
         let taken = (0..60).find(|taken| {
             table.told(url, 0, now_ms() + taken * 60_000 + 30_000);
