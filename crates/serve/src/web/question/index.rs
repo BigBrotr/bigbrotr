@@ -139,9 +139,8 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
                 Part::Record
             };
             let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, question));
-            let is_of_week = *word == MissingWord::NotYet
-                && question == Of::ArrivalSpread.word()
-                && doc.first_count.is_none();
+            let own = doc.items.iter().find(|item| item.question == question);
+            let is_of_week = own.is_some_and(|item| item.first_day.is_some());
             let why = match at_meta.flatten() {
                 Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
                 None if is_of_week => FIRST_WEEK.to_owned(),

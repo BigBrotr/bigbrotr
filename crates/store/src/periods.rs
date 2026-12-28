@@ -47,23 +47,6 @@ pub struct Periods {
     import_removed: i64,
 }
 
-/// The events that a filter can find by their time, in Unix milliseconds.
-#[derive(Clone, Copy, Debug)]
-pub struct Time {
-    /// The least `created_at`.
-    pub created: i64,
-    /// The first and the last arrival.
-    pub arrived: (i64, i64),
-}
-
-impl Time {
-    /// Whether such an event can have arrived from `from` to `to`. An event comes after it is created, but the clock of
-    /// its author can be a day ahead (docs/spec/data.md#current-state, the future rule).
-    fn meets(&self, from: i64, to: i64) -> bool {
-        self.created <= to.saturating_add(DAY_MS) && from <= self.arrived.1 && self.arrived.0 <= to
-    }
-}
-
 /// The time from one start of collect to the next, in Unix milliseconds.
 struct Span {
     from: i64,
@@ -260,24 +243,29 @@ impl Periods {
         }
     }
 
-    /// Whether the record can lack the tags of an event of a kind that a filter over `time` can find: the kind is
-    /// stored at `meta` now, by `now`, or a period of that time left it so. One look at the periods answers for every
-    /// kind.
-    pub fn bare<'a>(&'a self, now: &'a KindPolicy, time: Time) -> impl Fn(u16) -> bool + 'a {
+    /// Whether the record can lack the tags of an event of a kind that arrived in `arrived`, the first and the last
+    /// Unix millisecond: the kind is stored at `meta` now, by `now`, or a period of that time left it so. The date of
+    /// an event says nothing of its arrival: its author can write any. One look at the periods answers for every kind.
+    pub fn bare<'a>(
+        &'a self,
+        now: &'a KindPolicy,
+        arrived: (i64, i64),
+    ) -> impl Fn(u16) -> bool + 'a {
+        let meets = move |from: i64, to: i64| from <= arrived.1 && arrived.0 <= to;
         // of the periods with the same levels the last one ended last
         let mut spans: Vec<&Span> = Vec::new();
         for span in self.spans.iter().rev() {
             let is_new = spans.iter().all(|later| later.levels != span.levels);
-            spans.extend((is_new && time.meets(span.from, span.to)).then_some(span));
+            spans.extend((is_new && meets(span.from, span.to)).then_some(span));
         }
         let of_time = |writer: &&Writer| match writer.end {
-            End::Import(run) => time.meets(writer.from, self.end_of(run)),
+            End::Import(run) => meets(writer.from, self.end_of(run)),
             // it took the tags of events that had arrived at any time before
-            End::Prune(end) | End::Removal(end) => time.meets(i64::MIN, end),
+            End::Prune(end) | End::Removal(end) => meets(i64::MIN, end),
             End::Rebuild => false,
         };
         let writers: Vec<&Writer> = self.writers.iter().filter(of_time).collect();
-        let is_now = (self.spans.last()).is_none_or(|last| last.from <= time.arrived.1);
+        let is_now = (self.spans.last()).is_none_or(|last| last.from <= arrived.1);
         move |kind| {
             let is_meta = is_now && now.level(Kind(kind)) == Level::Meta;
             let (spans, writers) = (spans.iter().copied(), writers.iter().copied());
@@ -698,18 +686,17 @@ mod tests {
         }
     }
 
-    // periods::bare_in_a_time. Property: a filter over a time looks at the periods in which an event of it can have
-    // arrived. With kind 7 at `meta` on the days 2 to 4, an event created before the end of the period, or up to a day
-    // after it, can lack its tags, a later one not; of a window of arrivals the days in it decide, also when the kind
-    // is at `meta` now. A prune took them from what had arrived before its end, an import from what came with it. Each
-    // kind has its own answer, and one that no number of this program reads has it too. Source of truth:
-    // docs/spec/statistics.md#not-known, "A filter by a tag", and the hours written here.
+    // periods::bare_in_a_time. Property: a filter by a tag looks at the periods in which its events can have arrived,
+    // all of them but for a window of arrivals, also when the kind is at `meta` now. A prune took the tags from what
+    // had arrived before its end, an import from what came with it. Each kind has its own answer, and one that no
+    // number of this program reads has it too. Source of truth: docs/spec/statistics.md#untagged, and the hours written
+    // here.
     #[test]
     fn bare_in_a_time() {
-        let of = |rows: Vec<PeriodRow>, now: Level, created: i64, arrived: (i64, i64)| {
+        let of = |rows: Vec<PeriodRow>, now: Level, arrived: (i64, i64)| {
             let periods = Periods::of(rows);
             let now = at_level(now);
-            let is_bare = periods.bare(&now, Time { created, arrived });
+            let is_bare = periods.bare(&now, arrived);
             assert!(!is_bare(1984));
             is_bare(7)
         };
@@ -719,45 +706,39 @@ mod tests {
             start(META, at(2, 0)),
             start(FULL, at(4, 0)),
         ];
-        for (created, want) in [(0, true), (at(5, 0), true), (at(5, 0) + 1, false)] {
-            assert_eq!(of(levels.clone(), Level::Full, created, ever), want);
-        }
         for (arrived, want) in [
+            (ever, true),
             ((at(0, 0), at(2, 0) - 1), false),
             ((at(0, 0), at(2, 0)), true),
             ((at(4, 0) + 1, i64::MAX), false),
         ] {
-            assert_eq!(of(levels.clone(), Level::Full, 0, arrived), want);
+            assert_eq!(of(levels.clone(), Level::Full, arrived), want);
         }
         let now = vec![start(FULL, at(0, 0)), start(META, at(2, 0))];
-        assert!(of(now.clone(), Level::Meta, at(9, 0), ever));
-        assert!(!of(now, Level::Meta, 0, (at(0, 0), at(1, 0))));
+        assert!(of(now.clone(), Level::Meta, ever));
+        assert!(!of(now, Level::Meta, (at(0, 0), at(1, 0))));
         // the file says it before a start of collect does, and where only imports came
-        assert!(of(vec![start(FULL, at(0, 0))], Level::Meta, 0, ever));
-        assert!(of(Vec::new(), Level::Meta, 0, ever));
-        assert!(!of(Vec::new(), Level::Full, 0, ever));
+        assert!(of(vec![start(FULL, at(0, 0))], Level::Meta, ever));
+        assert!(of(Vec::new(), Level::Meta, ever));
+        assert!(!of(Vec::new(), Level::Full, ever));
 
         let text = r#"{"kinds":[7],"to":"meta"}"#;
         let prune = vec![row("level done", text, 2, at(3, 1), at(3, 0))];
-        assert!(of(prune.clone(), Level::Full, 0, (at(0, 0), at(1, 0))));
-        assert!(!of(prune, Level::Full, at(4, 2), ever));
+        assert!(of(prune.clone(), Level::Full, (at(0, 0), at(1, 0))));
+        assert!(!of(prune, Level::Full, (at(3, 2), i64::MAX)));
         let import = vec![row("run", "[7]", 1, 0, at(3, 0))];
-        assert!(!of(import.clone(), Level::Full, 0, (at(0, 0), at(2, 0))));
-        assert!(of(import, Level::Full, at(9, 0), ever));
+        assert!(!of(import.clone(), Level::Full, (at(0, 0), at(2, 0))));
+        assert!(of(import, Level::Full, ever));
 
         // the levels of every kind, an unread text, and a refetch
         let all = |levels: &str| Periods::of(vec![start(levels, at(0, 0)), start(FULL, at(2, 0))]);
-        let time = Time {
-            created: 0,
-            arrived: ever,
-        };
         let full = at_level(Level::Full);
         let periods = all(r#"{"default":"meta","30000-30099":"full"}"#);
-        let is_bare = periods.bare(&full, time);
+        let is_bare = periods.bare(&full, ever);
         let found = [0, 7, 29_999, 30_000, 30_099, 30_100, u16::MAX].map(is_bare);
         assert_eq!(found, [true, true, false, false, false, true, true]);
-        assert!((0..=u16::MAX).all(all("a text of a later build").bare(&full, time)));
-        assert!(!all(META).raised(raised(&[])).bare(&full, time)(7));
+        assert!((0..=u16::MAX).all(all("a text of a later build").bare(&full, ever)));
+        assert!(!all(META).raised(raised(&[])).bare(&full, ever)(7));
     }
 
     // Property: what the raises say is asked where a period, an import or a prune left an event with no tags, also of a

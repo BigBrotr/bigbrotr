@@ -1242,11 +1242,21 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
 fn unanswered(doc: &StatsIndexDoc) -> Vec<Fact> {
     const NUMBER: &str = ".now";
     let all = doc.missing.0.iter().cloned();
-    let (numbers, questions) = all.partition(|(path, _)| path.ends_with(NUMBER));
+    let (numbers, questions): (Vec<_>, Vec<_>) = all.partition(|(path, _)| path.ends_with(NUMBER));
     let of = |text: String| format!("the number of {}", text.replace(NUMBER, ""));
     let numbers = missing(&Missing(numbers)).into_iter();
     let numbers = numbers.map(|(label, facts)| (label, facts.into_iter().map(of).collect()));
+    // one that waits for its first day has a longer wait than the word says
+    let waits = |i: &IndexItem| Some((i.question.clone(), i.first_day.clone()?));
+    let waits: Vec<(String, String)> = doc.items.iter().filter_map(waits).collect();
+    let is_said = |(question, _): &(String, _)| waits.iter().any(|(of, _)| of == question);
+    let questions = questions.into_iter().filter(|of| !is_said(of)).collect();
     let mut facts = missing(&Missing(questions));
+    facts.extend(waits.iter().map(|(question, day)| {
+        let why = analytics::first_rows(day);
+        let why = format!("{}: {why}", inert_line(question));
+        ("missing".into(), vec![why])
+    }));
     facts.extend(numbers);
     facts
 }

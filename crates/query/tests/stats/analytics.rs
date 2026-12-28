@@ -709,6 +709,10 @@ async fn arrival_spread_names_its_first_day() {
             (&items, &first_day),
             "{day}"
         );
+        let index = doc_of(stats::index(&q, ANSWER).await);
+        let mut of_index = index["items"].as_array().unwrap().iter();
+        let own = of_index.find(|item| item["question"] == "arrival-spread");
+        assert_eq!(own.unwrap()["first_day"], first_day, "{day}");
     }
 }
 

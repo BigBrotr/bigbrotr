@@ -1724,6 +1724,11 @@
           "const": "not_read"
         },
         {
+          "description": "The program has no login for the engine that holds it, so nobody asked.",
+          "type": "string",
+          "const": "no_login"
+        },
+        {
           "description": "Every kind of the filter is one that a public installation shows only with a token.",
           "type": "string",
           "const": "restricted_kind"

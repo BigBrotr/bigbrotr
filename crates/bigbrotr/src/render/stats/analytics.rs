@@ -36,6 +36,14 @@ fn months_without<'a>(months: impl Iterator<Item = &'a String>) -> Option<Fact> 
     not_recorded(&months)
 }
 
+/// Why the arrival spread has no row before the insert day `day`.
+pub(super) fn first_rows(day: &str) -> String {
+    format!(
+        "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
+        inert_line(day)
+    )
+}
+
 impl Answer for ArrivalSpreadDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &[])
@@ -43,10 +51,7 @@ impl Answer for ArrivalSpreadDoc {
 
     fn none(&self) -> String {
         match (why(&self.missing, "items"), &self.first_day) {
-            (Some(MissingWord::NotYet), Some(day)) => format!(
-                "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
-                inert_line(day)
-            ),
+            (Some(MissingWord::NotYet), Some(day)) => first_rows(day),
             _ => no_rows(&self.missing),
         }
     }

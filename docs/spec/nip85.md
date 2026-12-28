@@ -164,7 +164,7 @@ Release: v0.10.
 <a id="events"></a>
 ## What an assertion holds
 
-A kind 30382 of this installation holds these tags, in this order; values are decimal strings with no sign and no leading zero. Each count is exact, named for what it counts, and never a verdict. A tag whose value is not known is left out: `first_created_at` of a key with no stored event, and each count that this installation cannot make, by the rule of [statistics.md#not-known](statistics.md#not-known) as it stood when the run read its tables; the kind 0 names these counts and why. A count of 0 is written: it says that none is stored.
+A kind 30382 of this installation holds these tags, in this order; values are decimal strings with no sign and no leading zero. Each count is exact, named for what it counts, and never a verdict. A tag whose value is not known is left out: `first_created_at` of a key with no stored event, and each count that this installation cannot make, by the rule of [statistics.md#not-known](statistics.md#not-known): the refetches and the tables are those of the start of the run, and the periods and the levels of the file those of its signing; the kind 0 names these counts and why. A count of 0 is written: it says that none is stored.
 
 | Tag | Value | From | Caveat (also in the kind 0) |
 |---|---|---|---|

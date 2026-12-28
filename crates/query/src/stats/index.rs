@@ -64,6 +64,10 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
     let periods = r.periods().await?;
     let first_spread = arrival_spread::first_day(r, done("arrival_spread")).await?;
+    // of an old installation only the table is behind: its rows come with the next count
+    let days = states.values().map(|state| state.done_ins);
+    let last_day = days.filter(|day| *day > 0).max();
+    let of_week = first_spread.filter(|first| last_day.is_some_and(|last| *first > last));
     // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
     // known that none exists
     let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>| {
@@ -167,6 +171,10 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             available: why.is_none(),
             complete_to: newest
                 .filter(|_| why != Some(MissingWord::NotYet))
+                .map(|day| date(day.into())),
+            first_day: of_week
+                .filter(|_| why == Some(MissingWord::NotYet))
+                .filter(|_| built.question == Question::ArrivalSpread)
                 .map(|day| date(day.into())),
             now: now.map(|(now, _)| now),
             links,
