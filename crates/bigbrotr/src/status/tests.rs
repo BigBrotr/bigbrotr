@@ -745,12 +745,17 @@ fn saved<T: Serialize + serde::de::DeserializeOwned>(
 /// 1 GB.
 const GB: u64 = 1_000_000_000;
 
-/// The text of `status history` at the end of `day` (days since 1970) under a cap of 2 TB, in a pipe: the bytes of the
-/// month, then of this day by live and by history, and the live of the day before, in GB.
-fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
+/// `capped_at` at the end of `day` (days since 1970).
+fn capped(day: i64, bytes: [u64; 4]) -> String {
+    capped_at((day + 1) * 86_400_000 - 1, bytes)
+}
+
+/// The text of `status history` at `now` under a cap of 2 TB, in a pipe: the bytes of the month, then of this day by live
+/// and by history, and the live of the day before, in GB.
+fn capped_at(now: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
     let mut d = derived();
     d.keys.transfer_per_month = Some(2_000 * GB);
-    let now = (day + 1) * 86_400_000 - 1;
+    let day = now.div_euclid(86_400_000);
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
         "history_today": history_today * GB, "live_last_day": live_last_day * GB });
@@ -763,8 +768,8 @@ fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) 
     )
 }
 
-// Property: the sentence on the traffic says when history really goes on: at 00:00 UTC only when the next day has a
-// quota; with the cap reached, or with live alone above its part of a day, on the 1st of the next month; with live above
+// Property: the sentence on the traffic says when history really goes on: at the next half hour that gives it something
+// while the quota of the day has more to come; at 00:00 UTC only when the next day has a quota; with the cap reached, or with live alone above its part of a day, on the 1st of the next month; with live above
 // what a new month gives, no day. Below the quota there is no such sentence. Source of truth: the formula of
 // docs/spec/flow.md#transfer, by hand for a cap of 2,000 GB and 22 days left: (2,000 - 936) / 22 - 4 = 44 GB today and
 // (2,000 - 1,000) / 21 - 4 = 43 tomorrow; (2,000 - 1,890) / 22 - 10 < 0; a day of June has 2,000 / 30 = 66 GB.
@@ -812,6 +817,18 @@ fn history_says_when_traffic_goes_on() {
         assert!(quota.ends_with("\twarning:"), "{quota}");
         assert!(!quota.contains("waits at 0 MB"), "{quota}");
     }
+    // (1,980 - 977) / 22 - 4 = 41.59 GB a day: 21 parts of 48 are 18.2 GB at 10:10, and 22 are 19.1.
+    let at_10_10 = may_10 * 86_400_000 + 610 * 60_000;
+    let out = capped_at(at_10_10, [1_000, 4, 19, 4]);
+    let want = "it has used the traffic that it has got so far, and goes on at 10:30 UTC";
+    assert!(
+        out.starts_with(&format!("answer\tHistory waits: {want}. A higher")),
+        "{out}"
+    );
+    assert!(
+        out.contains("history waits at 18.2 GB now, at 41.6 GB in the day"),
+        "{out}"
+    );
     let out = capped(may_10, [1_000, 4, 40, 4]);
     assert!(
         out.starts_with("answer\tHistory goes on at full speed. Nothing to do.\n"),

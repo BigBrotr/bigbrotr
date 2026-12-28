@@ -216,7 +216,7 @@ mod tests {
     type TrueDay = fn(u32, u64) -> u64;
 
     /// A network whose relays send `true_day` bytes a day each, though the seed list says `said_day`, for `days` days
-    /// under `cap`; collect starts again at the seconds of `restarts`. History takes what the quota of each day leaves.
+    /// under `cap`; collect starts again at the seconds of `restarts`. History takes what the quota gives it.
     struct Net {
         relays: u32,
         said_day: u64,
@@ -328,7 +328,11 @@ mod tests {
                 let day = |r: &RelayId| (net.true_day)(r.0, s / DAY_S);
                 live = sessions.open.keys().map(day).sum::<u64>() * STEP_S / DAY_S;
             }
-            let wants = if count.spent(net.cap) { 0 } else { live / 2 };
+            let wants = if count.waits(net.cap, now) {
+                0
+            } else {
+                live / 2
+            };
             count = count.add(live, wants);
             *months.last_mut().unwrap() = count.used;
         }

@@ -1277,9 +1277,10 @@ fn largest_history() -> HistoryDoc {
     held.transfer = Some(DayTransfer {
         today_bytes: LARGEST,
         quota_bytes: 0,
+        come_bytes: 0,
         month_bytes: LARGEST,
         cap_bytes: 999_000_000_000_000,
-        next_quota_ms: Some(NOW),
+        goes_on_ms: Some(NOW),
     });
     held
 }
@@ -2019,9 +2020,10 @@ fn each_hold_has_its_fix() {
     doc.transfer = Some(DayTransfer {
         today_bytes: 80_000_000_000,
         quota_bytes: 80_000_000_000,
+        come_bytes: 80_000_000_000,
         month_bytes: 900_000_000_000,
         cap_bytes: 2_000_000_000_000,
-        next_quota_ms: Some(NOW + 86_400_000),
+        goes_on_ms: Some(NOW + 86_400_000),
     });
     let memory = "a higher memory under [resources] in bigbrotr.toml";
     for (input, edit) in [

@@ -16,6 +16,11 @@ const DAY_S: u64 = 24 * HOUR_S;
 /// No revisit asks further back, but of a relay that nothing read since (`Last::unread`).
 pub(crate) const RECENT_S: u64 = 48 * HOUR_S;
 
+/// Under `transfer_per_month` a revisit is due so much before its hour (start value). History gets its traffic at each half
+/// hour (docs/spec/flow.md#transfer), and a revisit goes out before the backlog only when it is due then: one that started
+/// some minutes after a half hour would wait for the next one, and run each hour and a half.
+pub(crate) const EARLY_S: u64 = 900;
+
 /// The requests a day that the daily walks of a host may take, which gets `pace` a minute: a quarter (start value).
 pub(crate) fn quarter(pace: u64) -> u64 {
     pace.saturating_mul(24 * 60 / 4)
@@ -43,6 +48,8 @@ pub(crate) struct Last {
     /// Of a relay with no live place, the second up to which live, a revisit or its history read it, less an hour: no
     /// one else asks what came in a longer stop of its revisits, as when the month had used its traffic.
     pub(crate) unread: Option<u64>,
+    /// So many seconds before its time the next one is due: `EARLY_S` or 0.
+    pub(crate) early: u64,
 }
 
 /// The top that `r` covered when it asked all of the recent window and covered a part of it: what it left is its rest,
@@ -112,7 +119,7 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
     let oldest = last.unread.map_or(recent, |from| unread(from).min(recent));
     if (live && !by_neg)
         || last.turn.is_some_and(|until| now <= until)
-        || (last.failed).is_some_and(|at| now < at.saturating_add(HOUR_S))
+        || (last.failed).is_some_and(|at| now + last.early < at.saturating_add(HOUR_S))
     {
         return None;
     }
@@ -121,7 +128,8 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
         t_to,
     };
     let every = if by_neg { HOUR_S } else { DAY_S };
-    let waits = (last.top.max(last.refused)).is_some_and(|t| newest < t.saturating_add(every));
+    let waits =
+        (last.top.max(last.refused)).is_some_and(|t| newest + last.early < t.saturating_add(every));
     let rest = (last.rest)
         .map(|r| from(r.t_from, r.t_to))
         .filter(|r| !r.is_empty());
@@ -214,9 +222,12 @@ fn past(at: u64, now: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
     use bigbrotr_core::session::Status;
 
     use bigbrotr_store::coverage::Refused;
+    use bigbrotr_store::transfer::MonthCount;
 
     use super::super::range::Range;
     use super::*;
@@ -450,6 +461,64 @@ mod tests {
     }
 
     /// A revisit of `asked` that ended `status`, covered it down to the hour `reached` and started at its top, for 1 s.
+    // Property: under `transfer_per_month`, with a backlog of history that takes all the traffic it can, each relay out of
+    // live is asked each hour, all of two days, and the backlog gets the rest of the quota. The revisits that are due take
+    // their places first, as in the runner. Source of truth: docs/spec/flow.md#transfer, the counts here: with the whole
+    // quota at 00:00 UTC the backlog uses it in minutes, and each relay is asked once a day. Hostile: 30 relays on 4 places,
+    // so the revisits of an hour take some minutes, and a start of collect within a half hour. Restricted: the quota of a
+    // half hour is what the revisits of an hour take, and a third more.
+    #[test]
+    fn revisits_go_on_beside_a_backlog() {
+        const PLACES: u64 = 4;
+        const REVISIT: u64 = 1_000_000;
+        const PART: u64 = 40_000_000;
+        // A month of 31 days, of whose cap history plans with 99%.
+        let cap = 48 * PART * 31 * 100 / 99 + 1_000;
+        let day = 20_788 * DAY_S;
+        for start in [day, day + 700] {
+            let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+            let mut count = MonthCount::start(at(start));
+            let mut relays = vec![(start - 2 * HOUR_S, Vec::new()); 30];
+            let (mut revisits, mut backlog) = (0, 0);
+            for now in (start..day + 2 * DAY_S).step_by(10) {
+                count = count.at(at(now));
+                if count.waits(cap, at(now)) {
+                    continue;
+                }
+                let mut free = PLACES;
+                for (top, starts) in &mut relays {
+                    let last = Last {
+                        top: Some(*top),
+                        early: EARLY_S,
+                        ..Last::default()
+                    };
+                    let window = due(Class::Nip77, false, last, now);
+                    let Some(window) = window.filter(|_| free > 0) else {
+                        continue;
+                    };
+                    free -= 1;
+                    *top = window.t_to;
+                    starts.push(now);
+                    revisits += REVISIT;
+                    count = count.add(0, REVISIT);
+                }
+                backlog += 5 * REVISIT * free;
+                count = count.add(0, 5 * REVISIT * free);
+            }
+            for (_, starts) in &relays {
+                assert!(starts.len() >= 47, "{start}: {starts:?}");
+                let gaps = starts.windows(2).map(|w| w[1] - w[0]);
+                let hour = HOUR_S - EARLY_S..=HOUR_S + 120;
+                assert!(gaps.clone().all(|gap| hour.contains(&gap)), "{starts:?}");
+            }
+            let quota = 2 * 48 * PART;
+            assert!(
+                (quota - PART..=quota + PART).contains(&(backlog + revisits)),
+                "{backlog} {revisits}"
+            );
+        }
+    }
+
     fn ended(status: Status, asked: Window, reached: u64) -> Revisited {
         Revisited {
             status,

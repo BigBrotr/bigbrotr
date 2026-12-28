@@ -1830,6 +1830,10 @@ impl Runner {
                 let last = revisit::Last {
                     whole: whole.filter(|top| self.live_reads(r.id, *top, last.top)),
                     unread: self.unread(r.id, last.top),
+                    early: match self.setup.traffic.cap {
+                        0 => 0,
+                        _ => revisit::EARLY_S,
+                    },
                     ..last
                 };
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);

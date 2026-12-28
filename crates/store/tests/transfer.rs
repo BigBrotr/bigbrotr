@@ -161,6 +161,51 @@ fn day_part_cases() {
     assert_eq!(count(0).day_part(u64::MAX, last), u64::MAX);
 }
 
+// Property: the quota of a day comes in 48 parts, one at the start of each half hour: a backlog that takes all it can has
+// used at each second what has come and no more, what it leaves of a part stays for the rest of the day, and the last part
+// makes the quota of the day. History that waits goes on at the next part that gives it something, else on the next day
+// with a quota. Source of truth: docs/spec/flow.md#transfer, by hand for 10 GB a day. Restricted: a cap of 0 is no limit, a
+// day with no quota, and history that took more than a part.
+#[test]
+fn a_day_comes_by_the_half_hour() {
+    let day = |history_mb: u64| MonthCount::start(at(DEC_1, 0)).add(0, history_mb * GB / 1_000);
+    let s = |of_day: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(DEC_1 * 86_400 + of_day);
+    assert_eq!(day(0).quota(CAP), 10 * GB);
+    for (of_day, parts) in [(0, 1), (1_799, 1), (1_800, 2), (43_200, 25), (86_399, 48)] {
+        assert_eq!(
+            day(0).come(CAP, s(of_day)),
+            10 * GB * parts / 48,
+            "{of_day}"
+        );
+        assert_eq!(day(9_000).come(CAP, s(of_day)), 10 * GB * parts / 48);
+    }
+    // 208.3 MB a part.
+    assert!(!day(208).waits(CAP, s(0)) && day(209).waits(CAP, s(1_799)));
+    assert!(!day(209).waits(CAP, s(1_800)) && !day(5_000).waits(CAP, s(43_200)));
+    assert!(day(10_000).waits(CAP, s(86_399)) && !day(10_000).waits(0, s(0)));
+    let goes_on = |history_mb, of_day| {
+        let at = day(history_mb).goes_on(CAP, s(of_day)).unwrap();
+        at - DEC_1 * 86_400
+    };
+    assert_eq!(goes_on(209, 10), 1_800);
+    // Five parts are 1,042 MB: the sixth gives something again.
+    assert_eq!(goes_on(1_042, 10), 5 * 1_800);
+    assert_eq!(goes_on(10_000, 10), 86_400);
+    // The month has used its cap: the next one.
+    let used = MonthCount::start(at(DEC_1, 0)).add(CAP, 0);
+    assert!(used.waits(CAP, s(0)));
+    assert_eq!(
+        used.goes_on(CAP, s(0)),
+        None,
+        "live alone takes what a day gives"
+    );
+    let live = MonthCount {
+        live_today: 0,
+        ..used
+    };
+    assert_eq!(live.goes_on(CAP, s(0)), Some((DEC_1 + 31) * 86_400));
+}
+
 // Property: history waits when the month has used its cap, also with a quota of the day left: a first day that is the last
 // one of a month, when live and history share all of it. Below the cap the quota is what the month has left at most.
 // Source of truth: docs/spec/flow.md#live-cap ("At the end"), by hand for a cap of 1,000 GB.

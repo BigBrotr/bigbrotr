@@ -1625,12 +1625,12 @@ async fn go_ahead_alone_needs_its_row() {
     assert_eq!(row::read(db.postgres()).await.unwrap(), written);
 }
 
-// Property: a day whose history quota is used sets the credit to 0 whatever the engine says, and names the reason
+// Property: history that used what has come of its quota gets the credit 0 whatever the engine says, and names the reason
 // once; the rest of the state (bulk) follows the rule as without it.
-// Source of truth: "When the day's quota runs out: credit 0 until 00:00 UTC" and "Live is never cut" of
+// Source of truth: "When history has used what has come: credit 0 until the next half hour" of
 // docs/spec/flow.md#transfer.
 #[test]
-fn day_spent_cuts_the_credit() {
+fn used_traffic_cuts_the_credit() {
     let calm = sig(100, 0.5, 0.1);
     let going = state(400 * MB, Bulk::MayStart);
     let first = step(&calm, &going, MAX, &GUARDS, true);
