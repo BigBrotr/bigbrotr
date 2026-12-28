@@ -144,7 +144,7 @@ jobs:
             chmod +x "$bin"
             printf '%s\n' --tag "$tag=$bin" >> "$RUNNER_TEMP/tag-args"
           done
-      # The address of the site as GitHub has it now: the feed, the head of each page and the page for a wrong address name it.
+      # The address of the site as GitHub has it now: the feed, the head of each page outside the guide and the page for a wrong address name it.
       - uses: actions/configure-pages@v6
         id: pages
       - name: Build the site
