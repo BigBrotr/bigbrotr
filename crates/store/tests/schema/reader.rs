@@ -552,9 +552,10 @@ async fn workloads_split_the_cores() {
     );
 }
 
-// Property: the setting of both reader profiles keeps a statement from the column statistics of the parts, which it would
-// read again for all of them after each new part; and the engine still has them by itself. The profile is one for the whole
-// server, and a test of another tree can write it, so the value is that of the file. Source of truth:
+// Property: the setting of both reader profiles and of the users of collect and census keeps a statement from the column
+// statistics of the parts, which it would read again for all of them after each new part; and the engine still has them by
+// itself. A profile is one for the whole server, and a test of another tree can write it, so its value is that of the
+// file; the two users are those of this database. Source of truth:
 // `LoadedPartStatistics` of `system.query_log`, and the three parts written here.
 #[tokio::test]
 async fn a_read_opens_no_statistics() {
@@ -585,14 +586,23 @@ async fn a_read_opens_no_statistics() {
         );
         run(&sql).await;
     }
+    for role in ["collect", "census"] {
+        let sql = format!(
+            "SELECT id FROM sightings WHERE relay = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
+             log_comment = 'statistics {role}'"
+        );
+        let user = db.clickhouse_as(&db.user(role));
+        user.query_raw(&sql).execute().await.unwrap();
+    }
     let loaded: Vec<u64> = db
         .query_log(
             "SELECT ProfileEvents['LoadedPartStatistics'] FROM system.query_log WHERE current_database = ? \
              AND type = 'QueryFinish' AND startsWith(log_comment, 'statistics ') ORDER BY log_comment",
-            3,
+            5,
         )
         .await;
-    assert_eq!(loaded, [0, 0, 3]);
+    // the two profiles, the default of the engine, census, collect
+    assert_eq!(loaded, [0, 0, 3, 0, 0]);
 }
 
 /// The reader limits as the engine holds them: the memory of one query, of all queries of a user and the concurrency

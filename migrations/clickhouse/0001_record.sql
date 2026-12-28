@@ -1586,9 +1586,13 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
--- at once, so the user is created only when missing and never altered here. Its password is the one of the
+-- at once, so the user is created only when missing, and one setting of it is set here. Its password is the one of the
 -- engine URL that migrate connects with, a development value until init writes the secret files (v0.3).
 CREATE USER IF NOT EXISTS collect IDENTIFIED WITH sha256_password BY {password:String};
+
+-- Else each read opens files of every part (docs/spec/api.md#part-statistics). MODIFY keeps the setting of the text index,
+-- which maintain sets on this user (docs/spec/config.md#search).
+ALTER USER collect MODIFY SETTINGS use_statistics = 0;
 
 -- SELECT and INSERT on the tables of this database only: no DROP, no ALTER, never *.*.
 GRANT SELECT, INSERT ON * TO collect;
@@ -1663,9 +1667,11 @@ GRANT SELECT ON system.macros TO collect;
 GRANT SELECT(name, value, remote) ON system.errors TO collect;
 
 -- The writer user of census (docs/spec/code.md#roles). Users are global and every test database migrates at once,
--- so the user is created only when missing and never altered here; the user step of migrate sets its password from
+-- so the user is created only when missing, and one setting of it is set here; the user step of migrate sets its password from
 -- the secret file ch_census (docs/spec/deploy.md#secrets).
 CREATE USER IF NOT EXISTS census IDENTIFIED WITH sha256_password BY {password:String};
+
+ALTER USER census MODIFY SETTINGS use_statistics = 0;  -- as collect
 
 -- census reads the database and inserts only into its own tables and the copies; never into events, sightings,
 -- sessions, transitions or samples. Each grant names a table of this database only, never *.*.

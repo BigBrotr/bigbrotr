@@ -1011,7 +1011,8 @@ async fn same_definitions_are_not_replaced(url: &str, db: &TempDb, dir: &Path) {
 
 /// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
 /// each settings profile one other setting, each resource the master thread alone, each workload another weight
-/// under its parent, and each user that `state` shows with a profile list the list `default`.
+/// under its parent, each reader that `state` shows with a profile list the list `default`, and each writer the other value
+/// of its setting.
 async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
     let mut sqls = Vec::new();
     for profile in made_by_sql(ch, "settings_profiles").await {
@@ -1058,7 +1059,12 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
         let listed = state
             .iter()
             .any(|l| l.starts_with(&format!("CREATE USER {user} ")) && l.contains(" SETTINGS "));
-        if listed {
+        // the file sets one setting of a writer, whose list holds what maintain set too, and the whole list of a reader
+        if ["collect", "census"].contains(&user.as_str()) {
+            sqls.push(format!(
+                "ALTER USER `{user}` MODIFY SETTINGS use_statistics = 1"
+            ));
+        } else if listed {
             sqls.push(format!("ALTER USER `{user}` SETTINGS PROFILE 'default'"));
         }
     }
@@ -1075,7 +1081,7 @@ async fn other_definitions(ch: &clickhouse::Client, state: &[String]) {
 // and a new database on that server, as each test database on the shared engines
 // (docs/spec/data.md#global-objects); a restore runs the same user step. So an edit of the file reaches a server that an earlier content of it made.
 // Hostile: each settings profile set to one other setting, each resource and each workload replaced with another
-// definition, each row policy opened to every row, the profile list of each user that has one set to `default`. Source of truth: the users, profiles, resource, workloads and
+// definition, each row policy opened to every row, the profile list of each reader set to `default`, the setting of each writer to another value. Source of truth: the users, profiles, resource, workloads and
 // grants that the file gave the new server, as the admin user read them before the change (`file`).
 async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, file: &[String]) {
     let ch = admin(url);
