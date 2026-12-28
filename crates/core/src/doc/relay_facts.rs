@@ -202,21 +202,46 @@ pub struct RelayKeeps {
     /// `not_audited` in `missing`, when none did.
     pub audited_ms: Option<i64>,
     /// The seconds back from `observed_ms` up to which the relay held events and before which it held none of those that
-    /// the audit asked for; null when no audit found such a limit.
+    /// the audit asked for, but for the kinds of `kinds`; null when no audit found such a limit.
     pub horizon_s: Option<u64>,
     /// When the audit that found the limit ended, in Unix milliseconds; null with no limit.
     pub observed_ms: Option<i64>,
+    /// The kinds that the relay drops sooner than the rest, in their order, each with its own limit; empty with none.
+    pub kinds: Vec<KindKept>,
     /// What the relay states in its latest information document; null when it states nothing.
     pub declared: Option<Vec<RetentionEntry>>,
 }
 
+/// How far back the relay goes for one kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindKept {
+    pub kind: u16,
+    /// The seconds back from `observed_ms` up to which the relay held events of the kind and before which it held none.
+    pub horizon_s: u64,
+    /// When the audit that found the limit ended, in Unix milliseconds.
+    pub observed_ms: i64,
+}
+
+impl KindKept {
+    /// `kind 1: 7 d`.
+    pub fn label(&self) -> String {
+        format!("kind {}: {}", self.kind, span(self.horizon_s))
+    }
+}
+
 impl RelayKeeps {
-    /// `90 d measured`, `no limit seen` or `not audited`.
+    /// `90 d measured`, `no limit seen` or `not audited`; after a comma the kinds that the relay drops sooner: `kind 1: 7 d`,
+    /// or their number.
     pub fn measured_label(&self) -> String {
-        match (self.audited_ms, self.horizon_s) {
+        let whole = match (self.audited_ms, self.horizon_s) {
             (_, Some(s)) => format!("{} measured", span(s)),
             (Some(_), None) => "no limit seen".to_owned(),
             (None, None) => MissingWord::NotAudited.label().to_owned(),
+        };
+        match &self.kinds[..] {
+            [] => whole,
+            [one] => format!("{whole}, {}", one.label()),
+            kinds => format!("{whole}, {} kinds sooner", kinds.len()),
         }
     }
 

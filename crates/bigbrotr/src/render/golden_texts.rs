@@ -368,6 +368,8 @@ fn cdn_relay() -> RelayShown {
     relay["writes"] =
         json!({ "word": "gone", "age_s": 86_400, "reason": null, "at_ms": READ_AT - 60 * MINUTE });
     relay["dm_without_auth"] = json!({ "last": "30d", "events": 12, "as_of": "2026-12-08" });
+    let kept = |kind: u16, days: u64| json!({ "kind": kind, "horizon_s": days * 86_400, "observed_ms": 1_796_771_000_000_i64 });
+    relay["keeps"]["kinds"] = json!([kept(1, 7), kept(7, 30)]);
     relay["missing"] = json!({});
     shown(serde_json::from_value(relay).unwrap())
 }
@@ -489,7 +491,7 @@ fn alias() -> RelayShown {
     shown(doc)
 }
 
-/// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
+/// A relay on a host with many, some of whose rounds the host answered with a limit, and that collect reads with no live place.
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
@@ -540,8 +542,16 @@ fn event_references() -> Vec<Reference> {
     largest.verified.sig = false;
     // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
-    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": null,
-        "unknown": 5 * n, "gone_by_cause": null,
+    let causes = [
+        120_000_000_001,
+        130_000_000_002,
+        140_000_000_003,
+        150_000_000_004_u64,
+    ];
+    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
+        "unknown": 5 * n,
+        "gone_by_cause": { "retention": n - causes.iter().sum::<u64>(), "superseded": causes[0], "deleted": causes[1],
+            "expired": causes[2], "unexplained": causes[3] },
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
     let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
         "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
@@ -797,21 +807,23 @@ fn facts(items: &mut [Value]) {
     let asks = |asks: Value| json!({ "asks": asks, "stated": asks, "seen": asks });
     let written = |word: &str, age: Option<u64>| json!({ "word": word, "age_s": age, "reason": null, "at_ms": 1_796_770_800_000_i64 });
     let declared = |authors: u64, share: Option<f64>| json!({ "authors": authors, "events_share": share, "as_of": "2026-12-08" });
+    let kept = |kind: u16, days: u64| json!({ "kind": kind, "horizon_s": days * 86_400, "observed_ms": 1_796_771_000_000_i64 });
     let known = [
         json!({ "access": asks(json!([])), "writes": written("kept", Some(86_412)),
                 "keeps": { "audited_ms": 1_796_771_000_000_i64, "horizon_s": 7_776_000, "observed_ms": null,
-                           "declared": [{ "time": 31_536_000 }] },
+                           "kinds": [kept(7, 30)], "declared": [{ "time": 31_536_000 }] },
                 "declared_by": declared(41_207, Some(0.64)) }),
         json!({ "access": asks(json!(["auth"])), "writes": written("refused", None),
-                "keeps": { "audited_ms": 1_796_771_000_000_i64, "horizon_s": null, "observed_ms": null, "declared": null },
+                "keeps": { "audited_ms": 1_796_771_000_000_i64, "horizon_s": null, "observed_ms": null,
+                           "kinds": [kept(1, 7), kept(7, 30)], "declared": null },
                 "declared_by": declared(1, None),
                 "dm_without_auth": { "last": "30d", "events": 1_204, "as_of": "2026-12-08" } }),
         json!({ "access": asks(json!(["payment"])), "writes": written("readable_late", None),
-                "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null,
+                "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null, "kinds": [],
                            "declared": [{ "kinds": [1, 7], "time": 7_776_000 }] },
                 "declared_by": declared(0, None) }),
     ];
-    let unknown = json!({ "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null, "declared": null },
+    let unknown = json!({ "keeps": { "audited_ms": null, "horizon_s": null, "observed_ms": null, "kinds": [], "declared": null },
                           "missing": { "access": "not_measured", "writes": "not_tested", "keeps.audited_ms": "not_audited" } });
     let all = known.into_iter().chain(std::iter::repeat(unknown));
     for (item, facts) in items.iter_mut().zip(all) {
@@ -1291,8 +1303,8 @@ fn relay_list_pipe_has_every_field() {
     bare.events_30d = None;
     page.items.push(bare);
     let want = format!(
-        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, 365 d declared\t41207\n\
-         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen\t1\n\
+        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, kind 7: 30 d, 365 d declared\t41207\n\
+         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen, 2 kinds sooner\t1\n\
          wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured by this installation\tnot tested\tnot audited\t—\n"
     );
     for width in [80, 200] {
@@ -1466,8 +1478,8 @@ fn deleted_event() -> (EventDoc, EventRelaysDoc) {
 /// five relays that served or announced it. `references` is `null`, as before v0.4.
 fn attic_event() -> (EventDoc, EventRelaysDoc) {
     let at_ms = 1_810_287_672_000_i64;
-    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": null,
-        "unknown": 34, "gone_by_cause": null,
+    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": 1, "unknown": 34,
+        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
         "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "restricted_kind": 0, "removed": 0 } });
     let mut event_presence = presence.clone();
     event_presence["at_ms"] = json!(at_ms);
@@ -1531,6 +1543,87 @@ fn versions_of_a_coordinate() {
     assert!(address(3, true).ends_with("         replaced by a newer version\n"));
 }
 
+/// Property: the line `absent` of the text says how many of the relays served the event once and hold it no more, with
+/// the causes that hold a relay in their order, and "gone 0" with none; `deleted` with its word stands there where the
+/// requests are not known. Source of truth: docs/spec/cli.md#event, and the order of
+/// docs/spec/statistics.md#removal-causes.
+#[test]
+fn event_gone() {
+    let (doc, page) = attic_event();
+    let text = |causes: [u64; 5], style: &Style| {
+        let names = [
+            "retention",
+            "superseded",
+            "deleted",
+            "expired",
+            "unexplained",
+        ];
+        let mut doc = serde_json::to_value(&doc).unwrap();
+        doc["presence"]["gone"] = json!(causes.iter().sum::<u64>());
+        for (name, n) in names.iter().zip(causes) {
+            doc["presence"]["gone_by_cause"][name] = json!(n);
+        }
+        event(&serde_json::from_value(doc).unwrap(), &page.items, style)
+    };
+    let one = "○ absent    61 · at the last check · gone 1: unexplained 1";
+    let spec = include_str!("../../../../docs/spec/cli.md");
+    assert!(spec.contains(one));
+    for (causes, words) in [
+        ([0, 0, 0, 0, 1], "gone 1: unexplained 1"),
+        ([2, 0, 0, 0, 1], "gone 3: retention 2, unexplained 1"),
+        (
+            [1, 2, 3, 4, 5],
+            "gone 15: retention 1, superseded 2, deleted 3, expired 4, unexplained 5",
+        ),
+        ([0; 5], "gone 0"),
+    ] {
+        // A line that is too long for the screen ends before a dot, which goes.
+        let screen = content(&text(causes, &TTY)).join(" ").replace(" · ", " ");
+        let line = format!(" ○ absent 61 at the last check {words} ◌ unknown ");
+        assert!(screen.contains(&line), "{screen}");
+        let piped = text(causes, &PIPE);
+        let line = format!("absent\t61\tat the last check\t{words}\n");
+        assert!(piped.contains(&line), "{piped}");
+    }
+
+    // a request that did not come here can be the cause
+    let mut doc = serde_json::to_value(&doc).unwrap();
+    doc["presence"]["gone_by_cause"]["deleted"] = Value::Null;
+    doc["missing"]["presence.gone_by_cause.deleted"] = json!("not_collected");
+    let piped = event(&serde_json::from_value(doc).unwrap(), &page.items, &PIPE);
+    let words = "gone 1: deleted not collected, unexplained 1\n";
+    assert!(piped.contains(words), "{piped}");
+}
+
+/// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
+/// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
+/// over a relay that served the event and, of its kind alone, over one that never did. Source of truth: the items of
+/// docs/spec/api.md#res-event-relays, and the texts of docs/spec/cli.md#event.
+#[test]
+fn absence_proofs() {
+    let page: Value = every_relay("wss://www.nos.lol");
+    let mut absent = page.clone();
+    let items = absent["items"].as_array_mut().unwrap();
+    items.retain(|item| item["presence"] == "absent");
+    absent["next"] = Value::Null;
+    let text = event_relays(&serde_json::from_value(absent).unwrap(), &TTY);
+    let expected = [
+        "served 24, announced 2, absent 1,204, unknown 252 (not asked 230, refused 14, not provable 8);",
+        "--presence served,announced,unknown for the others",
+        "RELAY                     PRESENCE  AS OF (UTC)",
+        "wss://relay.snort.social  ○ absent  2026-12-02 15:10",
+        "  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)",
+        "wss://atlas.nostr.land    ○ absent  2026-12-03 13:00",
+        "  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok",
+        "wss://relay.example.org   ○ absent  2026-12-05 14:20",
+        "  served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+        "wss://relay.example.net   ○ absent  2026-12-05 14:20",
+        "  below the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+    ];
+    let expected = content(&expected.join("\n")).join(" ");
+    assert_eq!(content(&text).join(" "), expected, "{text}");
+}
+
 /// `event --relays` in a pipe has one row for each relay, with what proves its word as the last field: each sighting of a
 /// relay that has the event (its method, an import by its number, a login, the alias URL), the reason of an `unknown`,
 /// and a retention horizon with and without a sighting before it, as docs/spec/cli.md#event writes them.
@@ -1559,7 +1652,7 @@ fn relays_of_every_word() {
         ),
         (
             "○",
-            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the horizon 2026-11-29 00:00:00 of session 81711502 \
+            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 \
          (retention)",
         ),
     ] {

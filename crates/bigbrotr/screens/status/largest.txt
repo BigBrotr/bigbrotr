@@ -9,7 +9,8 @@ collect   ○ stale     last tick 115740740 d 17 h ago, its last numbers:
                       4,294,967,295 of 25,769,803,770 relays answer
                       4,294,967,295 connect now
                       4,294,967,295 do not connect now · 4,294,967,295 wait
-                      4,294,967,295 refuse · 4,294,967,295 are read once a day
+                      4,294,967,295 refuse
+                      4,294,967,295 are read each hour or each day
                       clock off by -1815125760 s: nothing is signed
                       10000000000000.0 events/s stored
                       live 1000000000.0 s behind for 2 min, an alert after 5 min
@@ -30,7 +31,8 @@ import    run 65535 of export:widewidewidewidewidewidewidewidewidewidewidewid…
           9,999,999,999,999 new events
           not ended, started 21008 d 9 h ago
 history   stopped: the disk is almost full !
-traffic   998.9 of 999TB this month · the cap is reached on 2027-07-09 !
+traffic   998.9 of 999TB this month
+          the cap is reached, and collect waits for the next month !
 network   opens 2 connections/s, set to 20 · 20/s broke it 58 d 4 h ago
           it rises by itself, to 20/s with the next round that passes
 disk      999 TB used · 41 GB free of 999 TB ✗

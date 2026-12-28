@@ -221,6 +221,9 @@ mod addr {
         assert_eq!(table.pace_of(&refuser), 60);
         assert_eq!(table.pace_of(&other), 60);
         assert_eq!(table.pace_of(&elsewhere), 18, "another host");
+        // A higher key helps the host that is at the key, unless the key has its most.
+        assert!(table.held_by_key(&refuser, 61) && !table.held_by_key(&refuser, 60));
+        assert!(!table.held_by_key(&elsewhere, 61));
 
         for half in [30, 15, 7, 3, 1, 1] {
             table.on_refused(&refuser);

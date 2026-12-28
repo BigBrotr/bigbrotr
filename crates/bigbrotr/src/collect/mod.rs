@@ -21,6 +21,7 @@ mod evidence;
 mod flow;
 pub(crate) mod history;
 mod lists;
+mod live_cap;
 mod memory;
 pub(crate) mod metrics;
 pub(crate) mod reach;
@@ -76,6 +77,7 @@ use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
 use crate::config::kinds;
+use crate::config::live_cap::LiveTraffic;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::host::{
     ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build, tor_proxy,
@@ -198,6 +200,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     let admitting = (limits, policy);
     let since = derived.since.first_s();
+    let traffic = seeds.as_ref().and_then(|seeds| seeds.as_ref().ok());
+    let traffic = LiveTraffic::of(config.transfer_per_month, traffic);
     let setup = history::Setup {
         listed: match config.relays {
             Relays::Discovered => None,
@@ -210,6 +214,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             Some(Err(_)) | None => HashMap::new(),
         }),
         sockets: relays::Sockets::of(&derived.collect),
+        traffic,
         since,
         keep: config.keep.clone(),
         present: !config.kinds.policy().present().is_empty(),
@@ -1659,6 +1664,7 @@ mod tests {
             networks: config.networks.clone(),
             seeds: Arc::default(),
             sockets: relays::Sockets::of(&derived.collect),
+            traffic: LiveTraffic::default(),
             since: derived.since.first_s(),
             keep: config.keep.clone(),
             present: true,
@@ -1750,8 +1756,10 @@ mod tests {
         );
         // What the runner of a run before the pause told.
         let months = scheduler::plan::Months { all: 85, done: 3 };
-        let none = BTreeSet::new;
-        tally.history(none(), none(), BTreeSet::new(), months);
+        tally.history(stages::Progress {
+            months,
+            ..stages::Progress::default()
+        });
         let before = tally.collect(crate::date::now_ms(), &stages::Reading::default());
         assert_eq!((before.history.months, before.history.months_done), (85, 3));
         let ch = std::env::var("BB_TEST_CLICKHOUSE")

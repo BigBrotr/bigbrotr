@@ -264,15 +264,74 @@ pub struct CollectStatus {
     pub auth_clock_off_s: Option<i64>,
 }
 
-// docs/spec/deploy.md#history-days.
-/// When history ends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+// docs/spec/flow.md#history-progress.
+/// What history received, what holds it now, and when it ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct HistoryLeft {
-    /// Null while collect has run for less than an hour, or no history is left.
+    /// The events that history received since the first start; an event counts once for each relay that sent it. Null
+    /// before collect has read its sessions.
+    pub received_events: Option<u64>,
+    /// The bytes of its answers, without the events that a NIP-77 session asks by id; null with `received_events`.
+    pub received_bytes: Option<u64>,
+    /// The bytes that collect received in a second for anything but live, in the last hour.
+    pub bytes_per_s_1h: f64,
+    /// Half of the relays have given their history from now down to this day; null when half of them are done.
+    pub reached: Option<String>,
+    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold
+    /// all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`,
+    /// `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
+    pub held_by: Option<String>,
+    pub waits: HistoryWaits,
+    /// At the pace of the last 24 h: the least that it takes when `end` is the word of a limit. Null while collect has run
+    /// for less than an hour, while too little came to have a pace, while the disk stops history, and when nothing but
+    /// `present` is left.
     pub days_left: Option<u32>,
-    /// The host that sets the end, or `bandwidth`; null with `days_left`.
+    /// What sets the end: the host that takes longest, or the word of `held_by` when all relays share that limit; null
+    /// with `days_left`.
     pub end: Option<String>,
+    /// The second part of history, while a relay gives it; no month, `reached` or `days_left` counts it.
+    pub present: Option<PresentLeft>,
+}
+
+// docs/spec/collect.md#present-state.
+/// The newest profiles, contact lists and relay lists from before the first day of history, which a relay gives once it
+/// has given all since that day.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct PresentLeft {
+    /// The first day of history.
+    pub before: String,
+    /// The relays that have given all since that day, and still give these.
+    pub relays: u32,
+    /// Every relay has given all since that day: only these are left.
+    pub alone: bool,
+}
+
+// docs/spec/flow.md#history-limit.
+/// The relays with history left, by what each of them waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct HistoryWaits {
+    /// It is asked now.
+    pub asked: u32,
+    /// Its host had its requests of this minute, or asked for a pause.
+    pub host_pace: u32,
+    /// Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.
+    pub host_pace_at_key: u32,
+    /// It, or its host, had its new connections of this time.
+    pub hourly_connections: u32,
+    /// Its last session or connection failed, and it is asked again later.
+    pub relay_wait: u32,
+    /// The memory of history has no room for its session.
+    pub memory: u32,
+    /// No connection of history is free for it.
+    pub sockets: u32,
+    /// Nothing starts now: history has no credit.
+    pub credit: u32,
+    /// The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none
+    /// open, or the clock of its host is off while the relay asks for AUTH.
+    pub own_fault: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
@@ -399,8 +458,8 @@ pub struct Traffic {
     pub month_bytes: Option<u64>,
     /// The most bytes of a month: `transfer_per_month`.
     pub cap_bytes: u64,
-    /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
-    pub cap_reached_ms: Option<i64>,
+    /// The cap has no bytes left: until the next month no relay is live and history waits.
+    pub cap_reached: bool,
 }
 
 // docs/spec/collect.md#learned-pace.
@@ -768,6 +827,9 @@ pub struct CollectRelays {
     pub live: u32,
     /// No live socket for the memory or the per-address cap: read by the daily `req` revisit.
     pub beyond_live_budget: u32,
+    // docs/spec/flow.md#live-cap.
+    /// No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.
+    pub beyond_traffic: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
     /// Of `connecting`: the relays that wait for their first connection since collect started.

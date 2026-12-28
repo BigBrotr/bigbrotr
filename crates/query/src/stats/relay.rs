@@ -3,26 +3,32 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Cost, DayEvents, Denominator, KindMonth, Missing, MissingWord, MonthCoverage, NoParams, Period,
-    Question, RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat,
-    YesNoUnknown, share,
+    ArrivalDelay, Cost, DayEvents, Denominator, GoneByCause, KindMonth, Missing, MissingWord,
+    MonthCoverage, NoParams, Period, Question, RelayMeaning, RelayOverlap, Removals, SeenOnNoOther,
+    StatsRelayDoc, StatsRelayFormat, YesNoUnknown, share,
 };
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::periods::{Of, PeriodRow, Periods};
 
-use super::ask::{Filter, Range};
+use super::ask::{Filter, Range, first_day, next_month};
+use super::collection::RELAY_LIST;
+use super::deletions::KINDS as REQUESTS;
 use super::frame::{
     Frame, Origin, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
 };
-use super::overlap::{End, of_not_stored, pairs};
+use super::overlap::{End, Which, of_not_stored, pairs};
 use super::relay_reach;
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
+/// The table of the removals.
+const REMOVALS: &str = "relay_removal_month";
+
 pub(super) const TABLES: Tables = Tables {
     needed: &["relay_day", "relay_kind_month"],
-    daily: &["coverage_month"],
+    daily: &["coverage_month", "relay_lag", REMOVALS],
     monthly: &["overlap", "relay_span", "seen_only_here"],
     by_run: None,
     origin: Origin::Sightings,
@@ -115,12 +121,55 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         let field = "seen_on_no_other";
         frame.known_of_months(r, table, items, field, &mut missing).await?
     };
+    let mut periods = None;
+    let arrival_delay = match frame.not_yet("relay_lag") {
+        Some(word) => {
+            missing.0.push(("arrival_delay".to_owned(), word));
+            None
+        }
+        None => {
+            let (buckets, levels) = delays(r, *id, &frame).await?;
+            let known = frame.known(q, buckets, ("arrival_delay", &[]), &mut missing)?;
+            // a copy counts by the relay list of its author, so while the lists have no tags none is found
+            let lists = levels.known(&q.kinds, RELAY_LIST, Of::Table("write_relay_span"));
+            periods = Some(levels);
+            match lists {
+                Err(word) if known.as_ref().is_some_and(Vec::is_empty) => {
+                    missing.0.push(("arrival_delay".to_owned(), word));
+                    None
+                }
+                _ => known,
+            }
+        }
+    };
+    let removals = match frame.not_yet(REMOVALS) {
+        Some(word) => {
+            missing.0.push(("removals".to_owned(), word));
+            None
+        }
+        None => {
+            let recorded = frame.recorded("month");
+            let rows = (frame.day, &*recorded);
+            let (found, word) = removed(r, Some(*id), frame.months, rows, periods.as_ref()).await?;
+            missing.0.extend(word.map(|word| ("removals.deleted".to_owned(), word)));
+            let months = found.into_iter().map(|(_, removals)| removals).collect();
+            let known = frame.known(q, months, ("removals", &[]), &mut missing)?;
+            if known.as_ref().is_some_and(Vec::is_empty) {
+                // no audit and no `gone` row in these months
+                let word = MissingWord::NotAudited;
+                missing.0.push(("removals".to_owned(), word));
+                None
+            } else {
+                known
+            }
+        }
+    };
     // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
-        let found = pairs(r, Some(&relay), &runs, None, End::NONE).await?;
+        let found = pairs(r, (Some(&relay), Which::default()), &runs, None, End::NONE).await?;
         Ok((found, !runs.is_empty()))
     })
     .await?;
@@ -176,8 +225,8 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         days,
         kinds,
         seen_on_no_other,
-        arrival_delay: None,
-        removals: None,
+        arrival_delay,
+        removals,
         overlap,
         not_stored,
         reach,
@@ -202,6 +251,124 @@ async fn since(r: Reads<'_>, relay: u32) -> Result<Option<String>, ReadError> {
     );
     let first: Vec<u16> = r.rows("first event of a relay", &sql, &[]).await?;
     Ok(first.first().map(|day| month_name(month_of(*day))))
+}
+
+/// The buckets of the arrival delay of the copies on a relay, by the month of the events, the oldest first, and the levels
+/// of the periods, which come with the same statement.
+async fn delays(
+    r: Reads<'_>,
+    relay: u32,
+    frame: &Frame<0>,
+) -> Result<(Vec<ArrivalDelay>, Periods), ReadError> {
+    let (from, to) = frame.months;
+    let sql = format!(
+        "SELECT 'delay', '', toUInt64(month), toUInt64(b), sum(n) AS events FROM bigbrotr.relay_lag FINAL \
+         WHERE relay = {relay} AND ins <= {} AND month BETWEEN {from} AND {to}{} GROUP BY month, b HAVING events > 0 \
+         UNION ALL {}",
+        frame.day,
+        frame.recorded("month"),
+        Periods::SQL
+    );
+    let what = "arrival delay on a relay, and levels of the periods";
+    let rows: Vec<PeriodRow> = r.rows(what, &sql, &[]).await?;
+    let (mut delays, rows): (Vec<_>, Vec<_>) =
+        (rows.into_iter()).partition(|(source, ..)| source == "delay");
+    delays.sort_by_key(|(_, _, month, b, _)| (*month, *b));
+    let bucket = |(_, _, month, b, events): PeriodRow| {
+        // the bucket `b` ends at 2^b ms, and starts where the one before it ends: the first one at 0
+        let to_ms = u32::try_from(b).ok().and_then(|b| 1_u64.checked_shl(b));
+        let to_ms = to_ms.unwrap_or(u64::MAX);
+        ArrivalDelay {
+            month: month_name(u32::try_from(month).unwrap_or(u32::MAX)),
+            from_ms: to_ms / 2,
+            to_ms,
+            events,
+        }
+    };
+    let delays = delays.into_iter().map(bucket).collect();
+    Ok((delays, r.q.periods_of(rows).await?))
+}
+
+/// What the audits of each month from `from` to `to` found gone and back on the relay `relay`, or on each relay, by
+/// relay and month, up to the insert day `day`; `and` is one more condition on the rows. `audited` counts the ids of
+/// one pass over each month of `created_at` (docs/spec/statistics.md#relay-removal-month). Beside it why some month has
+/// no number of `deleted`. The levels that say so come with the same statement where the caller has no `periods`.
+pub(super) async fn removed(
+    r: Reads<'_>,
+    relay: Option<u32>,
+    (from, to): (u32, u32),
+    (day, and): (u16, &str),
+    periods: Option<&Periods>,
+) -> Result<(Vec<(u32, Removals)>, Option<MissingWord>), ReadError> {
+    let levels = periods.map_or_else(|| format!(" UNION ALL {}", Periods::SQL), |_| String::new());
+    let sql = format!(
+        "SELECT 'month', arrayStringConcat([sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(pass)], ' '), \
+                toUInt64(relay), toUInt64(month), toUInt64(0) \
+         FROM (SELECT relay, month, w_month, sum(retention) AS a, sum(superseded) AS b, sum(deleted) AS c, \
+                      sum(expired) AS d, sum(unexplained) AS e, sum(back) AS f, max(audited) AS pass \
+               FROM bigbrotr.relay_removal_month FINAL WHERE ins <= {day} AND month BETWEEN {from} AND {to}{}{and} \
+               GROUP BY relay, month, w_month) \
+         GROUP BY relay, month{levels}",
+        and_relay(relay)
+    );
+    let what = "removals by relay and month, and levels of the periods";
+    let rows: Vec<PeriodRow> = r.rows(what, &sql, &[]).await?;
+    let (mut months, rows): (Vec<_>, Vec<_>) =
+        (rows.into_iter()).partition(|(source, ..)| source == "month");
+    if months.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    months.sort_by_key(|(_, _, relay, month, _)| (*relay, *month));
+    let read;
+    let periods = match periods {
+        Some(periods) => periods,
+        None => {
+            read = r.q.periods_of(rows).await?;
+            &read
+        }
+    };
+    let mut lacks: BTreeMap<u32, Option<MissingWord>> = BTreeMap::new();
+    let mut word = None;
+    let mut removals = Vec::new();
+    for (_, counts, relay, month, _) in months {
+        let number = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+        let (relay, month) = (number(relay), number(month));
+        let mut counts = counts.split(' ').map(|n| n.parse().unwrap_or(0));
+        let mut next = || counts.next().unwrap_or(0);
+        let mut gone = GoneByCause {
+            retention: next(),
+            superseded: next(),
+            deleted: Some(next()),
+            expired: next(),
+            unexplained: next(),
+        };
+        let (back, audited) = (next(), next());
+        if gone.can_be_deleted() {
+            let of = lacks.entry(month);
+            let lacks = of.or_insert_with(|| without_requests(r.q, periods, month, day));
+            gone.deleted = gone.deleted.filter(|_| lacks.is_none());
+            word = word.or(*lacks);
+        }
+        removals.push((
+            relay,
+            Removals::new(month_name(month), &gone, back, audited),
+        ));
+    }
+    Ok((removals, word))
+}
+
+/// Why the removals that the audits of `month` found up to the insert day `day` have no number of `deleted`: the job
+/// classes those of a day by the requests that the record has then (docs/spec/statistics.md#removal-causes).
+fn without_requests(q: &Query, periods: &Periods, month: u32, day: u16) -> Option<MissingWord> {
+    let last = first_day(next_month(month)).saturating_sub(1).min(day);
+    let mut days = first_day(month)..=last;
+    days.find_map(|day| {
+        let mut kinds = REQUESTS.iter();
+        kinds.find_map(|kind| {
+            let known = periods.known_by_requests(&q.kinds, *kind, day, REMOVALS);
+            known.err()
+        })
+    })
 }
 
 /// The events of one month on one relay.

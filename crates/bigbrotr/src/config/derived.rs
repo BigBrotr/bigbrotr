@@ -29,8 +29,8 @@ pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 /// sent more than a few events of old months.
 const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
-const COPY_BYTES: u64 = 2_500;
-const DAYS_A_MONTH_X10: u64 = 304;
+pub(super) const COPY_BYTES: u64 = 2_500;
+pub(super) const DAYS_A_MONTH_X10: u64 = 304;
 
 /// How the sockets are counted: one live socket per listed relay first, then the history pool, or a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

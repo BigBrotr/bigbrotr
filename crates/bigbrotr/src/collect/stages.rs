@@ -9,8 +9,9 @@
 //! - the governor flow: each acknowledged epoch, with its W, its slowest locator step and the bodies that the chain
 //!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
-//!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
-//!   months that they are asked; and the bodies asked by id (`Tally::fetched`, `Tally::waiting_since`).
+//!   the plan (docs/spec/collect.md#history-asks), with what each of these waits for, the hosts that hold one by their
+//!   pause, the months that they are asked, what they gave and when they end (`Tally::history`); and the bodies
+//!   asked by id (`Tally::fetched`, `Tally::waiting_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
@@ -24,7 +25,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CollectRelays, Ingest};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft};
 use bigbrotr_core::path::Opens;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
@@ -35,14 +36,16 @@ use super::rows::Seen;
 use super::scheduler::plan::Months;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
-    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sockets, Stages,
-    Wanted, Writer,
+    Admission, Collect, Dedupe, Derived, Ends, History, Hosts, Lag, Memory, Permits, Received,
+    Sockets, Stages, Wanted, Writer,
 };
 
 /// Rates, the shares of the last minute and the lags span this much.
 const MINUTE_MS: i64 = 60_000;
 /// The read pauses of the `sockets` row span the last 10 min.
 const PAUSES_MS: i64 = 600_000;
+/// The rate of history spans the last hour.
+const HOUR_MS: i64 = 3_600_000;
 /// A host refused in the last 24 h counts in `hosts.refusing_24h`.
 const DAY_MS: i64 = 86_400_000;
 
@@ -138,11 +141,17 @@ pub(super) struct Reading {
     pub(super) gap: Duration,
 }
 
+/// The word of `States::count` for `revisit` of the traffic limit.
+pub(super) const TRAFFIC: &str = "traffic_limit";
+
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct States {
     pub(super) connected: u32,
+    /// `revisit`, but for the traffic limit.
     pub(super) revisit: u32,
+    /// `revisit` for the traffic limit (docs/spec/flow.md#live-cap).
+    pub(super) traffic: u32,
     pub(super) probe: u32,
     pub(super) spent: u32,
     pub(super) backoff: u32,
@@ -160,6 +169,7 @@ impl States {
         let n = match socket {
             "connected" => &mut self.connected,
             "revisit" => &mut self.revisit,
+            TRAFFIC => &mut self.traffic,
             "spent" => &mut self.spent,
             "backoff" => &mut self.backoff,
             "refused" if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => &mut self.refusing,
@@ -197,7 +207,7 @@ struct Inner {
     run: Run,
     /// The hosts that refused collect, with the time of the last refusal.
     refused: HashMap<String, i64>,
-    /// The counters of the sockets at each tick of the last 10 min and the one before, in the order of their times.
+    /// The counters of the sockets at each tick of the last hour and the one before, in the order of their times.
     /// At first the 0 of the start is among them.
     samples: VecDeque<Sample>,
     /// The sessions since the last line of them, and the time of that line, or of the start.
@@ -235,6 +245,70 @@ fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
     }
 }
 
+/// What a relay with history left waits for at the end of a step of the plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Wait {
+    /// A session or a probe of it runs; the tick knows whether its request waits for the host.
+    Asked,
+    /// The refusal pause of its host.
+    Host,
+    /// It or its host has no new connection left.
+    Connection,
+    /// The wait after a session that failed.
+    Relay,
+    /// The memory of the sessions has no room.
+    Memory,
+    /// Nothing of its own: no place of the history pool is free.
+    Place,
+    /// History has no credit: a disk guard, the quota of the day, or the governor.
+    Credit,
+    /// A fault of this installation (docs/spec/collect.md#own-fault).
+    Fault,
+}
+
+/// How far the history of each relay is at a step of the plan.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Progress {
+    /// The relays of the history classes.
+    pub(super) relays: BTreeSet<RelayId>,
+    /// Those of them with a second left to ask (`plan::left`).
+    pub(super) left: BTreeMap<RelayId, Wait>,
+    /// The hosts that hold one of those: by their refusal pause, or with no new connection left for it.
+    pub(super) holding: BTreeSet<String>,
+    pub(super) months: Months,
+    pub(super) received: Option<Received>,
+    pub(super) reached: Option<String>,
+    pub(super) ends: Option<Ends>,
+    pub(super) present: Option<PresentLeft>,
+}
+
+impl Progress {
+    /// The relays with work left by what they wait for, with what the tick `seen`.
+    fn waits(&self, seen: &Seen) -> HistoryWaits {
+        let mut waits = HistoryWaits::default();
+        for (relay, wait) in &self.left {
+            let dial = seen.dial_waits.contains(relay);
+            let host = *wait == Wait::Host || seen.host_waits.contains_key(relay) && !dial;
+            let n = match wait {
+                _ if host => &mut waits.host_pace,
+                _ if dial => &mut waits.hourly_connections,
+                Wait::Asked | Wait::Host => &mut waits.asked,
+                Wait::Connection => &mut waits.hourly_connections,
+                Wait::Relay => &mut waits.relay_wait,
+                Wait::Memory => &mut waits.memory,
+                Wait::Place => &mut waits.sockets,
+                Wait::Credit => &mut waits.credit,
+                Wait::Fault => &mut waits.own_fault,
+            };
+            *n += 1;
+            if host && *wait != Wait::Host && seen.at_key.contains(relay) {
+                waits.host_pace_at_key += 1;
+            }
+        }
+        waits
+    }
+}
+
 /// What the parts of one run of the role tell of their own state: the stage, the runner and the acknowledgements of the
 /// chain. A run after a pause starts with none of it (`Tally::next_run`); the rest of the tally is by time or since the
 /// start of the process.
@@ -243,10 +317,7 @@ struct Run {
     /// Live copies that no acknowledged W covers yet, by receive time.
     live_waiting: BTreeMap<i64, u64>,
     queue: Queue,
-    history: BTreeSet<RelayId>,
-    left: BTreeSet<RelayId>,
-    holding: BTreeSet<String>,
-    months: Months,
+    history: Progress,
     wanted_since_ms: Option<i64>,
     /// The bodies of this run: those that the stage found new, and those that the chain found so.
     bodies: u64,
@@ -546,21 +617,16 @@ impl Tally {
         (known, new)
     }
 
-    /// At a step of the plan: the relays of the history classes, those of them with a second left to ask
-    /// (`plan::left`), the hosts that hold one of those: by their refusal pause, or with no new connection left
-    /// for it, and the months of those relays.
-    pub(super) fn history(
-        &self,
-        history: BTreeSet<RelayId>,
-        left: BTreeSet<RelayId>,
-        holding: BTreeSet<String>,
-        months: Months,
-    ) {
-        let mut t = self.inner();
-        t.run.history = history;
-        t.run.left = left;
-        t.run.holding = holding;
-        t.run.months = months;
+    /// At the end of a step of the plan.
+    pub(super) fn history(&self, progress: Progress) {
+        self.inner().run.history = progress;
+    }
+
+    /// Since when the pace of history counts at `now_ms`: the last 24 h, or the start of collect; `None` in its first
+    /// hour.
+    pub(super) fn paced_since_ms(&self, now_ms: i64) -> Option<i64> {
+        let since_ms = self.inner().since_ms.max(now_ms - DAY_MS);
+        (now_ms - since_ms >= HOUR_MS).then_some(since_ms)
     }
 
     /// `n` bodies came at `at_ms` for the NIP-77 sessions that asked them.
@@ -614,15 +680,11 @@ impl Tally {
             pause_s: reading.read_pause_s,
         };
         t.samples.push_back(sample);
-        // The newest reading at or before 10 min ago stays: the edge of the window of the read pauses lies after it.
-        while t
-            .samples
-            .get(1)
-            .is_some_and(|s| s.at_ms <= at_ms - PAUSES_MS)
-        {
+        // The newest reading at or before an hour ago stays: the edge of the longest window lies after it.
+        while t.samples.get(1).is_some_and(|s| s.at_ms <= at_ms - HOUR_MS) {
             t.samples.pop_front();
         }
-        // The windows of the counters: the last minute and the last 10 min, or the time since the start when shorter.
+        // The windows of the counters: the last minute, 10 min and hour, or the time since the start when shorter.
         // A clock behind the start (a step back) tells no time since the start: the whole window, so a rate reads low.
         let up_ms = at_ms - t.since_ms;
         let window_s = |ms: i64| {
@@ -634,6 +696,7 @@ impl Tally {
         let ten = counters_at(&t.samples, at_ms - PAUSES_MS);
         let live_60s = (now.live - minute.live).max(0.0);
         let history_60s = (now.other - minute.other).max(0.0);
+        let hour = counters_at(&t.samples, at_ms - HOUR_MS);
         let copies = t.copies.minute(at_ms);
         let new = t.new.minute(at_ms);
         // Copies and bodies of the minute, over its part since the start.
@@ -642,11 +705,12 @@ impl Tally {
         let gap = t.gap.max(reading.gap);
         let first_dial_s = t.run.first_dial_s(at_ms, s.first_dial, gap);
         // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
-        let mut holding: BTreeSet<&str> = t.run.holding.iter().map(String::as_str).collect();
+        let mut holding: BTreeSet<&str> =
+            t.run.history.holding.iter().map(String::as_str).collect();
         let waiting = &reading.seen.host_waits;
         holding.extend(
             (waiting.iter())
-                .filter(|(relay, _)| t.run.left.contains(relay))
+                .filter(|(relay, _)| t.run.history.left.contains_key(relay))
                 .map(|(_, host)| host.as_str()),
         );
         let before = std::mem::replace(&mut t.run.verify, reading.verify);
@@ -676,6 +740,7 @@ impl Tally {
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
+                beyond_traffic: s.traffic,
                 connecting: s.probe,
                 first_dial: s.first_dial,
                 first_dial_s,
@@ -683,8 +748,8 @@ impl Tally {
                 backoff: s.backoff,
                 paused: s.paused,
                 refusing: s.refusing,
-                history: count(t.run.history.len()),
-                history_done: count(t.run.history.difference(&t.run.left).count()),
+                history: count(t.run.history.relays.len()),
+                history_done: count(t.run.history.relays.len() - t.run.history.left.len()),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -713,15 +778,21 @@ impl Tally {
             history: History {
                 memory_hold: reading.memory_hold,
                 since: t.since.clone(),
-                months: t.run.months.all,
-                months_done: t.run.months.done,
+                months: t.run.history.months.all,
+                months_done: t.run.history.months.done,
+                received: t.run.history.received,
+                bytes_per_s_1h: (now.other - hour.other).max(0.0) / window_s(HOUR_MS),
+                reached: t.run.history.reached.clone(),
+                waits: t.run.history.waits(&reading.seen),
+                ends: t.run.history.ends.clone(),
+                present: t.run.history.present.clone(),
             },
             stages: Stages {
                 sockets: Sockets {
                     live: s.connected,
                     live_bytes_per_s: live_60s / window_s(MINUTE_MS),
                     read_pause_s: (now.pause_s - ten.pause_s).max(0.0),
-                    out_of_live: s.revisit,
+                    out_of_live: s.revisit + s.traffic,
                     history_requests: reading.seen.requests,
                     history_bytes_per_s: history_60s / window_s(MINUTE_MS),
                     history_bytes_60s: whole(history_60s),
@@ -831,6 +902,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::status::stages::HostEnd;
 
     fn tally() -> Tally {
         Tally::new(
@@ -951,12 +1023,17 @@ mod tests {
     fn hosts_that_hold_work() {
         let t = tally();
         let host = |h: &str| h.to_owned();
-        t.history(
-            (1..=4).map(RelayId).collect(),
-            (1..=3).map(RelayId).collect(),
-            BTreeSet::from([host("paused.example")]),
-            Months { all: 340, done: 91 },
-        );
+        t.history(Progress {
+            relays: (1..=4).map(RelayId).collect(),
+            left: BTreeMap::from([
+                (RelayId(1), Wait::Host),
+                (RelayId(2), Wait::Asked),
+                (RelayId(3), Wait::Asked),
+            ]),
+            holding: BTreeSet::from([host("paused.example")]),
+            months: Months { all: 340, done: 91 },
+            ..Progress::default()
+        });
         let mut reading = Reading::default();
         let c = t.collect(1, &reading);
         assert_eq!(c.stages.hosts.holding, 1);
@@ -968,6 +1045,98 @@ mod tests {
             (RelayId(4), host("done.example")),
         ]);
         assert_eq!(t.collect(2, &reading).stages.hosts.holding, 2);
+    }
+
+    // Property: each relay with history left counts once, by what the step of the plan found; a request that waits for the
+    // host at the tick counts for the pace of the host, also of a relay that is asked, but one whose dial waits counts for
+    // the connections, and `host_pace_at_key` is those of
+    // them whose host has all of the pace of the key: a pause is the word of the host. A relay with nothing left counts
+    // nowhere. Source of truth: docs/spec/flow.md#history-limit, the relays written here.
+    #[test]
+    fn relays_by_what_they_wait_for() {
+        let t = tally();
+        let waits = [
+            Wait::Asked,
+            Wait::Asked,
+            Wait::Asked,
+            Wait::Host,
+            Wait::Connection,
+            Wait::Relay,
+            Wait::Memory,
+            Wait::Place,
+            Wait::Place,
+            Wait::Fault,
+            Wait::Asked,
+            Wait::Credit,
+        ];
+        t.history(Progress {
+            relays: (1..=13).map(RelayId).collect(),
+            left: (1..).map(RelayId).zip(waits).collect(),
+            ..Progress::default()
+        });
+        let mut reading = Reading::default();
+        let host = |relay| (RelayId(relay), "full.example".to_owned());
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 13].map(host));
+        reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
+        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
+        let c = t.collect(1, &reading);
+        assert_eq!(
+            c.history.waits,
+            HistoryWaits {
+                asked: 1,
+                host_pace: 3,
+                host_pace_at_key: 1,
+                hourly_connections: 2,
+                relay_wait: 1,
+                memory: 1,
+                sockets: 2,
+                credit: 1,
+                own_fault: 1,
+            }
+        );
+        assert_eq!((c.relays.history, c.relays.history_done), (13, 1));
+    }
+
+    // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,
+    // whatever came before; in the first hour it is that of the time since the start. Live bytes are not in it. Source of
+    // truth: the bytes of each tick, written here.
+    #[test]
+    fn history_rate_last_hour() {
+        let t = tally();
+        let start = t.inner().since_ms;
+        let mut other = 0;
+        for tick in 1..=420_i64 {
+            // 70 min: 9 MB a tick in the first ten, then 2 MB a tick.
+            other += if tick <= 60 { 9_000_000 } else { 2_000_000 };
+            let reading = Reading {
+                received_live: u64::try_from(tick).unwrap() * 50_000_000,
+                received_other: other,
+                ..Reading::default()
+            };
+            let c = t.collect(start + tick * 10_000, &reading);
+            let rate = c.history.bytes_per_s_1h;
+            let want = match tick {
+                30 => 900_000.0,
+                // 50 min: 10 min of 9 MB and 40 min of 2 MB.
+                300 => (60.0 * 9e6 + 240.0 * 2e6) / 3_000.0,
+                420 => 200_000.0,
+                _ => continue,
+            };
+            assert!((rate - want).abs() < 1e-6, "{tick}: {rate}");
+        }
+    }
+
+    // Property: the pace of history counts from the start of collect, once that is an hour ago, and never from longer
+    // than 24 h ago. Source of truth: docs/spec/flow.md#history-days.
+    #[test]
+    fn a_pace_after_an_hour() {
+        let t = tally();
+        let start = t.inner().since_ms;
+        assert_eq!(t.paced_since_ms(start + HOUR_MS - 1), None);
+        assert_eq!(t.paced_since_ms(start + HOUR_MS), Some(start));
+        assert_eq!(t.paced_since_ms(start + DAY_MS), Some(start));
+        assert_eq!(t.paced_since_ms(start + DAY_MS + 5), Some(start + 5));
+        assert_eq!(t.paced_since_ms(start - 5), None);
     }
 
     // Property: a host that refused counts for 24 h, once, and from the tick that sees its pause: the count is never under
@@ -1121,12 +1290,29 @@ mod tests {
             bytes: 4_096,
             first_ms: Some(base + 58_000),
         });
-        t.history(
-            BTreeSet::from([RelayId(1), RelayId(2)]),
-            BTreeSet::from([RelayId(2)]),
-            BTreeSet::from(["a.example".to_owned()]),
-            Months { all: 85, done: 3 },
-        );
+        t.history(Progress {
+            relays: BTreeSet::from([RelayId(1), RelayId(2)]),
+            left: BTreeMap::from([(RelayId(2), Wait::Host)]),
+            holding: BTreeSet::from(["a.example".to_owned()]),
+            months: Months { all: 85, done: 3 },
+            received: Some(Received {
+                events: 7,
+                bytes: 900,
+            }),
+            reached: Some("2024-03-01".to_owned()),
+            ends: Some(Ends {
+                slowest: Some(HostEnd {
+                    host: "a.example".to_owned(),
+                    days: 3.0,
+                }),
+                all_days: 1.0,
+            }),
+            present: Some(PresentLeft {
+                before: "2024-03-01".to_owned(),
+                relays: 1,
+                alone: false,
+            }),
+        });
         t.waiting_since(Some(base + 57_000));
 
         // The pause, then the next run: 100 live copies that one acknowledgement covers.
@@ -1145,6 +1331,11 @@ mod tests {
         assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
         assert_eq!(c.stages.hosts.holding, 0);
+        assert_eq!(c.history.waits, HistoryWaits::default());
+        assert_eq!(
+            (c.history.received, c.history.reached, c.history.ends),
+            (None, None, None)
+        );
         assert_eq!(
             (c.stages.admission.queue_bytes, c.stages.admission.oldest_ms),
             (0, 0)
@@ -1378,6 +1569,9 @@ mod tests {
         s.count("refused", None, at);
         s.count("probe", None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
+        s.count("revisit", None, at);
+        s.count(TRAFFIC, None, at);
+        assert_eq!((s.revisit, s.traffic, s.probe), (1, 1, 1));
     }
 
     // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.

@@ -11,8 +11,9 @@ use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, kinds};
-use super::events::of_kinds;
+use super::events::{of_kinds, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
+use super::groups::Sort;
 use super::months::{Row, broken, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
@@ -33,6 +34,7 @@ pub struct ArrivalSpreadAsk {
     pub range: Range,
     /// Empty: every kind.
     pub kinds: Vec<u16>,
+    pub sort: Sort,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
 }
@@ -57,7 +59,8 @@ pub(super) async fn first_day(r: Reads<'_>, cut: u16) -> Result<Option<u16>, Rea
     Ok(first.filter(|first| *first > cut))
 }
 
-/// The arrival spread by month, kind and band, the oldest month first. A histogram comes whole, so no page cuts one.
+/// The arrival spread by month, kind and band, the oldest month first or the most events. A histogram comes whole, so no
+/// page cuts one.
 pub async fn arrival_spread(
     q: &Query,
     ask: &ArrivalSpreadAsk,
@@ -70,31 +73,54 @@ pub async fn arrival_spread(
         let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.kinds(&kinds);
+        filter.sort(ask.sort);
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
         let frame: Frame<3> =
             Frame::open(r, Question::ArrivalSpread, filter, &TABLES, start).await?;
         let (from, to) = frame.months;
-        let after = frame
-            .key
-            .map(|[month, kind, kb]| format!(" AND (month, kind, kb) > ({month}, {kind}, {kb})"));
+        let (order, after) = match ask.sort {
+            Sort::Start => (
+                "month",
+                frame.key.map(|[month, kind, kb]| {
+                    format!("(month, kind, kb) > ({month}, {kind}, {kb})")
+                }),
+            ),
+            Sort::Events => (
+                "sum(events) DESC",
+                frame.key.map(|[n, kind, kb]| {
+                    format!(
+                        "sum(events) < {n} OR sum(events) = {n} AND (kind, kb) > ({kind}, {kb})"
+                    )
+                }),
+            ),
+        };
         let sql = format!(
             "SELECT month, kind, kb, arraySort(groupArray((b, events))) AS buckets FROM (\
            SELECT month, kind, kb, b, sum(n) AS events FROM bigbrotr.arrival_spread FINAL \
-           WHERE ins <= {cut} AND month BETWEEN {from} AND {to}{recorded}{of}{after} \
+           WHERE ins <= {cut} AND month BETWEEN {from} AND {to}{recorded}{of} \
            GROUP BY month, kind, kb, b HAVING events > 0) \
-         GROUP BY month, kind, kb ORDER BY month, kind, kb LIMIT {limit}",
+         GROUP BY month, kind, kb HAVING {after} ORDER BY {order}, kind, kb LIMIT {limit}",
             cut = frame.day,
             recorded = frame.recorded("month"),
             of = of_kinds(&kinds),
-            after = after.unwrap_or_default(),
+            after = after.as_deref().unwrap_or("true"),
             limit = frame.limit + 1,
         );
         let found: Vec<Band> = r
             .rows("arrival spread by month and kind", &sql, &[])
             .await?;
-        let key = |b: &Band| [b.month.into(), b.kind.into(), b.kb.into()];
+        let key = |b: &Band| {
+            let first = match ask.sort {
+                Sort::Start => b.month.into(),
+                Sort::Events => b.buckets.iter().map(|(_, events)| events).sum(),
+            };
+            [first, b.kind.into(), b.kb.into()]
+        };
         let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
 
         let item = |row| match row {

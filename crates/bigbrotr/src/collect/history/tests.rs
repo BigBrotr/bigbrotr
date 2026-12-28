@@ -235,6 +235,8 @@ struct Wiring {
     room: u64,
     /// The live budget and the history pool.
     sockets: Sockets,
+    /// `transfer_per_month`: no limit, but for the tests of it.
+    traffic: LiveTraffic,
     /// The shares that the stage and the runner count.
     shares: flow::Shares,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
@@ -322,6 +324,7 @@ impl Default for Wiring {
             auth: None,
             room: ROOM,
             sockets: SOCKETS,
+            traffic: LiveTraffic::default(),
             shares: flow::Shares::default(),
             runner_starts: false,
             discovered: false,
@@ -935,6 +938,7 @@ impl Role {
                         .collect(),
                 ),
                 sockets: wiring.sockets,
+                traffic: wiring.traffic,
                 since: (since != NO_HISTORY).then_some(since),
                 keep: wiring.keep,
                 present: wiring.present,
@@ -2201,6 +2205,7 @@ mod endpoints;
 mod failed;
 mod idle;
 mod keep;
+mod live_cap;
 mod neg;
 mod own;
 mod own_fault;

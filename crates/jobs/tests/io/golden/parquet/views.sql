@@ -78,8 +78,8 @@ WITH twice AS (SELECT e.id, min(e.insert_day) AS insert_day, arg_max(e.path, (m.
                GROUP BY e.id HAVING count(*) > 1),
      request AS (SELECT q.kind, q.pubkey, q.created_at AS asked, unnest(q.tags) AS tag
                  FROM folder.request_row AS q),
-     deleted AS (SELECT DISTINCT q.pubkey, lower(q.tag[2]) AS target FROM request AS q
-                 WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-fA-F]{64}')),
+     deleted AS (SELECT DISTINCT q.pubkey, q.tag[2] AS target FROM request AS q
+                 WHERE q.kind = 5 AND q.tag[1] = 'e' AND regexp_full_match(q.tag[2], '[0-9a-f]{64}')),
      deleted_up_to AS (SELECT q.pubkey, q.tag[2] AS target, max(q.asked) AS asked FROM request AS q
                        WHERE q.kind = 5 AND q.tag[1] = 'a' GROUP BY ALL),
      vanished AS (SELECT q.pubkey, max(q.asked) AS asked FROM request AS q
@@ -135,9 +135,11 @@ CREATE OR REPLACE VIEW bb.transition AS
 SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.session
 FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.canonical AS r ON r.url = t.relay;
 
--- One row per audit session that found a horizon of a relay.
+-- One row per horizon that an audit session found on a relay. `kind`: the one kind that `kinds_skipped` leaves out.
 CREATE OR REPLACE VIEW bb.retention AS
 SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events,
+       CASE WHEN list_sum([k.last - k.first + 1 FOR k IN h.kinds_skipped]) = 65535
+            THEN CAST(CASE WHEN h.kinds_skipped[1].first = 1 THEN 0 ELSE h.kinds_skipped[1].last + 1 END AS USMALLINT) END AS kind,
        h.kinds_skipped
 FROM read_parquet(folder.files('retention/*.parquet')) AS h LEFT JOIN folder.canonical AS r ON r.url = h.relay;
 

@@ -14,6 +14,7 @@ pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
+pub(crate) mod live_cap;
 mod loaded;
 mod phase_two;
 pub(crate) mod rank;
@@ -76,6 +77,7 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
+use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
@@ -411,6 +413,8 @@ pub(crate) struct Derived {
     pub(crate) keys: FromKeys,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
+    /// About how many relays `transfer_per_month` leaves live; `None`: every one.
+    pub(crate) live_relays: Option<u64>,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
     /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
@@ -505,6 +509,14 @@ impl Derived {
             Relays::Listed(list) => Load::listed(&on_networks, list.iter().map(RelayUrl::as_str)),
         };
         let load = if collects { load } else { load.unread() };
+        let traffic = LiveTraffic::of(config.transfer_per_month, Some(&on_networks));
+        let live_relays = match &config.relays {
+            _ if !collects => load.relays,
+            Relays::Discovered => traffic.live((1..=on_networks.lines.len()).map(Some)),
+            Relays::Listed(list) => {
+                traffic.live(list.iter().map(|url| on_networks.line_of(url.as_str())))
+            }
+        };
         // The relays that collect reads: none where it does not run.
         let reads = if collects { load.relays } else { 0 };
         let text = (config.search.enabled && collects)
@@ -513,6 +525,7 @@ impl Derived {
         let layout = keys.layout;
         Derived {
             keys,
+            live_relays: (live_relays < load.relays).then_some(live_relays),
             load,
             collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
             need: derived::need(derived::sockets_of_need(reads, config.bandwidth), &layout)
@@ -823,7 +836,7 @@ const TOP_LEVEL: &str = "the top level";
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: u32 = 1000;
 /// The most of `requests_per_minute`: two a second to one host.
-const REQUESTS_MAX: u32 = 120;
+pub(crate) const REQUESTS_MAX: u32 = 120;
 /// The most of `page_max`: an answer of 25 MB at the start size of an event.
 const PAGE_MOST: usize = 10_000;
 /// The most of `cores`: above every machine.

@@ -12,9 +12,8 @@ live        socket connected · sockets live 1, history 1
             412 events/s now
             asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
-received    544,918 in the sessions that ended in the last 24 h · 0 announced
-            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
-            1 session is open, not counted yet
+received    544,918 in the last 24 h · 0 announced
+            1,733,207 in all · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
@@ -22,7 +21,8 @@ collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 
             34.1 % of its live events came here from it first in 2026-11
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
             unexplained 112 (under 0.1 % of 1,220,400 audited) · back 12
-keeps       90 d measured · audited 2026-12-08
+keeps       90 d measured, 2 kinds sooner · audited 2026-12-08
+            kind 1: 7 d · kind 7: 30 d
             states that it keeps kinds 1 7: 90 d, 365 d
 access      asks for a login and a payment · its document states a payment
             its answers asked for a login

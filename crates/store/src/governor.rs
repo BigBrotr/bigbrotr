@@ -214,7 +214,8 @@ pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
     rule(s, now, max, g).0
 }
 
-const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
+const TRAFFIC_USED: &str =
+    "history used what transfer_per_month has given it so far, credit 0 until its next part";
 
 /// Whether the jobs give way to live (docs/spec/flow.md#jobs-wait). `decide` has no part in it: a live that is late
 /// for good must not stop the jobs for good, so their wait has a bound that a pause for the engine has not.
@@ -263,11 +264,11 @@ pub struct Step {
     pub why: String,
 }
 
-/// `decide`, then the rule of the monthly transfer: `day_spent`, history used the day's quota, sets the credit to 0
-/// (docs/spec/flow.md#transfer).
-pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, day_spent: bool) -> Step {
+/// `decide`, then the rule of the monthly transfer: `used`, history used what has come of the quota of the day, sets the
+/// credit to 0 (docs/spec/flow.md#transfer).
+pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, used: bool) -> Step {
     let (mut next, rule) = rule(s, now, max, g);
-    let cut = day_spent && next.credit > 0;
+    let cut = used && next.credit > 0;
     if cut {
         next.credit = 0;
     }
@@ -312,7 +313,7 @@ pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, day_spent: bool) -> 
         Rule::CreditUp => why.push(format!("+5% (calm: {})", signals())),
     }
     if cut {
-        why.push(DAY_SPENT.to_owned());
+        why.push(TRAFFIC_USED.to_owned());
     }
     let why = why.join("; ");
     Step {
@@ -629,6 +630,17 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
+/// The count of the month in the `stages` of a row; that of a new installation where it has none.
+fn counted(stages: &serde_json::Value, at: SystemTime) -> MonthCount {
+    serde_json::from_value(stages["transfer"].clone()).unwrap_or_else(|_| MonthCount::start(at))
+}
+
+/// The bytes of the month at `at`, as the last tick of collect counted them.
+pub async fn month(store: &Store, at: SystemTime) -> Result<MonthCount, Error> {
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    Ok(counted(&row.map(|r| r.stages).unwrap_or_default(), at).at(at))
+}
+
 // docs/spec/config.md#resources.
 /// What the configuration sets for the governor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -811,14 +823,13 @@ impl Governor {
                     // What the memory of the last collect held: a job has none.
                     kept_most = stages["store"]["wanted_max"].as_u64();
                 }
-                serde_json::from_value(stages["transfer"].clone())
-                    .unwrap_or_else(|_| MonthCount::start(at))
+                counted(&stages, at)
             }
         };
         let (live, history) = self.received.take();
         let month = month.at(at).add(live, history);
         self.month = Some(month);
-        let spent = month.spent(cap);
+        let used = month.waits(cap, at);
         let max = self.limits.max;
         // The chain in flight first: the writer publishes the time of a chain before it ends the flight, so a chain
         // that ends between the two reads is in one of them.
@@ -838,7 +849,7 @@ impl Governor {
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
-                let step = step(&s, &self.state, max, &guards, spent);
+                let step = step(&s, &self.state, max, &guards, used);
                 // The state of a start lets nothing start, so a first tick that finds a limit passed changes nothing: its
                 // row names that limit all the same.
                 let first = Some(step.why).filter(|why| self.last.is_none() && !why.is_empty());
@@ -849,7 +860,7 @@ impl Governor {
                 self.metrics.engines.looked(Err::<(), _>(e.line()));
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
                 let mut next = self.state.halved(max);
-                if spent {
+                if used {
                     next.credit = 0;
                 }
                 let reason =

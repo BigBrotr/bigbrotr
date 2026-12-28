@@ -25,10 +25,10 @@ async fn paged_and_nip77() -> bigbrotr_replay::Handle {
 }
 
 // Property: a credit that comes after the first step starts history with no second step of `every`. A paged and a NIP-77
-// relay have one month left, 2023-11. The first step finds credit 0 and starts nothing; both start in the step that the
-// credit gives, and both months end `ok`, with no other step. Source of truth: the plan steps, each one read of the
-// plan's clock, and the sessions that the tap saw with the step of each; `sessions FINAL`;
-// docs/spec/flow.md#history-start.
+// relay have one month left, 2023-11. The first step finds credit 0 and starts nothing: both wait for the credit, with
+// the pool of places empty. Both start in the step that the credit gives, and both months end `ok`, with no other step.
+// Source of truth: the plan steps, each one read of the plan's clock, and the sessions that the tap saw with the step of
+// each; `sessions FINAL`; docs/spec/flow.md#history-start and #history-progress.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn starts_at_its_first_credit() {
     let db = TempDb::new().await;
@@ -62,6 +62,9 @@ async fn starts_at_its_first_credit() {
     .await
     .expect("the first step did not read the plan");
     assert_eq!((steps(), opened()), (1, Vec::new()));
+    let reading = crate::collect::stages::Reading::default();
+    let waits = role.tally.collect(now_ms(), &reading).history.waits;
+    assert_eq!((waits.credit, waits.sockets), (2, 0), "{waits:?}");
 
     steer.wanted.set(CREDIT);
     steer.credit(false);

@@ -7,7 +7,7 @@ WITH
 {{own}},
   asked AS (
     SELECT kind, pubkey, created_at, id, toString(level) AS level, t[1] AS tag, t[2] AS target,
-           toFixedString(unhex(if(match(target, '^[0-9a-fA-F]{64}$'), target, repeat('0', 64))), 32) AS event,
+           toFixedString(unhex(if(match(target, '^[0-9a-f]{64}$'), target, repeat('0', 64))), 32) AS event,
            320 + if(events.level = 'full', content_len, 0)
              + arraySum(x -> 16 + arraySum(y -> 8 + length(y), x), tags) AS weight
     FROM events ARRAY JOIN tags AS t

@@ -10,9 +10,8 @@ aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
 twin        same host also as ws://relay.example.com
 refused     refuses this installation since 2026-10-02 (a rate-limited answer)
 live        not collected
-received    544,918 in the sessions that ended in the last 24 h · 0 announced
-            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
-            1 session is open, not counted yet
+received    544,918 in the last 24 h · 0 announced
+            1,733,207 in all · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
@@ -20,7 +19,7 @@ collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 
             34.1 % of its live events came here from it first in 2026-11
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
             unexplained 112 (under 0.1 % of 1,220,400 audited) · back 12
-keeps       90 d measured · audited 2026-12-08
+keeps       90 d measured, kind 7: 30 d · audited 2026-12-08
             states that it keeps kinds 1 7: 90 d, 365 d
 access      asks for nothing
 writes      not tested

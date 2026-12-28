@@ -200,7 +200,7 @@ async fn slices_sum() {
     let cells = cells.map(|(relay, never)| format!("{relay} 20 5 {never} 0 20"));
     assert_eq!(rig.read(author).await, cells);
     let told = "SELECT relay, sum(told), sum(still_served), sum(still_announced), sum(removed) FROM deletion_compliance GROUP BY relay ORDER BY relay";
-    assert_eq!(rig.read(told).await, ["11 1 0 1 0", "12 1 0 0 1"]);
+    assert_eq!(rig.read(told).await, ["11 1 1 0 0", "12 1 0 0 1"]);
     for table in &TABLES[..3] {
         run(&rig, table, MONTH, 8 * 7).await.unwrap();
     }

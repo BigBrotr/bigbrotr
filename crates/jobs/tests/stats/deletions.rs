@@ -45,10 +45,16 @@ WITH
     SELECT a.created_at AS created_at, a.id AS id, any(a.kind) AS kind, a.r AS r, any(a.t_req) AS t_req, max(c.at) AS last_seen
     FROM asked AS a INNER JOIN copies AS c ON c.created_at = a.created_at AND c.id = a.id AND c.r = a.r
     GROUP BY created_at, id, r HAVING min(c.at) < t_req),
+  answers AS (SELECT id, relay, session FROM samples WHERE claim = 'deleted_target' AND outcome = 'served'),
   marks AS (
     SELECT created_at, id, r, at, 2 AS p FROM copies
     UNION ALL
-    SELECT created_at, id, if(relay = 3, 1, relay), at, if(state = 'gone', 1, 0) FROM transitions
+    SELECT t.created_at, t.id, if(t.relay = 3, 1, t.relay), t.at,
+           multiIf(t.state = 'gone', 1, s.method = 'req' OR (t.id, t.relay, t.session) IN (SELECT * FROM answers), 4, 0)
+    FROM transitions AS t LEFT JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay
+    UNION ALL
+    SELECT created_at, id, if(relay = 3, 1, relay), asked_at, 4 FROM samples
+    WHERE claim = 'deleted_target' AND outcome = 'served'
     UNION ALL
     SELECT h.created_at, h.id, h.r, t.at, 1 FROM held AS h INNER JOIN retention AS t ON if(t.relay = 3, 1, t.relay) = h.r
     WHERE t.t_from <= h.created_at AND h.created_at < t.t_min AND NOT arrayExists(k -> k.1 <= h.kind AND h.kind <= k.2, t.skipped)
@@ -63,7 +69,8 @@ WITH
       AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')
       AND (s.access = 'auth' OR (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM open))),
   states AS (
-    SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, argMax(m.p, (m.at, m.p)) = 1 AS gone
+    SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, argMax(m.p, (m.at, m.p)) AS last,
+           last = 1 AS gone
     FROM moments AS t INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id AND m.r = t.r
     WHERE m.at <= t.at GROUP BY created_at, id, r, at, audit),
   said AS (
@@ -72,11 +79,12 @@ WITH
     UNION ALL
     SELECT created_at, id, r, at, 'removed' FROM marks WHERE p = 1
     UNION ALL
-    SELECT t.created_at, t.id, if(t.relay = 3, 1, t.relay), t.at, if(s.method = 'req', 'served', 'announced')
+    SELECT t.created_at, t.id, if(t.relay = 3, 1, t.relay), t.at,
+           if(s.method = 'req' OR (t.id, t.relay, t.session) IN (SELECT * FROM answers), 'served', 'announced')
     FROM transitions AS t INNER JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay WHERE t.state = 'back'
     UNION ALL
-    SELECT created_at, id, r, at, if(gone, 'removed', 'announced') FROM states
-    WHERE audit AND (gone OR (created_at, id) NOT IN (SELECT created_at, id FROM old))),
+    SELECT created_at, id, r, at, multiIf(gone, 'removed', last = 4, 'served', 'announced') FROM states
+    WHERE audit AND (last IN (1, 4) OR (created_at, id) NOT IN (SELECT created_at, id FROM old))),
   latest AS (
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
     FROM held AS h INNER JOIN said AS s ON s.created_at = h.created_at AND s.id = h.id AND s.r = h.r
@@ -95,6 +103,8 @@ pub(crate) enum Says {
     Gone(u64),
     /// `back`, by a session of this method.
     Back(&'static str, u64),
+    /// A check that served it a minute before, and the `back` that its NIP-77 session wrote for that answer.
+    ServedBack(u64),
     /// A horizon above the target.
     Horizon(u64),
     /// One of an audit with this access that did not ask these runs of kinds.
@@ -104,7 +114,7 @@ pub(crate) enum Says {
     /// A sighting of a method that had not given the target.
     Given(&'static str, u64),
 }
-pub(crate) use Says::{Audit, Back, Below, Check, Given, Gone, Horizon};
+pub(crate) use Says::{Audit, Back, Below, Check, Given, Gone, Horizon, ServedBack};
 
 /// Writes what `address` says of the event `of`.
 pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
@@ -130,13 +140,21 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
             time(at)
         )
     };
-    let rows = match says {
-        Check(outcome, at) => vec![format!(
+    let check = |outcome: &str, session: u64, at: u64| {
+        format!(
             "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
-             ({address}, {at}, unhex('{id}'), {ca}, {}, 'deleted_target', '{outcome}', {}, {D})",
+             ({address}, {session}, unhex('{id}'), {ca}, {}, 'deleted_target', '{outcome}', {}, {D})",
             of.kind,
             time(at)
-        )],
+        )
+    };
+    let rows = match says {
+        Check(outcome, at) => vec![check(outcome, at, at)],
+        ServedBack(at) => vec![
+            check("served", at, at - 60),
+            change("back", at),
+            session("neg", at, ""),
+        ],
         Gone(at) => vec![change("gone", at)],
         Back(method, at) => vec![change("back", at), session(method, at, "")],
         Horizon(at) => vec![horizon("anon", "[]", at)],
@@ -165,8 +183,9 @@ pub(crate) async fn relays(rig: &Rig, n: u32) {
 
 // Property: each target of a request that a relay held when the request came counts once in `told`, and in the class of
 // the latest thing that the relay said of it an hour after that or later, for the last request that names the target. A
-// removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force,
-// but of a replaced version, which a relay can hold and not list.
+// removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force:
+// a removal, that the relay served the target, or else that its list has it, but of a replaced version, which a relay can
+// hold and not list.
 // The targets are those of the same author: a note by its id, the versions of an article up to the request, and what an
 // author who vanished from a relay had there, but no event of a restricted kind: neither a private message of theirs nor a
 // gift wrap for them, whose number would say that they have some; of two such requests in one second, each asks the relays
@@ -191,7 +210,7 @@ async fn deletion_compliance_equals_direct() {
     let before = T - 5 * DAY;
 
     // One note, one request of its author, and what each relay said after it.
-    let cases: [(u32, &str, Vec<Says>); 23] = [
+    let cases: [(u32, &str, Vec<Says>); 30] = [
         (10, "unknown", vec![]),
         (11, "served", vec![Check("served", LATER)]),
         (12, "removed", vec![Check("not_served", LATER)]),
@@ -229,6 +248,53 @@ async fn deletion_compliance_equals_direct() {
             26,
             "served",
             vec![Gone(LATER), Check("served", LATER + DAY)],
+        ),
+        // What a relay served by id, or to a walk, it can leave out of its list: an audit with no removal after it says
+        // no more. One after the answer that it does not serve the note says that its list has it.
+        (
+            34,
+            "served",
+            vec![Check("served", LATER), Audit("", LATER + DAY)],
+        ),
+        (
+            35,
+            "served",
+            vec![
+                Gone(LATER),
+                Back("req", LATER + DAY),
+                Audit("", LATER + 2 * DAY),
+            ],
+        ),
+        // The session that got the note by its id ends after the answer, and its `back` row is that answer.
+        (39, "served", vec![Gone(LATER), ServedBack(LATER + DAY)]),
+        (
+            42,
+            "served",
+            vec![
+                Gone(LATER),
+                ServedBack(LATER + DAY),
+                Audit("", LATER + 2 * DAY),
+            ],
+        ),
+        (
+            36,
+            "removed",
+            vec![
+                Check("served", LATER),
+                Gone(LATER + DAY),
+                Audit("", LATER + 2 * DAY),
+            ],
+        ),
+        (
+            37,
+            "announced",
+            vec![Check("not_served", LATER), Audit("", LATER + DAY)],
+        ),
+        // The answer is of the hour in which none counts, and the audit after it goes by it.
+        (
+            38,
+            "served",
+            vec![Check("served", ASKED + 60), Audit("", LATER)],
         ),
         // An audit that did not ask the kind says nothing of the note.
         (27, "unknown", vec![Audit("{\"skipped\":[[1,1]]}", LATER)]),

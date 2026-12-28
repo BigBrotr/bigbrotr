@@ -83,7 +83,7 @@
       "question": "replication",
       "theme": "spread",
       "asks": "How many notes are on one relay?",
-      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted by content group, by the number of distinct content groups of these relays.",
+      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted at the last audit, by the number of these relays less those where an audit found it gone; counted by content group, by the number of distinct content groups of these relays.",
       "counts": "published",
       "axis": "created_at",
       "periods": [
@@ -95,6 +95,7 @@
           "default": "seen_at_any_time",
           "values": [
             "seen_at_any_time",
+            "held_at_last_audit",
             "content_groups"
           ]
         },
@@ -387,6 +388,11 @@
           "values": null
         },
         {
+          "name": "largest",
+          "default": null,
+          "values": null
+        },
+        {
           "name": "group_containment",
           "default": 0.99,
           "values": null
@@ -395,6 +401,14 @@
           "name": "group_min_shared",
           "default": 10000,
           "values": null
+        },
+        {
+          "name": "sort",
+          "default": "start",
+          "values": [
+            "start",
+            "events"
+          ]
         }
       ],
       "denominator": null,

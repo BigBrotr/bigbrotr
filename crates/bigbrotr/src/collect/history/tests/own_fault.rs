@@ -2,10 +2,12 @@
 //! which is asked again once the fault is over. The waits are read from the runner itself.
 
 use bigbrotr_core::path::Path;
+use bigbrotr_net::actor::OwnFault;
 use bigbrotr_net::socks::Proxy;
 
 use super::asks::{NOWHERE, next_report, runner_over, write_class};
 use super::*;
+use crate::collect::stages::Wait;
 
 const NOVEMBER: Window = Window {
     t_from: NOV_1,
@@ -67,6 +69,13 @@ async fn fails(
     let soon = START_S * 1_000 + 1;
     let [sessions, probes] = [&runner.ladder, &runner.unreached].map(|l| l.waits(relay, soon));
     assert_eq!(sessions, probes, "{relay:?}");
+    // `status` says it so too (docs/spec/flow.md#history-progress), but of a relay behind a broken path that has a socket.
+    let said = if sessions { Wait::Relay } else { Wait::Fault };
+    let now_ms = i64::try_from(soon).unwrap();
+    assert_eq!(runner.wait_of(relay, false, None, now_ms), Some(said));
+    let goes_on = runner.fault(relay) == Some(OwnFault::Path);
+    let with_socket = (!goes_on).then_some(said);
+    assert_eq!(runner.wait_of(relay, true, None, now_ms), with_socket);
     (status, sessions)
 }
 

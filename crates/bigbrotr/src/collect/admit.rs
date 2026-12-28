@@ -164,6 +164,10 @@ pub(super) struct NegCheck {
 /// away longer compares its window again.
 pub(super) const PARKED: Duration = Duration::from_secs(3_600);
 
+/// The answers of a relay for the targets of deletion requests stay this long in RAM (start value): far longer than an
+/// epoch takes to its commit.
+const ANSWERED_MS: i64 = 600_000;
+
 /// What a NIP-77 session leaves whose end came before that of its piece (`SessionEnd::parked`): the next session of the
 /// relay of that kind goes on with it (docs/spec/collect.md#nip77, "An open piece").
 struct Parked {
@@ -193,6 +197,17 @@ struct Refetched {
     recv_ms: i64,
     /// The last W that the stage sent before its copy.
     w_ms: i64,
+}
+
+/// The read of what an audit proves gone waits (`Hub::in_the_record`).
+struct Settling {
+    /// The lane whose acknowledgement it waits for: first that of live, which can still have an event that the audit did
+    /// not need, then that of history, which has those that it got.
+    lane: Lane,
+    relay: RelayId,
+    /// The end of the audit.
+    at_ms: i64,
+    told: oneshot::Sender<()>,
 }
 
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
@@ -233,6 +248,9 @@ struct HubState {
     sampled: HashMap<SessionId, Sampled>,
     /// The targets of each session that its actor has, until they are answered or the session ends.
     targets: HashMap<SessionId, Targets>,
+    /// What each relay did with the targets that it was asked for in the last `ANSWERED_MS` of its answers, the newest
+    /// last: when, and whether it served the id.
+    answered: HashMap<RelayId, Vec<(i64, EventId, bool)>>,
     /// Of each relay, the first sighting of a deletion request, Unix milliseconds, up to which a session asked the targets
     /// (`Hub::targets_since`).
     targeted: HashMap<RelayId, i64>,
@@ -244,6 +262,7 @@ struct HubState {
     audited: HashMap<SessionId, Audited>,
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
+    settling: Vec<Settling>,
 }
 
 impl HubState {
@@ -544,6 +563,24 @@ impl Hub {
         }
     }
 
+    /// The have ids that `session` could check, some at least, were asked by id (`Proved::checked`).
+    pub(super) fn checked(&self, session: SessionId) -> bool {
+        self.state().proved.get(&session).is_some_and(|p| p.checked)
+    }
+
+    /// Resolves once every copy that came from `relay` before `at_ms` is in the record, and with an error when the
+    /// stage ends before.
+    pub(super) fn in_the_record(&self, relay: RelayId, at_ms: i64) -> oneshot::Receiver<()> {
+        let (told, wait) = oneshot::channel();
+        self.state().settling.push(Settling {
+            lane: Lane::Live,
+            relay,
+            at_ms,
+            told,
+        });
+        wait
+    }
+
     /// The first sighting up to which the targets of the deletion requests of `relay` were asked, and the newest arrival
     /// of such a request in this process.
     pub(super) fn targets_since(&self, relay: RelayId) -> (Option<i64>, Option<i64>) {
@@ -559,6 +596,29 @@ impl Hub {
         let mut s = self.state();
         let to = s.targeted.entry(relay).or_insert(to_ms);
         *to = to_ms.max(*to);
+    }
+
+    /// What `came` of the targets that `relay` was asked for.
+    fn answered(&self, relay: RelayId, came: &[CheckedId]) {
+        let told = came.iter().filter(|c| c.outcome != IdOutcome::NotCheckable);
+        let told = told.map(|c| (c.asked_ms, c.id, c.outcome == IdOutcome::Served));
+        let mut s = self.state();
+        let answers = s.answered.entry(relay).or_default();
+        answers.extend(told);
+        let newest = answers.iter().map(|a| a.0).max().unwrap_or(0);
+        answers.retain(|(at, ..)| newest.saturating_sub(*at) < ANSWERED_MS);
+    }
+
+    /// Corrects `served`, the targets that `relay` served by id as the record says, by its answers that the record can
+    /// lack: their rows wait for the end of the session and for its epoch, and the next session starts at once.
+    pub(super) fn serves(&self, relay: RelayId, served: &mut HashSet<EventId>) {
+        for (_, id, is_served) in self.state().answered.get(&relay).into_iter().flatten() {
+            if *is_served {
+                served.insert(*id);
+            } else {
+                served.remove(id);
+            }
+        }
     }
 
     /// The targets that `session` asks after its checks, said before its actor gets them.
@@ -988,6 +1048,8 @@ struct Open {
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
+    /// The other copies so far: `found` of its final row (`Board::found`).
+    found: u64,
     /// What a NIP-77 session holds until its end: its `neg` sightings, its open piece, its have sample. `None` for any
     /// other session.
     claims: Option<Claims>,
@@ -1021,6 +1083,7 @@ impl Open {
             started_ms: 0,
             pending: 0,
             out_of_filter: 0,
+            found: 0,
             claims: None,
             walked: None,
             charge: Charge::default(),
@@ -1062,6 +1125,9 @@ struct Stage {
     /// end after W, a copy of their session waits for the known read, or an earlier row that changes the same
     /// `pos` waits.
     held: Vec<(SessionRow, Change)>,
+    /// The room of the `gone` rows that the chain holds, each with the last W before them: an epoch that carries a higher
+    /// one has them or came after them.
+    written: Vec<(i64, Charge)>,
     last_end_ms: i64,
     map: SharedMap,
     /// The tags of the new ids that no acknowledgement has confirmed yet (`Stage::confirm`), each with the receive
@@ -1114,6 +1180,7 @@ impl Stage {
             chains,
             w_ms: 0,
             held: Vec::new(),
+            written: Vec::new(),
             last_end_ms: 0,
             map: admission.map,
             tags: BTreeMap::new(),
@@ -1458,6 +1525,7 @@ impl Stage {
             self.metrics.count(OUT_OF_FILTER, 1);
             return Ok(());
         }
+        open.found += 1;
         if let Some(walked) = open.walked.as_mut() {
             let grows = walked.len() == walked.capacity();
             walked.push((
@@ -1472,7 +1540,7 @@ impl Stage {
         if let Some(claims) = open.claims.as_mut().filter(|c| c.piece.is_some())
             && let Some(audited) = &mut claims.audited
         {
-            audited.holds(copy.event().created_at);
+            audited.needs(copy.event().kind, copy.event().created_at);
         }
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
@@ -1820,17 +1888,37 @@ impl Stage {
         }
     }
 
-    /// What `came` of the targets that `session` asked: one row each, and no claim of the session.
+    /// What `came` of the targets that `session` asked: one row each, and no claim of the session. The relay holds one that
+    /// it served, also when the record says that it lost it; one that its lists leave out and that it did not serve is gone.
     fn targets(&mut self, session: SessionId, came: &[CheckedId]) {
-        let targets = self.hub.as_ref().and_then(|h| h.take_targets(session));
-        let (Some(targets), Some(open)) = (targets, self.sessions.get_mut(&session)) else {
+        let Some(hub) = &self.hub else {
             return;
         };
-        open.samples
-            .extend(targets.sampled.rows(open.relay, session, came));
+        let (Some(targets), Some(open)) =
+            (hub.take_targets(session), self.sessions.get_mut(&session))
+        else {
+            return;
+        };
+        let rows = targets.sampled.rows(open.relay, session, came);
+        let of = |outcome, ids: &HashSet<EventId>| -> Vec<(u64, EventId)> {
+            let of = rows.iter().filter(|r| r.outcome == outcome);
+            let of = of.filter(|r| ids.contains(&r.id));
+            of.map(|r| (r.created_at, r.id)).collect()
+        };
+        let back = of(SampleOutcome::Served, &targets.lost);
+        let gone = of(SampleOutcome::NotServed, &targets.missed);
+        let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
+        let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
+        hub.proves(session, |p| {
+            p.back.extend(back);
+            p.gone.extend(gone);
+            p.checked |= is_gone;
+        });
+        open.samples.extend(rows);
         open.weigh();
-        if let Some(hub) = &self.hub {
-            hub.targeted(open.relay, targets.to_ms);
+        hub.answered(open.relay, came);
+        if let Some(to_ms) = targets.to_ms {
+            hub.targeted(open.relay, to_ms);
         }
         for c in came {
             let result = match c.outcome {
@@ -1886,6 +1974,12 @@ impl Stage {
             .is_some()
         {
             claims.answered();
+        }
+        // Its targets had no answer.
+        if let Some(audited) = &mut claims.audited
+            && let Some(targets) = self.hub.as_ref().and_then(|h| h.take_targets(e.session))
+        {
+            audited.targets(&targets, &[]);
         }
         let url = self.board.url(e.relay);
         let host = url.as_ref().map_or("", |u| u.host());
@@ -2201,6 +2295,9 @@ impl Stage {
     /// after it (docs/spec/collect.md#refetch).
     fn confirm(&mut self, lane: Lane, w_ms: i64) {
         let below = u64::try_from(w_ms).unwrap_or(0);
+        if lane == Lane::Bulk {
+            self.written.retain(|(before, _)| *before >= w_ms);
+        }
         let cold = self.cold.of(lane).borrow().clone();
         let out = |relay: &RelayId, recv: i64| cold.pinned.get(relay).is_none_or(|&p| p > recv);
         self.tags.retain(|&tag, copies| {
@@ -2216,24 +2313,45 @@ impl Stage {
         // The half that leaves is freed with no lock on the map.
         let gone = write_map(&self.map).turn(open);
         drop(gone);
-        if let Some(hub) = self.hub.as_ref().filter(|_| lane == Lane::Bulk) {
+        if let Some(hub) = &self.hub {
             let mut s = hub.state();
-            let s = &mut *s;
-            let over = |r: &mut Refetched| r.w_ms < w_ms && out(&r.relay, r.recv_ms);
-            s.stored
-                .extend(s.refetched.extract_if(.., over).map(|r| r.id));
+            let over =
+                |w: &mut Settling| w.lane == lane && w.at_ms < w_ms && out(&w.relay, w.at_ms);
+            let settled: Vec<Settling> = s.settling.extract_if(.., over).collect();
+            for mut wait in settled {
+                match lane {
+                    Lane::Live => {
+                        wait.lane = Lane::Bulk;
+                        s.settling.push(wait);
+                    }
+                    // A runner that has ended waits for nothing.
+                    Lane::Bulk => _ = wait.told.send(()),
+                }
+            }
+            if lane == Lane::Bulk {
+                let s = &mut *s;
+                let over = |r: &mut Refetched| r.w_ms < w_ms && out(&r.relay, r.recv_ms);
+                s.stored
+                    .extend(s.refetched.extract_if(.., over).map(|r| r.id));
+            }
         }
     }
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
-        self.count_waiting();
+        self.count_open();
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due).await?;
         self.advance(now - GRACE_MS).await
     }
 
-    /// The ids that wait for a body, by relay, for the board, and since when the oldest open piece waits.
-    fn count_waiting(&self) {
+    /// What the open sessions hold, by relay, for the board: their copies so far, the ids that wait for a body, and since
+    /// when the oldest open piece waits.
+    fn count_open(&self) {
+        let mut found: HashMap<RelayId, BTreeMap<u64, u64>> = HashMap::new();
+        for (id, o) in self.sessions.iter().filter(|(_, o)| o.opened) {
+            found.entry(o.relay).or_default().insert(id.0, o.found);
+        }
+        self.board.found(found);
         let running = self.sessions.values().filter_map(|o| {
             let piece = o.claims.as_ref()?.piece.as_ref()?;
             Some((o.relay, piece.len(), piece.since_ms))
@@ -2311,8 +2429,12 @@ impl Stage {
                 for sample in open.samples {
                     self.send(Item::Sample(sample)).await?;
                 }
-                for item in open.proved.map(|p| p.rows(&row)).unwrap_or_default() {
-                    self.send(item).await?;
+                if let Some(proved) = open.proved {
+                    let (rows, room) = proved.rows(&row);
+                    for item in rows {
+                        self.send(item).await?;
+                    }
+                    self.written.push((self.w_ms, room));
                 }
             }
             self.send(Item::Session(row, stream, pos)).await?;

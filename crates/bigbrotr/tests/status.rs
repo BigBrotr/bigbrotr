@@ -37,7 +37,9 @@ mod record;
 mod verdict;
 
 use common::closed_port;
-use common::role::{Collect, DEADLINE, live_open, recent, replay, urls, wait_until};
+use common::role::{
+    Collect, DEADLINE, health, listening, live_open, no_role_at, recent, replay, urls, wait_until,
+};
 
 fn example() -> String {
     format!("{}/../../config/example.toml", env!("CARGO_MANIFEST_DIR"))
@@ -76,13 +78,18 @@ fn ms(t: SystemTime) -> i64 {
 fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
+        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
-        "history": { "since": "all", "months": 85, "months_done": 7 },
+        "history": { "since": "all", "months": 85, "months_done": 7,
+                     "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
+                     "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
+                     "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
+                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
@@ -234,7 +241,18 @@ async fn document_from_rows() {
     assert_eq!(collect["relays"], part(0)["relays"]);
     assert_eq!(collect["governor"]["wanted"], 1204);
     assert_eq!(collect["governor"]["credit_share"], 0.5);
-    assert_eq!(collect["bottleneck"], "sockets");
+    // The most relays with history left wait for the pace of their host.
+    assert_eq!(collect["bottleneck"], "hosts");
+    let (history, of) = (&collect["history"], &part(0)["history"]);
+    assert_eq!(
+        (&history["held_by"], &history["days_left"], &history["end"]),
+        (&json!("host_pace"), &json!(3), &json!("relay.example.org"))
+    );
+    assert_eq!(history["received_events"], of["received"]["events"]);
+    assert_eq!(history["received_bytes"], of["received"]["bytes"]);
+    for key in ["bytes_per_s_1h", "reached", "waits"] {
+        assert_eq!(history[key], of[key], "{key}");
+    }
     assert_eq!(doc["disk"]["used_bytes"], 312_004_118u64);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
     assert_eq!(doc["disk"]["free_bytes"], 212_118_002_176u64);
@@ -282,7 +300,7 @@ async fn document_from_rows() {
     );
 }
 
-// status::relays_and_backup_parts. Property: `status relays` names a relay of the daily revisit, a paused host with the
+// status::relays_and_backup_parts. Property: `status relays` names a relay out of live, a paused host with the
 // answer that refused, and a relay in backoff with its last error, each in its own group, and `status backup` the error
 // of the last backup beside the one that is complete; both read PostgreSQL alone, in a session that may only read. A
 // relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. The
@@ -414,7 +432,7 @@ async fn relays_and_backup_parts() {
     assert_eq!(doc["backoff"][0]["attempts"], 4);
     let text = stdout(&with_file(&discovered, &["status", "relays"], &env));
     for line in [
-        "daily\twss://small.example.net\tover the limit of live relays at one address\n",
+        "not live\twss://small.example.net\tover the limit of live relays at one address\n",
         "waiting\tpaused.example.net\twaits (rate limit)\t429\tends in ",
         "backoff\twss://down.example.net\ttime\\u{001b}[31mout\\u{202e}\t4 attempts failed\t",
     ] {
@@ -427,7 +445,7 @@ async fn relays_and_backup_parts() {
         text.contains("\nbackoff\twss://down.example.net\t"),
         "{text}"
     );
-    for none in ["\ndaily\t", "\nwaiting\t", "\nspent\t"] {
+    for none in ["\nnot live\t", "\nwaiting\t", "\nspent\t"] {
         assert!(!text.contains(none), "{none}: {text}");
     }
 
@@ -769,7 +787,7 @@ async fn parts_print_their_documents() {
     let collect = part(&["status", "collect"]);
     assert_eq!(collect["collect"]["relays"]["live"], 18);
     assert_eq!(collect["collect"]["governor"]["wanted"], 1204);
-    assert_eq!(collect["collect"]["bottleneck"], "sockets");
+    assert_eq!(collect["collect"]["bottleneck"], "hosts");
     let history = part(&["status", "history"]);
     assert_eq!(
         (&history["wanted"], &history["parts_max"]),
@@ -830,7 +848,7 @@ async fn works_without_clickhouse() {
         // 18 live, 1 connecting, 1 in backoff.
         assert!(text.contains("\t18 of 20 relays answer\t"), "{text}");
         assert!(
-            text.contains("\nhistory\t0 of 19 relays done\t1 not asked\n"),
+            text.contains("\nhistory\t0 of 19 relays done\t1 not asked\tabout 3 days left\n"),
             "{text}"
         );
         let json: Value =
@@ -1087,6 +1105,41 @@ async fn slow_is_not_down() {
         assert!(first.elapsed() < DEADLINE, "{doc}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+// health::late_is_ready. Property: a collect whose writes stand still is ready: with the acknowledgement of every epoch
+// held, the lag of live grows past the 30 s of a last look, and `health collect` answers 0 at each reading, because the
+// ticks go on and both engines answer. With the process gone it answers 1. Source of truth: docs/spec/deploy.md#ready
+// ("Ready asks for no work"); the lock taken here on the table of the acknowledgements; the lag that `status` prints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_is_ready() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let collect = Collect::start(&db, &urls(&net));
+    let at = listening(&collect).await;
+    live_open(&db, &collect, 1).await;
+    let ready = (Some(0), String::new());
+    wait_until("collect is ready", &collect, || async {
+        health("collect", at) == ready
+    })
+    .await;
+
+    db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE batch IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    net.publish(0, recent(1)[0].clone());
+    let pg = db.postgres_url();
+    wait_until("live is 40 s behind", &collect, || async {
+        assert_eq!(health("collect", at), ready);
+        let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
+        let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        doc["lag"]["live_p95_s"].as_f64().is_some_and(|s| s > 40.0)
+    })
+    .await;
+    db.postgres().batch_execute("ROLLBACK").await.unwrap();
+    collect.kill();
+    assert_eq!(health("collect", at), no_role_at("collect", at));
 }
 
 // Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
@@ -1794,13 +1847,13 @@ async fn delayed_inserts_not_read_without_key() {
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
         let delayed = line(&["status", "history", "-v"], "slowed");
         assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
-        assert_eq!(json(), (json!("sockets"), Value::Null), "{value:?}");
+        assert_eq!(json(), (json!("hosts"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 0"));
     assert!(line(&["status", "history", "-v"], "slowed").contains("0 writes in the last tick"));
-    assert_eq!(json(), (json!("sockets"), json!(0)));
+    assert_eq!(json(), (json!("hosts"), json!(0)));
 
     set(Some("3")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 3"));

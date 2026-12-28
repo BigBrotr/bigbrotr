@@ -420,6 +420,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
         revisit_reason: Some(RevisitReason::AddressCap),
+        open_found: Some(json!({"4118022": 5})),
     }
 }
 
