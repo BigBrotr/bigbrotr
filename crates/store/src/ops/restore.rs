@@ -230,6 +230,7 @@ impl Room {
                 table: e.table.clone(),
                 partition: e.partition.clone(),
                 parts: 1,
+                rows: e.rows,
                 bytes: e.bytes,
                 record: e.partition != WHOLE,
             })

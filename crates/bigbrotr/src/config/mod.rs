@@ -34,6 +34,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::path::{census_gap, collect_gap};
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
@@ -66,7 +67,7 @@ use derived::Load;
 pub(crate) use derived::{
     AS_THE_LARGEST, Collect, CollectShare, Connections, Cores, Cpus, Demand, DiskFreeMin,
     HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split,
-    WORKING_MEMORY, best_list, census_gap, sockets_of_need, whole_gb,
+    WORKING_MEMORY, best_list, sockets_of_need, whole_gb,
 };
 #[cfg(test)]
 pub(crate) use derived::{COLD_PER_RELAY, part_for};
@@ -139,7 +140,7 @@ pub(crate) struct Config {
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
-    pub(crate) new_connections_per_second: usize,
+    pub(crate) new_connections_per_second: u32,
     /// The most that the pace of a host grows to (`Part::requests_per_minute_max`).
     pub(crate) requests_per_minute: u32,
     /// The most events that a page of a walk asks for; the memory can lower it (`net::walk::page_max`).
@@ -397,8 +398,8 @@ pub(crate) struct FromKeys {
     pub(crate) relays: lookup::Relays,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
-    pub(crate) new_connections_per_second: usize,
-    /// The gaps between two opens of collect and of the census (`derived::collect_gap`, `derived::census_gap`): the
+    pub(crate) new_connections_per_second: u32,
+    /// The gaps between two opens of collect and of the census (`core::path`): the
     /// one place of their parts of `new_connections_per_second`.
     pub(crate) collect_gap: Duration,
     pub(crate) census_gap: Duration,
@@ -463,8 +464,8 @@ impl FromKeys {
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
-            collect_gap: derived::collect_gap(config.new_connections_per_second),
-            census_gap: derived::census_gap(config.new_connections_per_second),
+            collect_gap: collect_gap(config.new_connections_per_second),
+            census_gap: census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             asks: config.asks(today),
             filters: Filters::of(&config.kinds),
@@ -862,7 +863,7 @@ impl Origin {
 const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
-const NEW_CONNECTIONS_MAX: usize = 1000;
+const NEW_CONNECTIONS_MAX: u32 = 1000;
 /// The most of `requests_per_minute`: two a second to one host.
 pub(crate) const REQUESTS_MAX: u32 = 120;
 /// The most of `page_max`: an answer of 25 MB at the start size of an event.

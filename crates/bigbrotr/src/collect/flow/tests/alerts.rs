@@ -36,6 +36,7 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
         backup: rows::job::BackupStatus::default(),
         seen: None,
         stored: None,
+        path: bigbrotr_core::path::Kept::default(),
     };
     let (derived, now) = (status::tests::derived(), unix_ms(at));
     let inputs = alerts::inputs(&rows, &[], &derived, &Beside::default(), now).unwrap();

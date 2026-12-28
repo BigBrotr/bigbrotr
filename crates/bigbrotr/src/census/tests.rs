@@ -142,7 +142,7 @@ async fn first_round_of_an_installation_that_stores_nothing() {
         Arc::new(Skip::default()),
         &NetMetrics::default(),
         Coordination::connect(&db.postgres_url()).await.unwrap(),
-        config::census_gap(config.new_connections_per_second),
+        bigbrotr_core::path::census_gap(config.new_connections_per_second),
     );
     let store = db.store_as("census").await;
     let of = Installation::read(&store).await.unwrap();

@@ -7,9 +7,9 @@ use std::time::Duration;
 use bigbrotr_core::doc::PresentLeft;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Class, RelayId, Window};
+use bigbrotr_net::actor::OwnFault;
 
 use super::Runner;
-use crate::collect::flow::read_actors;
 use crate::collect::scheduler::ends::{self, ends};
 use crate::collect::scheduler::plan::{self, Far, Inputs, Months};
 use crate::collect::scheduler::ways::Ways;
@@ -29,11 +29,11 @@ impl Runner {
         held: Option<&RelayUrl>,
         now_ms: i64,
     ) -> Option<Wait> {
-        let fault = read_actors(&self.parts.actors)
-            .get(&relay)
-            .and_then(|a| a.own_fault());
-        if let Some(fault) = fault {
-            return Some(Wait::Fault(fault));
+        match self.fault(relay) {
+            // It goes on over the socket that it has.
+            Some(OwnFault::Path) if can => {}
+            Some(fault) => return Some(Wait::Fault(fault)),
+            None => {}
         }
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
             return Some(Wait::Host);
@@ -74,10 +74,12 @@ impl Runner {
         })
     }
 
-    /// The progress of the relays of `inputs`. `Progress::left` waits for the end of the plan.
+    /// The progress of the relays of `inputs`, those of `left` with a window to ask. `Progress::left` waits for the end
+    /// of the plan.
     pub(super) fn progress(
         &self,
         inputs: &Inputs,
+        left: &BTreeMap<RelayId, Window>,
         holding: BTreeSet<String>,
         now_ms: i64,
     ) -> Progress {
@@ -87,14 +89,15 @@ impl Runner {
             .zip(since_ms)
             .map(|(coverage, since_ms)| coverage.pace_since(since_ms))
             .unwrap_or_default();
-        let far: Vec<Far> = (inputs.relays.iter())
-            .map(|r| plan::how_far(r, inputs))
-            .collect();
+        // the reference of its endpoint walks the history of a relay that walks none
+        let asked = || inputs.relays.iter().filter(|r| r.walks_history);
+        let far: Vec<Far> = asked().map(|r| plan::how_far(r, inputs)).collect();
         let mut months = Months::default();
         for f in &far {
             months += f.months;
         }
-        let relays: Vec<ends::Relay> = (inputs.relays.iter().zip(&far))
+        let relays: Vec<ends::Relay> = asked()
+            .zip(&far)
             .filter_map(|(r, far)| {
                 Some(ends::Relay {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
@@ -109,8 +112,11 @@ impl Runner {
         let span = since_ms.map(|s| Duration::from_millis(now_ms.abs_diff(s)));
         let received = coverage.map(|c| c.received());
         Progress {
-            relays: inputs.relays.iter().map(|r| r.id).collect(),
+            relays: asked().map(|r| r.id).collect(),
             left: BTreeMap::new(),
+            begun: asked()
+                .filter(|r| r.top.is_some() && left.contains_key(&r.id))
+                .count(),
             holding,
             months,
             received: received.map(|r| Received {

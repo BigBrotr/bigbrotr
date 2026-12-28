@@ -196,6 +196,15 @@ impl MonthCount {
             None => Some(self.next_quota(cap)? * DAY_SECONDS),
         }
     }
+
+    /// No part of this day gives history something more, and the next day is not the next part: history is stopped. A wait
+    /// inside a day is no stop, also one of some parts, which what comes after the end of a part can use up.
+    pub fn stops(&self, cap: u64, at: SystemTime) -> bool {
+        let next = self.day * DAY_SECONDS + parts_started(at) * PART_SECONDS;
+        let tomorrow = (self.day + 1) * DAY_SECONDS;
+        let is_later = |on| on > next && on >= tomorrow;
+        self.waits(cap, at) && self.goes_on(cap, at).is_none_or(is_later)
+    }
 }
 
 /// A month that used `used` bytes has none left of `cap`.

@@ -13,10 +13,12 @@ use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
     Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
-    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings,
-    StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    NetworkPace, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
+use bigbrotr_core::path::Kept;
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
@@ -24,7 +26,7 @@ use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::{Coordination, Ledger};
-use bigbrotr_store::disk::{self, Guards, Volume};
+use bigbrotr_store::disk::{self, Guards, TableSize, Volume};
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
@@ -94,6 +96,8 @@ pub struct Rows {
     pub seen: Option<seen::Seen>,
     /// The events that the record has got: those of `seen` and of the imports.
     pub stored: Option<u64>,
+    /// What the census learned of the path of the network.
+    pub path: Kept,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -129,6 +133,7 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
         backup: c.backup_status(now).await?,
         seen: s.seen,
         stored: s.stored,
+        path: Kept::at(s.path, unix_ms(now)),
     })
 }
 
@@ -694,6 +699,8 @@ pub struct GovernorRow {
     pub largest_partition: Option<PartitionBytes>,
     pub most_parts: Option<PartitionName>,
     pub months: Option<MonthsRow>,
+    /// The largest first.
+    pub tables: Option<Vec<TableSize>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -739,7 +746,7 @@ pub struct Limits {
     /// Bytes a calendar month; `None` for no limit.
     pub transfer_per_month: Option<u64>,
     /// The global pace of new connections, a second.
-    pub new_connections_per_second: usize,
+    pub new_connections_per_second: u32,
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,
@@ -1059,6 +1066,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         largest_partition: read_part(&g.stages, "store", "largest_partition"),
         most_parts: read_part(&g.stages, "store", "most_parts"),
         months: read_part(&g.stages, "store", "months"),
+        tables: read_part(&g.stages, "store", "tables"),
     })
 }
 
@@ -1235,6 +1243,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         // In ClickHouse too.
         prune: None,
         traffic: limits.transfer_per_month.map(|cap| traffic(transfer, cap)),
+        network: NetworkPace::of(rows.path, limits.new_connections_per_second),
         lag,
         disk: governor.as_ref().map(|governor| {
             let (guards, tables) = (governor.guards(), governor.tables_bytes);

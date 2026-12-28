@@ -31,7 +31,7 @@ pub(crate) fn at_guard(guard: Disk, bulk: Bulk) -> row::Governor {
         live: if guard == Disk::Collection {
             Live::Closed
         } else {
-            Live::NoOtherClosed
+            Live::Reading
         },
         bulk,
         guard,

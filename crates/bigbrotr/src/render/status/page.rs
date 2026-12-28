@@ -188,7 +188,8 @@ fn numbers(doc: &Value, out: &mut Vec<String>) {
 
 // Property (`web::status_fields_are_document`): each number of the parts, of the roles and of the alerts is a field of
 // the document, so the page restates no threshold. Source of truth: the numbers of the JSON, in the forms of
-// docs/spec/web.md#conventions; the time of a status row is the time of the document less the age of its heartbeat.
+// docs/spec/web.md#conventions; the time of a status row is the time of the document less the age of its heartbeat; the
+// collected relays are the sum of the eight states of docs/spec/flow.md#status.
 #[test]
 fn each_number_is_a_field() {
     let mut seen = 0;
@@ -200,6 +201,22 @@ fn each_number_is_a_field() {
             let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
             fields.push(super::super::form::second(doc.as_of_ms - age_ms));
         }
+        // the line of the past says how many of all are done, and at the end how many are not asked
+        let relays = &json["roles"]["collect"]["relays"];
+        let states = [
+            "live",
+            "beyond_live_budget",
+            "beyond_traffic",
+            "connecting",
+            "spent",
+            "backoff",
+            "paused",
+            "refusing",
+        ];
+        let collected: u64 = states.iter().filter_map(|s| relays[s].as_u64()).sum();
+        let not_asked = collected.saturating_sub(relays["history"].as_u64().unwrap_or(0));
+        forms(&collected.into(), &mut fields);
+        forms(&not_asked.into(), &mut fields);
         // the line of the source has the time of the document, to the minute
         fields.push(super::super::form::second(doc.as_of_ms)[..16].to_owned());
         let page = page(&doc, true);

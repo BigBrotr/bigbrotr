@@ -7,7 +7,7 @@ use std::time::Duration;
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
     self, AvailableDays, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, RankOver,
-    RankRun, RankSurface, Sought,
+    RankRun, RankSurface, Sought, thousands,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
@@ -74,39 +74,39 @@ impl fmt::Display for TooBroad {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             TooBroad::NoPath => {
-                f.write_str("no read path of this build answers the filter inside the budget")
+                f.write_str("no field of the filter leads to few enough events for one request")
             }
             TooBroad::OverBudget(e) => write!(
                 f,
-                "the plan {} would read about {} rows",
-                e.plan.as_str(),
-                e.rows
+                "to read {} takes about {} rows",
+                e.plan.reads(),
+                thousands(e.rows)
             ),
             TooBroad::OverRest(e) => write!(
                 f,
-                "the next read of the plan {} takes about {} rows, more than this request has left for it (all the \
-                 reads of a request share its budget)",
-                e.plan.as_str(),
-                e.rows
+                "the next read, of {}, takes about {} rows, more than this request has left for it (all the reads of a \
+                 request share its budget)",
+                e.plan.reads(),
+                thousands(e.rows)
             ),
             TooBroad::OverTime(e, needs) => write!(
                 f,
-                "the plan {} would need about {} s for all it has to read",
-                e.plan.as_str(),
-                needs.as_millis().div_ceil(1_000)
+                "to read {} would take about {} s",
+                e.plan.reads(),
+                thousands(u64::try_from(needs.as_millis().div_ceil(1_000)).unwrap_or(u64::MAX))
             ),
             TooBroad::RowLimit(_) => {
                 f.write_str("ClickHouse counted more rows for one read than its row limit")
             }
-            TooBroad::Groups => f.write_str("the count has more than 5000 groups"),
+            TooBroad::Groups => f.write_str("the count has more than 5,000 groups"),
             TooBroad::Memory(_) => f.write_str(
                 "one read took more memory than ClickHouse gives one query of this user",
             ),
             TooBroad::Time(None) => f.write_str("the time of the request ended"),
             TooBroad::Time(Some(e)) => write!(
                 f,
-                "the time of the request ended in the plan {}",
-                e.plan.as_str()
+                "the time of the request ended while it read {}",
+                e.plan.reads()
             ),
         }
     }
@@ -328,7 +328,8 @@ impl ReadError {
                         match cause.is_of_time() {
                             true => format!("a request has {time} s"),
                             false => {
-                                format!("the budget is {} rows or {time} s", b.max_rows_to_read)
+                                let rows = thousands(b.max_rows_to_read);
+                                format!("the budget is {rows} rows or {time} s")
                             }
                         }
                     },
@@ -873,32 +874,32 @@ mod tests {
             rows,
             plan: Plan::ByAuthor,
         };
-        let budget = "the budget is 200000000 rows or 10 s";
+        let budget = "the budget is 200,000,000 rows or 10 s";
         let time = "a request has 10 s";
         for (cause, rows, why, budget) in [
             (
                 TooBroad::NoPath,
                 None,
-                "no read path of this build answers the filter inside the budget",
+                "no field of the filter leads to few enough events for one request",
                 budget,
             ),
             (
                 TooBroad::OverBudget(e(1_900_000_000)),
                 Some(1_900_000_000),
-                "the plan by_author would read about 1900000000 rows",
+                "to read the events of these authors takes about 1,900,000,000 rows",
                 budget,
             ),
             (
                 TooBroad::OverRest(e(73_728)),
                 Some(73_728),
-                "the next read of the plan by_author takes about 73728 rows, more than this request has left for it \
-                 (all the reads of a request share its budget)",
+                "the next read, of the events of these authors, takes about 73,728 rows, more than this request has \
+                 left for it (all the reads of a request share its budget)",
                 budget,
             ),
             (
                 TooBroad::OverTime(e(22_063_146), Duration::from_millis(15_200)),
                 Some(22_063_146),
-                "the plan by_author would need about 16 s for all it has to read",
+                "to read the events of these authors would take about 16 s",
                 time,
             ),
             (
@@ -916,7 +917,7 @@ mod tests {
             (
                 TooBroad::Time(Some(e(3_000_000))),
                 Some(3_000_000),
-                "the time of the request ended in the plan by_author",
+                "the time of the request ended while it read the events of these authors",
                 time,
             ),
             (

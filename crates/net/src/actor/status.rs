@@ -130,6 +130,8 @@ pub enum Fault {
     Check(CheckReason),
     /// The Tor proxy of this installation (`DialError::ProxyUnreachable`): no failure of the relay.
     Proxy,
+    /// The network of this installation took no new connection (`OwnFault::Path`): no failure of the relay either.
+    Path,
 }
 
 impl From<CheckReason> for Fault {

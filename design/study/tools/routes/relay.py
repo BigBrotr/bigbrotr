@@ -409,7 +409,7 @@ def history_rows(url):
         if u != url:
             continue
         uid = "hist-" + u.split("://")[1].replace(".", "-") + "-" + method
-        out.append([d(method), COV.band(windows, f"{u} {method}: history on created_at", uid), W.pct(COV.covered_share(windows, nxt)),
+        out.append([d(method), COV.band(windows, f"{u} {method}: history on created_at", uid), W.pct(COV.covered_of_asked(windows)),
                     COV.failed_words(windows), COV.next_words(nxt)])
     return out
 
@@ -419,8 +419,8 @@ HIST_COLS = [C("Method", "key"), C(COV.axis_head(), "val", k="", cls="bandc br")
 
 
 def history_block(url=S.RELAY, extra="", span=12):
-    return W.block("history", "History coverage",
-                   extra + COV.key() + W.table(HIST_COLS, history_rows(url), form="list", size="wide", dense=True)
+    return W.block("history", "History",
+                   extra + W.say(f"The past of this relay: {COV.history_words(url)}.") + COV.key() + W.table(HIST_COLS, history_rows(url), form="list", size="wide", dense=True)
                    + W.cap("A gap was never asked: unknown, not zero. A sighting count of 0 in a gap means “not asked”, "
                            "not “absent”."),
                    aside=f"on <code>created_at</code>, {d('2020')} to now", span=span,

@@ -8,7 +8,8 @@ later.
 ./bigbrotr status disk
 ```
 
-It shows the free space, how many days or years are left, and the four steps with their sizes on your disk:
+It shows the free space, how many days or years are left, at which free space history and live stop, and what each table
+holds. With `-v`, and by itself when room gets short, it shows the four steps with their sizes on your disk:
 
 1. The alert `DiskLow`, long before the rest: 14 days before step 2 at the growth of the last week, or earlier.
 2. History stops, and the monthly statistics, the ranking and compaction wait. Live and the daily statistics go on.

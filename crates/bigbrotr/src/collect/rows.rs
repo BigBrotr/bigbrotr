@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -63,6 +64,8 @@ use crate::status::stages::NoOther;
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
 
 const DAY_MS: i64 = 86_400_000;
+/// The `last_error` of a relay that the network of this host kept from being reached (`Fault::Path`).
+const NO_CONNECTION: &str = "the network of this host takes no new connection";
 
 /// What the history runner and the admission stage tell the rows, shared with them. A clone is the same board.
 #[derive(Clone, Default)]
@@ -94,6 +97,8 @@ pub(super) struct Board {
     spot_checks: Family<SpotLabel, Counter>,
     /// The class and the depth limit that the runner found and no tick has written yet.
     judged: Arc<Mutex<HashMap<RelayId, After>>>,
+    /// Whether history goes on with each relay, as the runner's last plan said it.
+    history: Arc<Mutex<BTreeMap<RelayId, HistoryState>>>,
     /// Held by each write of the tick columns.
     writes: Arc<tokio::sync::Mutex<()>>,
 }
@@ -298,11 +303,20 @@ impl Board {
         self.revisit_of().clone_from(placed);
     }
 
+    pub(super) fn history_of(&self) -> MutexGuard<'_, BTreeMap<RelayId, HistoryState>> {
+        self.history.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the plan says of the history of each relay that it knows.
+    pub(super) fn history(&self, states: BTreeMap<RelayId, HistoryState>) {
+        *self.history_of() = states;
+    }
+
     fn wanted(&self) -> MutexGuard<'_, Wanted> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
+    pub(super) fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
         self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -479,6 +493,8 @@ impl Board {
 pub(super) struct Seen {
     /// The relays by socket state, as the rows of the tick hold them.
     pub(super) states: States,
+    /// Of the live sockets those on the path of the network (`Table::on_path`), which a full network counts.
+    pub(super) on_path: u32,
     /// The hosts of the relays, and those of them whose refusal pause runs.
     pub(super) hosts: BTreeSet<String>,
     pub(super) paused: BTreeSet<String>,
@@ -656,6 +672,7 @@ impl Rows {
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
+        let history = self.board.history_of().clone();
         let found = self.board.found_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
@@ -672,6 +689,7 @@ impl Rows {
                     judged: judged.get(relay).copied(),
                     wanted: wanted.of(relay),
                     revisit: revisit.get(relay).copied(),
+                    history: history.get(relay).copied(),
                     found: found.get(relay).map(|open| serde_json::json!(open)),
                     no_other: shares
                         .as_ref()
@@ -685,7 +703,7 @@ impl Rows {
         let (asked, later) = (self.asks.take().into_iter())
             .partition::<HashMap<_, _>, _>(|(relay, _)| snapshots.contains_key(relay));
         self.asks.give_back(later);
-        let left = shares_left(&rows, &snapshots);
+        let left = values_left(&rows, &snapshots);
         let written = (self.coordination).tick_relay_status(at, &ticks, &left, &asked);
         if let Err(e) = written.await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
@@ -740,6 +758,9 @@ impl Rows {
                 seen.requests += 1;
             }
             if let Some(url) = self.board.url(*relay) {
+                if socket == Socket::Connected.as_str() && self.table.on_path(&url) {
+                    seen.on_path += 1;
+                }
                 if self.table.paused(&url).is_some() {
                     seen.paused.insert(url.host().to_owned());
                 }
@@ -923,21 +944,23 @@ impl Writing {
     }
 }
 
-/// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
-/// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
-/// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
-fn shares_left(
+/// Only a running actor has a share and a history that goes on: nothing renews those of another relay, which would count
+/// as the ones of now once the relay is `active` again. A relay that left while collect was down has a row and no
+/// snapshot: both values go, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
+fn values_left(
     rows: &HashMap<i32, &Listed>,
     snapshots: &BTreeMap<RelayId, Status>,
 ) -> Vec<(SystemTime, Tick)> {
     let left = rows.values().filter(|l| {
         let relay = u32::try_from(l.row.tick.relay);
-        l.row.tick.seen_on_no_other.is_some()
+        let tick = &l.row.tick;
+        (tick.seen_on_no_other.is_some() || tick.history.is_some())
             && !relay.is_ok_and(|r| snapshots.contains_key(&RelayId(r)))
     });
     left.map(|l| {
         let tick = Tick {
             seen_on_no_other: None,
+            history: None,
             ..l.row.tick.clone()
         };
         (l.row.at, tick)
@@ -948,8 +971,9 @@ fn shares_left(
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
-/// wait for a body, why it has no live place (`None`: it has one, NULL), the copies so far of its open sessions (`None`:
-/// none is open, NULL) and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// wait for a body, why it has no live place (`None`: it has one, NULL), whether history goes on (`None`: no plan has
+/// said it, the row keeps its value), the copies so far of its open sessions (`None`: none is open, NULL) and the
+/// seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -958,6 +982,7 @@ struct Ours {
     judged: Option<After>,
     wanted: u64,
     revisit: Option<relays::Reason>,
+    history: Option<HistoryState>,
     found: Option<serde_json::Value>,
     no_other: Option<f64>,
 }
@@ -989,6 +1014,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.last_error = s.last_error.and_then(|fault| match fault {
         Fault::Check(r) => reason(r),
         Fault::Proxy => Some(DialError::ProxyUnreachable.to_string()),
+        Fault::Path => Some(NO_CONNECTION.to_owned()),
     });
     t.live_rate = Some(real(s.live_rate));
     t.live_event_at = s.live_event_at_ms.and_then(time);
@@ -1020,6 +1046,9 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     // Empty for a relay that no NIP-77 session and no refetch asked.
     if ours.wanted > 0 || t.wanted.is_some() || t.class == Some(relay_status::Class::Nip77) {
         t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
+    }
+    if ours.history.is_some() {
+        t.history = ours.history;
     }
     t.seen_on_no_other = ours.no_other.map(real);
     t.open_found = ours.found;
@@ -1301,6 +1330,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: None,
+                history: None,
                 found: None,
                 no_other: None,
             };
@@ -1437,6 +1467,55 @@ pub(super) mod tests {
         let taken = rows().await;
         assert_eq!((&taken[0].row.tick, taken[0].row.at), (&row, s(3)));
         assert_eq!(taken[1].row.at, s(4));
+    }
+
+    // Property: the row of a relay says of its history what the last plan said. A collect whose plan has said nothing yet
+    // keeps the word of the earlier process. A relay whose actor stopped has none once its last snapshot is written, and
+    // one that left while collect was down has none from the first tick of the next collect. Source of truth:
+    // docs/spec/data.md#postgresql (`history`: NULL while collect does not read the relay), the words planted here.
+    #[tokio::test]
+    async fn only_a_running_actor_has_a_history_that_goes_on() {
+        let db = TempDb::new().await;
+        let mut ids = Vec::new();
+        for url in ["wss://a.example.net", "wss://b.example.net"] {
+            let url = canonical(url).unwrap();
+            let id = db.store().relay_id(&url, "operator").await.unwrap();
+            ids.push(i32::try_from(id.0).unwrap());
+        }
+        let (left, runs) = (ids[0], ids[1]);
+        let said = async || -> Vec<Option<HistoryState>> {
+            let rows = relay_status::list(db.postgres()).await.unwrap();
+            rows.iter().map(|l| l.row.tick.history).collect()
+        };
+        let plan = |collect: &Collecting, states: &[(i32, HistoryState)]| {
+            let states = states.iter().map(|(relay, state)| (id_of(*relay), *state));
+            collect.0.board.history(states.collect());
+        };
+        let s = |n: i64| at(day_ms(20_000, n * 10_000));
+        let (asking, done) = (HistoryState::Asking, HistoryState::Done);
+
+        let collect = Collecting::start(&db).await;
+        collect.tick(&[left, runs], s(1)).await;
+        assert_eq!(said().await, [None, None]);
+        plan(&collect, &[(left, asking), (runs, asking)]);
+        collect.tick(&[left, runs], s(2)).await;
+        assert_eq!(said().await, [Some(asking), Some(asking)]);
+        plan(&collect, &[(left, asking), (runs, done)]);
+        collect.tick(&[left, runs], s(3)).await;
+        assert_eq!(said().await, [Some(asking), Some(done)]);
+
+        let next = Collecting::start(&db).await;
+        next.tick(&[left, runs], s(4)).await;
+        assert_eq!(said().await, [Some(asking), Some(done)]);
+        next.stopped(left);
+        plan(&next, &[(runs, done)]);
+        next.tick(&[runs], s(5)).await;
+        next.tick(&[runs], s(6)).await;
+        assert_eq!(said().await, [None, Some(done)]);
+
+        let last = Collecting::start(&db).await;
+        last.tick(&[left], s(7)).await;
+        assert_eq!(said().await, [None, None]);
     }
 
     // Property: the reject counts of a day do not count in a later one, also when a collect of the later day took the
@@ -1683,6 +1762,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: reason,
+                history: None,
                 found: None,
                 no_other: None,
             };
@@ -1733,6 +1813,7 @@ pub(super) mod tests {
                 judged: Some(After { class, depth_limit }),
                 wanted: 0,
                 revisit: None,
+                history: None,
                 found: None,
                 no_other: None,
             };
