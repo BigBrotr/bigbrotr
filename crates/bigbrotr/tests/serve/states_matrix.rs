@@ -189,7 +189,7 @@ async fn reads(name: &str) {
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
     let mut wrong = String::new();
-    for (n, row) in matrix.page.iter().enumerate() {
+    for row in &matrix.page {
         let none = Case::default();
         let case = row.on.get(name).unwrap_or(&none);
         let mut fails = |of: &str, what: String| {
