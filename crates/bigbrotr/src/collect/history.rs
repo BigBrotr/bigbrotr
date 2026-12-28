@@ -1684,8 +1684,10 @@ impl Runner {
             let class = |r: &RelayId| probes.get(r).and_then(|p| p.probe.class);
             let credit = inputs.credit;
             let runs: HashSet<RelayId> = self.runs.values().map(|r| r.relay).collect();
+            // As the starts of this step left them.
+            let ways = self.ways(left.keys().copied());
             progress.left = (left.into_keys())
-                .map(|r| (r, self.wait(r, &runs, &waits, class(&r), credit)))
+                .map(|r| (r, self.wait(r, (&runs, &ways), &waits, class(&r), credit)))
                 .collect();
             self.parts.tally.history(progress);
         }

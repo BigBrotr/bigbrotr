@@ -28,6 +28,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
+use bigbrotr_net::actor::OwnFault;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
@@ -262,7 +263,7 @@ pub(super) enum Wait {
     /// History has no credit: a disk guard, the quota of the day, or the governor.
     Credit,
     /// A fault of this installation (docs/spec/collect.md#own-fault).
-    Fault,
+    Fault(OwnFault),
 }
 
 /// How far the history of each relay is at a step of the plan.
@@ -297,9 +298,11 @@ impl Progress {
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
                 Wait::Credit => &mut waits.credit,
-                Wait::Fault => &mut waits.own_fault,
+                Wait::Fault(_) => &mut waits.own_fault,
             };
             *n += 1;
+            waits.own_fault_clock +=
+                u32::from(!host && !dial && *wait == Wait::Fault(OwnFault::Clock));
             if host && *wait != Wait::Host && seen.at_key.contains(relay) {
                 waits.host_pace_at_key += 1;
             }
@@ -1061,18 +1064,19 @@ mod tests {
             Wait::Memory,
             Wait::Place,
             Wait::Place,
-            Wait::Fault,
+            Wait::Fault(OwnFault::Clock),
             Wait::Asked,
             Wait::Credit,
+            Wait::Fault(OwnFault::Proxy),
         ];
         t.history(Progress {
-            relays: (1..=13).map(RelayId).collect(),
+            relays: (1..=14).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 13].map(host));
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 14].map(host));
         reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
         reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
         let c = t.collect(1, &reading);
@@ -1087,10 +1091,11 @@ mod tests {
                 memory: 1,
                 sockets: 2,
                 credit: 1,
-                own_fault: 1,
+                own_fault: 2,
+                own_fault_clock: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (13, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (14, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,
