@@ -18,7 +18,8 @@ use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::resolve::is_secret;
-use bigbrotr_query::{Budget, EventSort, Filter, Newest, ReadError};
+use bigbrotr_query::search::SearchNow;
+use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, ReadError};
 
 use super::address::Address;
 use super::blocks::{Add, Field, Notice, Source, Title, Tone};
@@ -129,7 +130,7 @@ pub(super) async fn events(
     };
     let rows = q.events(&asked.filter, newest, asked.cursor.as_ref(), budget);
     let (list, later) = visit.both(rows, later).await;
-    let (search, _) = q.search_state().await?;
+    let search = q.search_state().await?;
     let form = Form::new(&own, &asked.filter, search);
     let list = match list {
         Ok(list) => list,
@@ -309,7 +310,7 @@ fn label(name: &str) -> &'static str {
 }
 
 impl Form {
-    fn new(address: &Address, filter: &Filter, search: SearchSurface) -> Form {
+    fn new(address: &Address, filter: &Filter, search: SearchNow) -> Form {
         Form {
             line: line(address, filter),
             ..Form::written(address, Some(search))
@@ -317,7 +318,7 @@ impl Form {
     }
 
     /// The form with what `address` holds, read or not. `search`: what a search finds now; `None`: not asked.
-    fn written(address: &Address, search: Option<SearchSurface>) -> Form {
+    fn written(address: &Address, search: Option<SearchNow>) -> Form {
         let mut fields: Vec<Html> = Vec::new();
         let mut add = |name: &str, label, hint, is_wide| {
             // A coordinate and a value of a tag can hold a comma, so each has an input of its own.
@@ -380,12 +381,13 @@ fn is_field(name: &str) -> bool {
 }
 
 /// The state of the index beside the field of the words, when a search finds nothing now.
-fn note(search: SearchSurface) -> Option<Html> {
-    match search {
+fn note(search: SearchNow) -> Option<Html> {
+    match search.surface {
         SearchSurface::Ready => None,
-        SearchSurface::Building => Some(state::unknown(
-            "text index building, the newest months first: a search reads the months that are ready",
-        )),
+        SearchSurface::Building => Some(state::unknown(&format!(
+            "text index building ({} %), the newest months first: a search reads the months that are ready",
+            search.progress.unwrap_or_default()
+        ))),
         SearchSurface::Disabled => Some(state::lens(Lens::Off, "search off on this installation")),
     }
 }
@@ -933,6 +935,8 @@ struct Refused {
     status: u16,
     kind: String,
     estimate: Option<(String, String)>,
+    /// The forms that the box takes, where no search is what the words could open.
+    has_forms: bool,
 }
 
 /// The refusal of a filter with a value that is none, each with a sentence that quotes it.
@@ -957,6 +961,7 @@ fn wrong(base: Page, address: &Address, errors: &[ProblemField]) -> Html {
         status: StatusCode::BAD_REQUEST.as_u16(),
         kind: ProblemType::InvalidFilter.name().to_owned(),
         estimate: None,
+        has_forms: false,
     })
 }
 
@@ -1032,8 +1037,7 @@ fn refusal(base: Page, own: &Address, filter: &Filter, form: Form, e: &ReadError
     let doc = e.problem();
     let status = StatusCode::from_u16(doc.status).unwrap_or(StatusCode::UNPROCESSABLE_ENTITY);
     let seconds = doc.retry_after_s;
-    let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
-    let mut response = super::answer(status, refused(base, own, filter, form, doc, is_broad));
+    let mut response = super::answer(status, refused(base, own, filter, form, doc, e));
     if let Some(seconds) = seconds {
         let headers = response.headers_mut();
         headers.insert(header::RETRY_AFTER, HeaderValue::from(seconds));
@@ -1041,16 +1045,16 @@ fn refusal(base: Page, own: &Address, filter: &Filter, form: Form, e: &ReadError
     response
 }
 
-/// The refusal of a filter over the budget (`is_broad`), or of a search that does not run, with each change that helps
-/// as a link.
+/// The refusal of a filter over the budget, or of a search that does not run, with each change that helps as a link.
 fn refused(
     base: Page,
     own: &Address,
     filter: &Filter,
     form: Form,
     doc: ProblemDoc,
-    is_broad: bool,
+    e: &ReadError,
 ) -> Html {
+    let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
     let json = base.context.json(own.to(JSON, &[], &[]));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let adds = doc.fix.iter();
@@ -1085,6 +1089,7 @@ fn refused(
         status: doc.status,
         kind: doc.kind.rsplit('#').next().unwrap_or_default().to_owned(),
         estimate: doc.estimate.map(|e| (thousands(e.rows), e.plan)),
+        has_forms: matches!(e, ReadError::SearchUnavailable(NoSearch::Off)),
     })
 }
 
@@ -1100,6 +1105,13 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
     {
         return Add {
             href: Some(format!("#f-{}", escape(field))),
+            text: fix.to_owned(),
+            why: String::new(),
+        };
+    }
+    if fix == "leave out search" {
+        return Add {
+            href: Some(address.to(PATH, &["cursor", "search"], &[])),
             text: fix.to_owned(),
             why: String::new(),
         };
@@ -1133,6 +1145,12 @@ mod tests {
         Address::of(&params::pairs(query).unwrap())
     }
 
+    const READY: SearchNow = SearchNow {
+        surface: SearchSurface::Ready,
+        reads: true,
+        progress: None,
+    };
+
     /// The page of the document `events-1.json` of the core with the changes of `change`, for `query`, with the `total`.
     fn page_of(query: &str, change: impl Fn(&mut EventsDoc), total: Option<Total>) -> String {
         let doc = include_str!("../../../core/tests/golden/events-1.json");
@@ -1140,7 +1158,7 @@ mod tests {
         change(&mut doc);
         let address = address(query);
         let filter = Asked::of_parameters(address.0.clone(), 0).unwrap().filter;
-        let form = Form::new(&address, &filter, SearchSurface::Ready);
+        let form = Form::new(&address, &filter, READY);
         let asked = Shown {
             own: &address,
             filter: &filter,
@@ -1373,8 +1391,8 @@ mod tests {
                 fix: fix.map(str::to_owned).to_vec(),
                 fits,
             };
-            let form = Form::new(&address, &filter, SearchSurface::Ready);
-            refused(Page::default(), &address, &filter, form, e.problem(), true).to_string()
+            let form = Form::new(&address, &filter, READY);
+            refused(Page::default(), &address, &filter, form, e.problem(), &e).to_string()
         };
         // 2026-11-28 14:03:11 UTC, the time from which the core found that the filter fits
         let time = bigbrotr_query::TooBroad::Time(None);

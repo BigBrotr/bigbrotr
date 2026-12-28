@@ -5,16 +5,15 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::KindRuns;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::web;
-use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use crate::common::{HOUR, READ, access, asked, get, installation, query, send, start, visitor};
 use crate::markup::{said, tags, within};
 use crate::recorded::AUTHOR;
+use crate::search::{index_says, indexed};
 use crate::story::{LIST, NOTE, id, story};
 
 /// A serve in `public` mode over `db`: a request without a token reads as `reader_public`.
@@ -117,30 +116,15 @@ async fn every_read_without_a_token() {
 // docs/spec/api.md#search, applied by hand to the four texts written here.
 #[tokio::test]
 async fn a_search_without_a_token() {
-    let db = TempDb::new().await;
-    let index = TextIndex::of(db.store()).await.unwrap();
-    index.on(&KindRuns::all()).await.unwrap();
     let texts = "['Nostr relays are fast', 'relays', 'fast relays, slow relays', 'fast']";
-    let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-         SELECT 1, unhex('{AUTHOR}'), 1795000000 + n, unhex(repeat(leftPad(toString(n), 2, '0'), 32)), \
-                toFixedString('', 64), [], t, length(t), 'full', 20785 \
-         FROM (SELECT {texts} AS t) ARRAY JOIN t, arrayEnumerate(t) AS n"
-    );
-    db.clickhouse().query(&events).execute().await.unwrap();
+    let db = indexed(&format!(
+        "SELECT 1795000000 + n AS at, unhex(repeat(leftPad(toString(n), 2, '0'), 32)) AS id, content \
+         FROM (SELECT {texts} AS t) ARRAY JOIN t AS content, arrayEnumerate(t) AS n"
+    ))
+    .await;
     let addr = open(&db).await;
     let says = async |state: &str, progress: u8, from: Option<u64>| {
-        let index = json!({
-            "state": state, "progress": progress, "from": from, "kinds": [[0, 65_535]], "stop": null
-        });
-        let row = format!(
-            "INSERT INTO role_status (role, at, state, since, fields) \
-             VALUES ('maintain', now(), 'running', now(), '{}') \
-             ON CONFLICT (role) DO UPDATE SET fields = excluded.fields",
-            json!({ "text_index": index })
-        );
-        db.postgres().batch_execute(&row).await.unwrap();
+        index_says(&db, state, progress, from).await;
         let meta = get(addr, "/v1/meta").await.ok();
         assert_eq!(meta["surfaces"]["search"], state);
         meta
@@ -224,28 +208,16 @@ async fn a_search_without_a_token() {
 // nothing of the months read so far matches. Source of truth: docs/spec/web.md#home, #events, and the texts written here.
 #[tokio::test]
 async fn the_pages_of_a_search_while_its_index_is_built() {
-    let db = TempDb::new().await;
-    let index = TextIndex::of(db.store()).await.unwrap();
-    index.on(&KindRuns::all()).await.unwrap();
     // 3 events of now, which fill the page, and 20,000 of 40 days before: to count them costs more than the page.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let (now, day) = (now.as_secs(), 86_400);
     let (month_before, from) = (now - 40 * day, now - 100 * day);
-    let events = format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-         SELECT 1, unhex('{AUTHOR}'), if(number < 3, {now}, {month_before}) - number, SHA256(toString(number)), \
-                toFixedString('', 64), [], 'fast relays', 11, 'full', 20785 FROM numbers(20003)"
-    );
-    db.clickhouse().query(&events).execute().await.unwrap();
-    let fields = json!({ "text_index": {
-        "state": "building", "progress": 60, "from": from, "kinds": [[0, 65_535]], "stop": null
-    }});
-    let row = format!(
-        "INSERT INTO role_status (role, at, state, since, fields) \
-         VALUES ('maintain', now(), 'running', now(), '{fields}')"
-    );
-    db.postgres().batch_execute(&row).await.unwrap();
+    let db = indexed(&format!(
+        "SELECT if(number < 3, {now}, {month_before}) - number AS at, SHA256(toString(number)) AS id, \
+         'fast relays' AS content FROM numbers(20003)"
+    ))
+    .await;
+    index_says(&db, "building", 60, Some(from)).await;
     let addr = open(&db).await;
 
     let boxed = get(addr, "/go?q=fast%20relays").await;
