@@ -44,8 +44,8 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         let turn = self.turn(url).await;
         self.counted(url).await?;
         // On the heap: the future of a dial is large, and each caller would hold it.
-        let asked = Box::pin(self.open_read(turn, url, 0)).await;
-        let (open, read, _) = asked.ok_or(Held::Late)?;
+        let asked = Box::pin(self.open_read(turn, (url, None), 0)).await;
+        let (open, read) = asked.ok_or(Held::Late)?;
         if let Some(refused) = monitor::test_refusal(&open, read.as_ref(), self.clock.unix_ms()) {
             self.refused(url, refused).await;
         }
@@ -225,16 +225,19 @@ impl<R: Resolve + Sync> Net<R> {
             until: u64::try_from(until).ok(),
             ..Filter::newest(LIMIT)
         };
-        let ((a, a_sent), (b, b_sent)) = tokio::join!(
-            ask(url, slot, filter.clone(), of_url),
-            ask(reference, other, filter, of_reference)
-        );
-        let at_ms = self.clock.unix_ms();
-        for (side, sent) in sides.into_iter().zip([a_sent, b_sent]) {
-            if let Some(relay) = side.relay.filter(|_| sent) {
-                self.asks.request(relay, at_ms);
+        let counts = |side: Side<'_>| {
+            let relay = side.relay;
+            move || {
+                if let Some(relay) = relay {
+                    self.asks.request(relay, self.clock.unix_ms());
+                }
             }
-        }
+        };
+        let [one, two] = sides.map(counts);
+        let (a, b) = tokio::join!(
+            ask(url, slot, filter.clone(), of_url, one),
+            ask(reference, other, filter, of_reference, two)
+        );
         Ok([a, b])
     }
 }

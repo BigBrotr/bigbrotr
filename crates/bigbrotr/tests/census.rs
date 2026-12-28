@@ -582,7 +582,7 @@ mod status {
     // them, the relays without the aliases, the aliases and the candidates; it answers though no collect has written a
     // row, with the verdict `starting` in the first moments of an installation and with none after them; `ok` is false
     // with no census and true with the start of the holding session while one holds the lock; the same counts read as
-    // the user `census`; the text has the v0.3 lines of status census, one per label, in their order. Source of truth:
+    // the user `census`; the text has the lines of status census, one per label, in their order. Source of truth:
     // `SELECT state, count(*) FROM relay GROUP BY 1` and `backend_start` of `pg_stat_activity`, run here; the labels of
     // the example of docs/spec/census.md#reading; docs/spec/flow.md#who-watches.
     #[tokio::test]
@@ -657,21 +657,32 @@ mod status {
         // backend_start has microseconds; the document has whole ms.
         assert!((since - started).abs() <= 1, "{since} {started}");
 
-        let out = bigbrotr(&["status", "census"], &admin);
+        let shown = |args: &[&str]| {
+            let out = bigbrotr(args, &admin);
+            assert_eq!(out.status.code(), Some(0));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let labels = |text: &str| -> Vec<String> {
+            let label = |l: &str| l.split('\t').next().unwrap().to_owned();
+            text.lines().map(label).collect()
+        };
+        let text = shown(&["status", "census"]);
+        let detail = shown(&["status", "census", "-v"]);
         drop(held);
-        assert_eq!(out.status.code(), Some(0));
-        let text = String::from_utf8(out.stdout).unwrap();
-        let labels: Vec<&str> = text
-            .lines()
-            .map(|l| l.split('\t').next().unwrap())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                "answer", "census", "registry", "active", "dormant", "blocked", "more"
-            ],
-            "{text}"
-        );
+        let short = [
+            "answer", "census", "registry", "active", "dormant", "blocked",
+        ];
+        assert_eq!(labels(&text), [&short[..], &["more"]].concat(), "{text}");
+        let more = [
+            "clearnet",
+            "vantage",
+            "checks",
+            "last 24 h",
+            "probe",
+            "publish",
+            "canary",
+        ];
+        assert_eq!(labels(&detail), [&short[..], &more].concat(), "{detail}");
         assert!(
             text.contains(&format!(
                 "registry\t{} relays\t2 candidates waiting\t1 expired\t{} aliases\n",

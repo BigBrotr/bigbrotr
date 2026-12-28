@@ -41,8 +41,8 @@ use crate::heartbeat::silent;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITING,
-    WAITS, WAITS_FOR_SPACE, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, REFETCH, SETUP, STALE_MS,
+    WAITING, WAITS, WAITS_FOR_SPACE, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -711,8 +711,8 @@ impl Maintain<'_> {
     }
 
     /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
-    /// heavy migration that is not done, a run that waits for space, the last runs of the ranking and the text index. A
-    /// write that fails is written at the next tick.
+    /// heavy migration that is not done, a run that waits for space, the refetches, the last runs of the ranking and
+    /// the text index. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) -> Result<(), String> {
         self.write_status(now, state).await.map_err(|e| {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
@@ -733,6 +733,7 @@ impl Maintain<'_> {
         fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
+        fields.insert(REFETCH.into(), serde_json::json!(self.jobs.refetches()));
         fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));

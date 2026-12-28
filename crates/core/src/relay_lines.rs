@@ -27,7 +27,8 @@ pub fn said(r: &Refused) -> String {
     match r.answer.as_ref().map(|a| (a.http_status, a.blocked)) {
         Some((Some(status), _)) => format!("HTTP {status}"),
         Some((None, true)) => "blocked".to_owned(),
-        Some((None, false)) | None => "a rate-limited answer".to_owned(),
+        Some((None, false)) => "a rate-limited answer".to_owned(),
+        None => "an answer that is not stored".to_owned(),
     }
 }
 

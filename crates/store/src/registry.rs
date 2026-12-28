@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::relay_state::UNBLOCKED;
 use bigbrotr_core::url::RelayUrl;
 use tokio_postgres::{Client, GenericClient};
 
@@ -72,8 +73,8 @@ pub enum Was {
 /// What `relay unblock` found for its URL; only a `blocked` relay is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unblocked {
-    /// It is `dormant` now, with the same id, and its dormant check is due at once.
-    Dormant(RelayId),
+    /// It has the same id and this state now, `active` or `dormant`, and is due at once.
+    Back(RelayId, RelayState),
     NotBlocked {
         relay: RelayId,
         state: RelayState,
@@ -130,9 +131,9 @@ impl Coordination {
         .await
     }
 
-    /// `relay unblock` (docs/spec/census.md#life-cycle): a `blocked` relay becomes `dormant` with the same id,
-    /// `recheck_at` at its time, and a `relay-unblock` log row; any other row is not written. One transaction, as
-    /// `relay_block`.
+    /// `relay unblock` (docs/spec/census.md#life-cycle): a `blocked` relay that was `active` before is `active` again,
+    /// any other one is `dormant` with `recheck_at` at its time, with the same id and a `relay-unblock` log row; a relay
+    /// in another state is not written. One transaction, as `relay_block`.
     pub async fn relay_unblock(
         &self,
         url: &RelayUrl,
@@ -268,18 +269,15 @@ async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Un
     let unblocked = match rows::relay_for_update(&tx, url).await? {
         Some(l) if l.state == RelayState::Blocked => {
             let now = time(clock);
-            rows::set_state(&tx, l.id, RelayState::Dormant, now, Some(now)).await?;
-            relay_state::log(
-                &tx,
-                l.id,
-                now,
-                Some(RelayState::Blocked),
-                RelayState::Dormant,
-                None,
-                "relay-unblock",
-            )
-            .await?;
-            Unblocked::Dormant(relay_id(l.id))
+            let state = match relay_state::was_active(&tx, l.id).await? {
+                true => RelayState::Active,
+                false => RelayState::Dormant,
+            };
+            let recheck_at = (state == RelayState::Dormant).then_some(now);
+            rows::set_state(&tx, l.id, state, now, recheck_at).await?;
+            let blocked = Some(RelayState::Blocked);
+            relay_state::log(&tx, l.id, now, blocked, state, None, UNBLOCKED).await?;
+            Unblocked::Back(relay_id(l.id), state)
         }
         Some(l) => Unblocked::NotBlocked {
             relay: relay_id(l.id),

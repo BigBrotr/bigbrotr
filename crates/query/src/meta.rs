@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
-use bigbrotr_store::lookup::{LookupError, Relays};
+use bigbrotr_store::lookup::{self, LookupError, Relays};
 use bigbrotr_store::migrations;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use serde::Deserialize;
@@ -117,6 +117,12 @@ impl Query {
         } else {
             CensusSurface::Off
         };
+        let vantage = if census == CensusSurface::Full && recorded.is_some() {
+            let place = rest.within(lookup::place(self.door(rest))).await;
+            place.map_err(|e| crate::from_lookup(e, Sought::Event))?
+        } else {
+            None
+        };
         let version = |engine| migrations::list(engine).last().map(|m| m.version);
         let complete_to = recorded.as_ref().map(|r| StatisticsState {
             complete_to: r.record.complete_to.clone(),
@@ -140,6 +146,7 @@ impl Query {
                 name: self.source.name.clone(),
                 contact: about.contact.clone(),
             },
+            vantage,
             surfaces: Surfaces {
                 api: about.api,
                 web: about.web,

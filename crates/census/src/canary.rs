@@ -316,11 +316,17 @@ pub struct Probe {
 impl Probe {
     /// The relays passed (`Asked::passed`), and DNS answered. An IP address needs no DNS.
     pub fn passed(&self) -> bool {
-        self.relays.passed() && self.dns()
+        self.relays.passed() && self.dns() != Some(false)
     }
 
-    fn dns(&self) -> bool {
-        self.names.asked == 0 || self.names.answered > 0
+    /// The relays asked, and those of them that answered.
+    pub fn relays(&self) -> (usize, usize) {
+        (self.relays.asked, self.relays.answered)
+    }
+
+    /// Whether DNS answered; `None`: no name was asked for.
+    pub fn dns(&self) -> Option<bool> {
+        (self.names.asked > 0).then_some(self.names.answered > 0)
     }
 
     /// The address that this host goes out with, as the system picked it for a connection that a canary relay answered
@@ -363,8 +369,12 @@ impl Probe {
         } else if self.passed() {
             format!("{answered}/{asked} ok")
         } else {
-            let dns = if self.dns() { "ok" } else { "no answer" };
-            format!("{answered}/{asked} reachable, DNS {dns}")
+            let dns = match self.dns() {
+                Some(true) => ", DNS ok",
+                Some(false) => ", DNS no answer",
+                None => "",
+            };
+            format!("{answered}/{asked} reachable{dns}")
         }
     }
 }
@@ -513,6 +523,7 @@ impl<R: Resolve + Sync> Canary<R> {
         let mut waiting = pool.turn();
         let pool = pool.len();
         let first = first(pool);
+        let leaves = checks.net().for_census(pool);
         let mut probe = Probe::default();
         let mut answers: Vec<Answer> = Vec::new();
         loop {
@@ -530,7 +541,7 @@ impl<R: Resolve + Sync> Canary<R> {
             }
             let asks = batch.iter().map(|url| async {
                 let found = find(resolver, url).await;
-                ask(checks, (url, relay(url)), found, None, (clock, 0)).await
+                ask(checks, (url, relay(url)), found, None, (clock, 0), leaves).await
             });
             for a in join_all(asks).await {
                 if let Some(a) = a? {
@@ -571,7 +582,8 @@ impl<R: Resolve + Sync> Canary<R> {
                         break;
                     };
                     let of = (&url, relay(&url));
-                    if let Some(a) = ask(checks, of, found, Some(family), (clock, from_ms)).await? {
+                    let when = (clock, from_ms);
+                    if let Some(a) = ask(checks, of, found, Some(family), when, leaves).await? {
                         a.count(&mut probe);
                         answers.push(a);
                     }
@@ -613,11 +625,13 @@ struct Allowed {
 
 /// The dial to `url`, the relay `relay` of the registry or none, once the turn of its host has come, at the time of
 /// `clock` but not before `from_ms`. `None`, with no connection counted: it is blocked or an alias, or its budget, or
-/// the budget or the pause of its host, holds the dial (`validate::budget`).
+/// the budget or the pause of its host, holds the dial (`validate::budget`). The dial leaves the relay `leaves` new
+/// connections beside those of its live socket.
 async fn allowed<R>(
     net: &Net<R>,
     (url, relay): (&RelayUrl, Option<&CensusRelay>),
     (clock, from_ms): (&dyn chain::Clock, i64),
+    leaves: usize,
 ) -> Result<Option<Allowed>, Error> {
     let turn = net.turn(url).await;
     let at_ms = clock.now_ms().max(from_ms);
@@ -628,7 +642,9 @@ async fn allowed<R>(
         (_, RelayLookup::Row(s)) => Some(s),
         _ => None,
     };
-    if validate::budget(net, url, system_time(at_ms), Share::Outside).await != Budget::Dial {
+    let kept = (net.for_live() + leaves, 0);
+    let budget = validate::budget_beside(net, url, system_time(at_ms), Share::Outside, kept);
+    if budget.await != Budget::Dial {
         return Ok(None);
     }
     Ok(Some(Allowed {
@@ -778,6 +794,7 @@ async fn ask<R: Resolve + Sync>(
     found: Found,
     over: Option<Family>,
     when: (&dyn chain::Clock, i64),
+    leaves: usize,
 ) -> Result<Option<Answer>, Error> {
     let net = checks.net();
     let (url, relay) = of;
@@ -785,7 +802,7 @@ async fn ask<R: Resolve + Sync>(
         turn,
         at_ms,
         status,
-    }) = allowed(net, of, when).await?
+    }) = allowed(net, of, when, leaves).await?
     else {
         return Ok(None);
     };
@@ -804,8 +821,9 @@ async fn ask<R: Resolve + Sync>(
     let sockets = u16::try_from(net.table.host_sockets(url))
         .unwrap_or(u16::MAX)
         .saturating_add(u16::from(collect));
-    let dial = Box::pin(net.open_read_on(turn, &given, url, sockets));
-    let Some((mut open, read, requested)) = dial.await else {
+    let counts = relay.map(|r| (r.id, at_ms));
+    let dial = Box::pin(net.open_read_on(turn, &given, (url, counts), sockets));
+    let Some((mut open, read)) = dial.await else {
         return Ok(None);
     };
     if let Some(left_out) = over.map(other).filter(|family| found.has(*family)) {
@@ -817,9 +835,7 @@ async fn ask<R: Resolve + Sync>(
     let relay = relay.map(|r| (r.id, r.host));
     if let Some((relay, host)) = relay {
         let s = Subject { relay, host, at_ms };
-        checks
-            .ended(s, url, status, (&open, read.as_ref(), requested))
-            .await;
+        checks.ended(s, url, status, (&open, read.as_ref())).await;
     } else if let Some((refusal, own)) = monitor::refusal(&open, read.as_ref(), at_ms) {
         // No row counts a relay that the registry does not have; its host is paused for both roles as any other.
         let spread = rand::random_range(-SPREAD_PERMILLE..=SPREAD_PERMILLE);

@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface,
-    SpaceWait, TextIndex,
+    HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, Refetches,
+    SearchSurface, SpaceWait, TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
@@ -452,8 +452,8 @@ pub(crate) struct Jobs {
     lacking: Lacking,
     /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
     rewrites: Option<rewrite::Open>,
-    /// A refetch waited or ran at the last `start`.
-    refetch: bool,
+    /// The refetches at the last `start` that read them.
+    refetch: Option<Refetches>,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
     /// When the last look of the job `rank` found a run due; `None`: it found none.
@@ -504,7 +504,7 @@ impl Jobs {
             backed_up: false,
             lacking: Lacking::default(),
             rewrites: None,
-            refetch: false,
+            refetch: None,
             ranking: None,
             rank_due_ms: None,
             clock_offset_s: None,
@@ -556,6 +556,11 @@ impl Jobs {
     /// `maintain.migration` of `bigbrotr.status/1` as `start` last read it; `None` before the first read.
     pub(crate) fn migration(&self) -> Option<Option<&HeavyMigration>> {
         self.rewrites.as_ref().map(|r| r.first.as_ref())
+    }
+
+    /// `maintain.refetch` of `bigbrotr.status/1`, as `start` last read it.
+    pub(crate) fn refetches(&self) -> Option<&Refetches> {
+        self.refetch.as_ref()
     }
 
     /// `maintain.waits_for_space` of `bigbrotr.status/1`. A restart forgets it, and tries the run again at once.
@@ -628,7 +633,7 @@ impl Jobs {
                 let index = self.index.as_ref().and_then(Option::as_ref);
                 index.is_some_and(|i| i.state == SearchSurface::Building)
             }
-            Work::Refetch => self.refetch,
+            Work::Refetch => self.refetch.as_ref().is_some_and(|r| r.open.is_some()),
             Work::Rank => self.with.rank.is_some(),
             Work::Nip85 => self
                 .with
@@ -747,10 +752,12 @@ impl Jobs {
                 }
             }
         }
-        self.refetch = refetch::waits(store).await.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
-            false
-        });
+        match refetch::standing(store).await {
+            Ok(refetches) => self.refetch = refetches,
+            Err(e) => {
+                tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
+            }
+        }
         if self.with.rank.is_some() && self.ranking.is_none() {
             self.ranking = self.with.standing(store).await.map_or_else(
                 |e| {

@@ -6,15 +6,17 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv6Addr;
 
 use bigbrotr_core::doc::{
-    CheckItem, CheckType, DnsCheck, GeoCheck, HttpCheck, Latest, NetCheck, Nip11Check, OpenCheck,
-    Phases, ProbeCheck, ReadCheck, SslCheck, WriteProbe,
+    CheckItem, CheckStatus, CheckType, DnsCheck, GeoCheck, HttpCheck, Latest, NetCheck, Nip11Check,
+    OpenCheck, Phases, ProbeCheck, ReadCheck, SslCheck, WriteProbe,
 };
 use serde::Deserialize;
 
 use super::evidence::Stated;
 use super::{LookupError, Reads};
 use crate::census_reads::word;
-use crate::writer::COLLECT_METHOD;
+use crate::writer::{
+    COLLECT_METHOD, CertRow, CheckKind, CheckRow, DocRow, Family, IpInfoRow, Verify, reason,
+};
 use crate::{Error, ch_error};
 
 /// One `checks` row of any type and what `certs` and `ip_info` say of it, the enums as their words.
@@ -177,6 +179,84 @@ pub(super) async fn stated(
 }
 
 impl Check {
+    /// The row that a round would store, as `select` reads it.
+    fn of(row: &CheckRow, cert: Option<&CertRow>, place: Option<&IpInfoRow>) -> Check {
+        let kind = match row.kind {
+            CheckKind::Open => "open",
+            CheckKind::Read => "read",
+            CheckKind::Write => "write",
+            CheckKind::Nip11 => "nip11",
+            CheckKind::Http => "http",
+            CheckKind::Dns => "dns",
+            CheckKind::Ssl => "ssl",
+            CheckKind::Net => "net",
+            CheckKind::Geo => "geo",
+            CheckKind::Stored => "stored",
+            CheckKind::Retained => "retained",
+            CheckKind::Live => "live",
+        };
+        let status = match row.status {
+            CheckStatus::Ok => "ok",
+            CheckStatus::Fail => "fail",
+            CheckStatus::Skip => "skip",
+            CheckStatus::Unknown => "unknown",
+        };
+        let family = row.family.map(|f| match f {
+            Family::V4 => "v4".to_owned(),
+            Family::V6 => "v6".to_owned(),
+        });
+        let organisation = |c: &CertRow| match c.issuer_org.is_empty() {
+            true => c.issuer_cn.clone(),
+            false => c.issuer_org.clone(),
+        };
+        let of_place =
+            |text: fn(&IpInfoRow) -> &String| place.map(text).cloned().unwrap_or_default();
+        Check {
+            kind: kind.to_owned(),
+            at_ms: row.at_ms,
+            method: row.method,
+            monitor: row.monitor,
+            ip: row.ip.map(|ip| ip.octets()),
+            round: row.round,
+            status: status.to_owned(),
+            reason: row.reason.map_or("", |r| reason(r).1).to_owned(),
+            reason_text: row.reason_text.clone(),
+            http_status: row.http_status,
+            ms: row.ms,
+            dns_ms: row.dns_ms,
+            tcp_ms: row.tcp_ms,
+            tls_ms: row.tls_ms,
+            upgrade_ms: row.upgrade_ms,
+            family,
+            // only `latest.open` has the outcome of each family
+            tcp_v4: String::new(),
+            tcp_v6: String::new(),
+            cdn: row.cdn.clone(),
+            events: row.events,
+            server: row.server.clone(),
+            a: row.a.iter().map(ToString::to_string).collect(),
+            aaaa: row.aaaa.iter().map(ToString::to_string).collect(),
+            verify: row.verify.map_or("", Verify::as_str).to_owned(),
+            probe_event: row.probe_event.map(hex::encode),
+            probe_age_s: row.probe_age_s,
+            conformance: row.conformance.clone(),
+            rule_version: row.rule_version,
+            doc: row.doc,
+            certified: u8::from(cert.is_some()),
+            not_after_ms: cert.map_or(0, |c| i64::from(c.not_after) * 1_000),
+            issuer: cert.map(organisation).unwrap_or_default(),
+            placed: u8::from(place.is_some()),
+            asn: place.and_then(|p| p.asn),
+            as_org: of_place(|p| &p.as_org),
+            prefix: of_place(|p| &p.prefix),
+            country: place
+                .and_then(|p| p.country)
+                .map(|c| c.iter().map(|b| char::from(*b)).collect())
+                .unwrap_or_default(),
+            edge: of_place(|p| &p.cdn),
+        }
+    }
+
     /// The item of the checks page: the fields of its check type, null on a row of another type. What `certs`,
     /// `ip_info` or `docs` (`stated`) would say is null while they do not hold the row.
     pub(super) fn item(&self, stated: &HashMap<[u8; 32], Stated>) -> Result<CheckItem, Error> {
@@ -260,6 +340,26 @@ impl Check {
             upgrade: self.upgrade_ms.map(u64::from),
         }
     }
+}
+
+/// The items of `rows`, the checks of one relay that no round stores (`relay check`), in their order, with the documents,
+/// the certificates and the places that they name.
+pub fn by_hand(
+    rows: &[CheckRow],
+    (docs, certs, infos): (&[DocRow], &[CertRow], &[IpInfoRow]),
+) -> Result<Vec<CheckItem>, LookupError> {
+    let stated = docs
+        .iter()
+        .map(|d| Ok((d.sha256, Stated::read(&d.facts)?)))
+        .collect::<Result<HashMap<_, _>, LookupError>>()?;
+    let item = |row: &CheckRow| {
+        let cert = certs.iter().find(|c| Some(c.fingerprint) == row.cert);
+        let place = infos
+            .iter()
+            .find(|p| Some(p.ip) == row.ip && Some(&p.edition) == row.ip_edition.as_ref());
+        Ok(Check::of(row, cert, place).item(&stated)?)
+    };
+    rows.iter().map(item).collect()
 }
 
 /// `text` when the check type has the field and the row a value.
