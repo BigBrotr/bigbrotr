@@ -5,6 +5,7 @@ Needs the bigbrotr binary of this tree (--bin, $BIGBROTR_BIN or bigbrotr on PATH
 and unshare with --map-current-user (the build runs with no network). Scratch files go to $TMPDIR."""
 import datetime
 import html
+import http.server
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import xml.etree.ElementTree
 from pathlib import Path
@@ -20,6 +22,7 @@ from unittest import mock
 GUIDE = Path(__file__).resolve().parent
 sys.path.insert(0, str(GUIDE))
 sys.dont_write_bytecode = True
+import answers  # noqa: E402
 import front  # noqa: E402
 import guide  # noqa: E402
 import session  # noqa: E402
@@ -268,6 +271,72 @@ class Session(unittest.TestCase):
                 error = session.play([("page.md:1", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
                 self.assertIsNone(error)
                 self.assertEqual((folder / "calls").read_text().count("x"), 4)
+
+    def test_an_answer_that_does_not_fit_the_document_fails_with_its_page_and_line(self):
+        # The source of truth: the example answers of openapi.json, whole and with one key less, given by a server of this
+        # test, and the page, whose block with the examples begins on line 4.
+        document = json.loads(subprocess.run([str(BIN), "schema", "openapi"], capture_output=True, text=True, check=True).stdout)
+        good = {path: document["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]["example"]
+                for path in ("/v1/meta", "/v1/relays")}
+        problem = {"format": "bigbrotr.problem/1", "type": "/docs/problems#token-required", "title": "A token is required",
+                   "status": 401, "detail": "no token", "fix": ["send one"]}
+        given = {}  # path: (statuses in the order of the requests, body)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                statuses, body = given[self.path.partition("?")[0]]
+                body = json.dumps(body).encode()
+                self.send_response(statuses.pop(0) if len(statuses) > 1 else statuses[0])
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        less = {key: value for key, value in good["/v1/relays"].items() if key != "next"}
+        for what, meta, relays, comment, reason in (
+                ("both fit", ([200], good["/v1/meta"]), ([200], good["/v1/relays"]), "", None),
+                ("a token that is new", ([401, 200], good["/v1/meta"]), ([200], good["/v1/relays"]), "", None),
+                ("an error that the page names", ([401], problem), ([200], good["/v1/relays"]), "  # 401", None),
+                ("a key less", ([200], good["/v1/meta"]), ([200], less), "",
+                 "page.md:4: the answer of GET /v1/relays does not fit openapi.json: the document: the key next is missing"),
+                ("a value of another type", ([200], {**good["/v1/meta"], "as_of_ms": "soon"}), ([200], good["/v1/relays"]), "",
+                 "page.md:4: the answer of GET /v1/meta does not fit openapi.json: as_of_ms: \"soon\" is no integer")):
+            with self.subTest(what):
+                given.update({"/v1/meta": meta, "/v1/relays": relays})
+                folder = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
+                self.addCleanup(shutil.rmtree, folder)
+                (folder / "SUMMARY.md").write_text("# Summary\n\n- [Page](page.md)\n")
+                url = "http://127.0.0.1:%d/v1" % server.server_address[1]
+                (folder / "page.md").write_text(
+                    "# Page\n\n<!-- test: run:install -->\n```sh\ncurl -s %s/meta%s\ncurl -s \"%s/relays?limit=2\"\n```\n"
+                    % (url, comment, url))
+                blocks = {}
+                for _, where, command in guide.session_commands(folder):
+                    blocks.setdefault(where, []).append(command)
+                (folder / "run").mkdir()
+                error = session.play(list(blocks.items()), folder / "run", {"PATH": os.environ["PATH"]}, None, "none:", document)
+                self.assertEqual(error, reason)
+
+    def test_an_address_of_the_api_has_the_operation_that_answers_it(self):
+        # The source of truth: the routes of docs/spec/api.md, where a relay is its URL with a `/` in the place of `://`.
+        paths = ["/v1/events", "/v1/events/count", "/v1/events/{id}", "/v1/relays/{relay}", "/v1/relays/{relay}/checks"]
+        document = {"paths": {path: {"get": path} for path in paths}}
+        for line, path in (
+                ("curl -s http://127.0.0.1:7070/v1/events?limit=2", "/v1/events"),
+                ("curl -s 'http://127.0.0.1:7070/v1/events/count?kinds=1'", "/v1/events/count"),
+                ("curl -s http://127.0.0.1:7070/v1/events/00ff  # 404", "/v1/events/{id}"),
+                ('curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relays/wss/a.example/x', "/v1/relays/{relay}"),
+                ("curl -s https://a.example/v1/relays/wss/a.example/checks", "/v1/relays/{relay}/checks"),
+                ("curl -sI https://a.example/", None)):
+            with self.subTest(line):
+                asked = answers.asked(line)
+                self.assertEqual(asked and answers.operation(document, *asked), path)
 
 
 class Build(unittest.TestCase):

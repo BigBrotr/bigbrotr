@@ -1,0 +1,90 @@
+# How relays are found and checked
+
+One role, the `census`, keeps the list of the relays, tests each one, and says which are up. It runs beside the collection and
+needs nothing from you:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr status census
+```
+
+## How it finds relays
+
+- the list that comes with the program, and the relays that you add
+- the relay lists (kind 10002) and the relay hints in the events that it stores
+- what other monitors publish (NIP-66)
+- lists of relays on the web, when you name them in `directories` under `[census]`
+
+With `relays = "discovered"` each relay that answers is collected from. With a list of URLs, the others are known and checked, and
+nothing is read from them. `./bigbrotr relay discover` reads the stored events for new addresses now.
+
+**Two addresses of one relay.** `wss://relay.example.com` and `wss://relay.example.com/nostr` are often one relay. The census asks
+both for the same events, and counts them as one when the answers agree. When it is wrong, say so with
+`./bigbrotr relay alias`: `--of` names the relay that an address belongs to, and `--none` makes it a relay of its own.
+
+## What it checks
+
+| Check | How often | What you learn |
+|---|---|---|
+| open and read | every 30 minutes; every 2 hours while live events come | whether it answers, and how fast |
+| the document of the relay (NIP-11) | every 6 hours | its software, its limits, what it asks for |
+| certificate, addresses | every 6 hours | when the certificate ends, whether it has IPv6 |
+| country and network | with the databases that you give | where the address is; for a content network (CDN) it is the edge, not the relay |
+| write, stored, retained | once a day, when you turn it on | whether it takes an event of a stranger and keeps it |
+
+`./bigbrotr relay show` with a URL has the newest results, and `--checks` all of them.
+
+**up, down, unknown.** A relay is `down` after some checks with no answer, one after the other. When many relays fail at the same moment, the
+fault is on your side: then the census judges nothing. A relay that refuses you is "refuses this installation", and never `down`.
+
+## The test that writes { #write-probe }
+
+Only a write shows whether a relay keeps an event. It is off, because it sends something to others: one small event a day (kind
+30078) to each relay, in the place of the one before, with an end date. It has a key of its own, so that it never carries the name of
+the installation:
+
+<!-- test: run:install -->
+```sh
+./bigbrotr key new probe
+```
+
+Then set `write_probe = true` under `[census]` in `bigbrotr.toml`, and apply as every change:
+
+<!-- test: run:install -->
+```sh
+sed -i 's|^# write_probe = .*|write_probe = true|' bigbrotr.toml
+./bigbrotr config check
+./bigbrotr config env && docker compose up -d
+```
+
+An `OK` of a relay is no proof. The test reads the event back at once, and again a day later.
+
+## Say who you are { #identity }
+
+A relay operator who sees you in a log can only ask, slow you down or block you. An address makes the first one possible. Under
+`[identity]` in `bigbrotr.toml`:
+
+```toml
+name = "Example Observatory"
+contact = "mailto:relays@example.org"
+```
+
+`contact` goes into the `User-Agent` of every request. Without it relays see `bigbrotr`, its version and the page
+[for relay operators](https://bigbrotr.com/operators).
+
+## Publish what you measure (NIP-66) { #publish }
+
+Clients and other monitors read these events to choose relays. Under `[census.publish]`:
+
+```toml
+enabled = true
+relays = ["wss://relay.example.org"]
+```
+
+`./bigbrotr config check` then has a part `publication`: how many events a day go out, to which relays, and signed with which key.
+From then on there is one event an hour for each relay that is up, and none for one that is down. What the events say, and what they do
+not: [NIP-66 at BigBrotr](https://bigbrotr.com/nip66/). With `extended = true` they also have
+[the tags of `bigbrotr-1`](https://bigbrotr.com/nip66/bigbrotr-1/).
+
+Ask the operator of a relay before you send hundreds of events an hour to it. With `relays` empty the events are only on
+[your own relay](outbound.md#what-it-serves). They are signed with the identity key: `./bigbrotr key show` prints its `npub`.
