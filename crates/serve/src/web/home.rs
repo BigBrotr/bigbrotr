@@ -106,10 +106,11 @@ pub(super) async fn home(
     if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
         let hours = async {
-            let has_hours = collects && known.day().is_none();
-            has_hours
-                .then_some(app.installation.hours(Last::Day).await.ok())
-                .flatten()
+            // from the first closed day on, its events by day stand there
+            if !collects || known.day().is_some() {
+                return None;
+            }
+            app.installation.hours(Last::Day).await.ok()
         };
         let (status, sightings, hours) =
             tokio::join!(app.installation.status(), q.sightings(), hours);
@@ -845,7 +846,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
     }
     let is_known = doc.scope == RelayScope::Known;
     let (of_these, rest) = match is_known {
-        true => (" that the census checks", "&scope=known"),
+        true => (" checked by the census", "&scope=known"),
         false => ("", ""),
     };
     let words = format!(

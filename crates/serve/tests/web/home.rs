@@ -325,8 +325,8 @@ async fn home_change_lines() {
     for wanted in [
         "58.2 M",
         "up 4.0 % on October (56.0 M)",
-        "392 k",
-        "down 2.0 % on October (400 k)",
+        "392.0 k",
+        "down 2.0 % on October (400.0 k)",
     ] {
         assert!(
             text.replace('\u{a0}', " ").contains(wanted),

@@ -332,7 +332,7 @@ async fn home_by_shape() {
         [("Relays up, now".to_owned(), "2".to_owned())],
         "{text}"
     );
-    let of = format!("of {} that the census checks, 1 down", count(&doc["total"]));
+    let of = format!("of {} checked by the census, 1 down", count(&doc["total"]));
     assert!(text.contains(&of), "{of}: {text}");
     assert!(page.iter().any(|tag| tag.get("href") == Some(counts)));
     let link = page
