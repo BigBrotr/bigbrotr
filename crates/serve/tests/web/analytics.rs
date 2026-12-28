@@ -176,6 +176,7 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, target: &str) -
             "network" => "tor",
             "group_containment" | "author_share" | "relay_share" => "0.5",
             "group_min_shared" => "1000",
+            "largest" => "30",
             "as_of" => "2026-12-09",
             _ => "2026-11",
         };

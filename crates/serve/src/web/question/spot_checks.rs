@@ -299,10 +299,16 @@ impl Answers {
         let (from, to) = self.own.span(&read.doc.range, Period::Month);
         let of = self.ask.relay.as_ref();
         let of = of.map(|url| format!(" AND relay = {}", fmt::sql_text(url.as_str())));
+        let order = match self.ask.sort {
+            _ if self.ask.relay.is_some() => "month",
+            SpotCheckSort::NotServedShare => "announced_not_served_share DESC NULLS LAST",
+            SpotCheckSort::ServedShare => "claimed_absent_served_share DESC NULLS LAST",
+            SpotCheckSort::Relay => "relay",
+        };
         // the view has the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {
             format!(
-                "SELECT relay, month, announced_not_served_share, announced_served + announced_not_served AS listed,\n       claimed_absent_served_share, claimed_absent_served + claimed_absent_not_served AS absent\nFROM bb.id_checks\nWHERE month >= '{}' AND month <= '{}'{}\nORDER BY announced_not_served_share DESC NULLS LAST",
+                "SELECT relay, month, announced_not_served_share, announced_served + announced_not_served AS listed,\n       claimed_absent_served_share, claimed_absent_served + claimed_absent_not_served AS absent\nFROM bb.id_checks\nWHERE month >= '{}' AND month <= '{}'{}\nORDER BY {order}",
                 fmt::day(from),
                 fmt::day(to),
                 of.unwrap_or_default()

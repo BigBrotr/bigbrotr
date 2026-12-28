@@ -301,10 +301,8 @@ fn matrix(month: &str, doc: &OverlapDoc) -> Option<chart::Chart> {
         })
         .collect();
     let month = month_said(month);
-    let what = format!(
-        "The {} relays with the most events of {month}, against each other",
-        lines.len()
-    );
+    // one that shares no event with the others has no pair, so it is not here
+    let what = format!("The largest relays of {month} that share events, against each other");
     let frame = Frame {
         id: "matrix",
         what: &what,
@@ -332,6 +330,7 @@ impl Pairs {
                 "10000",
             ),
             own.field("relay", "Only the pairs of the relay", "wss://nos.lol"),
+            own.field("largest", "Only the pairs of so many largest relays", "30"),
             own.field("relay_a", "One pair: the relay", "wss://relay.damus.io"),
             own.field("relay_b", "One pair: with the relay", "wss://nos.lol"),
         ]);
