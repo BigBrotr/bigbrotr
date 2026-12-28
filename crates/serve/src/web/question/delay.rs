@@ -189,7 +189,7 @@ impl Asks for Delays {
 }
 
 /// `under 64 s`: the end of the step.
-fn under(bounds: Option<DelayBounds>) -> Html {
+pub(super) fn under(bounds: Option<DelayBounds>) -> Html {
     let Some(bounds) = bounds else {
         return state::unknown("no live arrival");
     };
@@ -471,8 +471,8 @@ impl Delays {
                 .own
                 .to(&["cursor"], &[("kinds", &item.kind.to_string())]);
             vec![
-                Cell::name(&kind_said(item.kind), Some(href)),
-                fmt::number(item.events_live).into(),
+                Cell::name(&kind_said(item.kind), context.kind(item.kind)),
+                Cell::counted(fmt::number(item.events_live), href),
                 under(item.p50_s).into(),
                 under(item.p95_s).into(),
             ]

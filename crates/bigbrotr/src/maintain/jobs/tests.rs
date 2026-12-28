@@ -1512,6 +1512,51 @@ async fn locators_after_a_restore() {
     new_host.clean().await;
 }
 
+// maintain::a_stopped_prune_ends_at_a_tick. Property: the first tick that finds a removal of an author that a kill stopped
+// starts the job that ends it, also while bulk work has no go-ahead, and no table has a row of the author then; while a
+// process holds the lock of the removals no job starts. Source of truth: docs/spec/data.md#stays-removed; the rows of
+// `prune_log`, `events` and `author_kind`.
+#[tokio::test]
+async fn a_stopped_prune_ends_at_a_tick() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let stored = synthetic_at(5, JANUARY);
+    Box::pin(import(&db, [block(&stored)])).await;
+    let author = stored[0].pubkey;
+    let key = hex::encode(author.0);
+    let of_author = format!("unhex('{key}')");
+    let counted = format!(
+        "INSERT INTO author_kind (pubkey, kind, n, first_ca, last_ca, first_ins) VALUES ({of_author}, 1, 5, 1, 2, {TODAY})"
+    );
+    db.clickhouse().query(&counted).execute().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (started, now) = until_idle(&mut m, NOW).await;
+    assert!(!started.contains(&"prune"), "{started:?}");
+    let stopped = prune::apply_with(db.store(), Action::Author(author), Hooks::killed(1)).await;
+    stopped.unwrap();
+
+    // Of the process that runs it, as far as maintain can see.
+    let runs = |function: &str| format!("SELECT {function}(hashtext('prune')::bigint)");
+    let pg = db.postgres();
+    pg.batch_execute(&runs("pg_advisory_lock")).await.unwrap();
+    assert_eq!(step(&mut m, now).await, None);
+    pg.batch_execute(&runs("pg_advisory_unlock")).await.unwrap();
+    let ended = async {
+        let mut now = now + TICK_MS;
+        while step(&mut m, now).await != Some("prune") {
+            now += TICK_MS;
+        }
+    };
+    within("the job of a stopped prune", ended).await;
+    let left = format!(
+        "SELECT assumeNotNull((SELECT count() FROM events WHERE pubkey = {of_author})), \
+                assumeNotNull((SELECT count() FROM author_kind WHERE pubkey = {of_author})), \
+                assumeNotNull((SELECT countIf(state = 'running') FROM prune_log FINAL))"
+    );
+    let left: (u64, u64, u64) = db.clickhouse().query(&left).fetch_one().await.unwrap();
+    assert_eq!(left, (0, 0, 0));
+}
+
 // maintain::queued_locator_is_rebuilt. Property: a queued job row `rebuild:id_index` waits while bulk work has no
 // go-ahead, and with one it runs once: `id_index` has the row of each event again and the row is `done`. While another
 // process holds the lock of that rebuild, as `bigbrotr rebuild id_index` does, the row waits and is tried again a minute

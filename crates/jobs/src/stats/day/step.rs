@@ -666,6 +666,7 @@ async fn in_place(
     cells: &[Cell],
     limits: Limits,
 ) -> Result<(), Error> {
+    let removals = removals(job, step).await?;
     let next = made(job, session, step, days, cells, limits, Source::RECORD).await?;
     if step.relays {
         // Another map loaded meanwhile: some of these rows can count by it.
@@ -680,13 +681,13 @@ async fn in_place(
     match step.place {
         Place::Attach => {
             session.prove().await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Once => {
             session
                 .change(job, step.table, |row| row.state = State::Failed)
                 .await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Whole => {
             session.prove().await?;
@@ -696,9 +697,9 @@ async fn in_place(
                 session
                     .change(job, step.table, |row| row.state = State::Failed)
                     .await?;
-                keep_sources(session, step).await?;
+                keep_sources(session, step, removals).await?;
             }
-            place::exchange(job.store, next).await?;
+            place::exchange(job.store, next, days.1.into()).await?;
         }
     }
     session
@@ -885,10 +886,24 @@ pub(in crate::stats) async fn fill(
     }
 }
 
-/// The rebuilds of the tables that `step` reads, one number for each. `None`: one of them waits for its rebuild or is
-/// rebuilt now. It has the number of that rebuild already, and still the rows from before it, or not all of them.
-async fn sources(session: &Session, step: &Step) -> Result<Option<Value>, Error> {
-    let mut epochs = Vec::new();
+/// How many removals of an author have ended. One takes the rows of the author out of both tables that `relay_declared`
+/// reads, with no rebuild, and what they gave stays in it. The rows of another table rest on no row of an author who went:
+/// 0.
+pub(in crate::stats) async fn removals(job: Job<'_>, step: &Step) -> Result<i64, Error> {
+    if !matches!(step.fill, Fill::Declared) {
+        return Ok(0);
+    }
+    let sql =
+        "SELECT toInt64(count()) FROM prune_log FINAL WHERE what = 'author' AND state = 'done'";
+    let ended = run::read(job, sql, &[], "relay_declared.removals").await?;
+    Ok(ended.first().copied().unwrap_or(0))
+}
+
+/// The rebuilds of the tables that `step` reads, one number for each, and `removals`. `None`: one of them waits for its
+/// rebuild or is rebuilt now. It has the number of that rebuild already, and still the rows from before it, or not all of
+/// them.
+async fn sources(session: &Session, step: &Step, removals: i64) -> Result<Option<Value>, Error> {
+    let mut epochs = vec![removals];
     for table in step.after {
         let row = derived::get(&session.pg, table).await?;
         if row
@@ -897,7 +912,7 @@ async fn sources(session: &Session, step: &Step) -> Result<Option<Value>, Error>
         {
             return Ok(None);
         }
-        epochs.push(row.map_or(0, |row| row.epoch));
+        epochs.push(row.map_or(0, |row| row.epoch.into()));
     }
     Ok(Some(epochs.into()))
 }
@@ -906,24 +921,31 @@ fn sources_of(step: &Step) -> String {
     format!("sources:{}", step.table)
 }
 
-/// Keeps the rebuilds of the tables that the rows of `step`, all of them counted now, rest on.
-pub(in crate::stats) async fn keep_sources(session: &Session, step: &Step) -> Result<(), Error> {
-    let sources = sources(session, step).await?.unwrap_or(Value::Null);
+/// Keeps the rebuilds of the tables that the rows of `step`, all of them counted now, rest on, and the `removals` from
+/// before the count: one that ended during it can have left rows of its author in it.
+pub(in crate::stats) async fn keep_sources(
+    session: &Session,
+    step: &Step,
+    removals: i64,
+) -> Result<(), Error> {
+    let sources = sources(session, step, removals).await?;
+    let sources = sources.unwrap_or(Value::Null);
     session.set_position(&sources_of(step), &sources).await
 }
 
-/// Whether no table that `step` reads was built again since the table of `step` was counted whole.
+/// Whether no table that `step` reads was built again, or lost an author, since the table of `step` was counted whole.
 pub(in crate::stats) async fn stands_on_sources(
+    job: Job<'_>,
     session: &Session,
     step: &Step,
 ) -> Result<bool, Error> {
-    let sources = sources(session, step).await?;
+    let sources = sources(session, step, removals(job, step).await?).await?;
     Ok(sources.is_some() && session.position(&sources_of(step)).await? == sources)
 }
 
 /// Fills `relay_declared_next`: the rows that the table has, and what the authors with a new pair or a new list since its
-/// last day give now, less what they gave then. In a rebuild, and when a table that it reads was built again, what every
-/// author gives.
+/// last day give now, less what they gave then. In a rebuild, and when a table that it reads was built again or lost an
+/// author, what every author gives.
 async fn declared(
     job: Job<'_>,
     session: &Session,
@@ -935,7 +957,7 @@ async fn declared(
     const OF_A_ROW: u64 = 8;
     let (d1, d2) = rows.days;
     let row = derived::get(&session.pg, step.table).await?;
-    let stands = d1 > 0 && stands_on_sources(session, step).await?;
+    let stands = d1 > 0 && stands_on_sources(job, session, step).await?;
     let counted = row.filter(|row| stands && row.state == State::Ok);
     let days = [
         ("d0", counted.as_ref().map_or(0, |row| row.done_ins).into()),

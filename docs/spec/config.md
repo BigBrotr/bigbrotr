@@ -1251,7 +1251,7 @@ Release: v0.3 (raise for new events), v0.4 (imports), v0.5 (`refetch`)
 
 The file never deletes. To declare is reversible; to destroy is explicit. A typing error in the file never deletes data. One key acts on stored rows, and it is off by default: `keep` removes the oldest months. No key acts on an event because its author took it back: only the command does ([Marked events](#marked)).
 
-Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)).
+Statistics count what was observed. `prune` and `keep` remove rows from the record and from the locators, not from the statistics tables. `prune` says so before it asks, and `bigbrotr rebuild <table> --drop-removed` removes the pruned rows from a statistics table on request ([cli.md#rebuild](cli.md#rebuild)). Two exceptions: `--author` takes that author out of them ([data.md#stays-removed](data.md#stays-removed)), and `--import` starts their rebuild without the rows of that import.
 
 Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune`)
 
@@ -1290,7 +1290,7 @@ The file has no author or id filter. What `--author` or `--id` removed stays awa
 
 Each prune of a period leaves a `removed` marker ([data.md#prune](data.md#prune)). The marker is an input of the presence rule and of `bb.coverage`: a question about that period and that data answers `unknown` with the reason `removed` ([data.md#presence](data.md#presence)), never `absent`, "covered" or "zero". Sessions and census checks are never pruned, so past coverage stays readable.
 
-Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `prune::marked::rewrites_keep_statistics` (the same tables after `--provenance`, `--marked`, `--kinds [--to]`, `--id` and `--author`); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
+Tests: `prune_keeps_statistics` (after `prune --kinds`, `prune --before` and one `keep` round, every statistics table equals its value before, and the presence rule answers `unknown` with the reason `removed` for the pruned windows); `prune::marked::rewrites_keep_statistics` (the same tables after `--provenance`, `--marked`, `--kinds [--to]` and `--id`, and after `--author` without the rows of that author); `keep_removes_whole_months` (months removed by duration and by size, the size counting all ClickHouse data of the installation; [../EXIT.md#v0.4](../EXIT.md#v0.4) row 11).
 
 Release: v0.3 (`--before`), v0.5 (the other forms)
 

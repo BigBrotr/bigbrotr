@@ -405,7 +405,7 @@ pub(super) async fn next(
 }
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.
-async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
+pub(super) async fn any(store: &Store, table: &str, filter: &str) -> Result<bool, Error> {
     bulk::limited(store.clickhouse())
         .query(&format!(
             "SELECT count() > 0 FROM (SELECT 1 FROM {table} WHERE {filter} LIMIT 1)"

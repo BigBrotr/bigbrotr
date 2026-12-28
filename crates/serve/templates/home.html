@@ -5,12 +5,8 @@
 </div>
 {{ field }}
 <p class="hint">Never paste a secret key (<code>nsec</code>).</p>
-{%- if !tiles.is_empty() %}
-<div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="The headline numbers">
-  {%- for tile in tiles -%}
-  <div><p class="fig-label">{% if let Some(href) = tile.href %}<a href="{{ href }}">{{ tile.label }}</a>{% else %}{{ tile.label }}{% endif %}</p><p class="fig-num">{{ tile.value }}</p>{% if let Some(change) = tile.change %}<p class="fig-sub">{{ change }}</p>{% endif %}{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}{% if let Some(chart) = tile.chart %}{{ chart }}{% endif %}</div>
-  {%- endfor -%}
-</div>
+{%- if let Some(tiles) = tiles %}
+{{ tiles }}
 {%- endif %}
 {%- for notice in notices %}
 {{ notice }}

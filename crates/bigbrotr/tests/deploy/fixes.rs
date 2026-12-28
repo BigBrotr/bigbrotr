@@ -56,9 +56,8 @@ fn first_fix(doc: &Value, services: &[&str]) -> Option<String> {
 }
 
 /// Ends `services` by `docker compose HOW`, waits until `command` says so, and types the first repair that it prints,
-/// in a shell of the install folder: the fault ends, and every container is the one that it was.
-fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: &str) {
-    let before = containers(release);
+/// in a shell of the install folder: the fault ends. Returns the repair.
+fn repaired(release: &Release, how: &str, services: &[&str], command: &str) -> String {
     text(&release.compose(&[&[how], services].concat()), how);
     let mut fix = String::new();
     until(&format!("{command} names {services:?}"), || {
@@ -66,12 +65,23 @@ fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: 
         fix = found.clone().unwrap_or_default();
         found.is_some()
     });
+    if services.len() > 1 {
+        let verdict = answer(release, "status")["verdict"].clone();
+        assert_eq!(verdict["fix"], serde_json::json!([fix]), "{verdict}");
+    }
     let typed = release.command("sh", &["-c", &fix]).output().unwrap();
     text(&typed, &fix);
     until(&format!("{fix} ends the fault of {services:?}"), || {
         let doc = answer(release, command);
         first_fix(&doc, services).is_none() && !doc.to_string().contains("roles_stopped")
     });
+    fix
+}
+
+/// The same, and every container is the one that it was.
+fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: &str) {
+    let before = containers(release);
+    let fix = repaired(release, how, services, command);
     assert_eq!(containers(release), before, "{services:?}: {fix}");
 }
 
@@ -87,13 +97,17 @@ fn installed() -> Release {
 
 /// Property: with the roles stopped, and with a role that ended with no clean stop, the first repair that the command
 /// prints, typed as printed in the install folder, ends that fault, and no container of the installation has another
-/// id: not one of an engine, whose start again ends every other role. Source of truth: the ids that Docker gives, and
+/// id: not one of an engine, whose start again ends every other role. With `reader` stopped beside the roles, as an
+/// `up` that is cut short leaves them (docs/spec/deploy.md#cut-short), the one repair of `status` and that of `doctor`
+/// are the same, and `reader` runs again too. Source of truth: the ids and the state that Docker gives, and
 /// docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = installed();
     let [(roles, command), ..] = STOPPED;
+    text(&release.compose(&["stop", "reader"]), "stop reader");
     ended_and_repaired(&release, "stop", roles, command);
+    assert_eq!(release.inspect("reader")["State"]["Running"], true);
     ended_and_repaired(&release, "kill", &["collect"], "status");
 }
 
@@ -107,9 +121,11 @@ fn each_printed_repair_repairs_an_engine() {
     }
 }
 
-/// Property: the same for ClickHouse and the roles with a change of the memory and of the part of PostgreSQL that waits,
-/// which a plain `up -d` of one role would bring to both engines; `status` names them among those that do not run the file. The repair of that
-/// change is the one that makes containers again, and after it nothing waits. Source of truth: as above.
+/// Property: the same for ClickHouse with a change of the memory and of the part of PostgreSQL that waits, which a plain
+/// `up -d` of one role would bring to both engines; `status` names them among those that do not run the file. The repair
+/// of that change is the one that makes containers again, and after it nothing waits. With a change that waits and every
+/// role stopped, as an `up` that is cut short leaves them, the repair of the roles ends the change too
+/// (docs/spec/deploy.md#cut-short). Source of truth: as above.
 #[test]
 fn each_printed_repair_repairs_beside_a_change_that_waits() {
     let release = installed();
@@ -128,17 +144,21 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
     });
     assert_eq!(doc["config_applied"], false, "{doc}");
 
-    let [roles, clickhouse, _] = STOPPED;
-    for (services, command) in [clickhouse, roles] {
-        ended_and_repaired(&release, "stop", services, command);
-    }
+    let [(roles, command), (clickhouse, _), _] = STOPPED;
+    ended_and_repaired(&release, "stop", clickhouse, command);
     for fix in doc["config_fix"].as_array().unwrap() {
         let fix = fix.as_str().unwrap();
         let fix = fix.replace("bigbrotr config", "./bigbrotr config");
         let typed = release.command("sh", &["-c", &fix]).output().unwrap();
         text(&typed, &fix);
     }
-    until("the change is applied", || {
-        answer(&release, "status")["config_applied"] == true
-    });
+    let applied = || answer(&release, "status")["config_applied"] == true;
+    until("the change is applied", applied);
+
+    set(&release, "since", "\"20 days\"");
+    release.bigbrotr(&["config", "env"]);
+    let before = containers(&release);
+    repaired(&release, "stop", roles, command);
+    until("the repair of the roles applies the change", applied);
+    assert_ne!(containers(&release)["collect"], before["collect"]);
 }
