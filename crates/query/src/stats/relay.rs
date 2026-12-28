@@ -78,7 +78,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         day: date(day.into()),
         events,
     });
-    let days = frame.known(q, days.collect(), ("days", &[]), &mut missing);
+    let days = frame.known(q, days.collect(), ("days", &[]), &mut missing)?;
     let (from, to) = frame.months;
     let sql = format!(
         "SELECT month, kind, sum(n) AS events FROM bigbrotr.relay_kind_month FINAL WHERE relay = {id} \
@@ -93,7 +93,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         kind,
         events,
     });
-    let kinds = frame.known(q, kinds.collect(), ("kinds", &[]), &mut missing);
+    let kinds = frame.known(q, kinds.collect(), ("kinds", &[]), &mut missing)?;
 
     let mut kept = BTreeSet::new();
     let mut denominator = Denominator::None;
@@ -108,24 +108,27 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         rows.retain(|row| row.events() > 0);
         let of = rows.iter().map(|row| (row.month, row.as_of)).collect();
         kept.extend(frame.kept("seen_only_here", &of));
+        let table = ("seen_only_here", !runs.is_empty());
         let (items, coverage) = with_coverage(r, rows, frame.day).await?;
         denominator = coverage.slot;
         missing.0.extend(coverage.missing("seen_on_no_other"));
-        frame.known(q, items, ("seen_on_no_other", &[]), &mut missing)
+        let field = "seen_on_no_other";
+        frame.known_of_months(r, table, items, field, &mut missing).await?
     };
     // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
         let mut runs = runs(r, ("overlap", "month"), frame.months).await?;
         runs.retain(|month, _| !frame.not_recorded.contains(month));
-        pairs(r, Some(&relay), &runs, None, End::NONE).await
+        let found = pairs(r, Some(&relay), &runs, None, End::NONE).await?;
+        Ok((found, !runs.is_empty()))
     })
     .await?;
     missing
         .0
         .extend(word.map(|word| ("overlap".to_owned(), word)));
     let mut not_stored = Vec::new();
-    let overlap = overlap.and_then(|(pairs, not_counted)| {
+    let overlap = if let Some(((pairs, not_counted), is_counted)) = overlap {
         let of = pairs.iter().map(|p| (p.month, p.as_of)).collect();
         kept.extend(frame.kept("overlap", &of));
         let items = pairs.into_iter().map(|p| RelayOverlap {
@@ -140,11 +143,15 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         });
         not_stored = of_not_stored(not_counted);
         if not_stored.is_empty() {
-            frame.known(q, items.collect(), ("overlap", &[]), &mut missing)
+            let table = ("overlap", is_counted);
+            let items = items.collect();
+            frame.known_of_months(r, table, items, "overlap", &mut missing).await?
         } else {
             Some(items.collect())
         }
-    });
+    } else {
+        None
+    };
 
     // the days of the census are not insert days: its window ends at its own last day
     let word = (frame.day != frame.newest).then_some(MissingWord::NotKeptPerInsertDay);

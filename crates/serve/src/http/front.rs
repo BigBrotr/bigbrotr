@@ -63,8 +63,25 @@ impl<S: Sync> FromRequestParts<S> for Relay {
             .extensions
             .get::<Relay>()
             .cloned()
-            .ok_or_else(|| Problem::no_route("the path names no relay URL"))
+            .ok_or_else(|| no_relay(parts.uri.path()))
     }
+}
+
+/// `/v1/relays/damus`: the list that has the relays with this word in their URL.
+fn no_relay(path: &str) -> Problem {
+    let word = RELAY_PREFIXES.iter().find_map(|of| path.strip_prefix(of));
+    let word = word.and_then(|tail| tail.split('/').next());
+    let word = word.filter(|word| {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        !word.is_empty() && word.chars().all(is_plain)
+    });
+    let list = if path.starts_with("/v1/") {
+        "/v1/relays"
+    } else {
+        "/relays"
+    };
+    Problem::no_route("the path names no relay URL")
+        .with_fix(word.map(|word| format!("GET {list}?q={word}")))
 }
 
 /// On an answer with an error status whose page a handler wrote itself (`web::answer`).

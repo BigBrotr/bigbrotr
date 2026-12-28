@@ -11,6 +11,8 @@ mod common;
 mod csv;
 #[path = "read/discover.rs"]
 mod discover;
+#[path = "read/empty.rs"]
+mod empty;
 #[path = "read/event.rs"]
 mod event;
 #[path = "read/file_errors.rs"]

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use bigbrotr_core::doc::{ProblemField, quoted};
+use bigbrotr_core::near::near;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
@@ -180,11 +181,26 @@ enum Fields {
 }
 
 impl Fields {
+    /// The names, those of NIP-01 and NIP-50 first; a tag has none of them.
+    const NAMES: [&str; 14] = [
+        "ids",
+        "authors",
+        "kinds",
+        "since",
+        "until",
+        "limit",
+        "search",
+        "coordinates",
+        "arrived_since",
+        "arrived_until",
+        "month",
+        "relay",
+        "with",
+        "sort",
+    ];
+
     fn has(self, key: &str) -> bool {
-        const NOSTR: [&str; 7] = [
-            "ids", "authors", "kinds", "since", "until", "limit", "search",
-        ];
-        self == Fields::All || NOSTR.contains(&key) || tag_letter(key).is_some()
+        self == Fields::All || Self::NAMES[..7].contains(&key) || tag_letter(key).is_some()
     }
 }
 
@@ -397,7 +413,7 @@ impl Filter {
                     .ok_or("created_at or arrived_ms")?;
             }
             _ => {
-                let letter = tag_letter(key).ok_or(UNKNOWN)?;
+                let letter = tag_letter(key).ok_or_else(|| unknown(key))?;
                 let values = list(value, |v| v.as_str().map(str::to_owned))
                     .map_err(|e| e.words("a string"))?;
                 self.tags.insert(letter, values);
@@ -656,9 +672,15 @@ fn too_many() -> String {
     "more than 1,000 values".to_owned()
 }
 
-/// A key that is no field. A client cuts a URL at a plain `#`, so the filter of a tag never arrives.
-const UNKNOWN: &str =
-    "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin";
+/// Why `key` is no field: the field that it is near to, else the form of a tag. A client cuts a URL at a plain `#`, so
+/// the filter of a tag never arrives.
+fn unknown(key: &str) -> String {
+    match near(key, Fields::NAMES) {
+        Some(name) => format!("an unknown field; did you mean {name}?"),
+        None => "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin"
+            .to_owned(),
+    }
+}
 
 /// A string or a number of a filter as an error shows it (`quoted`).
 fn shown(value: &Value) -> Option<String> {

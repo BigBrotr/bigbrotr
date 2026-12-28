@@ -1386,8 +1386,10 @@ fn secret_path_is_only_in_the_list() {
             "{}",
             shown.text
         );
-        assert!(
+        // the summary of `--yes` has the relays, the one after the questions has not
+        assert_eq!(
             shown.text.contains("wss://relay.example.org/…"),
+            answers.is_empty(),
             "{}",
             shown.text
         );

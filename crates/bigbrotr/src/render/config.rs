@@ -38,6 +38,16 @@ const SUMMARY: usize = 12;
 /// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
 const KIND_ORIGIN: usize = 17;
 
+/// The style of a first screen: `summary` writes it.
+const FIRST: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+    detail: false,
+    cite: false,
+    width: WIDTH,
+};
+
 /// A file that is refused prints the count of its findings and them, and nothing that it would have decided.
 pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     let mut s = String::new();
@@ -55,20 +65,87 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     if style.quiet || !doc.errors.is_empty() {
         return s;
     }
-    header(&mut s, doc, style);
+    let is_first = is_first(style) && doc.kinds.is_empty();
+    if !is_first {
+        header(&mut s, doc, style);
+    }
     changes(&mut s, doc, style);
     if let Some(x) = &doc.exposed {
         exposed(&mut s, x, style);
     }
     apply(&mut s, doc, style);
     then(&mut s, doc, style);
-    if doc.kinds.is_empty() {
+    if is_first {
+        costs(&mut s, doc);
+        open(&mut s, doc, style);
+        s.push_str("more: bigbrotr config check -v\n");
+    } else if doc.kinds.is_empty() {
         effects(&mut s, doc, style);
         values(&mut s, doc, style);
     } else {
         kind_table(&mut s, doc, style);
     }
     s
+}
+
+/// On a terminal with no `-v`: what a stranger can reach, what the file costs and what is not set up. A pipe has every
+/// row.
+fn is_first(style: &Style) -> bool {
+    style.tty && !style.detail
+}
+
+/// The memory, the disk and the traffic that the file asks for, each in a line or two.
+fn costs(s: &mut String, doc: &ConfigCheckDoc) {
+    let (Some(c), Some(e)) = (&doc.collect, &doc.estimate) else {
+        return;
+    };
+    let style = &FIRST;
+    let memory = doc.values.iter().find(|v| v.key == "resources.memory");
+    if let Some(memory) = memory {
+        let whole = format!("{} for the whole installation", memory.written);
+        summary(s, style, "memory", &[whole]);
+    }
+    if !e.collects {
+        return;
+    }
+    let mut disk = vec![match (e.once(), e.monthly()) {
+        (Some(once), Some(month)) if e.history_bytes > Some(0) => {
+            format!("history {once} once, then {month} a month")
+        }
+        (Some(_), Some(month)) => format!("{month} a month"),
+        _ => "size unknown until 24 h of collection".to_owned(),
+    }];
+    if let Some(search) = &e.search
+        && let Some(once) = search.disk_bytes
+        && search.largest_text_bytes > Some(0)
+    {
+        disk.push(text_index(once, search.month_bytes, search.at_most));
+    }
+    let free = doc.files.as_ref().and_then(|f| f.free_bytes);
+    let mut room: Vec<String> = Vec::new();
+    room.extend(free.map(|free| format!("{} free now", disk_size(free))));
+    if let Some(months) = e.months_to_history_guard {
+        room.push(format!("history guard {}", runway(months)));
+    } else if free.is_some() && e.history_guard_bytes.is_some() {
+        room.push("less than history needs".to_owned());
+    }
+    if !room.is_empty() {
+        disk.push(room.join(DOT));
+    }
+    summary(s, style, "disk", &disk);
+    let mut traffic = vec![format!(
+        "live about {} a month",
+        about_bytes(c.live_month_bytes)
+    )];
+    let history = e.history_download.as_ref();
+    traffic.extend(history.map(|download| format!("history {}", download.total())));
+    if let Some(last) = traffic.last_mut() {
+        last.push_str(" (estimate)");
+    }
+    summary(s, style, "traffic", &traffic);
+    if let Some(keep) = &doc.keep {
+        summary(s, style, "keep", &keep_lines(keep));
+    }
 }
 
 /// `0 errors, 1 warning in bigbrotr.toml. The roles can run with it.`
@@ -133,9 +210,6 @@ fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         lines.push(format!(
             "hash {hash}{DOT}{set} set, every other one a default"
         ));
-        if !style.detail && doc.kinds.is_empty() {
-            lines.push("bigbrotr config check -v has them all".to_owned());
-        }
     }
     if let Some(since) = doc.collect_since_ms {
         lines.push(format!("collect has run since {} UTC", minute(since)));
@@ -312,6 +386,12 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if let Some(rank) = &doc.rank {
         ranking(s, rank, style);
     }
+    open(s, doc, style);
+}
+
+/// The notes, the targets of the alerts, what is not set up, and the files of the install folder: on the first screen
+/// only where something is wrong with them.
+fn open(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     for note in &doc.notes {
         summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
     }
@@ -332,7 +412,9 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             summary(s, style, "setup", &[format!("{gaps}{DOT}{how}")]);
         }
     }
-    if let Some(files) = &doc.files {
+    let is_wrong = |f: &&FilesPlan| !f.generated_current || !f.not_mounted.is_empty();
+    let files = doc.files.as_ref();
+    if let Some(files) = files.filter(|f| !is_first(style) || is_wrong(f)) {
         let lines = file_lines(files);
         if style.tty {
             summary(s, style, "files", &lines);
@@ -347,7 +429,17 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
     if style.tty {
         s.push_str("exposed\n");
     }
-    for (label, lines) in exposed_lines(x, style) {
+    for (label, mut lines) in exposed_lines(x, style) {
+        if is_first(style) {
+            // the numbers of a budget, and who gets the events of a party
+            let is_limit = ["one request", "one address", "all readers", "events"].contains(&label);
+            if is_limit {
+                continue;
+            }
+            if label == "relay" && lines.len() > 1 {
+                lines.pop();
+            }
+        }
         if !style.tty {
             let _ = writeln!(s, "exposed\t{label}\t{}", lines.join(" "));
             continue;

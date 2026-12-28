@@ -134,6 +134,12 @@ impl Store {
         self.postgres_run(Again::Always, |pg| own_events::counts(pg, now))
             .await
     }
+
+    /// `own_events::by_relay`.
+    pub async fn own_sends(&self, now: SystemTime) -> Result<Vec<own_events::RelaySends>, Error> {
+        self.postgres_run(Again::Always, |pg| own_events::by_relay(pg, now))
+            .await
+    }
 }
 
 /// The value of rank ⌈n/2⌉.

@@ -172,7 +172,7 @@ pub async fn relay_reach(
         let next = next.map(|t| frame.next([t.rank, t.id.into()]));
         let items = items(r, found, days, ask.min_checks).await?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &[]), &mut missing);
+        let items = frame.known(q, items, ("items", &[]), &mut missing)?;
         let params = RelayReachParams {
             days: ask.days,
             min_checks: ask.min_checks,
