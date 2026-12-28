@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::one_month::ByMonth;
+use super::one_month::{ByMonth, if_counted};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -101,11 +101,9 @@ impl Asks for NoneLeft {
                     kinds: Vec::new(),
                     ..self.ask.clone()
                 };
-                match stats::no_holder_left(q, &ask, all(), budget).await {
-                    // it waits for its count, and the months before it have none of the kind
-                    Err(ReadError::NoStatistics(_)) => None,
-                    kinds => Some((month, kinds)),
-                }
+                // while it waits, the months before it have none of the kind
+                let kinds = if_counted(stats::no_holder_left(q, &ask, all(), budget)).await;
+                kinds.transpose().map(|kinds| (month, kinds))
             }
             None => None,
         };

@@ -226,11 +226,11 @@ async fn rank_from_same_text() {
     // as printed: a reader of JSON can lose the last digit of a number
     let rows = shown.lines().map(|line| {
         let cells: Vec<&str> = line.split('\t').collect();
-        let [position, rank, pubkey, score] = cells[..] else {
+        let [position, rank, pubkey, "—", score] = cells[..] else {
             panic!("{line}")
         };
         format!(
-            "{{\"pubkey\":\"{pubkey}\",\"position\":{position},\"rank\":{rank},\"score\":{score}}}"
+            "{{\"pubkey\":\"{pubkey}\",\"name\":null,\"position\":{position},\"rank\":{rank},\"score\":{score}}}"
         )
     });
     let rows = rows.collect::<Vec<_>>().join(",");
@@ -295,7 +295,7 @@ async fn the_run_before_any_key() {
     assert_eq!(keys, by_position[..2]);
     let one = printed(&["rank", &by_position[1]], &env);
     assert!(
-        one.starts_with(&format!("2\t87\t{}\t0.35\t", by_position[1])),
+        one.starts_with(&format!("2\t87\t{}\t—\t0.35\t", by_position[1])),
         "{one}"
     );
 

@@ -1,0 +1,11 @@
+<table class="tbl rows wide"><thead><tr><th class="num">Authors</th>{% for name in columns %}<th class="num">{{ name|capitalize }}</th>{% endfor %}<th>Event</th><th>Kind</th><th>Its author</th></tr></thead><tbody>
+{%- for row in rows -%}
+<tr><td class="num" data-k="authors">{{ row.authors }}</td>{% for n in row.counts %}<td class="num" data-k="{{ columns[loop.index0] }}">{{ n }}</td>{% endfor %}
+{%- if let Some(of) = row.stored -%}
+<td class="w br"><a href="/events/{{ row.id }}">{% match of.content %}{% when Content::Text(text) %}<span class="stranger" lang="">{{ text }}</span>{% when Content::Not(why) %}{{ why }}{% endmatch %}</a>{% for mark in of.marks %}<span class="unit">&nbsp;· {{ mark }}</span>{% endfor %}</td><td data-k="kind">{{ of.kind }}{% if !of.kind_name.is_empty() %} <span class="unit">{{ of.kind_name }}</span>{% endif %}</td><td data-k="by">{% if let Some(author) = of.author %}<a class="d" href="{{ author.path() }}">{{ author.short() }}</a>{% endif %}</td>
+{%- else -%}
+<td class="w br">{{ fmt::short_id(row.id) }} <span class="muted">not in this record</span></td><td></td><td></td>
+{%- endif -%}
+</tr>
+{%- endfor -%}
+</tbody></table>
