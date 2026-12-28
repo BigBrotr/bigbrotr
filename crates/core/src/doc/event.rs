@@ -376,7 +376,8 @@ pub struct Transition {
     pub session: u64,
     /// The removal cause of a `gone`, computed at read time; null for `back`.
     pub cause: Option<RemovalCause>,
-    /// For `back`, how the audit read the relay: `req` got the event from it, `neg` got its id alone. Null for `gone`.
+    /// For `back`, how the session read the relay: `req` got the event from its pages; `neg` compared sets of ids, and got
+    /// the id alone, or a target of a deletion request by its id. Null for `gone`.
     #[serde(default)]
     pub method: Option<Method>,
 }

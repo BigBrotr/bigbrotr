@@ -571,13 +571,13 @@ async fn outbox_share_direct() {
 // Property: the newest requests to delete each say of what they name which relays did not return it when asked after the
 // request, which still gave it, which gave its id alone, and of which none is known: a transition before the request decides
 // nothing, the last one after it does, and with none a sighting that began since does. A `back` of a walk gave the event,
-// one of a set of ids announced it. A coordinate names the newest version up to the
-// request; an id that is not stored, one of another author and a request at `meta` name no event. Source of truth:
+// one of a set of ids announced it, and a horizon above the event is a removal. A coordinate names the newest version up
+// to the request; an id that is not stored, one of another author and a request at `meta` name no event. Source of truth:
 // docs/spec/api.md#res-author ("deletions") and the rows written here.
 #[tokio::test]
 async fn deletions_and_what_followed() {
     let db = database().await;
-    relays(&db, 1..=6).await;
+    relays(&db, 1..=8).await;
     let long = "[['d', 'draft:1']]";
     for (n, kind, days, tags) in [
         (1, 1, 30, TAGS),
@@ -610,7 +610,7 @@ async fn deletions_and_what_followed() {
         "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
     )
     .await;
-    // The note is on five relays from the start, and r5 gave it 2 days ago; the draft is on r1.
+    // The note is on six relays from the start, r8 gave it 8 days ago and r5 2 days ago; the draft is on r1.
     for (n, relay, ins) in [
         (1, 1, D - 30),
         (1, 2, D - 30),
@@ -618,6 +618,8 @@ async fn deletions_and_what_followed() {
         (1, 4, D - 30),
         (1, 5, D - 2),
         (1, 6, D - 30),
+        (1, 7, D - 30),
+        (1, 8, D - 8),
         (2, 1, D - 30),
     ] {
         seen(&db, n, relay, ins).await;
@@ -643,6 +645,19 @@ async fn deletions_and_what_followed() {
         )
         .await;
     }
+    // r7 and r8 hold nothing as old as the note since; so did r4, before the request
+    for (relay, days) in [(4, 12), (7, 5), (8, 3)] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+                 VALUES ({relay}, fromUnixTimestamp64Milli({}), 3, 'anon', 0, {}, 1, [])",
+                ago(days) * 1_000,
+                ago(29)
+            ),
+        )
+        .await;
+    }
     close(&db, D).await;
     let doc = author(&query(&db).await, A).await;
     let of = |target: &str, found: Option<(u8, u16)>, relays: Option<[u64; 4]>| DeletionTarget {
@@ -655,7 +670,7 @@ async fn deletions_and_what_followed() {
         not_known: relays.map(|[.., unknown]| unknown),
     };
     let targets = vec![
-        of(&id(1), Some((1, 1)), Some([1, 2, 1, 2])),
+        of(&id(1), Some((1, 1)), Some([3, 2, 1, 2])),
         of(&id(4), None, None),
         of(&id(9), None, None),
         of(&draft, Some((2, 30_023)), Some([0, 0, 0, 1])),

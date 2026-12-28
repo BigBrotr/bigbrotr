@@ -746,8 +746,10 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
                 .as_ref()
                 .is_some_and(|asked| asked.requests > 0),
             "Deletion requests: a relay counts as one that did not return the event when this installation asked it for \
-             the event after the request. A relay may never have got the request, and one that does not return an event \
-             can have dropped it for another reason.",
+             the event after the request, or when it holds nothing as old as the event any more. A relay may never have \
+             got the request, and one that does not return an event can have dropped it for another reason. Not known: \
+             no copy came since, and no audit says that the event is gone. The question on the deletion requests also \
+             counts what a relay answers when it is asked for the event by its id.",
         ),
         (
             doc.profile.is_some(),
