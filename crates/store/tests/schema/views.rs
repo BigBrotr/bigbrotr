@@ -482,8 +482,8 @@ async fn locator_rows(db: &TempDb) -> u64 {
 /// The most rows that bb.feed reads: 2 granules of events per event, and of by_time 4 blocks of one granule from each
 /// stream of the read in key order (measured 2: the block in the merge of the parts and the block that waits before
 /// it). A stream is a part, and 4 more because the 4 threads of reader split a large part. A part smaller than the 4
-/// blocks is read whole, so each copy of the newest rows counts. Source: the parts of by_time, and the granule of
-/// 1,024 rows of both tables (0001_record.sql).
+/// blocks is read whole, so each copy of the newest rows counts. Source: the parts of by_time, and the granules
+/// of the two tables (0001_record.sql): 256 rows of events, 1,024 of by_time.
 async fn feed_bound(db: &TempDb) -> u64 {
     let locators: u64 = db
         .clickhouse()
@@ -495,7 +495,7 @@ async fn feed_bound(db: &TempDb) -> u64 {
         .fetch_one()
         .await
         .unwrap();
-    2 * 100 * 1024 + locators
+    2 * 100 * 256 + locators
 }
 
 /// The rows of `sql` as `reader`, with the rows it read and its peak memory from the query log. The `QueryFinish` row
@@ -760,7 +760,7 @@ async fn lookups_do_not_grow_with_the_kind() {
     )
     .await;
     assert_eq!(one, &expected[..1]);
-    assert!(read_one <= 4 * 1024, "bb.event_by_id read {read_one} rows");
+    assert!(read_one <= 4 * 256, "bb.event_by_id read {read_one} rows");
     let bound = feed_bound(&db).await;
     assert!(
         read_small <= bound_small && read_large <= bound,
@@ -802,7 +802,7 @@ async fn lookups_do_not_grow_with_the_kind() {
 #[tokio::test]
 async fn tagged_reads_its_authors_only() {
     const T0: u64 = 1_734_000_000; // 2024-12-12
-    const GRANULE: u64 = 1_024; // of events; tags has 8,192
+    const GRANULE: u64 = 256; // of events; tags has 8,192
     let db = TempDb::new().await;
     let ch = db.clickhouse();
     let at = format!("{T0} - number * 11");

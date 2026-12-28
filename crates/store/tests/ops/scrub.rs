@@ -220,9 +220,9 @@ async fn sample_counts_a_damaged_row() {
 }
 
 // Property: a sample reads the granules of its places and nothing else, so its cost does not grow with the record: 20
-// rows of 200,000 in 2 parts are 20 places, so at most 20 granules, where a read of all the ids is 200. The rows of two
+// rows of 200,000 in 2 parts are 20 places, so at most 20 granules, where a read of all the ids is 782. The rows of two
 // samples are not the same ones. Source of truth: the rows that ClickHouse read (`system.query_log`), with the granule
-// of 1,024 rows of the DDL of `events`; the rows that this test wrote, each a bad id, so `bad_ids` names the sample.
+// of 256 rows of the DDL of `events`; the rows that this test wrote, each a bad id, so `bad_ids` names the sample.
 #[tokio::test]
 async fn sample_reads_its_places_only() {
     let db = TempDb::new().await;
@@ -264,7 +264,7 @@ async fn sample_reads_its_places_only() {
     assert_eq!(of_places.len(), 4, "one read for each part");
     let read: u64 = of_places.iter().sum();
     assert!(
-        read <= 2 * 20 * 1_024,
+        read <= 2 * 20 * 256,
         "two samples of 20 rows read {read} rows"
     );
 }

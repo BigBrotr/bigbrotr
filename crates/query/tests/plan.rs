@@ -508,6 +508,7 @@ async fn cheapest_path() {
         is_cheap &= chosen.rows <= 2 * best;
         table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.rows));
     }
+    eprintln!("TABLE {table:#?}");
     assert!(is_cheap, "{table:#?}");
 }
 
@@ -936,11 +937,12 @@ async fn budget_refuses_before_running() {
         tags: Vec::new(),
     };
     run(&db, &insert_events(&[note])).await;
-    many(&db, 5_000).await;
+    // the last granule of `events` has 226 of them
+    many(&db, 5_090).await;
     let q = query(&db).await;
     let reader = db.reader().await;
     let small = Budget {
-        max_rows_to_read: 1_000,
+        max_rows_to_read: 300,
         ..ANSWER
     };
     // `at_least`: under it the read would fit
@@ -954,7 +956,7 @@ async fn budget_refuses_before_running() {
         let budget = p.budget.unwrap();
         assert_eq!(
             (budget.max_rows_to_read, budget.max_time_ms),
-            (1_000, 3_600_000)
+            (300, 3_600_000)
         );
         let estimate = p.estimate.unwrap();
         assert_eq!(estimate.plan, plan);
@@ -970,18 +972,18 @@ async fn budget_refuses_before_running() {
         estimate.rows
     };
     // a page is refused at a slice of one second, a granule at least, over the three quarters that slices may take
-    let until = T0 + 4_999;
+    let until = T0 + 5_089;
     let mut versions = 0;
     for (json, plan, at_least) in [
         (
             format!(r#"{{"kinds": [1], "until": {until}}}"#),
             "by_time",
-            751,
+            226,
         ),
         (
             format!(r#"{{"authors": ["{A1}"], "kinds": [1], "until": {until}}}"#),
             "events_key",
-            751,
+            226,
         ),
         (
             format!(r#"{{"coordinates": ["30023:{A2}:a"]}}"#),
@@ -1060,7 +1062,7 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            131,
+            133,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
@@ -1068,8 +1070,8 @@ async fn budget_refuses_before_running() {
     // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
     // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
     // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
-    // never does, and 21 to the last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
-    // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
+    // never does, and 23 to the last granule of `events`, of 226 rows. `address`: one. The page of `ids` with
+    // `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
     // the range of `by_time`, its batch, then the bodies and their marks. A read by a few keys has no estimate
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.extend(["query by_time estimate"; 1 + 31]);
@@ -1082,7 +1084,7 @@ async fn budget_refuses_before_running() {
     expected.extend([paths[0]; 5]);
     expected.extend(paths.repeat(13));
     expected.extend(paths);
-    expected.extend([paths[0]; 1 + 21]);
+    expected.extend([paths[0]; 1 + 23]);
     let address = "query address estimate";
     expected.extend([address, address].repeat(2));
     expected.extend([

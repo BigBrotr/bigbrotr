@@ -819,7 +819,7 @@ async fn open_mutations(db: &TempDb) -> (u64, String) {
 
 /// A mutation of every row of the partition `p` of `events` that sleeps 2 ms per row: it holds the parts of the
 /// partition for 2 ms of engine time per row or until the test kills it, so an `OPTIMIZE … FINAL` of the partition
-/// waits for it, here 1 s. The engine reads a block of at most one granule (1,024 rows, about 2 s) and refuses a
+/// waits for it, here 1 s. The engine reads a block of at most one granule (256 rows, about 0.5 s) and refuses a
 /// block that asks for more than 3 s of sleep: such a mutation fails, is tried again and leaves gaps, so this returns
 /// only once the mutation has read rows and has no fail reason. The engine also passes the mutation over each part of
 /// the other partitions that was there before it (`untouched`): write those partitions after this.

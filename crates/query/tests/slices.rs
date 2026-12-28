@@ -112,7 +112,7 @@ async fn paths_equal_direct() {
 // Property: the slices leave a quarter of the budget to the bodies, so the newest page of a kind of many authors passes
 // where its whole range fits the budget and its bodies then would not; when the bodies do not fit what is left, the
 // page has as many as do. Source of truth: a direct query over `events`, and the rows of docs/spec/api.md
-// #read-paths: 98,000 in the range, 9,936 in its newest hour, 60,112 for the bodies.
+// #read-paths: 98,000 in the range, 9,936 in its newest hour, and a granule of 256 for each body, about 22,000.
 #[tokio::test]
 async fn bodies_keep_their_share() {
     let db = database().await;
@@ -130,14 +130,14 @@ async fn bodies_keep_their_share() {
         .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let bodies = rows(&reads.of(&db, "events").await);
-    assert!(bodies > 50_000, "{bodies}");
+    assert!(98_000 + bodies > 100_000, "{bodies}");
     // a budget for a part of the bodies: a shorter page, and the next one goes on after its last item
     let reads = Reads::from_now(&db).await;
     let short = q
-        .events(&f, Newest::OfAnyDate, None, budget(50_000))
+        .events(&f, Newest::OfAnyDate, None, budget(25_000))
         .await
         .unwrap();
-    assert!(rows(&reads.so_far(&db).await) <= 50_000);
+    assert!(rows(&reads.so_far(&db).await) <= 25_000);
     let ids = ids_of(&short);
     assert!((1..100).contains(&ids.len()), "{}", ids.len());
     let next = next_of(&short);

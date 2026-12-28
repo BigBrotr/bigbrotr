@@ -346,7 +346,7 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     let (last_of_other, _) = document(B1).await;
     // a count reads a locator alone; a page and the document of an author read rows of `events` by their whole key, whose
     // granule ends where the rows of other keys do
-    const GRANULES: u64 = 2 * 1_024;
+    const GRANULES: u64 = 2 * 256;
     let said = [was, is].map(|mut doc| {
         doc.as_object_mut().unwrap().remove("as_of_ms");
         doc
