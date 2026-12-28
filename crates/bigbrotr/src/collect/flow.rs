@@ -14,7 +14,7 @@
 //! governor row that carries it: the summary counts the socket states that those rows hold.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Deref;
@@ -446,7 +446,6 @@ pub(super) struct Steer {
     /// Wakes the history runner (`Steer::credit`).
     pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
-    pub(super) shares: Shares,
     /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
     cold_per_relay: u64,
     live: Live,

@@ -14,7 +14,7 @@ use bigbrotr_census::installation::Installation;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_net::addr::{CdnRanges, Kind};
+use bigbrotr_net::addr::{CdnRanges, Kind, Reach};
 use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Rate, Server};

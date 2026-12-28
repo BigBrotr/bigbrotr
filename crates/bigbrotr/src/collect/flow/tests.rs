@@ -26,6 +26,7 @@ use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::disk;
 use bigbrotr_store::engines::LastLook;
 use bigbrotr_store::governor::{self, Live};
+use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{
     self as store_migrations, CLICKHOUSE, Files, Migration, Options, POSTGRES,
@@ -1104,7 +1105,6 @@ impl Role {
         let flow = super::super::governed_flow(
             (limits, board.clone()),
             Arc::clone(&actors),
-            shares,
             (out, watch::channel(()).0),
             (rows, refused_rx),
             &store_metrics,

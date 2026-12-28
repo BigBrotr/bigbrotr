@@ -548,7 +548,6 @@ impl Inputs<'_> {
             governed_flow(
                 (governed, board.clone()),
                 Arc::clone(&actors),
-                shares.clone(),
                 (chain_out, wake),
                 (rows, refused_rx),
                 &handles.store,
@@ -966,7 +965,6 @@ pub(super) fn shared<R>(
 fn governed_flow(
     (limits, board): (governor::Limits, rows::Board),
     actors: flow::Actors,
-    shares: flow::Shares,
     (chain, wake): (flow::ChainOut, watch::Sender<()>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,

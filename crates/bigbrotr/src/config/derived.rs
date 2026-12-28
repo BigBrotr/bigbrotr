@@ -2,8 +2,6 @@
 //! docs/spec/flow.md#permits). Pure functions of their inputs, so a case table can give them any rate of events, also
 //! one that the file cannot name.
 
-use std::time::Duration;
-
 use bigbrotr_net::walk::{EVENT_BYTES_START, PAGE_START};
 
 use super::estimate::index_need;

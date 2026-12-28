@@ -9,8 +9,7 @@ use bigbrotr_replay::fixtures;
 
 use super::neg::verdicts;
 use super::*;
-use crate::collect::flow::{Sample, Shares, Steer};
-use crate::collect::governor::Live;
+use crate::collect::flow::{Sample, Shares};
 
 /// `relays = "discovered"` with a live budget of `live` and the history floor.
 fn discovered(live: usize) -> Wiring {
