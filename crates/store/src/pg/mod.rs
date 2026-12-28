@@ -8,7 +8,7 @@ mod shared;
 
 pub(crate) use shared::{Again, Ended, Shared, Timeouts, server_end};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
-use tokio_postgres::{Client, GenericClient};
+use tokio_postgres::{Client, GenericClient, Row};
 
 use crate::writer::{Ack, Change, Epoch, Lane};
 use crate::{Error, Store, pg_error, registry};
@@ -191,6 +191,22 @@ impl Store {
     pub async fn relays(&self) -> Result<Vec<Registered>, Error> {
         self.postgres_run(Again::Always, |pg| async move { registered(pg).await })
             .await
+    }
+
+    /// The relays that the last run of collect took out of live for `transfer_per_month` (docs/spec/flow.md#live-cap).
+    pub async fn out_for_traffic(&self) -> Result<BTreeSet<RelayId>, Error> {
+        let at = "read the relays out of live";
+        let why = relay_status::RevisitReason::TrafficLimit.as_str();
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                let sql = "SELECT relay FROM relay_status WHERE revisit_reason = $1";
+                pg.query(sql, &[&why]).await.map_err(pg_error(at))
+            })
+            .await?;
+        let relay = |r: &Row| r.try_get::<_, i32>(0).map_err(pg_error(at));
+        rows.iter()
+            .map(|r| Ok(RelayId(u32::try_from(relay(r)?).unwrap_or(0))))
+            .collect()
     }
 
     /// What collect stored of each relay of `relays` that has a `relay_status` row, in relay order: the probe fields

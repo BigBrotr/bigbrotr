@@ -298,6 +298,7 @@ fn loaded() -> Loaded {
         traffic: TrafficPlan {
             bandwidth_bytes_per_s: None,
             transfer_per_month_bytes: None,
+            live_relays: None,
         },
         filters: FilterPlan {
             live_kinds: None,
