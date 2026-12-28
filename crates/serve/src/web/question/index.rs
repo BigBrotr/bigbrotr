@@ -40,8 +40,10 @@ const THEMES: [Theme; 9] = [
 ];
 
 /// Why the answer of a question by month is not there yet.
-const OF_A_MONTH: &str =
-    "it is the number of a whole month, and is counted after the end of the month";
+const OF_A_MONTH: &str = "the number of a whole month is counted after the end of the month";
+
+/// A reason of so many rows stands once, over the table.
+const SHARED: usize = 3;
 
 const HOW: [&str; 2] = [
     "The answer now is that of the last month that has ended, as this installation counted it after its last closed day.",
@@ -76,8 +78,10 @@ struct Row {
     href: Option<String>,
     /// The answer now, or the word in its place.
     now: Html,
-    /// Why there is none.
+    /// Why there is none, where the page does not say it over the table.
     why: Option<String>,
+    /// Where the answer of a question with no page is.
+    elsewhere: Option<Html>,
     /// The small line of its newest months.
     line: Option<Html>,
     change: Html,
@@ -97,6 +101,8 @@ struct Index {
     page: Page,
     title: Html,
     notice: Option<Html>,
+    /// Each word that stands in many rows, and why.
+    reasons: Vec<(Html, String)>,
     groups: Vec<Group>,
 }
 
@@ -119,7 +125,20 @@ impl Index {
 /// Why a question has no number.
 struct Silent {
     label: &'static str,
-    why: String,
+    /// None where the notice of the page says it.
+    why: Option<String>,
+}
+
+/// Where the answer of a question with no page is.
+#[derive(Template)]
+#[template(
+    source = r#"no page yet: {% if let Some(document) = document %}<a href="{{ document }}">its document</a> or {% endif %}<code>bigbrotr stats {{ question }}</code>"#,
+    ext = "html"
+)]
+struct Elsewhere<'a> {
+    /// None where this serve has no answer of it.
+    document: Option<String>,
+    question: &'a str,
 }
 
 pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, Problem> {
@@ -147,8 +166,15 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
                 }
                 None => missing::reason(*word, part, &here).text,
             };
+            let is_next = why == missing::FIRST_COUNT;
             // the label says "after the next count"
-            let label = if is_of_week { "not yet" } else { word.label() };
+            let label = if *word == MissingWord::NotYet && !is_next {
+                "not yet"
+            } else {
+                word.label()
+            };
+            // the notice has the hour of the first count
+            let why = (!is_next || doc.first_count.is_none()).then_some(why);
             silent.insert(question, Silent { label, why });
         }
     }
@@ -157,7 +183,9 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
     if let Some(kinds) = at_meta(&visit, deletions) {
         silent.entry(deletions).or_insert_with(|| Silent {
             label: MissingWord::NotMeasured.label(),
-            why: format!("{kinds} at the level meta, without the tags that name what to delete"),
+            why: Some(format!(
+                "{kinds} at the level meta, without the tags that name what to delete"
+            )),
         });
     }
     let base = Page {
@@ -335,6 +363,17 @@ fn page(
         at.and_then(|at| lines.lines.get(at)).cloned()
     };
 
+    let reason_of = |item: &IndexItem| {
+        let silent = silent.get(&*item.question);
+        let silent = silent.filter(|_| item.now.is_none())?;
+        Some((silent.label, silent.why.as_deref()?))
+    };
+    let mut reasons: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for reason in doc.items.iter().filter_map(reason_of) {
+        *reasons.entry(reason).or_default() += 1;
+    }
+    reasons.retain(|_, rows| *rows >= SHARED);
+
     let row = |item: &IndexItem| {
         let path = format!("{INDEX}/{}", item.question);
         let href = if item.links.self_.is_some() {
@@ -369,22 +408,32 @@ fn page(
             .is_some();
         let nowhere = if is_counted {
             "none in the last two months: see its page"
+        } else if item.links.self_.is_none() {
+            "no single number: see the page of each relay"
         } else if href.is_some() {
             "no single number: see its page"
         } else {
             "no single number"
         };
+        let elsewhere = href.is_none().then(|| {
+            let document = item.links.self_.clone().filter(|_| silent.is_none());
+            Html::of(&Elsewhere {
+                document: document.and_then(|document| context.json(document)),
+                question: &item.question,
+            })
+        });
         Row {
             asks: item.asks.clone(),
             href,
+            elsewhere,
             now: match (&item.now, silent) {
                 (Some(now), _) => answer(item, now),
                 (None, Some(silent)) => state::unknown(silent.label),
                 (None, None) => Html::text(nowhere),
             },
-            why: silent
-                .filter(|_| item.now.is_none())
-                .map(|silent| silent.why.clone()),
+            why: reason_of(item)
+                .filter(|reason| !reasons.contains_key(reason))
+                .map(|(_, why)| why.to_owned()),
             line: line_of(item),
             change: change.unwrap_or_default(),
             complete: item
@@ -403,6 +452,7 @@ fn page(
                 href: Some(context.to(path, rest)?),
                 now: Html::default(),
                 why: None,
+                elsewhere: None,
                 line: None,
                 change: Html::default(),
                 complete: None,
@@ -431,6 +481,10 @@ fn page(
         }
         .into(),
         notice,
+        reasons: reasons
+            .keys()
+            .map(|(label, why)| (state::unknown(label), (*why).to_owned()))
+            .collect(),
         groups,
         page: Page {
             place: Some(Place::Statistics),
@@ -469,6 +523,20 @@ mod tests {
             let row = format!("| {name} | `{token}` |");
             let at = spec[from..].find(&row);
             from += at.unwrap_or_else(|| panic!("{row}, after {from}"));
+        }
+    }
+
+    // Property: a question whose page this serve does not have is no plain text: its row has the command of its answer.
+    // Source of truth: the golden document of docs/spec/api.md#res-stats-index, and a serve with no page.
+    #[test]
+    fn a_question_with_no_page_says_where_its_answer_is() {
+        let doc = include_str!("../../../../core/tests/golden/stats-1.json");
+        let doc: StatsIndexDoc = serde_json::from_str(doc).unwrap();
+        let nowhere = Context::default();
+        let page = page(&nowhere, Page::default(), &doc, &BTreeMap::new());
+        for item in &doc.items {
+            let command = format!("no page yet: <code>bigbrotr stats {}</code>", item.question);
+            assert!(page.as_str().contains(&command), "{command}: {page}");
         }
     }
 }
