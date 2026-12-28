@@ -30,7 +30,7 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
     ] {
         ch(db, &format!("TRUNCATE TABLE {table}")).await;
     }
-    let first = format!("addMonths(toDate('2026-11-01'), -toInt32(number))");
+    let first = "addMonths(toDate('2026-11-01'), -toInt32(number))";
     let month = format!("toYYYYMM({first})");
     let numbers = format!("numbers({months}) ARRAY JOIN range(1, {relays} + 1) AS relay");
     let kinds = "ARRAY JOIN [1, 3, 6, 7, 10002, 30023] AS kind";

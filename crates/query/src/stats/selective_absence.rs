@@ -119,8 +119,8 @@ struct Cell {
     audited: u64,
 }
 
-/// The expected events that are missing, the oldest month first or the most expected events, then by relay and kind, with the authors that stand
-/// out in each item.
+/// The expected events that are missing, the oldest month first or the most expected events, then by relay and kind, with
+/// the authors that stand out in each item.
 pub async fn selective_absence(
     q: &Query,
     ask: &SelectiveAbsenceAsk,
