@@ -95,7 +95,7 @@ pub struct Path {
 }
 
 /// The rows of one granule of `events`: what one body costs in each part of its month.
-pub(crate) const BODY: u64 = 1_024;
+pub(crate) const BODY: u64 = 256;
 /// The rows of one granule of `sightings`: what the relay of one event costs in each part of its month. The tables of the
 /// marks have the same.
 pub(crate) const SEEN: u64 = 8_192;
