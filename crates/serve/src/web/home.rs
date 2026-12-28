@@ -675,8 +675,11 @@ fn stored_tile(context: &Context, status: &StatusDoc, stored: u64, of: Option<&S
     let on_relays = of.and_then(|of| {
         let until = of.as_of.as_deref().map(|day| format!(" up to {day}"));
         let until = until.unwrap_or_default();
-        let count = fmt::count(of.count?);
-        Some(fmt::said(&format!("on relays: {count} sightings{until}")))
+        let (most, count) = of.number()?;
+        let count = fmt::count(count);
+        Some(fmt::said(&format!(
+            "on relays: {most}{count} sightings{until}"
+        )))
     });
     Tile {
         href: context.to("/events", ""),

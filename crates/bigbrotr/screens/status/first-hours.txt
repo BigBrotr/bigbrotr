@@ -1,0 +1,18 @@
+$ bigbrotr status
+verdict   ok · first start: collecting for 30 min
+collect   ● running   412 of 1,812 relays answer
+                      20 have no new connection left · 1,380 do not connect now
+                      61.2 events/s stored · live 1.4 s behind
+census    ● running   no round has ended yet
+maintain  ● idle      next: compaction in 58 min
+stored    431,220 events on 398 relays · since 2027-02-02 09:44 UTC
+          at most 15.3 M sightings so far, at 10:14 UTC
+history   0 of 1,812 relays done
+disk      0.1 GB used · 3.6 TB free
+bigbrotr 0.3.0 · up 30 min · 2027-02-02 10:14 UTC
+setup     backup none · notify off · heartbeat off
+          ranking off: set [rank] seeds, for example your own key
+          how: https://bigbrotr.com/docs/0.3/setup
+try       bigbrotr relay list
+          bigbrotr sql "SELECT kind, count() FROM bb.event GROUP BY kind"
+          bigbrotr status --watch

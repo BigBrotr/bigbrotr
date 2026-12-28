@@ -787,11 +787,12 @@ async fn fill(db: &TempDb) {
     }
 }
 
-// Property: no statement of a visitor is refused for a row policy, and none selects more than some granules over the same
-// one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
-// a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
-// costs less than the page. On each route that takes an id, that of a restricted event costs what the id beside it costs
-// that nothing has, also where it would start a granule of an index with every id in one order. Source of truth:
+// Property: no statement of a visitor is refused for a row policy or for a setting of its own, and none selects more than
+// some granules over the same one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a
+// table from its parts, and with a policy it reads the table. One is known, the number of a search beside its page: the
+// core asks for it only where it costs less than the page. On each route that takes an id, that of a restricted event
+// costs what the id beside it costs that nothing has, also where it would start a granule of an index with every id in
+// one order. Source of truth:
 // `SelectedMarks` of `system.query_log`, for each statement of the visitor's user over the routes of this build, run again
 // by the two users; the ids of the record in the order of `id_index`; and the `plan` of a page with a token.
 #[tokio::test(flavor = "multi_thread")]
@@ -828,7 +829,7 @@ async fn no_statement_costs_a_visitor_more() {
         "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
          AND user = '{visitor}'"
     );
-    let sql = format!("SELECT exception {of_visitor} AND exception_code = 497");
+    let sql = format!("SELECT exception {of_visitor} AND exception_code IN (164, 497)");
     let refused: Vec<String> = db.query_log(&sql, 0).await;
     assert_eq!(refused, [""; 0]);
     let sql = format!(
