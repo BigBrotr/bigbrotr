@@ -6,8 +6,6 @@ state       ◌ active    not known yet
 discovered  2024-03-11 08:02:51 UTC · source event
 live        socket probe · sockets live 0, history 0
             no live session
-received    0 in the last 24 h · 0 announced
-            0 in all · 0 announced · 0 rejected
 keeps       not audited
 access      not measured by this installation
 writes      not tested
