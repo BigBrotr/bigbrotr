@@ -480,15 +480,10 @@ impl Reads<'_> {
         let by_keys = |n: usize| of_keys(n, OF_BODY + of_seen);
         let room = self.room();
         let (n, run) = self
-            .fitting(
-                f,
-                &groups,
-                (RUN, by_keys(rows.len())),
-                |n, run| {
-                    let bodies = c.bodies(&rows[..n], None, run, room);
-                    iter::once(bodies).chain(seen(n)).collect()
-                },
-            )
+            .fitting(f, &groups, (RUN, by_keys(rows.len())), |n, run| {
+                let bodies = c.bodies(&rows[..n], None, run, room);
+                iter::once(bodies).chain(seen(n)).collect()
+            })
             .await?;
         let is_all = n == rows.len();
         // the versions of the coordinates are known by their whole ids
