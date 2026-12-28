@@ -58,7 +58,13 @@ async fn events_filter_url() {
         let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
         let page = page(addr, &format!("/events?{query}")).await;
         assert_eq!(rows(&page), ids(&doc), "{query}");
-        let path = format!("/v1/events?{query}");
+        // the document has the rows of the page, which are 50 where the address names no number
+        let limit = if query.contains("limit=") {
+            ""
+        } else {
+            "&limit=50"
+        };
+        let path = format!("/v1/events?{query}{limit}");
         let has_document = page.iter().any(|t| t.get("href") == Some(path.as_str()));
         assert!(has_document, "{path}");
         let (of, _) = query.split_once("&limit=").unwrap_or((&query, ""));

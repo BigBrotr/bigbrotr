@@ -84,21 +84,6 @@ fn written(c: char) -> usize {
     }
 }
 
-/// The start of `text` that takes at most so many bytes in the HTML.
-pub(super) fn first(text: &str, most: usize) -> &str {
-    let mut left = most;
-    let end = text
-        .char_indices()
-        .find(|(_, c)| match left.checked_sub(written(*c)) {
-            Some(rest) => {
-                left = rest;
-                false
-            }
-            None => true,
-        });
-    end.and_then(|(at, _)| text.get(..at)).unwrap_or(text)
-}
-
 /// The `etag` of an answer with `body`. The context line, whose time moves with each batch of collect, is no part of the
 /// tag (docs/spec/web.md#speed). No text of a stranger can open that section: a template escapes it.
 pub(super) fn etag(body: &str) -> HeaderValue {

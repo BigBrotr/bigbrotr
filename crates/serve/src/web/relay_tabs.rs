@@ -832,6 +832,22 @@ fn text(version: &Nip11VersionDoc) -> Option<String> {
     indented.or_else(|| version.raw.clone())
 }
 
+/// The lines of a document that the page has room for, and whether there are more.
+fn lines(text: &str) -> (String, bool) {
+    let mut left = DOCUMENT;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let bytes = html::bytes(&fmt::visible(line)) + 1;
+        let said = fmt::first_bytes(line, left);
+        lines.push(said);
+        match left.checked_sub(bytes) {
+            Some(rest) => left = rest,
+            None => return (lines.join("\n"), true),
+        }
+    }
+    (lines.join("\n"), false)
+}
+
 /// The fields of two documents that differ, by name.
 fn changed(now: &Json, before: &Json) -> First<Change> {
     let none = Map::new();
@@ -882,12 +898,7 @@ fn of_documents(
         declared.push((facts::code("retention"), fmt::said(&said)));
     }
     let current = newest.first();
-    let whole = current.and_then(text).map(|text| -> String {
-        let lines: Vec<String> = text.lines().map(fmt::visible).collect();
-        lines.join("\n")
-    });
-    let shown = whole.as_deref().map(|text| html::first(text, DOCUMENT));
-    let is_cut = shown.map(str::len) < whole.as_ref().map(String::len);
+    let (shown, is_cut) = current.and_then(text).map(|text| lines(&text)).unzip();
     let changed = match newest {
         [now, before] => now
             .document
@@ -930,8 +941,8 @@ fn of_documents(
         none,
         fetched: current.map(|version| fmt::instant(version.fetched_ms, To::Second)),
         declared,
-        text: shown.map(ToOwned::to_owned),
-        is_cut,
+        text: shown,
+        is_cut: is_cut.unwrap_or(false),
         changed: since.zip(changed).filter(|(_, fields)| !fields.is_empty()),
         versions: versions
             .items
@@ -1107,7 +1118,9 @@ mod tests {
         let (now, before) = (document("a"), document("b"));
         let every: Vec<u16> = (0..=u16::MAX).collect();
         let nips = cells::nips(Some(&every), &[]).unwrap();
-        let text = serde_json::to_string_pretty(&now).unwrap();
+        let (shown, is_cut) = lines(&serde_json::to_string_pretty(&now).unwrap());
+        assert!(is_cut);
+        assert_eq!(lines("{\n}"), ("{\n}".to_owned(), false));
         let changed = changed(&now, &before);
         let left = 2_000 - changed.rows.len();
         let version = |n: i64| Version {
@@ -1119,8 +1132,8 @@ mod tests {
             none: None,
             fetched: None,
             declared: vec![(Html::text("declares NIPs"), nips)],
-            text: Some(html::first(&text, DOCUMENT).to_owned()),
-            is_cut: true,
+            text: Some(shown),
+            is_cut,
             changed: Some(("2026-12-09".to_owned(), changed)),
             versions: (0..i64::from(DEFAULT_LIMIT)).map(version).collect(),
             is_first: true,

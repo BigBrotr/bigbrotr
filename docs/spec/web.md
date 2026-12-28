@@ -870,7 +870,7 @@ The budget of one page, as start values:
 
 | What | Budget |
 |---|---|
-| HTML of one page | 100 KB, 15 KB compressed |
+| HTML of one page | 100 KB, 15 KB compressed. The list of events and that of the relays open with 50 rows; a reader who asks for 500 rows gets them, about 400 KB of events with ordinary texts |
 | Requests | first view at most 9 (the page, the stylesheet, six font files, the icon); a later view 1; none to another host |
 | Core reads of one anonymous page view | at most 4; the kind page 5; the tab Collection of a relay 7, and 8 while the last closed month has no number; the comparison 5 for two relays and 14 for four, run at most 4 at a time. A page of one month ([#stats-by-relay](#stats-by-relay)) has one more for each later month without a number, 13 more at most. A page is one request against the limit of 4 requests at once per address, which counts HTTP requests ([api.md#access](api.md#access)); the rows of its reads count against the quota of the address. What a page shows of closed insert days comes from the answers that `serve` keeps ([api.md#kept](api.md#kept)) |
 | A block whose read fails or is refused | its notice in its place; the rest of the page answers |

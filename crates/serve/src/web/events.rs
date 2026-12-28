@@ -39,6 +39,8 @@ const JSON: &str = "/v1/events";
 
 /// The page sizes that the list offers.
 const SIZES: [&str; 3] = ["50", "100", "500"];
+/// The rows of a page that names no number: so many have their room (docs/spec/web.md#speed) whatever their texts are.
+const ROWS: u16 = 50;
 /// The values of one field in the line of the filter, and the asked ids that are not here; the form has them all.
 const SHOWN: usize = 3;
 /// The most values of one list in a statement of SQL.
@@ -108,13 +110,16 @@ pub(super) async fn events(
         return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
     }
     let now_ms = now_ms();
-    let asked = match Asked::of_parameters(given, now_ms) {
+    let mut asked = match Asked::of_parameters(given, now_ms) {
         Err(ReadError::InvalidFilter { errors }) => {
             let page = wrong(visit.page("Events"), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         asked => asked?,
     };
+    if !own.has("limit") {
+        asked.filter.limit = ROWS;
+    }
     let (q, budget) = (visit.query(), visit.budget());
     let is_first = asked.cursor.is_none();
     let newest = Newest::AtNow(now_ms);
@@ -313,7 +318,7 @@ const FIELDS: [(&str, &str, &str, bool); 10] = [
     ("since", "Created from", "2026-11-01, 30d, seconds", false),
     ("until", "Created until", "2026-11-30, seconds", false),
     ("relay", "Seen on relay", "wss://…", false),
-    ("limit", "Rows per page", "100, max 500", false),
+    ("limit", "Rows per page", "50, max 500", false),
 ];
 
 /// The label of a field that a form has only while the filter has it.
@@ -694,7 +699,7 @@ impl<'a> EventsPage<'a> {
             behind,
             later,
         } = asked;
-        let json = base.context.json(own.to(JSON, &[], &[]));
+        let json = base.context.json(json_of(own, filter));
         let is_by_arrival = form.is_by_arrival;
         let cursor = own.values("cursor").next();
         let next = list.page.next.as_deref();
@@ -803,6 +808,13 @@ impl<'a> EventsPage<'a> {
 }
 
 /// The frame of the list and of its refusal.
+/// The address of the document that has the rows of the page.
+fn json_of(own: &Address, filter: &Filter) -> String {
+    let limit = filter.limit.to_string();
+    let with = [("limit", limit.as_str())];
+    own.to(JSON, &[], if own.has("limit") { &[] } else { &with })
+}
+
 fn page(
     base: Page,
     address: &Address,
@@ -1102,7 +1114,7 @@ fn refused(
     e: &ReadError,
 ) -> Html {
     let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
-    let json = base.context.json(own.to(JSON, &[], &[]));
+    let json = base.context.json(json_of(own, filter));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let adds = doc.fix.iter();
     let status = base.context.to("/status", "");

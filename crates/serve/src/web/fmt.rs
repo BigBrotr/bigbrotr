@@ -11,7 +11,7 @@ use askama::Template;
 use bigbrotr_core::time::{self, DayOrMonth};
 use bigbrotr_core::{Access, is_hidden};
 
-use super::html::Html;
+use super::html::{self, Html};
 
 /// How a sighting came: its method, with `auth` when the relay gave the event only after a login, as `bigbrotr event`
 /// says it.
@@ -36,7 +36,7 @@ pub(super) fn first_bytes(text: &str, most: usize) -> String {
     let mut used = 0;
     for c in text.chars() {
         let said = visible(c.encode_utf8(&mut [0; 4]));
-        used += Html::text(&said).as_str().len();
+        used += html::bytes(&said);
         if used > most {
             out.push('…');
             break;
