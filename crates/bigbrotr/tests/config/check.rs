@@ -2332,7 +2332,8 @@ fn the_connections_follow_the_registry() {
         let doc = crate::config_check(&path, Some(Ok(of(relays))), env, &machine, false, &[]);
         assert_eq!(doc.exit(), 0, "{resources}");
         let short = doc.warnings.iter();
-        let short = short.filter(|w| ["out-of-live", "history-pool"].contains(&w.rule.as_str()));
+        let short = short
+            .filter(|w| ["out-of-live", "history-pool", "transfer"].contains(&w.rule.as_str()));
         let short: Vec<String> = short.map(|w| w.message.clone()).collect();
         let doc = serde_json::to_value(&doc).unwrap();
         let connections = value(&doc, "resources.connections").clone();
@@ -2376,6 +2377,13 @@ fn the_connections_follow_the_registry() {
             "write collect = \"2GB\" in [resources.memory_parts] for every relay live",
             "memory = \"9GB\"\n[resources.memory_parts]\ncollect = \"2GB\"",
         ),
+        // The larger part does not fit beside the others in the memory of the file.
+        (
+            "memory = \"4GB\"\n[resources.memory_parts]\ncollect = \"1GB\"",
+            "the collect part needs 1.4 GB: write memory = \"5GB\" and collect = \"2GB\" in [resources.memory_parts] for \
+             every relay live",
+            "memory = \"5GB\"\n[resources.memory_parts]\ncollect = \"2GB\"",
+        ),
     ] {
         for relays in [20, 300] {
             let ([active, live, _], short) = check(resources, relays, url.clone());
@@ -2396,6 +2404,26 @@ fn the_connections_follow_the_registry() {
     assert!(short.len() == 1 && short[0].contains(says), "{short:?}");
     let after = check("memory = \"6GB\"\nbandwidth = \"10MB/s\"", 20, url.clone());
     assert_eq!(after, ([1_000, 1_000, 800], Vec::new()));
+
+    // The part of the file has room for 1,121.
+    let part = "memory = \"9GB\"\n[resources.memory_parts]\ncollect = \"1.3GB\"";
+    let (sizes, short) = check(part, 20, url.clone());
+    assert_eq!(sizes, [1_000, 1_000, 121]);
+    let says = "is below the 1.4 GB that it needs; write collect = \"2GB\" in [resources.memory_parts] for the full";
+    assert!(short.len() == 1 && short[0].contains(says), "{short:?}");
+
+    // A cap leaves about half of them live: both warnings count the relays of the registry.
+    let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
+    let ([_, live, _], short) = check(capped, 300, url.clone());
+    let says = "every relay that transfer_per_month leaves live gets a live socket";
+    let counts = format!("about {live} of the 1,000 relays are live");
+    assert!(
+        live < 1_000
+            && short.len() == 2
+            && short[0].starts_with(says)
+            && short[1].contains(&counts),
+        "{live}: {short:?}"
+    );
 
     grow(1_001, 100_000);
     let ([active, live, history], short) = check("memory = \"5GB\"", 300, url.clone());

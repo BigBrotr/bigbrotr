@@ -78,7 +78,7 @@ pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
 use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
-pub(crate) use phase_two::{CONNECTIONS_SHORT, connections_short, sized_values};
+pub(crate) use phase_two::{OF_THE_RELAYS, connections_short, live_above_the_cap, sized_values};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{

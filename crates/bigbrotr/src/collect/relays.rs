@@ -9,6 +9,8 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 
+use crate::config::Demand;
+
 /// What the placement knows of a relay with regard to live sockets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Standing {
@@ -119,6 +121,25 @@ pub(super) fn place(
         }
     }
     placed
+}
+
+/// What the connections are for: the relays of `candidates` that would have a live place under a budget with no end, those
+/// that have one, and every one for history. A relay out for the traffic limit, or whose addresses are full, takes no
+/// place, so history has it.
+pub(super) fn demand(
+    candidates: &[Candidate],
+    is_out: impl Fn(RelayId) -> bool,
+    per_address: usize,
+) -> Demand {
+    let placed = place(candidates, is_out, usize::MAX, per_address);
+    let held =
+        |c: &&Candidate| matches!(c.standing, Standing::Live(_)) && placed.live.contains(&c.relay);
+    let count = |n| u64::try_from(n).unwrap_or(u64::MAX);
+    Demand {
+        live: count(placed.live.len()),
+        live_held: count(candidates.iter().filter(held).count()),
+        history: count(candidates.len()),
+    }
 }
 
 /// What decides when a relay connects (docs/spec/collect.md#limits, "The order of the turns").
@@ -374,6 +395,41 @@ mod tests {
             assert_eq!(turns(relays), want, "{name}");
             assert_eq!(turns(reversed), want, "{name}, reversed");
         }
+    }
+
+    // relays::places_that_no_relay_can_take. Property (#2955): a relay whose addresses are full, or that the traffic limit
+    // takes out, asks for no live place, so where the room is short history has what it leaves; one with a second address
+    // that has room asks for one, and so does one that no dial has tried. Source of truth: docs/spec/flow.md#sizes-follow; by
+    // hand, 1,300 relays in a room of 1,200 with 32 places on an address.
+    #[test]
+    fn places_that_no_relay_can_take() {
+        let mut relays: Vec<Candidate> = (1..=32)
+            .map(|id| relay(id, Standing::Live(Some(A)), 0.0, None))
+            .collect();
+        relays.extend((33..=332).map(|id| relay(id, Standing::Full(vec![A]), 0.0, None)));
+        relays.push(relay(333, Standing::Full(vec![A, B]), 0.0, None));
+        relays.push(relay(334, Standing::Live(None), 0.0, None));
+        relays.extend((335..=1_300).map(|id| relay(id, Standing::Free, 0.0, None)));
+        let asks = demand(&relays, |r| r.0 >= 1_299, 32);
+        let want = Demand {
+            live: 32 + 1 + 1 + 964,
+            live_held: 33,
+            history: 1_300,
+        };
+        assert_eq!(asks, want);
+        let share = config::CollectShare {
+            bytes: config::part_for(1_200),
+            bandwidth: Some(5_000_000),
+            connections: config::Connections::Auto,
+        };
+        let c = share.split(asks);
+        assert_eq!((c.live, c.history_pool), (998, 202));
+        assert_eq!(share.split(Demand::of(1_300)).history_pool, 20);
+        // One place on the address is free again: the first of those that wait for it asks for it.
+        relays.remove(0);
+        assert_eq!(demand(&relays, |r| r.0 >= 1_299, 32).live, want.live);
+        // A live relay that the limit takes out holds no place.
+        assert_eq!(demand(&relays, |r| r.0 == 334, 32).live_held, 31);
     }
 
     // Property: at "3GB", 5 MB/s and 1,812 active relays, the first 107 of the seed list hold a live socket beside a

@@ -26,8 +26,8 @@ use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
 use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
-    CONNECTIONS_SHORT, Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, connections_short,
-    kinds, size, sized_values, whole_gb,
+    Checked, Config, DiskFreeMin, Finding, IndexRow, OF_THE_RELAYS, Relays, connections_short,
+    kinds, live_above_the_cap, size, sized_values, whole_gb,
 };
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
@@ -351,7 +351,10 @@ fn of_the_registry(checked: &mut Checked, relays: u64) {
         return;
     }
     derived.for_relays(relays);
-    let short = connections_short(config, derived);
+    let warnings = [
+        connections_short(config, derived),
+        live_above_the_cap(derived),
+    ];
     for (key, value) in sized_values(config, derived) {
         for row in checked.values.iter_mut().filter(|row| row.key == key) {
             row.value = value.clone();
@@ -359,8 +362,8 @@ fn of_the_registry(checked: &mut Checked, relays: u64) {
     }
     checked
         .warnings
-        .retain(|w| !CONNECTIONS_SHORT.contains(&w.rule.as_str()));
-    if let Some((key, rule, message)) = short {
+        .retain(|w| !OF_THE_RELAYS.contains(&w.rule.as_str()));
+    for (key, rule, message) in warnings.into_iter().flatten() {
         warn(checked, key, rule, message);
     }
 }

@@ -1136,7 +1136,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     async fn reserve(&mut self, bytes: usize) -> Result<Permit, Answer> {
         let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
         loop {
-            let bytes = bytes.min(self.ctx.pool.size(PoolKind::History));
+            let size = self.ctx.pool.size(PoolKind::History);
+            let bytes = bytes.min(size);
             let taken = tokio::select! {
                 biased;
                 () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
@@ -1144,9 +1145,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             match taken {
                 Carved::Permit(permit) => return Ok(permit),
-                Carved::NoCredit => return Err(Answer::NoPermit),
                 // The pool got smaller since its size was read: at most the pool of now.
-                Carved::TooLarge => {}
+                Carved::TooLarge if self.ctx.pool.size(PoolKind::History) < size => {}
+                // Beside the reservation of the samples the whole pool is too much.
+                Carved::TooLarge | Carved::NoCredit => return Err(Answer::NoPermit),
             }
         }
     }

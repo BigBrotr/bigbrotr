@@ -19,57 +19,69 @@ use super::{
     sockets_of_need,
 };
 
-/// The one warning about the connections of collect for the relays of `derived` (`Derived::reads`), with its key and its
-/// rule: some of them get no live place, or history fewer connections than `bandwidth` feeds. What it says to write is
-/// enough for both.
-pub(crate) fn connections_short(
-    config: &Config,
-    derived: &Derived,
-) -> Option<(&'static str, &'static str, String)> {
+/// A warning: its key, its rule and its text.
+type Warning = (&'static str, &'static str, String);
+
+/// The one warning about the connections of collect for the relays of `derived` (`Derived::reads`): some of them get no
+/// live place, or history fewer connections than `bandwidth` feeds. What it says to write is enough for both, in a file
+/// that this check takes.
+pub(crate) fn connections_short(config: &Config, derived: &Derived) -> Option<Warning> {
     let (c, relays) = (&derived.collect, derived.reads);
     let what = match config.relays {
         Relays::Discovered => "active relays",
         Relays::Listed(_) => "listed relays",
     };
-    let (live, what) = match derived.live_relays {
-        Some(n) => (n, format!("{what} that transfer_per_month leaves live")),
-        None => (relays, what.to_owned()),
+    let (live, what, whole) = match derived.live_relays {
+        Some(n) => (
+            n,
+            format!("{what} that transfer_per_month leaves live"),
+            "every relay that transfer_per_month leaves live",
+        ),
+        None => (relays, what.to_owned(), "every relay"),
     };
-    let sockets = sockets_of_need(relays, config.bandwidth);
-    let need = derived::need(sockets, &derived.layout);
     let fixed = match config.connections {
         Connections::Fixed(n) => Some(n),
         Connections::Auto => None,
     };
     let mut write: Vec<String> = Vec::new();
     write.extend(fixed.map(|_| "connections = \"auto\"".to_owned()));
-    match need {
-        Some(need) if need > derived.memory => {
-            write.push(format!("memory = \"{}GB\"", need.div_ceil(GB)));
+    let mut memory = |least: u64| {
+        if least > derived.memory {
+            write.push(format!("memory = \"{}GB\"", least.div_ceil(GB)));
         }
-        Some(_) => {}
-        // No `memory` reaches the part that the file sets.
-        None => write.push(format!(
-            "collect = \"{}GB\" in [resources.memory_parts]",
-            derived::part_for(sockets).div_ceil(GB)
-        )),
+    };
+    let sockets = sockets_of_need(relays, config.bandwidth);
+    let need = derived::need(sockets, &derived.layout);
+    if let Some(need) = need {
+        memory(need);
+    } else {
+        // The file sets the part, so no `memory` makes it larger: a larger one, in a `memory` that holds it and the others.
+        let part = derived::whole_gb(derived::part_for(sockets));
+        let mut layout = derived.layout;
+        layout.parts[Part::Collect.at()] = Some(part);
+        memory(layout.least());
+        let part = part / GB;
+        write.push(format!(
+            "collect = \"{part}GB\" in [resources.memory_parts]"
+        ));
     }
     let write = write.join(" and ");
-    let (whose, need) = match need {
-        Some(need) => (format!("memory {} GB", gb(derived.memory)), need),
-        None => (
-            format!("the collect part {} GB", gb(derived.split.collect)),
-            derived::part_for(sockets),
-        ),
-    };
-    let need = gb1(need);
+    let part = gb(derived.split.collect);
+    let part_needs = gb1(derived::part_for(sockets));
     if c.live < live {
         let ranking = derived.split.ranking();
-        let (of_ranking, no_ranking) = if ranking > 0 {
+        let (of_ranking, no_ranking) = if ranking > 0 && need.is_some() {
             let part = format!(" ({} GB of it for the ranking)", gb(ranking));
             (part, ", or set no [rank] seeds")
         } else {
             (String::new(), "")
+        };
+        let whose = match need {
+            Some(_) => format!(
+                "the collect part of memory {} GB{of_ranking}",
+                gb(derived.memory)
+            ),
+            None => format!("the collect part {part} GB"),
         };
         let why = match fixed {
             Some(n) => format!(
@@ -78,16 +90,18 @@ pub(crate) fn connections_short(
                 thousands(c.history_pool)
             ),
             None => format!(
-                "the collect part of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor of \
-                 {HISTORY_FLOOR}",
-                gb(derived.memory),
+                "{whose} holds {} sockets: {} live and the history floor of {HISTORY_FLOOR}",
                 thousands(c.socket_room),
                 thousands(c.live)
             ),
         };
+        let needs = match need {
+            Some(need) => format!("the computed need is {} GB", gb1(need)),
+            None => format!("the collect part needs {part_needs} GB"),
+        };
         let message = format!(
-            "{} of {} {what} get no live socket, only the daily req revisit: {why}; the computed need is \
-             {need} GB: write {write} for every relay live, or list fewer relays{no_ranking}",
+            "{} of {} {what} get no live socket, only the daily req revisit: {why}; {needs}: write {write} for every \
+             relay live, or list fewer relays{no_ranking}",
             thousands(live - c.live),
             thousands(live),
         );
@@ -95,9 +109,17 @@ pub(crate) fn connections_short(
     }
     let wants = relays.min(history_wanted(config.bandwidth));
     (fixed.is_none() && c.history_pool < wants).then(|| {
+        let below = match need {
+            Some(need) => format!(
+                "memory {} GB is below the computed need of {} GB",
+                gb(derived.memory),
+                gb1(need)
+            ),
+            None => format!("the collect part {part} GB is below the {part_needs} GB that it needs"),
+        };
         let message = format!(
-            "every relay gets a live socket, and history {} of the {} sockets that it would use: {whose} is below the \
-             computed need of {need} GB; write {write} for the full speed of history, or list fewer relays",
+            "{whole} gets a live socket, and history {} of the {} sockets that it would use: {below}; write {write} for \
+             the full speed of history, or list fewer relays",
             thousands(c.history_pool),
             thousands(wants),
         );
@@ -105,8 +127,30 @@ pub(crate) fn connections_short(
     })
 }
 
-/// The rules of `connections_short`.
-pub(crate) const CONNECTIONS_SHORT: [&str; 2] = ["out-of-live", "history-pool"];
+/// The warning about a live traffic above `transfer_per_month`, with about how many of the relays of `derived` are live.
+pub(crate) fn live_above_the_cap(derived: &Derived) -> Option<Warning> {
+    let live_month = derived.load.live_month();
+    let cap = derived.transfer_per_month.filter(|cap| live_month > *cap)?;
+    let outside = match derived.load.known {
+        true => String::new(),
+        false => format!("{AS_THE_LARGEST}; "),
+    };
+    let message = format!(
+        "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
+         {outside}{}), above transfer_per_month = {} GB: about {} of the {} relays are live, and the others \
+         are read each hour or each day. Raise transfer_per_month or list fewer relays",
+        gb(live_month),
+        thousands(derived.load.copies_per_day),
+        Seeds::name(derived.seeds_date.as_deref()),
+        gb(cap),
+        thousands(derived.live_relays.unwrap_or(derived.reads)),
+        thousands(derived.reads),
+    );
+    Some(("resources.transfer_per_month", "transfer", message))
+}
+
+/// The rules of the two: their numbers follow the relays (`Derived::for_relays`).
+pub(crate) const OF_THE_RELAYS: [&str; 3] = ["out-of-live", "history-pool", "transfer"];
 
 /// The values in force that follow the relays: what `config check` prints of the connections and of the page.
 pub(crate) fn sized_values(config: &Config, derived: &Derived) -> [(&'static str, Value); 2] {
@@ -166,27 +210,8 @@ impl File {
         if let Some((key, rule, message)) = connections_short(config, derived).filter(|_| sized) {
             self.warn(key, rule, message);
         }
-        let live_month = derived.load.live_month();
-        if let Some(cap) = derived.transfer_per_month
-            && collects
-            && live_month > cap
-        {
-            let outside = match derived.load.known {
-                true => String::new(),
-                false => format!("{AS_THE_LARGEST}; "),
-            };
-            let message = format!(
-                "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-                 {outside}{}), above transfer_per_month = {} GB: about {} of the {} relays are live, and the others \
-                 are read each hour or each day. Raise transfer_per_month or list fewer relays",
-                gb(live_month),
-                thousands(derived.load.copies_per_day),
-                Seeds::name(derived.seeds_date.as_deref()),
-                gb(cap),
-                thousands(derived.live_relays.unwrap_or(derived.load.relays)),
-                thousands(derived.load.relays),
-            );
-            self.warn("resources.transfer_per_month", "transfer", message);
+        if let Some((key, rule, message)) = live_above_the_cap(derived).filter(|_| collects) {
+            self.warn(key, rule, message);
         }
         if !config.provenance {
             self.warn(

@@ -104,6 +104,11 @@ impl ListRoom {
 }
 
 impl ListPermit {
+    /// The ids that it has room for: fewer than the wait asked when the room got smaller meanwhile.
+    pub(crate) fn ids(&self) -> usize {
+        self.0.as_ref().map_or(0, |(ids, _)| *ids)
+    }
+
     /// Moves the room of `ids` ids into a permit of its own; `ids` above what this one holds moves nothing.
     pub(crate) fn split(&mut self, ids: usize) -> ListPermit {
         ListPermit(self.0.as_mut().and_then(|(held, count)| {

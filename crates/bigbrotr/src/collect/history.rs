@@ -903,20 +903,11 @@ impl Runner {
             });
         }
         let is_out = |relay| self.live_cap.as_ref().is_some_and(|c| c.is_out(relay));
-        let live = || candidates.iter().filter(|c| !is_out(c.relay));
-        let held = |c: &&Candidate| matches!(c.standing, Standing::Live(_));
-        let count = |n| u64::try_from(n).unwrap_or(u64::MAX);
-        // A relay that the traffic limit takes out of live leaves its place to history.
-        let relays = Demand {
-            live: count(live().count()),
-            live_held: count(live().filter(held).count()),
-            history: count(candidates.len()),
-        };
         // A smaller pool takes no new session from here on; live gets its places as those that run end.
-        let sockets = (self.parts.follow)(relays);
+        let sockets = (self.parts.follow)(relays::demand(&candidates, is_out, LIVE_SOCKETS));
         self.history_pool = usize::try_from(sockets.history_pool).unwrap_or(usize::MAX);
         self.parts.table.history_pool(self.history_pool);
-        let open = count(self.parts.table.history_sockets());
+        let open = u64::try_from(self.parts.table.history_sockets()).unwrap_or(u64::MAX);
         let budget = usize::try_from(sockets.live_beside(open)).unwrap_or(usize::MAX);
         let placed = relays::place(&candidates, is_out, budget, LIVE_SOCKETS);
         self.full.retain(|r, _| !placed.live.contains(r));
