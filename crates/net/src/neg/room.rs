@@ -3,9 +3,9 @@
 //! collect counted in ids; who waits for it gets it in the order of the waits, so a large take is not passed by small
 //! ones for ever.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Mutex, watch};
 
 /// The bytes of one id: the id, and in the have list its `created_at`.
 const ID_BYTES: u64 = 40;
@@ -15,19 +15,23 @@ const PART_OF_REST: u64 = 8;
 /// Clones share the room.
 #[derive(Clone, Debug)]
 pub struct ListRoom {
-    free: Arc<Semaphore>,
-    /// The ids of the whole room.
-    size: watch::Sender<u32>,
-    over: Over,
+    count: watch::Sender<Count>,
+    /// Held by the first of the waits: the others stand behind it, in their order.
+    turn: Arc<Mutex<()>>,
 }
 
-/// The ids that are out above the size of a room that got smaller: they leave it as they come back.
-type Over = Arc<Mutex<u32>>;
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    /// The ids of the whole room.
+    size: usize,
+    /// The ids of the permits out: above `size` after the room got smaller, until they come back.
+    used: usize,
+}
 
 /// The room of some kept ids, given back when it drops. The default holds none.
 #[derive(Debug, Default)]
 #[must_use = "a dropped permit gives its room back at once"]
-pub struct ListPermit(Option<(OwnedSemaphorePermit, Over)>);
+pub struct ListPermit(Option<(usize, watch::Sender<Count>)>);
 
 impl ListRoom {
     /// The room of a collect role whose pools and open windows have `rest` bytes (docs/spec/flow.md#permits, "How the
@@ -38,113 +42,87 @@ impl ListRoom {
 
     /// A room of `bytes`, at least one id.
     pub fn new(bytes: u64) -> Self {
-        let ids = ids_of(bytes);
         Self {
-            free: Arc::new(Semaphore::new(count(ids))),
-            size: watch::Sender::new(ids),
-            over: Over::default(),
+            count: watch::Sender::new(Count {
+                size: ids_of(bytes),
+                used: 0,
+            }),
+            turn: Arc::default(),
         }
     }
 
     /// From now on the room is that of `rest` (`of_rest`). The permits that are out stay: a smaller room gives nothing
     /// until they fit in it.
     pub fn resize(&self, rest: u64) {
-        let ids = ids_of(rest / PART_OF_REST);
-        let mut over = lock(&self.over);
-        let before = self.size.send_replace(ids);
-        if let Some(more) = ids.checked_sub(before) {
-            let back = more.min(*over);
-            *over -= back;
-            self.free.add_permits(count(more - back));
-        } else {
-            let less = before - ids;
-            let gone = self.free.forget_permits(count(less));
-            *over += less - u32::try_from(gone).unwrap_or(less);
-        }
+        let size = ids_of(rest / PART_OF_REST);
+        self.count.send_modify(|count| count.size = size);
     }
 
     /// The ids that the whole room holds.
     pub fn ids(&self) -> usize {
-        count(*self.size.borrow())
+        self.count.borrow().size
     }
 
-    /// The ids of the permits out now, with what the first of the waits has got so far.
+    /// The ids of the permits out now.
     pub fn in_use(&self) -> usize {
-        let over = lock(&self.over);
-        self.ids() + count(*over) - self.free.available_permits()
+        self.count.borrow().used
     }
 
     /// Room for `ids` ids, at most the whole room, when it is free now and no one waits for it.
     pub(crate) fn try_take(&self, ids: usize) -> Option<ListPermit> {
-        let free = Arc::clone(&self.free);
-        let permit = free.try_acquire_many_owned(self.at_most(ids)).ok()?;
-        Some(self.permit(permit))
+        let _first = self.turn.try_lock().ok()?;
+        self.free(ids)
     }
 
-    /// As `try_take`, waited for behind those that wait already. A take that a smaller room can never hold asks again
-    /// for all of that room.
+    /// As `try_take`, waited for behind those that wait already.
     pub(crate) async fn take(self, ids: usize) -> ListPermit {
-        let mut size = self.size.subscribe();
+        let _first = self.turn.lock().await;
+        let mut changed = self.count.subscribe();
         loop {
-            let most = self.at_most(ids);
-            tokio::select! {
-                biased;
-                permit = Arc::clone(&self.free).acquire_many_owned(most) => {
-                    // An error would mean a closed semaphore, and nothing closes it.
-                    return permit.map_or_else(|_| ListPermit::default(), |p| self.permit(p));
-                }
-                Ok(_) = size.wait_for(|size| *size < most) => {}
+            if let Some(permit) = self.free(ids) {
+                return permit;
             }
+            // An error would mean that no room is left to change, and this one is.
+            let _ = changed.changed().await;
         }
     }
 
-    fn permit(&self, permit: OwnedSemaphorePermit) -> ListPermit {
-        ListPermit(Some((permit, Arc::clone(&self.over))))
-    }
-
-    fn at_most(&self, ids: usize) -> u32 {
-        let size = *self.size.borrow();
-        u32::try_from(ids).unwrap_or(u32::MAX).min(size)
+    /// Room for `ids` ids, at most the whole room of now, when it is free now.
+    fn free(&self, ids: usize) -> Option<ListPermit> {
+        let mut taken = None;
+        self.count.send_if_modified(|count| {
+            let ids = ids.min(count.size);
+            if count.used + ids <= count.size {
+                count.used += ids;
+                taken = Some(ids);
+            }
+            // A take frees nothing for the one that waits.
+            false
+        });
+        taken.map(|ids| ListPermit(Some((ids, self.count.clone()))))
     }
 }
 
 impl ListPermit {
     /// Moves the room of `ids` ids into a permit of its own; `ids` above what this one holds moves nothing.
     pub(crate) fn split(&mut self, ids: usize) -> ListPermit {
-        ListPermit(self.0.as_mut().and_then(|(permit, over)| {
-            let part = permit.split(ids)?;
-            Some((part, Arc::clone(over)))
+        ListPermit(self.0.as_mut().and_then(|(held, count)| {
+            *held = held.checked_sub(ids)?;
+            Some((ids, count.clone()))
         }))
     }
 }
 
 impl Drop for ListPermit {
     fn drop(&mut self) {
-        let Some((mut permit, over)) = self.0.take() else {
-            return;
-        };
-        // Under the lock to its end, so no resize counts these ids a second time.
-        let mut over = lock(&over);
-        let held = u32::try_from(permit.num_permits()).unwrap_or(u32::MAX);
-        let gone = held.min(*over);
-        if let Some(gone) = permit.split(count(gone)) {
-            gone.forget();
+        if let Some((ids, count)) = self.0.take() {
+            count.send_modify(|count| count.used -= ids);
         }
-        *over -= gone;
-        drop(permit);
     }
 }
 
-fn lock(over: &Mutex<u32>) -> std::sync::MutexGuard<'_, u32> {
-    over.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn ids_of(bytes: u64) -> u32 {
-    u32::try_from(bytes / ID_BYTES).unwrap_or(u32::MAX).max(1)
-}
-
-fn count(ids: u32) -> usize {
-    usize::try_from(ids).unwrap_or(usize::MAX)
+fn ids_of(bytes: u64) -> usize {
+    usize::try_from(bytes / ID_BYTES).unwrap_or(usize::MAX).max(1)
 }
 
 #[cfg(test)]

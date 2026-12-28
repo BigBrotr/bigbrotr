@@ -349,7 +349,7 @@ fn credit_drop_wakes_every_waiter_of_other_threads() {
 
 /// Property: pools that get smaller take no permit back and give nothing until what is in use fits; the credit stays, at
 /// most at the new cap; a waiter that can never fit any more ends, and one that fits a larger pool gets its bytes; both
-/// gauges of the capacity follow. Source of truth: docs/spec/flow.md#permits, "The sizes follow the relays"; the bytes by
+/// gauges of the capacity follow. Source of truth: docs/spec/flow.md#sizes-follow; the bytes by
 /// hand.
 #[test]
 fn pools_take_a_new_size() {

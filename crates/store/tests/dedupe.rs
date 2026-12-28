@@ -1136,8 +1136,8 @@ fn skipped_id_is_present_and_not_known() {
 
 // dedupe::a_smaller_map_keeps_what_waits. Property: a map that gets smaller loses no id at that moment: its young half is
 // full sooner, and the halves leave by the rule of any map, never before the rows of their ids are acknowledged. An empty
-// map has its new size at once; one with ids gets a larger half when it turns. Source of truth: docs/spec/flow.md#permits ("The sizes follow the
-// relays") and docs/spec/collect.md#dedupe-map; ten ids a half, then three, by hand.
+// map has its new size at once; one with ids gets a larger half when it turns. Source of truth:
+// docs/spec/flow.md#sizes-follow and docs/spec/collect.md#dedupe-map; ten ids a half, then three, by hand.
 #[test]
 fn a_smaller_map_keeps_what_waits() {
     let events = synthetic(30);

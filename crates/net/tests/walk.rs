@@ -3678,9 +3678,10 @@ async fn page_that_did_not_go_out() {
 async fn grown_page_waits_for_no_room() {
     let net = replay(config_replay(fixtures::synthetic(6_000), Vec::new())).await;
     let tap = Tap::spawn(net.addr(0), None).await;
-    let pool = roomy().0;
-    pool.credit()
-        .set(1_250 * u64::try_from(EVENT_BYTES_START).unwrap());
+    let of = |events: usize| u64::try_from(events * EVENT_BYTES_START).unwrap();
+    // A page is at most 1/16 of the pool.
+    let pool = Pool::new(POOL_BYTES, of(16 * 5_000), POOL_BYTES);
+    pool.credit().set(of(1_250));
     let mut run = spawn_in(tap.addr, pool, limits());
     let w = Window {
         t_from: SYNTHETIC_BASE,

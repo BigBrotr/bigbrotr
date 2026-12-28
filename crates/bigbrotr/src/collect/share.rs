@@ -1,4 +1,4 @@
-//! The collect share while collect runs (docs/spec/flow.md#permits, "The sizes follow the relays"): what its connections
+//! The collect share while collect runs (docs/spec/flow.md#sizes-follow): what its connections
 //! leave goes to the queues, and the number of connections follows the relays that collect has found. `Share::follow` is
 //! the one place that gives each of them its size, from the numbers of `config::CollectShare::split`.
 

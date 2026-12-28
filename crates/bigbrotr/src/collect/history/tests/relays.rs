@@ -735,8 +735,8 @@ async fn registry_grows_while_collect_runs() {
 
 // Property (#2955): a growth in the middle of the work, with a session open on each connection of a pool that gets
 // smaller. No session is cut, no live place is taken back, and live gets the places that the pool leaves only as the
-// sessions end: at no step are more connections in use than the share holds. Source of truth: docs/spec/flow.md#permits,
-// "The sizes follow the relays"; a share of 6 connections by hand, one of them kept for history. The sessions wait for
+// sessions end: at no step are more connections in use than the share holds. Source of truth:
+// docs/spec/flow.md#sizes-follow; a share of 6 connections by hand, one of them kept for history. The sessions wait for
 // the answer of their check, which this test gives.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_smaller_pool_waits_for_its_sessions() {

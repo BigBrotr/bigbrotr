@@ -994,7 +994,7 @@ mod tests {
 
     // Property (#2955): a registry that grows takes no live place back, also where a small `connections` gives the
     // history floor more with each relay; and live gets the places of a smaller history pool only as its connections end,
-    // so both never pass the most. Source of truth: docs/spec/flow.md#permits, "The sizes follow the relays".
+    // so both never pass the most. Source of truth: docs/spec/flow.md#sizes-follow.
     #[test]
     fn a_growth_closes_no_live_socket() {
         for connections in [1, 15, 30, 60, 300].map(Connections::Fixed) {

@@ -2321,7 +2321,7 @@ fn the_connections_follow_the_registry() {
         let short = short.filter(|w| ["out-of-live", "history-pool"].contains(&w.rule.as_str()));
         let short: Vec<String> = short.map(|w| w.message.clone()).collect();
         let doc = serde_json::to_value(&doc).unwrap();
-        let connections = value(&doc, "connections").clone();
+        let connections = value(&doc, "resources.connections").clone();
         let plan = &doc["collect"];
         assert_eq!(connections["live"], plan["live"]);
         assert_eq!(connections["history"], plan["history_pool"]);

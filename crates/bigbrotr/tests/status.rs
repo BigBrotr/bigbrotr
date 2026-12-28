@@ -1828,11 +1828,11 @@ async fn connections_open_and_most() {
     let line = text.lines().find(|l| l.starts_with("connections"));
     assert_eq!(
         line,
-        Some("connections\tlive 18 of 1,560\thistory 397 of 400"),
+        Some("connections\tlive 18 of 1560\thistory 397 of 400"),
         "{text}"
     );
     let text = stdout(&bigbrotr(&["status", "collect", "-v"], &env));
-    for part in ["at most 1,560", "397 history", "at most 400"] {
+    for part in ["at most 1560", "397 history", "at most 400"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     let doc = stdout(&bigbrotr(&["status", "collect", "--json"], &env));
