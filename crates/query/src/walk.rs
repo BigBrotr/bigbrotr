@@ -2196,14 +2196,11 @@ fn body_reads<T: Item>(
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
         chunk.sort_by(|a, b| a.place().cmp(&b.place()));
+        let runs = by_month(&chunk, run, |l| l.created_at);
         format!(
             "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            standing_of(
-                by_month(&chunk, run, |l| l.created_at)
-                    .into_iter()
-                    .map(rows)
-            ),
+            standing_of(runs.into_iter().map(rows)),
             exact(f, page)
         )
     };
