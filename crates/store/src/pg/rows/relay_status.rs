@@ -31,6 +31,7 @@ use tokio_postgres::{GenericClient, Row};
 
 use super::{get, json, json_text, text_enum};
 use crate::applied::STALE_MS;
+use crate::governor::QUOTA_USED;
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -543,7 +544,7 @@ pub struct Histories {
     pub at_ms: Option<i64>,
     /// It ticks now.
     pub runs: bool,
-    /// It runs, and the disk lets it ask.
+    /// It runs, and the disk and `transfer_per_month` let it ask.
     asks: bool,
 }
 
@@ -562,9 +563,10 @@ pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories,
     let at = "read the history of the relays";
     let tick = c
         .query_opt(
-            "SELECT (stages #>> '{collect,at_ms}')::bigint, stages #> '{collect,stopped}' = 'true', guard = 'none' \
+            "SELECT (stages #>> '{collect,at_ms}')::bigint, stages #> '{collect,stopped}' = 'true', \
+                    guard = 'none' AND stages -> 'store' -> $1::text IS DISTINCT FROM 'true' \
              FROM governor WHERE stages ? 'collect'",
-            &[],
+            &[&QUOTA_USED],
         )
         .await
         .map_err(pg_error(at))?;

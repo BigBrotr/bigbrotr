@@ -799,7 +799,7 @@ impl CollectRelays {
     /// class is not asked yet, so only this total stays the same from the first minute on. `count` writes a number.
     pub fn history_words(&self, count: impl Fn(u64) -> String) -> String {
         if self.history == 0 {
-            return "no relay is asked for its past".to_owned();
+            return "no relay is asked for its past so far".to_owned();
         }
         let (all, done) = (self.collected(), self.history_done.into());
         let relays = if all == 1 { "relay" } else { "relays" };

@@ -1438,6 +1438,55 @@ pub(super) mod tests {
         assert_eq!(taken[1].row.at, s(4));
     }
 
+    // Property: the row of a relay says of its history what the last plan said. A collect whose plan has said nothing yet
+    // keeps the word of the earlier process. A relay whose actor stopped has none once its last snapshot is written, and
+    // one that left while collect was down has none from the first tick of the next collect. Source of truth:
+    // docs/spec/data.md#postgresql (`history`: NULL while collect does not read the relay), the words planted here.
+    #[tokio::test]
+    async fn only_a_running_actor_has_a_history_that_goes_on() {
+        let db = TempDb::new().await;
+        let mut ids = Vec::new();
+        for url in ["wss://a.example.net", "wss://b.example.net"] {
+            let url = canonical(url).unwrap();
+            let id = db.store().relay_id(&url, "operator").await.unwrap();
+            ids.push(i32::try_from(id.0).unwrap());
+        }
+        let (left, runs) = (ids[0], ids[1]);
+        let said = async || -> Vec<Option<HistoryState>> {
+            let rows = relay_status::list(db.postgres()).await.unwrap();
+            rows.iter().map(|l| l.row.tick.history).collect()
+        };
+        let plan = |collect: &Collecting, states: &[(i32, HistoryState)]| {
+            let states = states.iter().map(|(relay, state)| (id_of(*relay), *state));
+            collect.0.board.history(states.collect());
+        };
+        let s = |n: i64| at(day_ms(20_000, n * 10_000));
+        let (asking, done) = (HistoryState::Asking, HistoryState::Done);
+
+        let collect = Collecting::start(&db).await;
+        collect.tick(&[left, runs], s(1)).await;
+        assert_eq!(said().await, [None, None]);
+        plan(&collect, &[(left, asking), (runs, asking)]);
+        collect.tick(&[left, runs], s(2)).await;
+        assert_eq!(said().await, [Some(asking), Some(asking)]);
+        plan(&collect, &[(left, asking), (runs, done)]);
+        collect.tick(&[left, runs], s(3)).await;
+        assert_eq!(said().await, [Some(asking), Some(done)]);
+
+        let next = Collecting::start(&db).await;
+        next.tick(&[left, runs], s(4)).await;
+        assert_eq!(said().await, [Some(asking), Some(done)]);
+        next.stopped(left);
+        plan(&next, &[(runs, done)]);
+        next.tick(&[runs], s(5)).await;
+        next.tick(&[runs], s(6)).await;
+        assert_eq!(said().await, [None, Some(done)]);
+
+        let last = Collecting::start(&db).await;
+        last.tick(&[left], s(7)).await;
+        assert_eq!(said().await, [None, None]);
+    }
+
     // Property: the reject counts of a day do not count in a later one, also when a collect of the later day took the
     // share out of the row: the relay had 8 false signatures on day d and left while collect was down; a collect of day
     // d + 1 starts without it, and a later one of that day has its actor again. Source of truth:

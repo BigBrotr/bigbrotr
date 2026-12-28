@@ -6189,7 +6189,7 @@ fn history_of_every_collected_relay() {
         assert_eq!(relays.collected(), 698);
         relays.history_words(|n| n.to_string())
     };
-    assert_eq!(of(0, 0, 0), "no relay is asked for its past");
+    assert_eq!(of(0, 0, 0), "no relay is asked for its past so far");
     assert_eq!(of(20, 0, 0), "0 of 698 relays done, 0 begun");
     assert_eq!(of(357, 0, 357), "0 of 698 relays done, 357 begun");
     assert_eq!(of(650, 600, 48), "600 of 698 relays done, 48 begun");

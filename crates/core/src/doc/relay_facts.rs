@@ -71,9 +71,10 @@ impl RelayAccess {
 pub enum HistoryState {
     /// A part of what history asks for is not read yet, and it goes on.
     Asking,
-    /// A part is not read yet, and nothing is asked now: collect does not run, or the disk is too full for history.
+    /// A part is not read yet, and nothing is asked now: collect does not run, the disk is too full for history, or
+    /// `transfer_per_month` gives it no more bytes today.
     Stopped,
-    /// All that history asks for is read.
+    /// All that history asks for is read, or a part is left that the relay refuses below `since`: old profiles and lists.
     Done,
     /// The relay refuses what is older by its age.
     RefusedAge,

@@ -559,17 +559,93 @@ async fn history_reach() {
             (Some(want), Some(tick)),
             "{tick} {more} {guard}"
         );
-        if tick == read_to {
-            // nothing is known of the time after the last tick
-            assert_eq!(c.uncovered_s, Some(UNCOVERED_C - DAY));
-        }
+        // the time since the last thing read, weeks ago, is not read, whether collect runs or not
+        assert!(c.uncovered_s.unwrap() >= to_now(before), "{tick}");
     }
+    // `transfer_per_month` gives history nothing more today: the credit is 0 until 00:00 UTC, or the next month
+    said(&db, &[], tick, "").await;
+    let used =
+        "UPDATE governor SET stages = jsonb_set(stages, '{store}', '{\"quota_used\": true}')";
+    db.postgres().batch_execute(used).await.unwrap();
+    let c = history(C).await.unwrap().reach;
+    assert_eq!(c.state, Some(HistoryState::Stopped));
+
     said(&db, &[(3, "done")], read_to, "").await;
     let c = history(C).await.unwrap().reach;
     assert_eq!(
         (c.state, c.state_ms),
         (Some(HistoryState::Done), Some(read_to))
     );
+}
+
+/// The first and the last second of the closed session of every kind of B, and that nothing is left to ask it.
+async fn read_whole(db: &TempDb, to: u64) {
+    let filter = asked(0, to);
+    session(db, (20, 2, "req"), &filter, (0, to), (to, to + 5), "ok").await;
+}
+
+// Property: a relay with nothing left to ask is not all read once collect stands still for more than two days: what came
+// since then is not read, and is named in its length. A stop of less takes nothing from it. Source of truth:
+// docs/spec/api.md#history ("up to now when that is more than 48 h ago"), and the wall clock before and after the answer.
+#[tokio::test]
+async fn a_long_stop_is_not_all_of_it() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let stop = now() - 20 * DAY;
+    read_whole(&db, stop).await;
+    said(
+        &db,
+        &[(2, "done")],
+        i64::try_from(stop * 1000).unwrap(),
+        ", \"stopped\": true",
+    )
+    .await;
+    let before = now();
+    let b = collection(&q, B).await.history.unwrap().reach;
+    let missed = b.uncovered_s.unwrap();
+    assert!((before - stop..=now() - stop).contains(&missed), "{missed}");
+    assert_eq!(b.to_string(), "from the start, but for 20 d");
+
+    let stop = now() - DAY;
+    read_whole(&db, stop).await;
+    said(
+        &db,
+        &[],
+        i64::try_from(stop * 1000).unwrap(),
+        ", \"stopped\": true",
+    )
+    .await;
+    let b = collection(&q, B).await.history.unwrap().reach;
+    assert_eq!(
+        (b.uncovered_s, b.to_string().as_str()),
+        (Some(0), "all of it, from the start")
+    );
+}
+
+// Property: what a removal of the oldest months left out is no hole: the past of the relay begins after the newest of
+// these months, also where an older one had no event and so is not among them, as the time before 2020 is not. Source of
+// truth: docs/spec/api.md#history (`all that is asked` when `keep` leaves older time out) and docs/spec/collect.md
+// #history-asks (the bottom that `keep` sets); 2021-04-01 by `date -u -d 2021-04-01 +%s`.
+#[tokio::test]
+async fn history_begins_after_the_removed_months() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let to = now();
+    read_whole(&db, to).await;
+    let ms = i64::try_from(to * 1000).unwrap();
+    said(&db, &[(2, "done")], ms, "").await;
+    let words = async || collection(&q, B).await.history.unwrap().reach.to_string();
+    assert_eq!(words().await, "all of it, from the start");
+    insert(
+        &db,
+        "prune_log",
+        "id, at, what, arg, tables, state, step, rows, updated",
+        &["1, now64(3), 'keep', '[202103]', ['events'], 'done', 3, 5, now64(3)"],
+    )
+    .await;
+    let b = collection(&q, B).await.history.unwrap().reach;
+    assert_eq!((b.t_from, b.uncovered_s), (Some(1_617_235_200), Some(0)));
+    assert_eq!(words().await, "all that is asked, from 2021-04");
 }
 
 // Property: a month whose covered relays have 0.7 of the events of the months before has low coverage on the object of

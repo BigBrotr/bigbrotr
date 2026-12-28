@@ -485,10 +485,15 @@ async fn history(
          GROUP BY canonical, access, method"
     );
     let rows: Vec<Sessions> = r.rows("sessions of the relays", &sql, &[]).await?;
-    let sql = "SELECT DISTINCT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM bigbrotr.prune_log FINAL \
-               WHERE what IN ('months', 'provenance', 'keep')";
-    let removed: Vec<u32> = r.rows("removed months", sql, &[]).await?;
-    let removed = union(removed.into_iter().map(of_partition));
+    let sql = "SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) AS month, toBool(max(what != 'provenance')) \
+               FROM bigbrotr.prune_log FINAL WHERE what IN ('months', 'provenance', 'keep') GROUP BY month";
+    let removed: Vec<(u32, bool)> = r.rows("removed months", sql, &[]).await?;
+    // Months go with their events from the oldest on. So nothing before the newest of them is a part of the past here, also
+    // where a month held no event, or is the time before 2020, which `keep` leaves.
+    let whole = removed.iter().filter(|(_, whole)| *whole);
+    let begins = whole.map(|(month, _)| of_partition(*month).1).max();
+    let begins = begins.unwrap_or(0);
+    let removed = union(removed.into_iter().map(|(month, _)| of_partition(month)));
 
     // the day job counts it, so it is of the last closed day
     let sql = format!(
@@ -516,7 +521,7 @@ async fn history(
         let state = said.state(RelayId(relay));
         let t_from = windows.first().map(|window| window.0);
         let live = live.get(&relay).map_or(&[][..], Vec::as_slice);
-        let ends = state.map(|_| at);
+        let ends = state.map(|_| second(now_ms));
         HistoryReach {
             state,
             state_ms: said.at_ms.filter(|_| state.is_some()),
@@ -539,9 +544,10 @@ async fn history(
             view: "sessions",
             detail: e.to_string(),
         })?;
-        let held = rows
-            .into_iter()
-            .map(|row| (without(&row.windows, &removed), row.saturated));
+        let held = rows.into_iter().map(|row| {
+            let kept = cut(&row.windows, (begins, u64::MAX));
+            (without(&kept, &removed), row.saturated)
+        });
         let history = History {
             reach: reach(relay, &covered(held)),
             last_status,
@@ -563,7 +569,8 @@ async fn history(
 const RECENT_S: u64 = 48 * 3_600;
 
 /// The seconds from `from` on that neither `covered`, by closed sessions, nor `live` holds, up to the last one that one
-/// of them holds; up to `now` when that is further away than `RECENT_S`. `None`: collect does not read the relay now.
+/// of them holds; up to `now` when that is further away than `RECENT_S`, also with a collect that stopped before. `None`:
+/// collect does not read the relay now.
 fn uncovered(covered: &[Range], live: &[Range], from: u64, now: Option<u64>) -> u64 {
     let read = union(covered.iter().chain(live).copied());
     let read = cut(&read, (from, u64::MAX));

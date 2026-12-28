@@ -1693,6 +1693,7 @@ async fn transfer_survives_a_restart() {
     assert_eq!(zero_since_of_row(&db).await, Some(t));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(r.reason.contains("transfer_per_month"), "{}", r.reason);
+    assert_eq!(r.stages["store"]["quota_used"], true);
     assert_eq!(month_of_row(&db).await.used, 107 * MB);
 
     // A restart: a new governor and new counters on the same row.
@@ -1734,6 +1735,8 @@ async fn transfer_survives_a_restart() {
         (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
     );
     assert_eq!(zero_since_of_row(&db).await, None);
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    assert_eq!(r.stages["store"].get("quota_used"), None);
 }
 
 /// The `stages` column of the governor row as JSON text by SQL, parsed here, or `None` when the column is NULL.

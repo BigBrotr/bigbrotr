@@ -2143,7 +2143,7 @@ fn a_record_of_one_relay() {
         "{text}"
     );
     assert!(
-        text.contains("\nhistory   no relay is asked for its past\n"),
+        text.contains("\nhistory   no relay is asked for its past so far\n"),
         "{text}"
     );
 
