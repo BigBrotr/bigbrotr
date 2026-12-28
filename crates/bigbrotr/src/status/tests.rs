@@ -745,12 +745,13 @@ fn network_names_its_pace_and_its_connections() {
     assert_eq!(doc.unwrap().broken, Some(Broken::All));
     assert_eq!(
         text,
-        "network   takes no new connection now ! · one relay at a time tries it"
+        "network   takes no new connection now !\n          one relay at a time tries it"
     );
     // It goes on over IPv6.
     let (doc, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
     assert_eq!(doc.unwrap().broken, Some(Broken::V4));
-    let v4 = "network   takes no new connection over IPv4 now ! · one relay at a time tries it";
+    let v4 =
+        "network   takes no new connection over IPv4 now !\n          one relay at a time tries it";
     assert!(text.starts_with(v4), "{text}");
     assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
     let (doc, text) = of(path::Path::Broken, Some((1, 2)), Some(320), 20);

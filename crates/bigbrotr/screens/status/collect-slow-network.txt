@@ -4,6 +4,7 @@ fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse
+open      1,744 of 1,812 connections for live · 397 of 400 for history
 network   opens 2 connections/s, set to 20 · 20/s broke it 2 h ago
           it rises by itself, to 20/s in 22 h
 events    34.7 stored/s · 336.0 received/s

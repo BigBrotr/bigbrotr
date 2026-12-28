@@ -1067,10 +1067,11 @@ pub(super) fn network(
         ]);
     } else if let Some(broken) = n.broken {
         let over = over(broken);
-        groups.push(vec![
-            format!("takes no new connection{over} now {}", style.attention()),
-            "one relay at a time tries it".to_owned(),
-        ]);
+        groups.push(vec![format!(
+            "takes no new connection{over} now {}",
+            style.attention()
+        )]);
+        groups.push(vec!["one relay at a time tries it".to_owned()]);
     }
     let max = count(style, n.connections_per_s_max.into());
     if n.connections_per_s < n.connections_per_s_max {
