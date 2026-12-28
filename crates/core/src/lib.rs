@@ -10,6 +10,7 @@ pub mod near;
 pub mod nip19;
 pub mod num;
 pub mod pace;
+pub mod path;
 pub mod permit;
 pub mod policy;
 pub mod rank;

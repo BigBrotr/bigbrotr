@@ -26,6 +26,7 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 
 - [Has a relay this event?](presence.md) and [How many relays could have had it?](coverage.md): what an answer proves.
 - [The ranking and the numbers beside it](ranking.md): who is close to the keys that you choose, and who followed whom.
+- [Ask over HTTP](http.md): what the pages show as JSON for a program, page by page and as it arrives.
 - [Questions and views](sql-questions.md): which `bb.*` view answers which question, and how fast.
 - [SQL recipes](sql-recipes.md): questions answered with the `bb.*` views, on the installation and on an export folder.
 - [Reference analyses](reference-analyses.md): eight queries that give the same rows on a record and on its export.
@@ -39,6 +40,13 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 - [How it is counted](methods.md): one block for each question of `./bigbrotr stats`.
 - [What one installation cannot know](not-known.md): how far any answer goes.
 - [How to cite](cite.md): the line that lets somebody else check a number or a folder.
+
+## Share it
+
+- [Open it to others](public.md): a tunnel, a token for a person, or everybody on the internet with HTTPS.
+- [How relays are found and checked](census.md): what is tested, and how to publish it (NIP-66).
+- [Use it as your NIP-85 provider](provider.md): the ranking in your Nostr client.
+- [What it sends and serves](outbound.md): everything that leaves the host, and the setting of each.
 
 ## Look something up
 

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::MissingWord;
+use bigbrotr_core::time::created_month;
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly, rebuild};
@@ -180,6 +181,23 @@ async fn passes(db: &TempDb) {
     }
 }
 
+/// The words of each `missing` of a document, of its items too.
+fn words_of_missing<'a>(doc: &'a Value, words: &mut BTreeSet<&'a str>) {
+    match doc {
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if let ("missing", Value::Object(of)) = (name.as_str(), value) {
+                    words.extend(of.values().filter_map(Value::as_str));
+                } else {
+                    words_of_missing(value, words);
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| words_of_missing(item, words)),
+        _ => {}
+    }
+}
+
 /// Reads every row of the matrix on the shape `name`, and names each place that says something else.
 async fn reads(name: &str) {
     let matrix = matrix();
@@ -196,7 +214,10 @@ async fn reads(name: &str) {
     let (_role, addr, _) = serving(&env).await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
-    let pairs = pairs(&event, &author, record::now_ms() / 1000);
+    // the month of the notes that `built` adds: it ended, and the record has numbers of it, whatever day it is
+    let now = record::now_ms();
+    let month = created_month(u64::try_from((now - 31 * DAY) / 1_000).unwrap());
+    let pairs = pairs(&event, &author, now / 1_000, &month);
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
     let page = |ask: &str| {
@@ -206,10 +227,8 @@ async fn reads(name: &str) {
         };
         again(|| page(addr, ask, &[&bearer]), is_none)
     };
-    let dump = std::path::Path::new("/work/scratch/816/matrix").join(name.replace([',', ' '], "-")); // TEMP
-    std::fs::create_dir_all(&dump).unwrap(); // TEMP
     let mut wrong = String::new();
-    for (n, row) in matrix.page.iter().enumerate() {
+    for row in &matrix.page {
         let none = Case::default();
         let case = row.on.get(name).unwrap_or(&none);
         let mut fails = |of: &str, what: String| {
@@ -221,11 +240,6 @@ async fn reads(name: &str) {
                 .replace("{author}", &npub)
                 .replace("{nip11}", &sha256("bb"));
             let (status, _, body) = page(&ask);
-            std::fs::write(
-                dump.join(format!("R{n:02}.html")),
-                format!("<!-- {status} {ask} -->\n{body}"),
-            )
-            .unwrap(); // TEMP
             let text = words(&body);
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
@@ -249,14 +263,6 @@ async fn reads(name: &str) {
         let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
         let is_cut = |(_, out, err): &(_, String, String)| is_late(out) || is_late(err);
         let (exit, out, err) = again(|| folder.run(&args, &env), is_cut);
-        std::fs::write(
-            dump.join(format!("R{n:02}.txt")),
-            format!(
-                "{status} {exit:?} {}\n{body}\n---\n{out}\n---\n{err}",
-                pair.path
-            ),
-        )
-        .unwrap(); // TEMP
         let doc: Value = serde_json::from_str(&body).unwrap();
         let refused = case.refused.as_ref().or(row.refused.as_ref());
         let refused = refused.filter(|kind| !kind.is_empty());
@@ -289,12 +295,8 @@ async fn reads(name: &str) {
                 format!("answers {status} {} {}", doc["type"], doc["detail"]),
             ),
         }
-        let missing: BTreeSet<&str> = doc["missing"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, word)| word.as_str())
-            .collect();
+        let mut missing = BTreeSet::new();
+        words_of_missing(&doc, &mut missing);
         for word in &case.missing {
             let token = serde_json::to_value(word).unwrap();
             if !missing.contains(token.as_str().unwrap()) {

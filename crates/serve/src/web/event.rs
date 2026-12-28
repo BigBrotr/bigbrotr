@@ -227,8 +227,7 @@ async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
 
 /// In the place of `0 of 0 collected relays`: an import brought the event, and collect has read no relay.
 fn uncounted() -> Html {
-    let text = "this installation has read no relay up to this instant; what an import says of the relays is in the view \
-                bb.sightings_of";
+    let text = "this installation has read no relay up to this instant, and does not count those that an import names";
     let why = Reason {
         text: text.to_owned(),
         fix: None,
@@ -920,6 +919,10 @@ impl<'a> EventPage<'a> {
             path,
             doc,
         }
+    }
+
+    fn has_relays(&self) -> bool {
+        with_relays(self.doc).is_some()
     }
 
     fn at(&self) -> Html {

@@ -123,6 +123,33 @@ async fn job_runs_window() {
     }
 }
 
+// Property: with `since = "none"` the plan runs for a window of the operator alone, and its relay is no more read for it
+// than the others: collect says `not_asked` of each. Source of truth: docs/spec/api.md#history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_of_the_operator_alone_is_no_history() {
+    let db = TempDb::new().await;
+    let net = net(vec![ReplayClass::Paged, ReplayClass::Paged]).await;
+    let (mut runner, _reports, relays) = runner_alone(&db, &net, None).await;
+    for relay in &relays {
+        write_class(&db, *relay, Class::Paged).await;
+    }
+    queue(&db, relays[0], (OCT_1, NOV_1)).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(64 << 20);
+    whole_step(&mut runner).await;
+    if runner.runs.is_empty() {
+        whole_step(&mut runner).await;
+    }
+    let asked: Vec<RelayId> = runner.runs.values().map(|run| run.relay).collect();
+    assert_eq!(asked, [relays[0]]);
+    let said = runner.parts.board.history_of().clone();
+    let none = relays.iter().map(|relay| (*relay, HistoryState::NotAsked));
+    assert_eq!(said, none.collect());
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
 // relay_sync::job_waits. Property: at credit 0, and in a pause of its host, the row stays `queued` and nothing is asked;
 // then its window comes before the other history of its relay, also one from before `since`, which history does not ask
 // by itself, and the history of the relay still begins at the clock. Source of truth: docs/spec/collect.md#relay-sync.

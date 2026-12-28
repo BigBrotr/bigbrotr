@@ -14,7 +14,7 @@ use bigbrotr_census::installation::Installation;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_net::addr::{CdnRanges, Kind};
+use bigbrotr_net::addr::{CdnRanges, Kind, Reach};
 use bigbrotr_net::dial::{Dns, Guard, Resolve, dial};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Handle, Rate, Server};
@@ -206,7 +206,78 @@ async fn budget(db: &TempDb, time: &Manual) -> Budget {
     });
     let table = Table::with_cdn(clock.clone(), &NetMetrics::default(), CdnRanges::default());
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    Budget::start(coordination, table, clock).await
+    Budget::start(coordination, (table, 20), clock).await
+}
+
+// Property: collect opens at the pace that the census learned from its start on, and at the new one after its next
+// read; with no row, and with one that no probe renewed for 24 h, at the key. Source of truth:
+// docs/spec/collect.md#learned-pace; the gaps worked out by hand, ⌈4,000 / (3 × pace)⌉ ms at the key 20.
+#[tokio::test]
+async fn opens_at_the_learned_pace() {
+    let db = TempDb::postgres_only().await;
+    let time = Manual::new(T0);
+    let learn = async |pace: i32, renewed: i64| {
+        let sql = "INSERT INTO path_pace VALUES (1, to_timestamp($1::bigint / 1000.0), NULL, $2, 20, now(), NULL) \
+                   ON CONFLICT (id) DO UPDATE SET at = excluded.at, pace = excluded.pace";
+        db.postgres()
+            .execute(sql, &[&renewed, &pace])
+            .await
+            .unwrap();
+    };
+    learn(2, T0).await;
+    let mut budget = budget(&db, &time).await;
+    let table = budget.table.clone();
+    let gap = |k: i64| {
+        time.set(T0 + k * 60_000);
+        let ip = |n| std::net::IpAddr::from([192, 0, 2, n]);
+        table.try_open(ip(1)).unwrap();
+        table.try_open(ip(2)).unwrap_err()
+    };
+    assert_eq!(gap(1), Duration::from_millis(667));
+    learn(1, T0).await;
+    budget.read().await;
+    assert_eq!(gap(2), Duration::from_millis(1_334));
+    learn(1, T0 - 86_400_000).await;
+    budget.read().await;
+    assert_eq!(gap(3), Duration::from_millis(67));
+    db.postgres()
+        .execute("DELETE FROM path_pace", &[])
+        .await
+        .unwrap();
+    budget.read().await;
+    assert_eq!(gap(4), Duration::from_millis(67));
+}
+
+// Property: collect hears from the row of the census that the network takes no new connection, and that it takes them
+// again, also when that probe took the row away: the next read of the budgets holds the dials of history, and lets them
+// go. Source of truth: docs/spec/collect.md#own-fault, the rows written here.
+#[tokio::test]
+async fn hears_of_a_broken_path() {
+    let db = TempDb::postgres_only().await;
+    let time = Manual::new(T0);
+    let mut budget = budget(&db, &time).await;
+    let table = budget.table.clone();
+    let relay = canonical("wss://r.example.com").unwrap();
+    let mut row = async |sql: &str, want: bool| {
+        db.postgres().batch_execute(sql).await.unwrap();
+        budget.read().await;
+        assert_eq!(table.reach(&relay) == Reach::Wait, want, "{sql}");
+    };
+    let broken = |s: i64| {
+        format!(
+            "INSERT INTO path_pace (id, at, broken) VALUES (1, to_timestamp({}), 'all') \
+             ON CONFLICT (id) DO UPDATE SET at = excluded.at, broken = excluded.broken",
+            T0 / 1_000 + s
+        )
+    };
+    row(&broken(-1), true).await;
+    row(
+        "UPDATE path_pace SET broken = NULL, at = at + interval '1 s'",
+        false,
+    )
+    .await;
+    row(&broken(1), true).await;
+    row("DELETE FROM path_pace", false).await;
 }
 
 async fn rows(db: &TempDb) -> Map<String, RelayStatus> {

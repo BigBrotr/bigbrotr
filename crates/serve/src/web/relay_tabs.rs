@@ -501,7 +501,7 @@ struct Collection {
     delays: Vec<Delay>,
     vantage: Option<String>,
     bands: Option<Html>,
-    /// The part that is covered, or that nothing was asked: in the place of the bands, which come with a closed day.
+    /// How far back it is read, in words.
     history: Html,
     is_asked: bool,
     /// Its spot checks, the deletion requests that it gave, and the events that it was expected to hold.
@@ -625,8 +625,8 @@ fn of_collection(
         ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
-        history: cells::history(history).unwrap_or_else(|| state::unknown("not yet")),
-        is_asked: history.is_some(),
+        history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
+        is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
         answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
@@ -641,7 +641,8 @@ fn of_collection(
             ),
             Html::text(
                 "Covered: history sessions asked for that part of the past and passed their spot checks. A part that was \
-                 never asked for is unknown, and not empty.",
+                 never asked for is unknown, and not empty. All of it is all that the relay gave: a relay can drop old \
+                 events and not say so.",
             ),
         ],
         sources: stats

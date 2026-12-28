@@ -3,8 +3,9 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Asks, DmWithoutAuth, Health, History, KindRange, Network, OpenSuccess, Reach, RelayAccess,
-    RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage, software_name,
+    Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, Network, OpenSuccess, Reach,
+    RelayAccess, RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage,
+    software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
@@ -181,20 +182,24 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
     })
 }
 
-/// The part of the wanted past that history sessions covered, and its oldest month.
-pub(super) fn history(history: Option<&History>) -> Option<Html> {
-    let Some(history) = history else {
-        return Some(state::unknown("not asked"));
-    };
-    let share = history.covered_share.map(fmt::share)?;
-    let from = history.t_from.map(bigbrotr_core::time::created_day);
-    Some(match from {
-        Some(day) => {
-            let month = day.get(..7).unwrap_or(&day);
-            based(share, with("from {}", fmt::said(month)), None)
-        }
-        None => share,
-    })
+/// How far back history has read the relay, and whether it goes on.
+pub(super) fn history(history: Option<&History>) -> Html {
+    how_far(&history.map(|h| h.reach).unwrap_or_default(), None)
+}
+
+/// The words of `of`: what is read, and under it what comes next, with `more`.
+pub(super) fn how_far(of: &HistoryReach, more: Option<Html>) -> Html {
+    let (read, next) = of.words();
+    if of.t_from.is_none() && next.is_none() && more.is_none() {
+        return state::unknown(&read);
+    }
+    let read = fmt::said(&read);
+    let next = next.map(|next| fmt::said(&next));
+    let under: Vec<Html> = next.into_iter().chain(more).collect();
+    if under.is_empty() {
+        return read;
+    }
+    based(read, dotted(&under), None)
 }
 
 pub(super) fn not_audited() -> Html {

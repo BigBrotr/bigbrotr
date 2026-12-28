@@ -1,5 +1,5 @@
-//! The two conversions between a count and a float that every ratio and every text uses, and the text of a size on a
-//! disk.
+//! The two conversions between a count and a float that every ratio and every text uses, when a ratio is the whole, and
+//! the text of a size on a disk.
 
 /// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
 #[allow(clippy::as_conversions)]
@@ -11,6 +11,21 @@ pub fn float(n: u64) -> f64 {
 #[allow(clippy::as_conversions)]
 pub fn whole(x: f64) -> u64 {
     x.max(0.0).round() as u64
+}
+
+/// A ratio this near to 1 is the whole. Shares that are added end below 1 by their rounding alone: 0.1 ten times gives
+/// 0.9999999999999999. A part of a count is further away: one event of 10^11 is ten times this.
+const ROUNDING: f64 = 1e-12;
+
+/// `ratio` is under the whole, by more than the rounding of a sum.
+pub fn is_part(ratio: f64) -> bool {
+    ratio < 1.0 - ROUNDING
+}
+
+/// `ratio` as a percent for a text with one decimal: of a part at most 99.9, so it never reads as the whole.
+pub fn percent(ratio: f64) -> f64 {
+    let v = ratio * 100.0;
+    if is_part(ratio) { v.min(99.9) } else { v }
 }
 
 const GB: u64 = 1_000_000_000;
@@ -30,5 +45,35 @@ pub fn disk_size(bytes: u64) -> String {
         format!("{}.{} GB", tenths / 10, tenths % 10)
     } else {
         format!("{} MB", rounded(1_000_000))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a part never reads as the whole, and a whole that comes out of a sum of floats is no part. Source of truth:
+    // the counts, by hand.
+    #[test]
+    fn a_part_is_never_the_whole() {
+        let sum = (0..10).fold(0.0, |sum, _| sum + 0.1);
+        assert!(sum < 1.0, "the sum of the test rounds down: {sum}");
+        for (ratio, text) in [
+            (0.0, "0.0"),
+            (0.9994, "99.9"),
+            (0.9996, "99.9"),
+            (999_999.0 / 1_000_000.0, "99.9"),
+            (99_999_999_999.0 / 100_000_000_000.0, "99.9"),
+            (sum, "100.0"),
+            (1.0, "100.0"),
+            (1.5, "150.0"),
+        ] {
+            assert_eq!(format!("{:.1}", percent(ratio)), text, "{ratio}");
+            assert_eq!(
+                is_part(ratio),
+                !matches!(text, "100.0" | "150.0"),
+                "{ratio}"
+            );
+        }
     }
 }

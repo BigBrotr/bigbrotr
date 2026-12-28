@@ -473,6 +473,19 @@ pub struct Outcomes {
 }
 
 impl Outcomes {
+    fn won(peer: IpAddr) -> Outcomes {
+        match peer {
+            IpAddr::V4(_) => Outcomes {
+                v4: Some(Tcp::Ok),
+                v6: None,
+            },
+            IpAddr::V6(_) => Outcomes {
+                v4: None,
+                v6: Some(Tcp::Ok),
+            },
+        }
+    }
+
     /// The reason of a dial whose every family failed: the strongest relay evidence of the two, so a family with no
     /// route on this host never hides a relay fault of the other. `monitor` only when no family gave evidence.
     pub fn reason(self) -> DialError {
@@ -873,12 +886,13 @@ pub(crate) async fn direct(
     // Both families open before the race, so no attempt waits inside the timeout. A second family that the race
     // does not reach still counted one open: the safe side of the limit.
     for (addr, _) in &places {
-        table.open(url, addr.ip()).await;
+        table.open(url, addr.ip(), kind).await;
     }
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
     match connect(&checked, deadline).await {
         Ok(won) => {
+            table.raced(url, Outcomes::won(won.peer.ip()));
             places.iter().for_each(|(_, slot)| slot.reached());
             let local = won.stream.local_addr().ok().map(|a| url::reached(a.ip()));
             let wire = Wire {
@@ -898,6 +912,7 @@ pub(crate) async fn direct(
             Ok((won.stream, wire))
         }
         Err(lost) => {
+            table.raced(url, lost.outcomes);
             let phases = Phases {
                 dns_ms: dns.dns_ms,
                 ..Phases::lost(lost.started, lost.ended)
@@ -924,7 +939,7 @@ async fn proxied(
         .await
         .map_err(|pause| Failed::new(DialError::Paused(pause), Phases::default()))?;
     let at_ms = table.unix_ms();
-    table.open_proxied(url).await;
+    table.open_proxied(url, kind).await;
     let started = Instant::now();
     let deadline = started + timeout;
     let asked = route.connect(url.host(), url.port(), deadline).await;

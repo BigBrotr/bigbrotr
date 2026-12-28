@@ -15,13 +15,16 @@ import os
 import pty
 import re
 import select
+import shlex
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 
+import answers
 import guide
 
 # What the short line of the pages downloads.
@@ -49,6 +52,21 @@ PASTED = re.compile(r"cat > (secrets/\w+)")
 # A hang guard for a whole session, never a wait.
 SESSION_TIMEOUT = 1800
 MARK = "\x1e"
+# The public name of the pages. No name of an example has a certificate, so the Caddy of a session signs its own one.
+DOMAIN = "bigbrotr.example.org"
+# Runs a `curl` line as it is typed, keeps its answer in a file and prints it: ask FILE STATUSES curl ... A new token is in
+# force after some seconds and a proxy answers after some, so the line is typed again while it gets another status.
+ASK = r"""ask() {
+  local file=$1 statuses=$2 got; shift 2
+  for _ in {1..60}; do
+    got=$("$@" -o "$file" -w '%{http_code}') || true
+    [[ " $statuses " == *" $got "* ]] && break
+    sleep 1
+  done
+  cat "$file"; echo
+  printf %s "$got" > "$file.status"
+  [[ " $statuses " == *" $got "* ]] || { echo "the answer has the status $got, not $statuses"; return 1; }
+}"""
 
 
 def docker(*args, text=None):
@@ -174,13 +192,22 @@ class Receiver:
 def engine_images(own, release, work):
     """The environment in which Compose runs the engines under image names of this run, and the call that gives them
     these names: the page of the removal takes the images of the installation away, and other projects of this host use
-    the engines by the names that they have there."""
-    config = docker("compose", "-f", str(release), "config", "--no-interpolate", "--format", "json")
+    the engines by the names that they have there. The proxy has a port of its own on 127.0.0.1 in the place of 80 and 443,
+    and curl finds the public name there."""
+    config = docker("compose", "-f", str(release), "--profile", "proxy", "config", "--no-interpolate", "--format", "json")
     pinned = {name: service["image"] for name, service in json.loads(config)["services"].items()
-              if not service["image"].startswith(own) and not service.get("profiles")}
+              if not service["image"].startswith(own)}
     names = {service: "guide-%d/%s:run" % (os.getpid(), service) for service in pinned}
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    services = {service: {"image": name} for service, name in names.items()}
+    services["proxy"]["ports"] = "@ports@"
     override = work / "images.yaml"
-    override.write_text(json.dumps({"services": {s: {"image": name} for s, name in names.items()}}), encoding="utf-8")
+    override.write_text(json.dumps({"services": services}).replace(
+        '"@ports@"', '!override ["127.0.0.1:%d:443"]' % port), encoding="utf-8")
+    (work / ".curlrc").write_text(
+        'connect-to = "%s:443:127.0.0.1:%d"\ncacert = "%s/run-install/bigbrotr/data/caddy/caddy/pki/authorities/local/root.crt"\n'
+        % (DOMAIN, port, work), encoding="utf-8")
 
     def tag():
         for service, image in pinned.items():
@@ -189,7 +216,7 @@ def engine_images(own, release, work):
             docker("tag", image, names[service])
 
     try:
-        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override}, tag
+        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override, "CURL_HOME": str(work)}, tag
     finally:
         subprocess.run(["docker", "rmi", *names.values()], capture_output=True)
 
@@ -217,23 +244,36 @@ def swapped(command, values):
     command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
     if command.endswith("/deploy/build-image"):
         command += " %s %s" % (values["runtime"], values["image"])
+    if "BIGBROTR_DOMAIN=" in command:
+        command += "; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy"
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
-def play(blocks, folder, env, receiver, own):
+def play(blocks, folder, env, receiver, own, document=None):
     """Runs the blocks, each a ("page:line", lines), in one shell on a terminal; gives the error of the session or
-    None."""
-    script = []
-    for i, (_, lines) in enumerate(blocks):
+    None. Each answer of the API has to fit `document`, the OpenAPI document of the version that runs."""
+    script = [ASK]
+    kept = folder.with_suffix(".answers")
+    kept.mkdir()
+    examples = []
+    for i, (where, lines) in enumerate(blocks):
         script.append("printf '%s%d%s\\n'" % (MARK, i, MARK))
-        script += [part for line in lines for part in guarded(line, own)]
+        for line in lines:
+            if answers.CURL.match(line):
+                file = kept / str(len(examples))
+                examples.append((where, line, file))
+                script.append("ask %s '%s' %s" % (shlex.quote(str(file)), " ".join(answers.statuses(line)), line))
+            elif answers.asked(line):
+                return "%s: the answer goes into a pipe, where nothing holds it against openapi.json: %s" % (where, line)
+            else:
+                script += guarded(line, own)
     file = folder.with_suffix(".sh")
     file.write_text("\n".join(script) + "\n", encoding="utf-8")
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(folder)
         os.execvpe("bash", ["bash", "-e", "-o", "pipefail", str(file)], env)
-    said, block, answers, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
+    said, block, replies, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
     began = []  # when each block began
     asked = 0  # what is said before it has its answer
     while time.monotonic() < end:
@@ -257,9 +297,9 @@ def play(blocks, folder, env, receiver, own):
         if CONFIRM.search(new):
             asked = len(said)
             os.write(terminal, (BACKUP.findall(new)[-1] + "\n").encode())
-        elif ASKS.search("\n".join(blocks[max(block, 0)][1])) and answers and PROMPT.search(new):
+        elif ASKS.search("\n".join(blocks[max(block, 0)][1])) and replies and PROMPT.search(new):
             asked = len(said)
-            os.write(terminal, (answers.pop(0) + "\n").encode())
+            os.write(terminal, (replies.pop(0) + "\n").encode())
     timed_out = time.monotonic() >= end
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL if timed_out else signal.SIGHUP)  # nothing when the shell has ended by itself
@@ -274,7 +314,14 @@ def play(blocks, folder, env, receiver, own):
         return "%s: no end after %d s: %s" % (blocks[max(block, 0)][0], SESSION_TIMEOUT, said.split(MARK)[-1][-2000:])
     if code != 0:
         return "%s: the block exited %d: %s" % (blocks[max(block, 0)][0], code, said.split(MARK)[-1].strip()[-2000:])
-    return None
+    wrong = []
+    for where, line, file in examples:
+        address = answers.asked(line)
+        if address:
+            status = file.with_suffix(".status").read_text(encoding="utf-8")
+            wrong += ["%s: the answer of %s %s does not fit openapi.json: %s" % (where, *address, reason)
+                      for reason in answers.errors(document, *address, status, file.read_text(encoding="utf-8"))]
+    return "\n".join(wrong) or None
 
 
 def run(commands, image, root):
@@ -282,6 +329,7 @@ def run(commands, image, root):
     if not commands:
         return []
     errors = []
+    document = json.loads(docker("run", "--rm", image, "schema", "openapi"))
     # The backup folder is on another disk than the data, and each host has /dev/shm. A container has its own one, so
     # `config check` of a session calls that folder missing.
     with tempfile.TemporaryDirectory(prefix="guide-session-") as work, \
@@ -309,7 +357,7 @@ def run(commands, image, root):
                 tag()  # the session before took the names away
                 before = tags_of(image)
                 try:
-                    error = play(list(blocks.items()), folder, env, receiver, repository)
+                    error = play(list(blocks.items()), folder, env, receiver, repository, document)
                 finally:
                     # The container of a command that was cut is none of a service, so `down` leaves it.
                     of_project = "label=com.docker.compose.project=" + project

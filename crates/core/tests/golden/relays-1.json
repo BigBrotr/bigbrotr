@@ -106,8 +106,11 @@
         "unexplained_share": 2.6e-6
       },
       "history": {
-        "t_from": 1717200000,
-        "covered_share": 1.0,
+        "state": "done",
+        "state_ms": 1796812930000,
+        "t_from": 0,
+        "uncovered_s": 0,
+        "oldest_event": 1717243215,
         "last_status": "ok"
       },
       "reach": {

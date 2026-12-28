@@ -179,7 +179,7 @@ def first_day():
                        "The numbers on this page are what this installation has so far, not yet numbers of the network. A day is "
                        f"counted after midnight UTC: come back at {W.at('2026-12-10 00:30Z')}.")
             + f'<div class="home-lines">{W.say(f"The largest kinds {since}: {kinds}")}'
-            + W.say(f"The past: {n(3)} of {n(50)} relays are done{SEP}{a('/coverage', 'Coverage')}") + "</div>"
+            + W.say(f"The past: {n(3)} of {n(50)} relays done, {n(47)} begun{SEP}{a('/coverage', 'Coverage')}") + "</div>"
             + '\n<div class="home-more">' + entry_points() + "</div>" + SUMMARY)
 
 

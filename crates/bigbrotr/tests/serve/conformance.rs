@@ -237,9 +237,12 @@ pub(super) async fn ranking(db: &TempDb, author: &str, day: u16) {
     record::ch(db, &format!("INSERT INTO {spans}")).await;
 }
 
-/// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a
-/// command are cut at its spaces.
-pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
+/// The month of the numbers that this file writes.
+pub(super) const MONTH: &str = "2026-11";
+
+/// Every row of the table with a command and a route, the presence of the event at the second `at`, a question about a
+/// month at `month`. The arguments of a command are cut at its spaces.
+pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair> {
     let relay = "/v1/relays/wss/relay.example.com";
     let of = |schema, args: &str, path: String, pointer, value: Value| Pair {
         schema,
@@ -394,8 +397,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.arrival_spread",
-            "stats arrival-spread --month 2026-11 --kinds 1",
-            "/v1/stats/arrival-spread?month=2026-11&kinds=1".to_owned(),
+            &format!("stats arrival-spread --month {month} --kinds 1"),
+            format!("/v1/stats/arrival-spread?month={month}&kinds=1"),
             "/items/0/p50_ms/to_ms",
             16.into(),
         ),
@@ -411,8 +414,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         stats("stats.delay", "delay"),
         of(
             "stats.deletion_compliance",
-            &format!("stats deletion-compliance --month 2026-11 --relay wss://{HOST}"),
-            format!("/v1/stats/deletion-compliance?month=2026-11&relay=wss://{HOST}"),
+            &format!("stats deletion-compliance --month {month} --relay wss://{HOST}"),
+            format!("/v1/stats/deletion-compliance?month={month}&relay=wss://{HOST}"),
             "/items/0/still_served",
             1.into(),
         ),
@@ -426,15 +429,15 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.no_holder_left",
-            "stats no-holder-left --month 2026-11",
-            "/v1/stats/no-holder-left?month=2026-11".to_owned(),
+            &format!("stats no-holder-left --month {month}"),
+            format!("/v1/stats/no-holder-left?month={month}"),
             "/items/0/none_left",
             2.into(),
         ),
         of(
             "stats.one_group",
-            "stats one-group --month 2026-11 --by country",
-            "/v1/stats/one-group?month=2026-11&by=country".to_owned(),
+            &format!("stats one-group --month {month} --by country"),
+            format!("/v1/stats/one-group?month={month}&by=country"),
             "/items/0/not_known",
             7.into(),
         ),
@@ -461,16 +464,16 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         // an author with 85 % missing stands out only under a lower share than that of the start
         of(
             "stats.selective_absence",
-            "stats selective-absence --month 2026-11 --author-share 0.8",
-            "/v1/stats/selective-absence?month=2026-11&author_share=0.8".to_owned(),
+            &format!("stats selective-absence --month {month} --author-share 0.8"),
+            format!("/v1/stats/selective-absence?month={month}&author_share=0.8"),
             "/authors/0/expected",
             20.into(),
         ),
         // one answer too few
         of(
             "stats.spot_checks",
-            "stats spot-checks --month 2026-11 --min-answers 21 --sort relay",
-            "/v1/stats/spot-checks?month=2026-11&min_answers=21&sort=relay".to_owned(),
+            &format!("stats spot-checks --month {month} --min-answers 21 --sort relay"),
+            format!("/v1/stats/spot-checks?month={month}&min_answers=21&sort=relay"),
             "/items/0/announced/not_served_share",
             Value::Null,
         ),
@@ -483,8 +486,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.zaps",
-            &format!("stats zaps --month 2026-11 --target-type P --target {author}"),
-            format!("/v1/stats/zaps?month=2026-11&target_type=P&target={author}"),
+            &format!("stats zaps --month {month} --target-type P --target {author}"),
+            format!("/v1/stats/zaps?month={month}&target_type=P&target={author}"),
             "/items/0/msat",
             24_500.into(),
         ),
@@ -600,7 +603,7 @@ fn table() -> BTreeSet<String> {
 /// of truth: the table of docs/spec/api.md#documents.
 #[test]
 fn pair_list_complete() {
-    let pairs = pairs("e", "a", 0);
+    let pairs = pairs("e", "a", 0, MONTH);
     let paired: BTreeSet<String> = pairs.iter().map(|p| p.schema.to_owned()).collect();
     assert_eq!(paired.len(), pairs.len(), "a document twice");
     let table = table();
@@ -692,7 +695,7 @@ async fn cli_equals_http() {
         panic!("{args:?} never gives one document twice: {last:?}");
     };
 
-    for pair in pairs(&event, &author, record::now_ms() / 1000) {
+    for pair in pairs(&event, &author, record::now_ms() / 1000, MONTH) {
         let Pair {
             schema,
             args,

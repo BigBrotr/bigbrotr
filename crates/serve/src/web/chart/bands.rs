@@ -87,7 +87,7 @@ pub struct Band<'a> {
     method: Option<Method>,
     /// Each with the method that it is of; none for one that `ok` sessions of any method cover.
     windows: Vec<(Option<Method>, &'a Window)>,
-    /// The share of the axis that `ok` windows cover, as the document gives it.
+    /// The share of the time asked for that `ok` windows cover, as the document gives it.
     covered: f64,
 }
 
@@ -109,7 +109,7 @@ impl<'a> Band<'a> {
     /// What the methods of `item` gave together. A window that failed by more than one of them is of the one that covers a
     /// part of it: a `neg` session that did not end `ok` covers nothing.
     pub fn of_relay(item: &'a RelayCoverage) -> Band<'a> {
-        let covered = item.covered_share.unwrap_or_default();
+        let covered = item.covered_of_asked.unwrap_or_default();
         if let [one] = &item.methods[..] {
             return Band::of_method(Some(&item.relay), one.method, &item.windows, covered);
         }
@@ -172,7 +172,7 @@ struct Span {
 pub fn bands(frame: &Frame<'_>, axis: Period, bands: &[Band<'_>]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}<code>{{ method.as_str() }}</code> {% endif %}{{ covered }} covered"#,
+        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}<code>{{ method.as_str() }}</code> {% endif %}{{ covered }} of the asked time covered"#,
         ext = "html"
     )]
     struct Words {

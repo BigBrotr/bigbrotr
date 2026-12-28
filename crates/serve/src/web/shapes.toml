@@ -1,6 +1,6 @@
-# The shapes of an installation, and what its pages say on them (docs/spec/web.md#states, docs/EXIT.md#v0.6). The test
-# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads every row
-# on it.
+# The shapes of an installation, and what its pages say on them: the section "When data is missing" of the specification
+# of the pages. The test `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it,
+# and reads every row on it.
 #
 # [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml, and `tables` its other tables; `clickhouse`
 # and `postgres` are the statements that turn the record of the test into that of this shape; with `record = false` nothing
@@ -10,9 +10,9 @@
 # [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page,
 # where {event} is the newest note of the record, {author} the npub of its key and {nip11} the hash of a stored NIP-11
 # document; it answers 200, or `answers`. `document` is the schema of the document, which the resource and the command
-# give; `refused` is the type of the problem that both have in its place, empty where a shape has the document. `on."<shape>"` is what is not as usual on a
-# shape: `missing` are the words of docs/spec/api.md#conventions that the page, the document and the text of the
-# command all have; `says` are texts of the page.
+# give; `refused` is the type of the problem that both have in its place, empty where a shape has the document.
+# `on."<shape>"` is what is not as usual on a shape: `missing` are the words of the closed list of the API that the page,
+# the document and the text of the command all have; `says` are texts of the page.
 # A route that is neither a page nor a document says in `elsewhere` what reads it.
 
 [[shape]]

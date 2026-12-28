@@ -73,6 +73,16 @@ pub fn created_day(seconds: u64) -> String {
     Date::from_days(days).to_string()
 }
 
+/// The month of `created`, `2026-11`.
+pub fn created_month(seconds: u64) -> String {
+    let mut day = created_day(seconds);
+    if day != AFTER_9999 {
+        // a year has four digits up to there
+        day.truncate(7);
+    }
+    day
+}
+
 /// What the numbers of a time value count.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {

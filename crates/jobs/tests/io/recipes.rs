@@ -176,6 +176,17 @@ async fn v04_run() {
         .collect();
     assert!(sizes.is_sorted_by(|a, b| a >= b), "{got:?}");
     assert_eq!(sorted(got), sorted(rig.read(&direct(&requests)).await));
+    // before the first day whose requests are read, a mark is not known, and no 0
+    let new = Rig::new().await;
+    new.write(&all_events()).await;
+    let first_day = read_in_order(&new, &query(&page["11"], &month)).await;
+    assert!(!first_day.is_empty());
+    for row in &first_day {
+        assert_eq!(
+            row.split(' ').skip(1).take(2).collect::<Vec<_>>(),
+            [r"\N"; 2]
+        );
+    }
 
     let authors = |cut: i32| {
         format!(

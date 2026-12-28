@@ -21,8 +21,9 @@ bigbrotr/<version> (+https://bigbrotr.com/operators; mailto:relays@example.org)
 
 The second form has the contact of the person who runs it, when they set one. A build that is not a release has a `+` and
 seven digits after the version; the installation of the project is one of those. There is no list of addresses. Anyone can
-send this header, so it proves nothing. An installation that logs in (AUTH) uses one key, always the same; the test that
-writes (below) has a second one of its own.
+send this header, so it proves nothing. An installation that logs in (AUTH) uses one key, always the same: its
+identity key, which also signs what it publishes about relays (NIP-66), unless its user named another one for that. The test that
+writes (below) has a key of its own.
 
 ## What it asks
 
@@ -37,8 +38,8 @@ writes (below) has a second one of its own.
 | HTTP `GET` with `Accept: application/nostr+json` | the document of the relay (NIP-11) | every 6 hours |
 | a connection to a path that does not exist, `/bb-` and 16 characters; then `REQ {"kinds":[0,1,3,10002],"until":…,"limit":50}` there and on your relay | whether another path of the same host is another relay or only another name | about every 30 days, and when it finds a new path |
 
-It publishes nothing. Two things are there for the person who installs to turn on: a test that writes one small event of
-its own once a day, in place of the last one and with an end date when your relay knows NIP-40, and reads it back; and the
+It publishes nothing. Two things are there for the person who installs to turn on: a test that writes one small event (kind
+30078) once a day, in place of the last one and with an end date when your relay knows NIP-40, and reads it back; and the
 publication of [its measurements](../nip66/index.html) (NIP-66) on the relays that they name.
 
 ## How much
