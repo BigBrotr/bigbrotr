@@ -138,7 +138,7 @@ CREATE TABLE bigbrotr.events (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (kind, pubkey, created_at, id)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -279,7 +279,7 @@ CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one
   family LowCardinality(String),
   marks  Array(LowCardinality(String))
 ) ENGINE = MergeTree ORDER BY kind
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 ```
 
 `migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
@@ -309,7 +309,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, method, src)
 PRIMARY KEY (created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -392,7 +392,7 @@ CREATE TABLE bigbrotr.sessions (
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 <a id="session-day"></a>**The day of a session is the insert day of its final row, `ins`,** not the UTC day of `ended`. A final row waits up to 300 s for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)), so that of a session which ended just before midnight can come after its day is closed; and the start after a crash gives a session an `ended` of the past, with the insert day of the start. A closed insert day gets no row any more, so what is counted "of a day" or "up to a cut" takes `ins`, as for the events: the coverage, its denominators and [session_span](#session-span), the audits with their `transitions` and `retention` rows, and the monthly runs. A question about an instant takes `ended`: presence, and the sessions of a relay. Tests: `days_equal_a_rebuild`, `a_final_row_has_its_insert_day`.
@@ -456,7 +456,7 @@ CREATE TABLE bigbrotr.retention (
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) CODEC(ZSTD(3))   -- insert day, as sessions.ins
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
-         fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event: a hole inside the retained range (gone), or a return (back)
 CREATE TABLE bigbrotr.transitions (
@@ -471,7 +471,7 @@ CREATE TABLE bigbrotr.transitions (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, at)       -- same head as sightings: read together
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1, storage_policy = 'record';
 ```
@@ -513,7 +513,7 @@ CREATE TABLE bigbrotr.samples (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(asked_at)
 ORDER BY (relay, session, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 | `claim` | Why the id was asked | Spot checks ([collect.md#spot-checks](collect.md#spot-checks)) |
@@ -611,14 +611,14 @@ CREATE TABLE bigbrotr.relays (
   discovered_at     DateTime64(3) CODEC(LZ4), -- copies of the registry discovery columns
   discovered_source LowCardinality(String) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.hosts (
   id      UInt32 CODEC(LZ4),
   name    String CODEC(LZ4),               -- lower case, IDN in punycode
   network Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
 CREATE TABLE bigbrotr.relay_state_log (
@@ -633,7 +633,7 @@ CREATE TABLE bigbrotr.relay_state_log (
   reason     LowCardinality(String) CODEC(LZ4), -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'; with round 0 only the reasons listed below
   round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 A `relay_state_log` row that no census round wrote (`round` 0) has one of these reasons, and no other: `validated` (validation passed), `alias-test` and `alias-retest` (the census's alias decisions), `relay-block` and `relay-unblock` (the CLI), `operator` (`relay alias`), `listed` (a URL of a `[collect] relays` list, [census.md#scope](census.md#scope)), `import:<id>` (the starting state of an imported address, [#import](#import)). Why closed: the life-cycle check of the census ([EXIT v0.3](../EXIT.md#v0.3) row 11) computes the state again from the `checks` rows and cannot compute these rows, so it takes only them as given; a census rule must not hide behind round 0.
@@ -656,7 +656,7 @@ CREATE TABLE bigbrotr.relay_canon (
   at        DateTime64(3) CODEC(LZ4),
   reason    LowCardinality(String) CODEC(LZ4) -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
 ) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The loaded map: an address without a row is its own canonical relay
 CREATE DICTIONARY bigbrotr.canon (relay UInt64, canonical UInt32, version UInt32)   -- a simple dictionary key is UInt64
@@ -701,14 +701,14 @@ CREATE TABLE bigbrotr.config_log (
   since       UInt64 DEFAULT 0 CODEC(LZ4), -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
   networks    Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4)  -- the networks of [collect], in the order of the file
 ) ENGINE = MergeTree ORDER BY at
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The kinds that a live subscription names, once per list: sessions.filter names the row (collect.md#sessions)
 CREATE TABLE bigbrotr.kind_lists (
   name  String CODEC(LZ4),                 -- the first 16 hex of the sha256 of the kinds, in decimal, ascending, joined by commas
   kinds Array(UInt16) CODEC(ZSTD(3))       -- ascending
 ) ENGINE = ReplacingMergeTree ORDER BY name
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per prune or keep action; a new version of the row after each step (#prune-restart)
 CREATE TABLE bigbrotr.prune_log (
@@ -723,7 +723,7 @@ CREATE TABLE bigbrotr.prune_log (
   rows       UInt64 CODEC(LZ4),            -- rows removed, counted as each step ends
   updated    DateTime64(3) CODEC(LZ4)      -- the version: the time this row was written
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One headline value as the installation showed it after one closed insert day (statistics.md#headline-log)
 CREATE TABLE bigbrotr.headline_log (
@@ -736,7 +736,7 @@ CREATE TABLE bigbrotr.headline_log (
   low_coverage     UInt8 CODEC(LZ4),
   at     DateTime64(3) CODEC(LZ4)          -- when the row was written
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- What the requests to delete and to vanish asked for after one closed insert day (statistics.md#deletion-log)
 CREATE TABLE bigbrotr.deletion_log (
@@ -750,7 +750,7 @@ CREATE TABLE bigbrotr.deletion_log (
   marked_by_vanish     UInt64 CODEC(LZ4),
   at            DateTime64(3) CODEC(LZ4)    -- when the row was written
 ) ENGINE = ReplacingMergeTree(at) ORDER BY insert_day
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart): the key
 -- of events, so that a statement on it reads only their granules. An import names an event by its sightings: its rows
@@ -762,7 +762,7 @@ CREATE TABLE bigbrotr.prune_keys (
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- One row per event that prune --import kept with no sighting, where its insert day and its month say that it has one
 -- (#prune-import-events)
@@ -774,7 +774,7 @@ CREATE TABLE bigbrotr.prune_kept (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (ins, created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The statistics rows of the months that a removal took from the record, copied before it (#prune-stats)
 CREATE TABLE bigbrotr.prune_stats (
@@ -788,7 +788,7 @@ CREATE TABLE bigbrotr.prune_stats (
 ) ENGINE = MergeTree
 PARTITION BY month
 PRIMARY KEY (tbl, at) ORDER BY (tbl, at, row)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per import run
 CREATE TABLE bigbrotr.imports (
@@ -806,7 +806,7 @@ CREATE TABLE bigbrotr.imports (
   rejected  UInt64 CODEC(LZ4),             -- rows that failed admission, written to rejects/
   meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL] CODEC(LZ4) -- kinds of which the run stored an event at meta; NULL in it: not known
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 **The `config_log` row.** collect writes one row at each start, a resume after a pause too, and one with a new `since` when the bottom of history moves while it runs. The row of a start is written once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start, or of the move. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the bottom of history in Unix seconds, one rule for the plan of collect, for every coverage and for `config check`: the first second of the date that the key `since` gives ([config.md#time-window](config.md#time-window)), 0 for `all`, or the bottom that `keep` sets when that is later ([collect.md#history-asks](collect.md#history-asks)); 2^64 − 1 for `none`. It moves with the calendar and with what `keep` removes, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Tests: `collect::tests::config_log_row_is_normalized`; the bottom of `keep`, `collect::tests::a_finished_relay_under_keep_is_covered`; the rows of two starts: `admit::provenance_off`.
@@ -840,7 +840,7 @@ CREATE TABLE bigbrotr.rounds (
   vantage_asn Nullable(UInt32) CODEC(LZ4),      -- AS number of the egress address (asn_database); never the address
   clock_offset_s Nullable(Int64) CODEC(LZ4)     -- how far the clock of this host was ahead at the end; NULL = unknown
 ) ENGINE = MergeTree ORDER BY round
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.checks (
   type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
@@ -907,7 +907,7 @@ CREATE TABLE bigbrotr.checks (
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, method, host, relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content
   sha256   FixedString(32) CODEC(LZ4),
@@ -917,7 +917,7 @@ CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by 
                                              -- software to retention (census.md#checks)
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)    -- the version of the conformance rules that made facts; the newest row wins
 ) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
   fingerprint FixedString(32) CODEC(LZ4),
@@ -931,7 +931,7 @@ CREATE TABLE bigbrotr.certs (
   key_type    LowCardinality(String) CODEC(LZ4)  -- rsa-2048, ecdsa-p256, ed25519; the object identifier of a type with
                                                  -- no word
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.ip_info (
   ip          IPv6 CODEC(LZ4),
@@ -945,7 +945,7 @@ CREATE TABLE bigbrotr.ip_info (
   accuracy_km Nullable(UInt16) CODEC(LZ4),
   cdn         LowCardinality(String) CODEC(LZ4)  -- provider when the address is in config/cdn-ranges.txt; '' otherwise
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.alias_tests (
   relay       UInt32 CODEC(LZ4),                 -- the tested address: relay id, or 0 for a candidate
@@ -964,7 +964,7 @@ CREATE TABLE bigbrotr.alias_tests (
   access_ref   LowCardinality(String) CODEC(LZ4),
   verdict     Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY (reference, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 Rules that the columns carry:
@@ -1000,7 +1000,7 @@ CREATE TABLE bigbrotr.id_index (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -1013,7 +1013,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived',
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
@@ -1023,7 +1023,7 @@ CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -1034,7 +1034,7 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
@@ -1066,7 +1066,7 @@ CREATE TABLE bigbrotr.by_arrival (               -- body rows in acknowledged or
 ) ENGINE = ReplacingMergeTree
 PARTITION BY intDiv(epoch, 604800000)            -- a week of epoch numbers, which are milliseconds
 ORDER BY (epoch, id8, kind, created_at, pk4)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          storage_policy = 'derived';
 ```
 
@@ -1096,7 +1096,7 @@ CREATE TABLE bigbrotr.relay_latest (
   health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- Health of a relay per day
 CREATE TABLE bigbrotr.relay_health_day (
@@ -1120,7 +1120,7 @@ CREATE TABLE bigbrotr.relay_health_day (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(day)                                                      -- a day reads the rows of the day before
 ORDER BY (relay, day)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 ```
 
 The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; `rounds` and its five outcomes (`answered`, `limited`, `failed`, `refused`, `unknown`) are the rounds of the day that judged the relay, each with the outcome `core::relay_state` gives it from `checks` and `rounds`, the function the census runs; they come from both writers (a round with only a collect row of the relay counts), and they add up to `rounds`. The other columns come from the census rows only. A relay is online on day D when `answered` is above 0 on D; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
@@ -1144,7 +1144,7 @@ CREATE TABLE bigbrotr.collect_span (
   live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
   history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
@@ -1182,7 +1182,7 @@ CREATE TABLE bigbrotr.session_span (
   spans  SimpleAggregateFunction(groupUniqArrayArray,
            Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.session_span_of_sessions TO bigbrotr.session_span SQL SECURITY NONE AS
 WITH if(JSONHas(filter, 'kept'),
@@ -1230,7 +1230,7 @@ CREATE TABLE bigbrotr.check_day (
           Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
                       waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
 SELECT toDate(at, 'UTC') AS day, relay,
@@ -1807,7 +1807,7 @@ Release: v0.1 (the invariants); v0.3 (`invariant_day`, `doctor` from stored resu
 <a id="unclean-stop"></a>
 ## After an unclean stop
 
-An acknowledged epoch comes to no harm: it is on the disk with its locator rows, or `collect` sends it again from the journal of live ([flow.md#one-sync](flow.md#one-sync)). So an unclean stop leaves two things to repair: the epoch that it cut, which nobody acknowledged, and what ClickHouse merged in the last seconds before a stop of the host.
+An acknowledged epoch comes to no harm: it is on the disk with its locator rows, or `collect` sends it again from the journal of live ([flow.md#one-sync](flow.md#one-sync)). So an unclean stop leaves one thing to repair: the epoch that it cut, which nobody acknowledged.
 
 **A stop of ClickHouse alone loses nothing that it wrote,** also a kill: the kernel keeps the pages, and only a new boot of it empties them (40 kills of the server in the middle of inserts with no sync: each acknowledged row was there, and no part was broken). So such a stop marks no day, and every read answers from the first moment.
 
@@ -1817,14 +1817,14 @@ An acknowledged epoch comes to no harm: it is on the disk with its locator rows,
 
 1. fills `collect_span`, `session_span` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#check-day](#check-day));
 2. after a new boot, and only where ClickHouse syncs each insert: marks each insert day of the last 24 h for the four locators, as an acknowledged epoch had no sync of their rows then;
-3. reads the parts that ClickHouse set aside because it could not read them (`system.detached_parts`). A broken part is **no loss** when the kernel started again and every block of it is newer than the blocks that were on the disk, as nobody acknowledged it, or when a part that it had merged is there again. `maintain` removes it, with a line in the log. Every other broken part is a loss, also each one that is found on the same boot, because then the page cache lost nothing:
+3. reads the parts that ClickHouse set aside because it could not read them (`system.detached_parts`). A broken part is **no loss** when the kernel started again and every block of it is newer than the blocks that were on the disk, as nobody acknowledged it, or `collect` has it in the journal of live. `maintain` removes it, with a line in the log. Every other broken part is a loss, also each one that is found on the same boot, because then the page cache lost nothing:
    - one of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows));
    - a run of the ranking with a broken part in `rank` or `rank_edges` is dropped whole from both, with one line in the log that names it, and the next run follows ([statistics.md#rank](statistics.md#rank));
    - one of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts)).
 
 The steps are idempotent, and they cost seconds. ClickHouse refuses a table with more than 100 broken parts at its start, and a cut epoch of history has one for each of its months, 160 in the test: so the generated configuration lifts the limit (`max_suspicious_broken_parts`, `max_suspicious_broken_parts_bytes`), and the rule above tells a loss.
 
-The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The two `sum` tables (`author_kind`, `current`) are written once: a day whose step did not reach its checkpoint leaves the table marked, and the next run of the day job finds the mark and rebuilds the table, never writes the day again ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). ClickHouse keeps the source parts of a merge for 480 s because it does not sync the merged part; `maintain` keeps them longer when no sync ends in time ([flow.md#one-sync](flow.md#one-sync)).
+The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The two `sum` tables (`author_kind`, `current`) are written once: a day whose step did not reach its checkpoint leaves the table marked, and the next run of the day job finds the mark and rebuilds the table, never writes the day again ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). ClickHouse syncs each merged part itself, in every table whose rows have to be there after a power cut ([flow.md#one-sync](flow.md#one-sync)).
 
 **The crash drill** ([code.md#crash-drill](code.md#crash-drill)) checks after each cycle:
 
@@ -2496,7 +2496,7 @@ CREATE TABLE bigbrotr.schema_migrations (    -- one row per applied file of migr
   sha256  FixedString(64) CODEC(LZ4),        -- SHA-256 of the file bytes, lower-case hex: the fingerprint
   applied DateTime64(3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY version
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1;
 
 -- PostgreSQL
 CREATE TABLE schema_migrations (            -- one row per applied file of migrations/postgres/

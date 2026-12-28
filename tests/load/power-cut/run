@@ -2,7 +2,8 @@
 # The power-cut test (docs/spec/code.md#power-cut): in a scratch machine, ClickHouse takes epochs on a disk whose log
 # says when each write became durable; the disk is then made again as it was at many points of that log, and a fresh
 # ClickHouse starts on each. Exit 0: no cut lost a row of an acknowledged epoch or kept an engine from its start, and
-# the control, with no sync at all, did lose rows. It needs docker and no root; with /dev/kvm it is about ten times as fast.
+# the controls, with no sync at all and with merges that nothing syncs, did lose rows. It needs docker and no root; with
+# /dev/kvm it is about ten times as fast.
 #   tests/load/power-cut/run [--fs ext4,xfs] [--epochs 24] [--cuts 24]
 set -eu
 cd "$(git rev-parse --show-toplevel)"
@@ -24,7 +25,7 @@ for disk in data:3 log:20 cuts:30; do truncate -s "${disk#*:}G" "$dir/disks/${di
   echo "cd /share; failed=0"
   for f in ${fs//,/ }; do echo "python3 cut.py errors $f || exit 1"; done
   for f in ${fs//,/ }; do
-    for form in once live each none merges replace; do echo "python3 cut.py cuts $form $f $epochs $cuts || { [ \$? = 3 ] || exit 1; failed=1; }"; done
+    for form in once live each none replace merges merges-bare; do echo "python3 cut.py cuts $form $f $epochs $cuts || { [ \$? = 3 ] || exit 1; failed=1; }"; done
   done
   echo 'exit $failed'
 } > "$dir/share/job.sh"

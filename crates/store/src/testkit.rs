@@ -174,8 +174,8 @@ impl TempDb {
         self
     }
 
-    /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert` and
-    /// `fsync_part_directory` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
+    /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert`,
+    /// `fsync_part_directory` and `min_rows_to_fsync_after_merge` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
     /// not of how durably: a page cache that is lost is the crash drill's case. The test PostgreSQL of `compose.yaml`
     /// runs with `fsync=off` for the same reason. On the shared disk of the development host an insert into a table
     /// with fsync took 3 to 4 times as long (#1586), and the chain tests write thousands of them.
@@ -185,7 +185,7 @@ impl TempDb {
             .clickhouse()
             .query(
                 "SELECT name FROM system.tables WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') \
-                 AND match(create_table_query, 'fsync_(after_insert|part_directory) = 1')",
+                 AND match(create_table_query, 'fsync_(after_insert|part_directory|after_merge) = 1')",
             )
             .fetch_all()
             .await
@@ -193,7 +193,8 @@ impl TempDb {
         let alters = tables.iter().map(|table| {
             db.clickhouse()
                 .query(&format!(
-                    "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+                    "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0, \
+                     min_rows_to_fsync_after_merge = 0"
                 ))
                 // Nor of the metadata file that the change writes.
                 .with_setting("fsync_metadata", "0")

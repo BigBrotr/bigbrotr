@@ -6,7 +6,8 @@
 
 FORM: once (one syncfs before each acknowledgement: history), live (the epoch whole in PostgreSQL first, its inserts with
 no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
-merges (once, with the merged-away parts removed after 30 s, beside the tick of maintain), replace (once, with partitions replaced as prune does).
+replace (once, with partitions replaced as prune does), merges (once, and no syncfs between a merge and the removal of
+the parts that it replaced), merges-bare (the same, with merges that ClickHouse does not sync: a control too).
 """
 
 import ctypes, glob, json, os, random, re, select, shutil, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
@@ -21,8 +22,11 @@ BODIES, INS, T0 = 200, 20815, 1798000000000
 MONTHS = [1262304000, 1696118400, 1704067200, 1709251200]
 # The key of a body that a replace of its partition keeps.
 KEPT = "cityHash64(id) % 2 = 0"
-# The seconds that ClickHouse keeps the sources of a merge in the form `merges`, in place of 480.
-LIFE = 30
+# The seconds that ClickHouse keeps the sources of a merge in these forms, in place of 480.
+MERGES, LIFE = ("merges", "merges-bare"), 8
+# With nothing that syncs, or not all: a cut of these takes rows, else it shows nothing.
+CONTROLS = ("none", "merges-bare")
+SYNCED_MERGE = "min_rows_to_fsync_after_merge = 1"
 # What stands for the bytes of an epoch in the journal: 1 MB, as a full epoch of 2 s.
 WHOLE = "(SELECT string_agg(sha512(int4send(g)), '') FROM generate_series(1, 16000) g)"
 
@@ -310,8 +314,9 @@ def write(form, fs, epochs):
     assert server.is_up(), server.said()
     server.ask("CREATE DATABASE bigbrotr", database="default")
     for name, ddl in schema():
-        server.ask(ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0")))
-        if form == "merges" and name in TABLES:
+        ddl = ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0"))
+        server.ask(ddl.replace(SYNCED_MERGE, SYNCED_MERGE.replace("1", "0")) if form in CONTROLS else ddl)
+        if form in MERGES and name in TABLES:
             soon = f"old_parts_lifetime = {LIFE}, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 2"
             server.ask(f"ALTER TABLE {name} MODIFY SETTING {soon}")
     syncer = Syncer(LIVE)
@@ -324,23 +329,6 @@ def write(form, fs, epochs):
             said = syncer.call()
             assert said == "ok", said
 
-    over, hangs, gaps = threading.Event(), threading.Event(), [0.0]
-
-    def ticks():
-        """maintain, whose tick waits for no epoch and for no merge."""
-        begun = time.time()
-        while not over.wait(2):
-            next_begun = time.time()
-            if hangs.is_set():
-                begun = next_begun
-                continue
-            sync()
-            gaps.append(time.time() - begun)
-            begun = next_begun
-
-    maintain = threading.Thread(target=ticks)
-    if form == "merges":
-        maintain.start()
     journal = Journal(sync) if form == "live" else None
     syncer.call()
     mark("start")
@@ -354,23 +342,10 @@ def write(form, fs, epochs):
             journal.acknowledge(n) if journal else sync()
             mark(f"ack-{n}")
             if n % 5 == 0:
-                merged = ("events", "sightings", "id_index", "sessions")
-                late = form == "merges" and n % 10 == 0
-                if late:  # no sync ends before the sources can go: maintain has ClickHouse keep them
-                    hangs.set()
-                    for table in merged:
-                        server.ask(f"SYSTEM STOP CLEANUP {table}")
-                for table in merged:
+                for table in ("events", "sightings", "id_index", "sessions"):
                     server.ask(f"OPTIMIZE TABLE {table} FINAL")
                 mark(f"merged-{n}")
-                if late:
-                    time.sleep(LIFE + 5)
-                    mark(f"late-{n}")
-                    sync()
-                    for table in merged:
-                        server.ask(f"SYSTEM START CLEANUP {table}")
-                    hangs.clear()
-                if form == "merges":
+                if form in MERGES:
                     time.sleep(LIFE + 5)
                     mark(f"removed-{n}")
             if form == "replace" and n % 2 == 0:
@@ -386,12 +361,6 @@ def write(form, fs, epochs):
                 mark(f"removed-{n}")
     if journal:
         journal.end()
-    over.set()
-    if form == "merges":
-        maintain.join()
-        # From the begin of one call to the end of the next. A longer one is a machine too slow for this test: in an
-        # installation a tick of 10 s stands against 480 s.
-        assert max(gaps) < LIFE, f"a sync came after {max(gaps):.0f} s, and ClickHouse removes the sources after {LIFE} s"
     time.sleep(1)
     mark("end")
     syncer.end()
@@ -508,9 +477,9 @@ def cuts(form, fs, epochs, count):
         + (f", {of('gone')} had lost rows before the journal was sent again" if form == "live" else ""),
         flush=True,
     )
-    # A cut that takes nothing shows nothing: the control loses rows, and so does live before its journal is sent again.
-    cut = {"none": of("lost"), "live": of("gone")}.get(form, 1)
-    bad = form != "none" and (of("lost") or of("no_start") or of("check"))
+    # A cut that takes nothing shows nothing: a control loses rows, and so does live before its journal is sent again.
+    cut = of("lost") if form in CONTROLS else of("gone") if form == "live" else 1
+    bad = form not in CONTROLS and (of("lost") or of("no_start") or of("check"))
     sys.exit(3 if bad or not cut else 0)  # any other code is an error of this test
 
 

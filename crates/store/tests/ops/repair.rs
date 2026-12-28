@@ -13,10 +13,9 @@ use bigbrotr_store::disk_sync::SYNCED;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::doctor::broken_parts;
-use bigbrotr_store::ops::merged::{HOLD, Synced};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::rebuild as whole;
-use bigbrotr_store::ops::repair::{self, Blocks, DayStep};
+use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::ops::{Hooks, LOCATORS, view_tables};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
@@ -36,11 +35,6 @@ const BASE: u64 = 1_733_011_200;
 
 fn at(ms: i64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap())
-}
-
-async fn synced(db: &TempDb) -> Blocks {
-    let (ch, disk) = (db.store().clickhouse(), db.store().disk());
-    repair::synced(ch, disk).await.unwrap()
 }
 
 /// The open marks, `(table, day)`.
@@ -123,7 +117,7 @@ async fn only_a_new_boot_marks_the_last_day() {
             true => TempDb::without_fsync().await,
             false => TempDb::new().await,
         };
-        let synced = async || Some(synced(&db).await);
+        let synced = async || Some(repair::synced(db.store()).await.unwrap());
         let run =
             async |boot: &str, on_disk| repair::run(db.store(), boot, on_disk, now).await.unwrap();
         let marked = if is_one_call { 0 } else { 8 };
@@ -183,7 +177,7 @@ async fn a_stop_of_clickhouse_alone_loses_nothing() {
         own.ready();
         // The server has another port after a start.
         let addr = own.url().trim_start_matches("http://").parse().unwrap();
-        let store = db.store_through("maintain", addr).await;
+        let store = db.store_through("bigbrotr", addr).await;
         for event in &events {
             let found = lookup::event(&store, &Input::Event(event.id), None, noon(D)).await;
             assert!(found.is_ok(), "{stop}: {:?}", found.err());
@@ -197,68 +191,6 @@ async fn a_stop_of_clickhouse_alone_loses_nothing() {
         assert_eq!(broken_parts(&store).await.unwrap(), 0, "{stop}");
         assert_eq!(marks(&db).await, [], "{stop}");
     }
-}
-
-// Property: while a call of maintain does not end, ClickHouse removes no source of a merge, also long after its lifetime,
-// and it removes them after the call. In a server with the defaults the calls are stopped long before that lifetime
-// ends. Source of truth: `system.parts`; a table that no maintain looks after, whose sources go meanwhile, says that
-// the lifetime is over; `system.merge_tree_settings` of the server.
-#[tokio::test]
-async fn a_late_sync_keeps_the_sources_of_a_merge() {
-    let soon = "old_parts_lifetime = 1, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, \
-                max_cleanup_delay_period = 1, merge_tree_clear_old_parts_interval_seconds = 1";
-    let mut db = TempDb::without_fsync().await;
-    let other = TempDb::unmigrated().await;
-    let made =
-        format!("CREATE TABLE control (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS {soon}");
-    other.clickhouse().query(&made).execute().await.unwrap();
-    let ours = format!("ALTER TABLE hosts MODIFY SETTING {soon}");
-    db.clickhouse().query(&ours).execute().await.unwrap();
-    let merge = async |of: &TempDb, table: &str, row: &str| {
-        for _ in 0..2 {
-            let sql = format!("INSERT INTO {table} SELECT {row}");
-            of.clickhouse().query(&sql).execute().await.unwrap();
-        }
-        let sql = format!("OPTIMIZE TABLE {table} FINAL");
-        of.clickhouse().query(&sql).execute().await.unwrap();
-    };
-    let sources = async |of: &TempDb, table: &str| -> u64 {
-        let sql = format!(
-            "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = '{table}' AND NOT active"
-        );
-        of.clickhouse().query(&sql).fetch_one().await.unwrap()
-    };
-    // A send waits for the call that takes it.
-    let (answer, answers) = std::sync::mpsc::sync_channel(0);
-    db.sync_with(move || answers.recv().unwrap());
-
-    let calls = Synced::start(db.store(), Duration::from_millis(100), Duration::ZERO);
-    // The first merge can come before the stop.
-    within("the sources stay", async {
-        loop {
-            merge(&db, "hosts", "1, 'a.example', 'clearnet'").await;
-            for _ in 0..3 {
-                merge(&other, "control", "1").await;
-                while sources(&other, "control").await > 0 {}
-            }
-            if sources(&db, "hosts").await > 0 {
-                break;
-            }
-        }
-    })
-    .await;
-    // Each call has its answer from here on, until the last one is gone.
-    std::thread::spawn(move || while answer.send(Ok(())).is_ok() {});
-    within("the sources go after a call", async {
-        while sources(&db, "hosts").await > 0 {}
-    })
-    .await;
-    drop(calls);
-
-    let sql =
-        "SELECT toUInt64(value) FROM system.merge_tree_settings WHERE name = 'old_parts_lifetime'";
-    let lifetime: u64 = other.clickhouse().query(sql).fetch_one().await.unwrap();
-    assert!(HOLD.as_secs() * 4 <= lifetime, "{lifetime} s");
 }
 
 // Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span` and
@@ -423,26 +355,30 @@ async fn a_part_that_a_stop_cut_is_removed() {
         for epoch in [1, 2] {
             // The blocks of the second epoch are above those of the check between the two.
             if checked == Some("between") && epoch == 2 {
-                repair::run(db.store(), before, Some(synced(&db).await), now)
-                    .await
-                    .unwrap();
+                repair::run(
+                    db.store(),
+                    before,
+                    Some(repair::synced(db.store()).await.unwrap()),
+                    now,
+                )
+                .await
+                .unwrap();
                 for table in ["events", "tags"] {
                     let sql = format!("TRUNCATE TABLE {table}");
                     db.clickhouse().query(&sql).execute().await.unwrap();
                 }
             }
-            commit(
-                &db,
-                epoch,
-                &synthetic_at(6, BASE + u64::try_from(epoch).unwrap()),
-                D,
-            )
-            .await;
+            commit(&db, epoch, &synthetic_at(6, BASE + epoch), D).await;
         }
         if checked == Some("after") {
-            repair::run(db.store(), before, Some(synced(&db).await), now)
-                .await
-                .unwrap();
+            repair::run(
+                db.store(),
+                before,
+                Some(repair::synced(db.store()).await.unwrap()),
+                now,
+            )
+            .await
+            .unwrap();
         }
         for table in ["events", "tags"] {
             break_a_part(&db, table).await;
@@ -462,70 +398,6 @@ async fn a_part_that_a_stop_cut_is_removed() {
             u64::from(lost),
             "{case}"
         );
-    }
-}
-
-// Property: a merge that a stop of the host cut is no loss while a part that it replaced is there again from before the
-// start; an insert after the start can take a block number in its range, and says nothing. Source of truth:
-// docs/spec/data.md#unclean-stop, and the parts made here: the merge is copied into `detached/` under the name that
-// ClickHouse gives to a broken part.
-#[tokio::test]
-async fn a_merge_that_a_stop_cut_is_no_loss() {
-    let (now, boot) = (at(noon(D)), repair::boot_id().unwrap());
-    for is_older in [true, false] {
-        let db = TempDb::new().await;
-        for epoch in [1, 2] {
-            commit(
-                &db,
-                epoch,
-                &synthetic_at(6, BASE + u64::try_from(epoch).unwrap()),
-                D,
-            )
-            .await;
-        }
-        let before = "another boot";
-        repair::run(db.store(), before, Some(synced(&db).await), now)
-            .await
-            .unwrap();
-        merge_cut(&db, "events", is_older).await;
-        let check = repair::run(db.store(), &boot, None, now).await.unwrap();
-        assert_eq!(check.cut.len(), usize::from(is_older), "{check:?}");
-        assert_eq!(
-            broken_parts(db.store()).await.unwrap(),
-            u64::from(!is_older)
-        );
-    }
-}
-
-/// Puts a merge of all parts of one partition of `table` into `detached/` as a broken one, with the parts active, which
-/// are `is_older` than the start of the engine.
-async fn merge_cut(db: &TempDb, table: &str, is_older: bool) {
-    let ch = db.clickhouse();
-    let (host, path, first, last, partition): (String, String, i64, i64, String) = ch
-        .query(
-            "SELECT hostName(), any(path), min(min_block_number), max(max_block_number), partition_id FROM system.parts \
-             WHERE database = currentDatabase() AND table = ? AND active GROUP BY partition_id \
-             HAVING count() > 1 ORDER BY partition_id LIMIT 1",
-        )
-        .bind(table)
-        .fetch_one()
-        .await
-        .unwrap();
-    let time = if is_older { "2020-01-01" } else { "2100-01-01" };
-    let script = format!(
-        "cd {path}.. && cp -r {path} detached/broken-on-start_{partition}_{first}_{last}_1 && touch -d {time} {partition}_*"
-    );
-    let made = std::process::Command::new("docker")
-        // A folder of root would hold the drop of the test database for ever.
-        .args(["exec", "--user", "clickhouse", &host, "sh", "-c", &script])
-        .status()
-        .unwrap();
-    assert!(made.success(), "docker exec {host}");
-    for sql in [
-        format!("DETACH TABLE {table} SYNC"),
-        format!("ATTACH TABLE {table}"),
-    ] {
-        ch.query(&sql).execute().await.unwrap();
     }
 }
 

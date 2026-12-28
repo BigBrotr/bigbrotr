@@ -15,7 +15,7 @@ use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::client::{Client, IN_TRANSACTION, Query};
 use crate::disk::DiskFreeMin;
-use crate::disk_sync::{DiskSync, EpochSync};
+use crate::disk_sync::EpochSync;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
@@ -129,25 +129,21 @@ pub(super) struct Broken {
     first: Option<i64>,
     /// Of the storage policy `record`: no rebuild gives its rows again.
     pub(super) record: bool,
-    /// A part from before the start of ClickHouse lies in its block range: it was a merge, and its sources are here
-    /// again. A part from after the start says nothing, as an insert can take the block number of a broken part again.
-    has_sources: bool,
 }
 
 impl Broken {
     /// Whether rows of an acknowledged write are gone with it. Every such write was on the disk before its
-    /// acknowledgement, so a stop of the host breaks only parts that are newer than the last sync, which nobody
-    /// acknowledged, and merges, whose sources ClickHouse keeps until they are on the disk. `on_disk` is `None` when
-    /// the host did not stop, so nothing that was written is lost, or when no sync is known.
+    /// acknowledgement, or `collect` sends it again, and ClickHouse syncs a merged part before it takes the place of its
+    /// sources: so a stop of the host breaks only parts that are newer than the last sync. `on_disk` is `None` when the
+    /// host did not stop, so nothing that was written is lost, or when no sync is known.
     fn is_loss(&self, on_disk: Option<&Blocks>) -> bool {
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
             return true;
         };
-        !self.has_sources
-            && on_disk
-                .0
-                .get(&self.table)
-                .is_some_and(|last| first <= *last)
+        on_disk
+            .0
+            .get(&self.table)
+            .is_some_and(|last| first <= *last)
     }
 }
 
@@ -159,12 +155,7 @@ async fn set_aside(store: &Store, now: Option<&Seen>) -> Result<(Vec<Broken>, Ve
         .query(
             "SELECT table, name, ifNull(partition_id, '') AS partition, min_block_number AS first, \
                table IN (SELECT name FROM system.tables \
-                 WHERE database = currentDatabase() AND storage_policy = 'record') AS record, \
-               arrayExists(a -> a.1 = table AND a.2 = partition_id AND a.3 >= min_block_number \
-                 AND a.4 <= max_block_number, \
-                 (SELECT groupArray((table, partition_id, min_block_number, max_block_number)) FROM system.parts \
-                  WHERE database = currentDatabase() AND modification_time < now() - uptime() AND table IN \
-                    (SELECT table FROM system.detached_parts WHERE database = currentDatabase()))) AS has_sources \
+                 WHERE database = currentDatabase() AND storage_policy = 'record') AS record \
              FROM system.detached_parts WHERE database = currentDatabase() \
                AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              ORDER BY table, name",
@@ -194,19 +185,23 @@ pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
     Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 
-/// The blocks of now, once they are on the disk.
-pub async fn synced(ch: &Client, disk: &DiskSync) -> Result<Blocks, Error> {
-    let since = disk.since();
-    let rows: Vec<(String, i64)> = ch
-        .query(
-            "SELECT table, max(max_block_number) FROM system.parts \
-             WHERE database = currentDatabase() AND active GROUP BY table",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the parts"))?;
-    disk.sync(since).await?;
-    Ok(Blocks(rows.into_iter().collect()))
+/// The blocks of now, once they are on the disk: after a power cut they tell a damaged part from one that the cut took
+/// (`Broken::is_loss`). It borrows nothing: a slow disk holds this future and no tick.
+pub fn synced(store: &Store) -> impl Future<Output = Result<Blocks, Error>> + Send + use<> {
+    let (ch, disk) = (store.clickhouse().clone(), store.disk().clone());
+    async move {
+        let since = disk.since();
+        let rows: Vec<(String, i64)> = ch
+            .query(
+                "SELECT table, max(max_block_number) FROM system.parts \
+                 WHERE database = currentDatabase() AND active GROUP BY table",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the parts"))?;
+        disk.sync(since).await?;
+        Ok(Blocks(rows.into_iter().collect()))
+    }
 }
 
 /// What one check did.
@@ -526,33 +521,26 @@ mod tests {
         }
     }
 
-    // Property: a broken part is a loss when its first block is at or below the highest one that was on the disk, unless
-    // its sources are there; also when nothing says what was on the disk, or its name gives no block. Source of truth:
+    // Property: a broken part is a loss when its first block is at or below the highest one that was on the disk;
+    // also when nothing says what was on the disk, or its name gives no block. Source of truth:
     // docs/spec/data.md#unclean-stop, the cases by hand.
     #[test]
     fn a_broken_part_is_a_loss_by_its_blocks() {
-        let part = |first, has_sources| Broken {
+        let part = |first| Broken {
             table: "events".to_owned(),
             name: String::new(),
             partition: "202612".to_owned(),
             first,
             record: true,
-            has_sources,
         };
         let on_disk = Blocks([("events".to_owned(), 7)].into());
-        for (first, has_sources, is_loss) in [
-            (Some(7), false, true),
-            (Some(8), false, false),
-            (Some(1), true, false),
-            (Some(8), true, false),
-            (None, false, true),
-        ] {
-            let part = part(first, has_sources);
+        for (first, is_loss) in [(Some(7), true), (Some(8), false), (None, true)] {
+            let part = part(first);
             assert_eq!(part.is_loss(Some(&on_disk)), is_loss, "{part:?}");
             assert!(part.is_loss(None), "{part:?}");
         }
         // The table had no part at all when its last sync ended.
-        assert!(!part(Some(1), false).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
+        assert!(!part(Some(1)).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
     }
 
     // Property: the boot id of this host reads as one line with no space around it. Source of truth: the kernel file

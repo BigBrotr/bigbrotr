@@ -552,9 +552,10 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,\n         \
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, \
+             min_rows_to_fsync_after_merge = 1,\n         storage_policy = 'derived'",
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, min_rows_to_fsync_after_merge = 1,\n         \
              storage_policy = 'derived'",
-            "SETTINGS index_granularity = 1024, fsync_after_insert = 1,\n         storage_policy = 'derived'",
             &["by_arrival: setting fsync_part_directory: 1 in the migrated table, none in data.md"],
         ),
         (

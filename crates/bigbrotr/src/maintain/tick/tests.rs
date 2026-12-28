@@ -76,7 +76,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         guards: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
-        merged: None,
+        sync: None,
         since: at(NOW - 60_000),
         config: String::new(),
         clickhouse: None,

@@ -1158,9 +1158,10 @@ Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day
 | `once` | one `syncfs` before each acknowledgement: history |
 | `live` | the epoch whole in PostgreSQL on the same disk, its inserts with no sync, and one `syncfs` beside them now and then, which frees the journal: live. After the cut each epoch of the journal is sent again |
 | `each` | ClickHouse syncs each insert |
-| `none` | no sync at all: the control. It must lose rows, else the cut cuts nothing |
-| `merges` | `once`, and ClickHouse removes the parts that a merge replaced after 30 s in place of 480, beside a tick of `maintain` each 2 s; after every second row of merges no sync ends in that time, and ClickHouse is told to keep the parts |
+| `none` | no sync at all: a control. It must lose rows, else the cut cuts nothing |
 | `replace` | `once`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
+| `merges` | `once`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |
+| `merges-bare` | the same with `min_rows_to_fsync_after_merge = 0`: the control of `merges`. It must lose rows |
 
 `errors` shows what the design of a failed call rests on: a write that fails is told once to each folder that was open before it, never to one that was opened later, and the call waits for a disk that hangs (`dm-flakey`, a suspended device).
 

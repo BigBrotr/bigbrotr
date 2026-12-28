@@ -267,7 +267,7 @@ impl DiskSync {
 
 /// `f_type`, the free and the whole bytes of the file system of `folder`, as `system.disks` counts them.
 fn volume(folder: &Path) -> Option<(i64, u64, u64)> {
-    let kind = i64::try_from(rustix::fs::statfs(folder).ok()?.f_type).ok()?;
+    let kind = rustix::fs::statfs(folder).ok()?.f_type;
     let s = rustix::fs::statvfs(folder).ok()?;
     Some((
         kind,
