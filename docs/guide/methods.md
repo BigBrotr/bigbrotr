@@ -136,7 +136,7 @@ any more. Two cases are counted apart:
 
 - `caused`: a reason is known on one of the relays. The author deleted it, a newer version came, it expired, or the relay keeps
   only recent events.
-- `not_audited`: one of the relays was not asked again, so nobody knows.
+- `not_audited`: no reason is known, and one of the relays was not asked again. So nobody knows.
 
 A relay that you do not collect from can still have the event: it never says that an event is gone from Nostr.
 
