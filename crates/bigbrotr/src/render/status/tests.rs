@@ -19,12 +19,12 @@ use super::super::mark::Mark;
 use super::super::screen::{WIDTH, width};
 use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
-use crate::alerts::rule as rule_of;
+use crate::alerts::{Part, RULES, rule as rule_of};
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
 use crate::status::parts::{
-    CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
+    CollectDoc, DayTransfer, DiskDoc, Fires, HistoryDoc, Input, Parts as _, StageLimits,
 };
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, at, derived, firing, governor, monitor_only, part, rows};
@@ -600,7 +600,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "relay": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
-        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
+        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(), "alerts": [],
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "relays": { "live": 1804, "beyond_live_budget": 2, "beyond_traffic": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
                     "history": 1812, "history_done": 1211 },
@@ -810,6 +810,139 @@ fn backup_verdict(rule: &str, value: &str) -> Verdict {
     }
 }
 
+/// The alert `rule` as a part tells it, with the commands of the rule.
+fn fires(rule: &str, value: &str) -> Fires {
+    Fires {
+        name: rule.to_owned(),
+        value: value.to_owned(),
+        fix: rule_of(rule).unwrap().commands(),
+    }
+}
+
+/// `alert` is the reason of the verdict.
+fn because(alert: &Fires) -> Verdict {
+    Verdict {
+        state: VerdictState::Warn,
+        reason: Some(alert.name.clone()),
+        value: Some(alert.value.clone()),
+        fix: alert.fix.clone(),
+    }
+}
+
+/// Collect keeps up, and each commit takes seconds.
+fn slow_commits() -> CollectDoc {
+    let mut doc = stages();
+    doc.alerts = vec![fires(
+        "CommitSlow",
+        "a commit gets up to 22.5 s, 5 s is usual",
+    )];
+    doc.verdict = because(&doc.alerts[0]);
+    doc
+}
+
+/// Every threshold is far, and the growth reaches the first in ten days.
+fn filling_disk() -> DiskDoc {
+    let mut doc = room(false);
+    doc.growth_bytes_per_day = Some(300_000_000_000);
+    doc.days_to_history_guard = Some(10);
+    doc.alerts = vec![fires("DiskLow", "3190 GB free, full in 10 days")];
+    doc.verdict = because(&doc.alerts[0]);
+    doc
+}
+
+/// Hosts refuse this installation, beside a verdict of another alert.
+fn refused_relays() -> RelaysDoc {
+    let mut doc = out_of_live();
+    let value = "131 of 1204 hosts refused this installation more than once today";
+    doc.alerts = vec![fires("RefusedHigh", value)];
+    doc.verdict = backup_verdict("BackupLate", "last backup 31 h ago");
+    doc
+}
+
+// render::a_part_tells_its_alerts (row 15). Property: each alert that a part tells stands first in its answer, with
+// the sentence of its rule, also beside numbers that are calm and a verdict of another alert; its value is on the
+// screen, no part says that there is room or nothing to do beside it, and a part with no such alert has no row for one.
+// Source of truth: docs/spec/flow.md#alerts, the parts of each rule by hand.
+#[test]
+fn a_part_tells_its_alerts() {
+    let told = |part: Part| -> Vec<&str> {
+        let rules = RULES.iter();
+        rules
+            .filter(|r| r.tells.contains(&part))
+            .map(|r| r.name)
+            .collect()
+    };
+    let other = backup_verdict("BackupLate", "last backup 31 h ago");
+    let check = |part: Part, names: &[&str], text_of: &dyn Fn(Vec<Fires>) -> String| {
+        let mut all = told(part);
+        all.sort_unstable();
+        assert_eq!(all, names, "{part:?}");
+        assert!(!text_of(Vec::new()).contains("\nalert\t"), "{part:?}");
+        for name in names {
+            let text = text_of(vec![fires(name, "a value of the rule")]);
+            let answer = text
+                .lines()
+                .find_map(|l| l.strip_prefix("answer\t"))
+                .unwrap();
+            let says = sentence(rule_of(name).unwrap().says);
+            let first = match *name {
+                "DiskLow" => "The disk fills up: at this growth",
+                _ => &says,
+            };
+            assert!(answer.starts_with(first), "{name}: {answer}");
+            assert!(
+                text.contains(&format!("alert\t{name}\ta value of the rule\n")),
+                "{text}"
+            );
+            let calm = ["has room", "Nothing to do"];
+            let is_calm = *name == "DiskLow" && calm.iter().any(|c| text.contains(c));
+            assert!(!is_calm && !text.contains(calm[1]), "{name}: {text}");
+        }
+    };
+    let of_collect = [
+        "ClickHouseBusy",
+        "ClickHouseRestarts",
+        "ClockOffset",
+        "CommitSlow",
+        "EngineDown",
+        "InsertRejected",
+        "PostgresRestarts",
+    ];
+    check(Part::Collect, &of_collect, &|alerts| {
+        let verdict = other.clone();
+        collect(
+            &CollectDoc {
+                alerts,
+                verdict,
+                ..stages()
+            },
+            &PIPE,
+        )
+    });
+    check(Part::Relays, &["RefusedHigh"], &|alerts| {
+        let verdict = other.clone();
+        relays_part(
+            &RelaysDoc {
+                alerts,
+                verdict,
+                ..out_of_live()
+            },
+            &PIPE,
+        )
+    });
+    check(Part::Disk, &["DiskLow", "InsertRejected"], &|alerts| {
+        let verdict = other.clone();
+        disk(
+            &DiskDoc {
+                alerts,
+                verdict,
+                ..room(false)
+            },
+            &PIPE,
+        )
+    });
+}
+
 /// The last backup failed.
 pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
@@ -892,6 +1025,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
+        ("status/collect-commits", part, slow_commits()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
@@ -918,6 +1052,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/disk", full_disk()),
         ("status/disk-late", late_disk),
         ("status/disk-room", room(false)),
+        ("status/disk-fills", filling_disk()),
         ("status/disk-first", room(true)),
         ("status/disk-largest", largest_disk()),
     ] {
@@ -931,6 +1066,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, doc) in [
         ("status/relays", out_of_live()),
         ("status/relays-late", late_relays),
+        ("status/relays-refused", refused_relays()),
         ("status/relays-live", all_live(false)),
         ("status/relays-first", all_live(true)),
         ("status/relays-largest", largest_relays()),

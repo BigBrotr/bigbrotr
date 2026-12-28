@@ -8,8 +8,8 @@ use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, reads_nothing, relay_facts,
-    relays as relay_count, runs,
+    LABEL, NO_COLLECT, Next, collected, fires, last_tick, reads_nothing, relay_facts,
+    relays as relay_count, runs, told,
 };
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, Spent};
@@ -17,19 +17,17 @@ use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit,
 /// What a relay of socket state `spent` waits for (docs/spec/collect.md#limits).
 pub(crate) const SPENT: &str = "the shared budget of new connections is spent";
 
+/// The command of the screen.
+const OWN: &str = "bigbrotr status relays";
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
 
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc, style);
-    super::answer(
-        &mut s,
-        Some(&doc.verdict),
-        "bigbrotr status relays",
-        &sentence,
-        next,
-    );
+    let sentence = told(&doc.alerts) + &sentence;
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
+    fires(&mut s, style, &doc.verdict, &doc.alerts, OWN);
     // The pause of a host holds for the census too; the other groups are of the sockets of collect.
     if doc.collects {
         group(

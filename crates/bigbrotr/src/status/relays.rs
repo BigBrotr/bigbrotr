@@ -12,6 +12,8 @@ use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socke
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::parts::Fires;
+use crate::alerts::Part;
 use crate::date::unix_ms;
 
 /// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
@@ -23,6 +25,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
+    /// The alerts that fire for this part and that its lists do not say.
+    pub(crate) alerts: Vec<Fires>,
     /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit`, `spent` and `backoff` are empty.
     pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.
@@ -125,6 +129,7 @@ pub(crate) fn document(
 ) -> RelaysDoc {
     let (now_ms, collects) = (status.as_of_ms, status.collects);
     let collect = status.roles.collect.as_ref();
+    let alerts = Fires::of(status, Part::Relays);
     let pauses = pauses(rows, now_ms);
     let (paused, free): (Vec<&Listed>, Vec<&Listed>) = rows
         .iter()
@@ -157,6 +162,7 @@ pub(crate) fn document(
         ok: true,
         as_of_ms: now_ms,
         verdict: status.verdict.clone(),
+        alerts,
         collects,
         collect: collect.map(|c| c.state),
         heartbeat_age_s: collect.map(|c| c.heartbeat_age_s),

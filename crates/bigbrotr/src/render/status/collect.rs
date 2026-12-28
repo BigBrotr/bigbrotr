@@ -13,8 +13,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing,
-    relay_facts, runs, state_mark,
+    LABEL, NO_COLLECT, Next, collected, fires, last_tick, memory_high, memory_use, reads_nothing,
+    relay_facts, runs, state_mark, told,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -43,7 +43,9 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
         return s.end();
     }
     let (sentence, next) = answer(doc);
+    let sentence = told(&doc.alerts) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
+    fires(&mut s, style, &doc.verdict, &doc.alerts, OWN);
     head(&mut s, doc);
     if !style.detail {
         plain(&mut s, doc, style);

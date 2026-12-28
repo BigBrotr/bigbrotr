@@ -125,7 +125,7 @@ async fn state_rows_follow_rules() {
     );
     assert_eq!(
         row(&prev, "CommitSlow").value.as_deref(),
-        Some("epoch transaction limit 15000 ms")
+        Some("a commit gets up to 15.0 s, 5 s is usual")
     );
 
     // Credit back and the limit at its floor: both resolve at the first tick, the verdict is ok.

@@ -689,7 +689,7 @@ fn conditions_at_start_values() {
             "CommitSlow",
             |i| i.commit_limit_ms = Some(5_001),
             |i| i.commit_limit_ms = Some(5_000),
-            "epoch transaction limit 5001 ms",
+            "a commit gets up to 5.1 s, 5 s is usual",
         ),
     ];
     let base = calm();
@@ -1289,7 +1289,7 @@ async fn commit_slow_reads_the_governor_row() {
     .unwrap();
     assert_eq!(
         (r.condition)(&i).as_deref(),
-        Some(format!("epoch transaction limit {} ms", u64::MAX).as_str())
+        Some("a commit gets up to 18446744073709551.7 s, 5 s is usual")
     );
 
     // 10 min of rows, each read at its own instant; 210 s from the row at +190 s to the next.

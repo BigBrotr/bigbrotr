@@ -1,7 +1,9 @@
 //! The documents of `bigbrotr status collect`, `status history` and `status disk` (docs/spec/cli.md#status, "Parts";
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
-use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
+use bigbrotr_core::doc::{
+    Alert, CollectStatus, Lag, Memory, StatusDoc, Verdict, every_key_required,
+};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::stages::{
     CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backup::BackupDoc;
 use super::instant;
+use crate::alerts::{self, Part};
 use crate::config::{DiskFreeMin, size};
 use crate::render::form::whole;
 
@@ -26,6 +29,8 @@ pub(crate) struct CollectDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
+    /// The alerts that fire for this part and that its numbers do not say.
+    pub(crate) alerts: Vec<Fires>,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
@@ -49,6 +54,31 @@ pub(crate) struct CollectDoc {
     pub(crate) limits: StageLimits,
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
+
+/// An alert of `alerts` or `warnings` of `bigbrotr.status/1` that a part tells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Fires {
+    /// The name of the alert.
+    pub(crate) name: String,
+    /// What was measured, for people.
+    pub(crate) value: String,
+    /// The ways forward.
+    pub(crate) fix: Vec<String>,
+}
+
+impl Fires {
+    /// Those of `doc` that `part` tells, in the order of the verdict.
+    pub(crate) fn of(doc: &StatusDoc, part: Part) -> Vec<Fires> {
+        let firing = doc.alerts.iter().chain(&doc.warnings).flatten();
+        let tells = |a: &&Alert| alerts::rule(&a.name).is_some_and(|r| r.tells.contains(&part));
+        let fires = |a: &Alert| Fires {
+            name: a.name.clone(),
+            value: a.value.clone(),
+            fix: a.fix.clone(),
+        };
+        firing.filter(tells).map(fires).collect()
+    }
+}
 
 /// The limits that the stages are compared with: those of the configuration, and what the memory of history held at the
 /// tick of the governor.
@@ -188,6 +218,8 @@ pub(crate) struct DiskDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
+    /// The alerts that fire for this part and that its numbers do not say.
+    pub(crate) alerts: Vec<Fires>,
     /// The time of the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// The time of the free space: that of this read, or of that tick where the data folder is not mounted.
@@ -297,6 +329,7 @@ impl Parts for View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             verdict: self.doc.verdict.clone(),
+            alerts: Fires::of(&self.doc, Part::Collect),
             governor_tick_ms: g.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
@@ -399,6 +432,7 @@ impl Parts for View {
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
             verdict: self.doc.verdict.clone(),
+            alerts: Fires::of(&self.doc, Part::Disk),
             governor_tick_ms: g.at_ms,
             free_ms: g.disk_ms,
             collects: self.doc.collects,

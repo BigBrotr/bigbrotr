@@ -32,10 +32,12 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
+use super::stats::sentence;
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
+use crate::status::parts::Fires;
 use crate::status::stages::LIVE_LAG_S;
 use crate::status::{PRUNE, index_stopped};
 
@@ -159,6 +161,34 @@ pub(crate) fn answer(
         Next::Nothing | Next::Said => Vec::new(),
     };
     s.answer(sentence, &run);
+}
+
+/// What the alerts of a part say, a sentence each with the space after it: it stands before the answer of the numbers,
+/// which do not say it.
+pub(super) fn told(alerts: &[Fires]) -> String {
+    let rules = alerts.iter().filter_map(|a| crate::alerts::rule(&a.name));
+    rules.map(|rule| sentence(rule.says) + " ").collect()
+}
+
+/// The alerts that a part tells: the name, what was measured and the ways forward, but for `own`, the command of the
+/// screen. The one of the verdict stands above, and here with `-v` alone.
+pub(super) fn fires(
+    s: &mut Screen<'_>,
+    style: &Style,
+    verdict: &Verdict,
+    alerts: &[Fires],
+    own: &str,
+) {
+    let is_new = |a: &&Fires| style.detail || verdict.reason.as_ref() != Some(&a.name);
+    for alert in alerts.iter().filter(is_new) {
+        s.row(
+            "alert",
+            &[vec![inert_line(&alert.name), inert_line(&alert.value)]],
+        );
+        let mut fixes = inert_all(&alert.fix);
+        fixes.retain(|fix| fix.strip_suffix(" -v").unwrap_or(fix) != own);
+        s.fix(LABEL, &fixes);
+    }
 }
 
 /// `warn`, `BackupLate: last backup 31 h ago`: the state, and the reason with its value.

@@ -12,11 +12,12 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::screen::{Screen, words};
 use super::{
-    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, state_mark,
+    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, fires, last_tick, late, runs,
+    state_mark, told,
 };
 use crate::cli::Style;
 use crate::site::docs;
-use crate::status::parts::{DiskDoc, Months};
+use crate::status::parts::{DiskDoc, Fires, Months};
 use crate::status::{PRUNE, STALE_MS};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
@@ -30,7 +31,15 @@ const NAMED: usize = 8;
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc);
+    let others: Vec<Fires> = doc
+        .alerts
+        .iter()
+        .filter(|a| a.name != LOW)
+        .cloned()
+        .collect();
+    let sentence = told(&others) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), super::DISK, &sentence, next);
+    fires(&mut s, style, &doc.verdict, &doc.alerts, super::DISK);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {
@@ -100,9 +109,17 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
 /// The command of the whole screen.
 const DETAIL: &str = "bigbrotr status disk -v";
 
-/// No threshold is reached, and none holds.
+/// The alert of the disk, whose sentence is that of the numbers.
+const LOW: &str = "DiskLow";
+
+/// The alert fires, also while every threshold is far: the growth reaches the first one in some days.
+fn is_low(doc: &DiskDoc) -> bool {
+    doc.alerts.iter().any(|a| a.name == LOW)
+}
+
+/// No threshold is reached, none holds, and none is near.
 fn has_room(doc: &DiskDoc) -> bool {
-    doc.free_bytes >= doc.alert_bytes && !history_stops(doc)
+    doc.free_bytes >= doc.alert_bytes && !history_stops(doc) && !is_low(doc)
 }
 
 /// What each table holds, the largest first; without `-v` a terminal names the first ones and sums the others.
@@ -194,6 +211,13 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
         let text = format!(
             "The disk fills up: history stops when less than {} is free. Make room: the ways are below.",
             disk_size(doc.history_guard_bytes)
+        );
+        (text, Next::Said)
+    } else if is_low(doc) {
+        let days = doc.days_to_history_guard.unwrap_or(0);
+        let text = format!(
+            "The disk fills up: at this growth history stops in about {}. Make room: the ways are below.",
+            days_words(days)
         );
         (text, Next::Said)
     } else {
