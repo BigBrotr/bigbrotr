@@ -41,12 +41,12 @@ and gets the certificate by itself.
 sed -i 's|^# BIGBROTR_DOMAIN=.*|BIGBROTR_DOMAIN=bigbrotr.example.org|; s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=proxy|' .env
 ```
 
-**2. Choose who reads.** With no change, only people with a token. To let everybody read, set `access` under `[serve]` in
-`bigbrotr.toml`:
+**2. Choose who reads.** With no change, only people with a token. To let everybody read, set two keys under `[serve]` in
+`bigbrotr.toml`. `url` is the address for Nostr clients, with your own name in it:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^# access = .*|access = "public"|' bigbrotr.toml
+sed -i 's|^# access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbrotr.example.org/relay"|' bigbrotr.toml
 ./bigbrotr config check
 ```
 
@@ -72,8 +72,8 @@ curl -sI https://bigbrotr.example.org/
 curl -s https://bigbrotr.example.org/v1/status  # 401
 ```
 
-**A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`. Write that address as `url` under `[serve]`: a
-person who logs in there with their own key then gets their private messages, and nobody else does.
+**A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`. A person who logs in there with their own key
+gets their private messages, and nobody else does.
 
 **For yourself** nothing changes: `./bigbrotr open` and the tunnel work as before.
 
