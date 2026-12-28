@@ -287,6 +287,31 @@ async fn a_block_fails_alone() {
     assert!(page.status >= 500, "{}", page.status);
 }
 
+// Property: the events by hour stay until the first closed day has its events, which the job counts some steps after the
+// day of the first table, so at no moment the home has neither, nor both. Source of truth: docs/spec/web.md#first-day, and
+// the rows written here.
+#[tokio::test]
+async fn the_hours_stay_until_a_day_has_its_events() {
+    let db = world_with(&[]).await;
+    ch(&db, "TRUNCATE TABLE headline_log").await;
+    crate::first_day::collecting(&db).await;
+    let seen = "INSERT INTO seen (lane, events, relays, since, ins, events_ins, events_before) \
+                VALUES ('live', 40, '{1}', $1, 1, 40, 0)";
+    let now = SystemTime::now();
+    db.postgres().execute(seen, &[&now]).await.unwrap();
+    crate::first_day::hour(&db, 0, None).await;
+    let has = async || {
+        // a serve of its own: one keeps the answers of a closed day
+        let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+        let page = tags(asked(addr, "/", OPS).await.text());
+        let there = |id: &str| page.iter().any(|tag| tag.get("id") == Some(id));
+        (there("nums-events"), there("nums-events-day"))
+    };
+    assert_eq!(has().await, (true, false));
+    ch(&db, &shown("events_day", "2026-12-09", 40)).await;
+    assert_eq!(has().await, (false, true));
+}
+
 // Property (`web::home_change_lines`, `web::home_change_low_coverage`): the line under a headline number is its change on the
 // month before with the value of that month, both fields of the document; where one of the two months has low coverage the
 // value of the month before stands alone with the reason, and no percent. Source of truth: the rows written here and the
@@ -352,6 +377,19 @@ async fn home_change_lines() {
 #[tokio::test]
 async fn home_what_changed() {
     let db = crate::questions::a_year().await;
+    // a day that counts more than nine days ago, and a month that fewer relays gave than the one before it
+    for more in [
+        format!(
+            "INSERT INTO headline_log VALUES ({D} - 9, 'events_day', '2026-11-28', 1000, 17, 18, 0, now64(3)), \
+             ({D}, 'events_day', '2026-11-28', 2000, 17, 18, 0, now64(3))"
+        ),
+        format!(
+            "INSERT INTO headline_log SELECT insert_day, name, start, value, 10, 18, 1, at + INTERVAL 1 SECOND \
+             FROM headline_log WHERE insert_day = toDate({D}) AND start = '2026-11-01'"
+        ),
+    ] {
+        ch(&db, &more).await;
+    }
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
     let page = tags(asked(addr, "/", OPS).await.text());
     let doc = "/v1/stats/summary?name=events_month,authors_month";
@@ -367,6 +405,17 @@ async fn home_what_changed() {
         .take(6)
         .collect();
     assert!(changes.len() > 1, "{doc}");
+    let links = [
+        "/coverage?month=2026-11",
+        "/stats/events?until=2026-11-28",
+        "/stats/authors?period=month&until=2026-10",
+    ];
+    for href in links {
+        assert!(
+            page.iter().any(|tag| tag.get("href") == Some(href)),
+            "{href}: {doc}"
+        );
+    }
     let list = crate::markup::within(&page, "changes");
     let told: Vec<&[Tag]> = list.split(|tag| tag.name == "li").skip(1).collect();
     assert_eq!(told.len(), changes.len());
