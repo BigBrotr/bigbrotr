@@ -70,21 +70,26 @@ pub(crate) enum SyncFormat {
     V1,
 }
 
-/// A comparison of the window by NIP-77 (docs/spec/collect.md#nip77).
+// docs/spec/collect.md#nip77.
+/// A comparison of the window by NIP-77.
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Debug, Default, Serialize, JsonSchema)]
 pub(crate) struct SyncPlan {
-    /// The ids that this installation saw on the relay in the window, or with `provenance = "off"` all that it has there,
-    /// and the time that their read took.
+    /// The ids that this installation saw on the relay in the window, or with `provenance = "off"` all that it has there.
     pub(crate) local: u64,
+    /// The time that the read of the `local` ids took, in milliseconds.
     pub(crate) local_ms: u64,
     /// The parts in which the relay compared the window, the newest first.
     pub(crate) windows: Vec<SyncWindow>,
-    /// The sums over the parts.
+    /// The ids of the relay in all parts.
     pub(crate) remote: u64,
+    /// The ids that the relay has and this installation did not see there, in all parts.
     pub(crate) need: u64,
+    /// Those of `need` whose event is stored already, in all parts: they get a sighting alone.
     pub(crate) known: u64,
+    /// Those of `need` whose event is asked, in all parts.
     pub(crate) to_ask: u64,
+    /// The ids seen there that the relay no longer has, in all parts; 0 with `provenance = "off"`.
     pub(crate) have: u64,
     /// The requests by id that bring the bodies of `to_ask`.
     pub(crate) requests: u64,
@@ -100,16 +105,19 @@ pub(crate) struct SyncWindow {
     pub(crate) t_to: u64,
     /// The `COUNT` of the relay; null for a relay that gives none.
     pub(crate) count: Option<u64>,
-    /// The ids of the relay, and those that this installation saw there.
+    /// The ids of the relay in the part.
     pub(crate) remote: u64,
+    /// The ids that this installation saw there in the part.
     pub(crate) local: u64,
-    /// The ids that the relay has and this installation did not see there: those whose body is stored, which get a
-    /// sighting, and those that are asked.
+    /// The ids that the relay has and this installation did not see there.
     pub(crate) need: u64,
+    /// Those of `need` whose event is stored already: they get a sighting alone.
     pub(crate) known: u64,
+    /// Those of `need` whose event is asked.
     pub(crate) to_ask: u64,
     /// The ids seen there that the relay no longer has; 0 with `provenance = "off"`.
     pub(crate) have: u64,
+    /// The time that the comparison of the part took, in milliseconds.
     pub(crate) ms: u64,
 }
 
