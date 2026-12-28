@@ -2957,6 +2957,7 @@ fn cite_format() {
                 denominator: Denominator::Covered {
                     covered: 1294,
                     collected: 1482,
+                    month: Some(202_611),
                 },
             },
         ),
