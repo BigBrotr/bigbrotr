@@ -248,6 +248,12 @@ impl Walk {
         self
     }
 
+    /// The first page asks at most `events`, as more did not fit in what a page reserves; the next ones grow as any other.
+    pub fn starts_at(mut self, events: usize) -> Self {
+        self.page = self.page.min(events.max(1));
+        self
+    }
+
     /// The window is a range of history: when its events do not fit in one page, the walk ends at the start of the
     /// month that it reached (rule 12).
     pub fn by_month(mut self) -> Self {
@@ -726,7 +732,9 @@ impl Walk {
                 Some(self.full).filter(|full| *full > 0),
             ),
             Some(cut) if cut < CUT_MIN => (self.first, None),
-            cut => (cut.unwrap_or(self.page), cut),
+            Some(cut) => (cut, Some(cut)),
+            // A first page that was smaller (`starts_at`) says nothing of what the relay gives.
+            None => (self.page.max(self.first.min(PAGE_START)), None),
         };
         let from = if status.covers_nothing() {
             self.window.t_to

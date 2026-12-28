@@ -681,6 +681,53 @@ mod socks {
         );
     }
 
+    /// The spot check that credit 0 leaves to a walk dials no proxy that is known to be down (docs/spec/collect.md#own-fault):
+    /// both sockets of an onion relay are gone while the walk waits for the ids of its check, live finds the proxy down, and
+    /// the walk ends `no_credit` at its last passed check with no `CONNECT` of its own. Source of truth: the connections
+    /// that the proxy counted.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_dials_no_proxy_that_is_down() {
+        let corpus = synthetic(10);
+        let held = corpus[3].id;
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let tap = Tap::spawn(net.addr(0), None).await;
+        let proxy = fake::Proxy::to(tap.addr).await;
+        let onion = format!("{}d.onion", "a".repeat(55));
+        let mut run = spawn_onion(&onion, tor(&proxy.url()), tap.addr);
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 10,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let end = loop {
+            match run.next().await {
+                Report::Checkpoint { session, .. } => {
+                    let down = Some(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0][..]);
+                    proxy.switch(play(NO_AUTH, down, Then::Close));
+                    tap.reset.notify_waiters();
+                    while run.actor.own_fault().is_none() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    run.pool.credit().set(0);
+                    let before = proxy.accepted();
+                    run.actor.check(session, vec![held]);
+                    let end = loop {
+                        match run.next().await {
+                            Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+                            _ => {}
+                        }
+                    };
+                    assert_eq!(proxy.accepted(), before, "a dial of the check");
+                    break end;
+                }
+                Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+                _ => {}
+            }
+        };
+        assert_eq!(end.status, Status::NoCredit);
+        assert!(end.window.is_empty(), "{:?}", end.window);
+    }
+
     /// Hostile: a Tor that works says "not allowed" for one relay, whose onion service ends each stream with that
     /// reason. The proxy connects every other relay, so no fault of it holds them. Source of truth: the replies that the
     /// proxy gave.
