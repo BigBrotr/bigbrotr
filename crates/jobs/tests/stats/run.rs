@@ -395,10 +395,10 @@ async fn events(rig: &Rig, select: &str) {
     .await;
 }
 
-/// Rebuilds `table` with no limit, then with half of the memory that its largest statement took, and no spill. The rows
-/// are the same, and the engine refused a statement. The events of a test make a part take much less than the whole, or
-/// each part is refused down to the smallest; and half, because the peak of one statement moves by a quarter with the
-/// timing of its threads, so a limit near it can refuse nothing.
+/// Rebuilds `table` with no limit, then with half of the memory that its largest statement took and no spill: the rows are
+/// the same, and the engine refused a statement. Half, because the peak of one statement moves by a quarter with the timing
+/// of its threads: a limit near it can refuse nothing. The events of a test must make a part take much less than the whole,
+/// or its parts are refused down to the smallest ones, which takes minutes.
 async fn cut_equals_whole(rig: &Rig, table: &str) {
     // A rebuild first counts the days that wait, for every table.
     for table in rig::TABLES {
@@ -424,7 +424,8 @@ async fn cut_equals_whole(rig: &Rig, table: &str) {
         )
         .await;
     assert_eq!(made(peak[0] / 2).await, whole);
-    let sent = sent(rig, table, 3).await;
+    // The whole, the one refused and its two parts.
+    let sent = sent(rig, table, 4).await;
     assert!(sent.iter().all(Sent::whole_or_cut), "{sent:?}");
     assert!(sent.iter().any(|sent| sent.code != 0), "{sent:?}");
 }
@@ -436,7 +437,10 @@ async fn cut_equals_whole(rig: &Rig, table: &str) {
 async fn cited_day_in_parts() {
     let rig = Rig::new().await;
     let id = |n: &str| format!("lower(hex(SHA256(toString({n}))))");
-    let quotes = format!("arrayMap(i -> ['q', {}], range(100))", id("number * 100 + i"));
+    let quotes = format!(
+        "arrayMap(i -> ['q', {}], range(100))",
+        id("number * 100 + i")
+    );
     let one = format!("[['e', {}]]", id("number % 9973"));
     for select in [
         format!("SELECT number, number AS by, 1 AS kind, {quotes} AS tags FROM numbers(3000)"),
