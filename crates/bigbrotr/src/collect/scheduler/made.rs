@@ -190,12 +190,14 @@ fn mixed(n: u64) -> Vec<Made> {
 
 // plan::fewer_sockets_same_end. Property: with a fifth of 500 relays slow or dead, 100 places of the pool end the
 // history of all as soon as 400 do, to a tenth: at 5 MB/s the link is what holds them. With 10 places the slow and the
-// dead hold it, and the end is later: the made network is one where places count. Source of truth: the seconds that the
-// relays and the link of this file take.
+// dead hold it, and the end is later: the made network is one where places count. With the steps alone the end is later
+// too. Source of truth: the seconds that the relays and the link of this file take.
 #[test]
 fn fewer_sockets_same_end() {
     let net = mixed(500);
     let [ten, hundred, most] = [10, 100, 400].map(|places| end(&net, places, 5_000_000, 30, true));
     assert!(hundred.abs_diff(most) * 10 < most, "{hundred} s, {most} s");
     assert!(ten > most * 11 / 10, "{ten} s, {most} s");
+    let steps_alone = end(&net, 400, 5_000_000, 30, false);
+    assert!(steps_alone > most * 11 / 10, "{steps_alone} s, {most} s");
 }

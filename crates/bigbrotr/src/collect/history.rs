@@ -434,7 +434,7 @@ pub(super) struct Runner {
     gave: (Option<SystemTime>, HashMap<RelayId, u64>),
     /// When this run read the first second that history asks, and that second (`bottom`).
     bottom: (Option<SystemTime>, Option<u64>),
-    /// The clock at the last step.
+    /// The clock at the last plan.
     now: SystemTime,
     spread: RandomState,
 }
@@ -601,6 +601,8 @@ impl Runner {
     async fn plan_again(&mut self) {
         self.again_at = None;
         let first = Instant::now();
+        // Before the sessions, or they take each place that comes free between two steps.
+        self.probe_next(self.now);
         let mut probes = std::mem::take(&mut self.probes);
         self.judge(&mut probes).await;
         self.expire(&probes);
@@ -1191,8 +1193,8 @@ impl Runner {
         self.setup.sockets.split(relays).history
     }
 
-    /// The probe fields of the running relays; probes each relay with no class, an old probe, a run of NIP-77 errors,
-    /// or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
+    /// The probe fields of the running relays; a probe waits (`unprobed`) for each relay with no class, an old probe, a run
+    /// of NIP-77 errors, or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
     async fn probes(
         &mut self,
         now: SystemTime,
@@ -1235,7 +1237,6 @@ impl Runner {
                     .insert((self.unreached.failures(relay), relay));
             }
         }
-        self.probe_next(now);
         Ok(probes)
     }
 
@@ -1953,6 +1954,9 @@ impl Runner {
             return false;
         }
         self.coming.remove(&relay);
+        if coming.neg() && matches!(ready, Ready::Nothing) {
+            self.rest(relay);
+        }
         let paused = |u| self.parts.table.paused(&u).is_some();
         let may = self.parts.credit.get() > 0 && !self.parts.board.url(relay).is_some_and(paused);
         let Coming {
@@ -2135,7 +2139,7 @@ impl Runner {
         if self.planned.1 {
             self.soon();
         }
-        self.parts.hub.cut_unproved(&mut e);
+        let unproved = self.parts.hub.cut_unproved(&mut e);
         let audited = self.parts.hub.take_audited(session);
         let covered = !e.window.is_empty();
         let history = run.revisit.is_none();
@@ -2273,6 +2277,17 @@ impl Runner {
             };
             self.ladder_end(run.relay, status, of, (covered, run.own_close));
         }
+        if unproved {
+            self.rest(run.relay);
+        }
+    }
+
+    /// Our own store did not give what a session of `relay` needs: the next one waits as long as a step, as its read can
+    /// fail too.
+    fn rest(&mut self, relay: RelayId) {
+        // The clock of now: the last plan can be up to a step ago.
+        let until = unix_ms((self.setup.clock)() + self.setup.every);
+        self.ladder.rest(relay, u64::try_from(until).unwrap_or(0));
     }
 
     /// The final row of `session` goes to the stage.

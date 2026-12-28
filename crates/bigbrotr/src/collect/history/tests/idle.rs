@@ -1,6 +1,6 @@
 //! What history does between two steps of `every` (docs/spec/flow.md#history-start).
 
-use super::asks::write_class;
+use super::asks::{next_report, runner_alone, write_class};
 use super::*;
 
 const HOUR: Duration = Duration::from_secs(3_600);
@@ -82,4 +82,182 @@ async fn a_probed_relay_starts_at_once() {
     })
     .await;
     role.stop().await;
+}
+
+// Property: a relay that refuses gets no session for it: while another relay gives its seven months, and the plan runs
+// again after each of its sessions, a relay that asks for a login is asked its newest month once. Source of truth: the
+// sessions that the actors opened, in their order; `AuthRead` of the replay relay, which serves no `REQ` before an
+// `AUTH`; docs/spec/collect.md#history-asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_gives_no_session() {
+    let db = TempDb::new().await;
+    let notes =
+        (0..7).map(|m| bigbrotr_replay::fixtures::sized_at(400, MAY_1 + 86_400 + m * 30 * 86_400));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: notes.collect(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AuthRead],
+        classes: vec![ReplayClass::Paged; 2],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let [gives, refuses] = [relays[0].0, relays[1].0];
+    for relay in [gives, refuses] {
+        write_class(&db, relay, Class::Paged).await;
+    }
+    let wiring = Wiring {
+        every: HOUR,
+        again: Some(Duration::from_millis(5)),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, MAY_1, wiring).await;
+    role.until("every month of the relay that gives them", || async {
+        let w = written(&db).await;
+        w.get(&gives.0).is_some_and(|w| holds(w, MAY_1, DEC_1))
+    })
+    .await;
+    let opened = role.tapped.lock().unwrap().opened.clone();
+    let of = |relay| opened.iter().filter(move |(r, _)| *r == relay);
+    assert_eq!(of(refuses).count(), 1, "{opened:?}");
+    // The plan ran again after the refusal.
+    assert!(of(gives).last().unwrap().1 > 2, "{opened:?}");
+    role.stop().await;
+}
+
+/// The one relay of `net` and the runner of `runner_alone` as in the role, on a plan clock of the test at `START_S`, with
+/// its class written.
+async fn runner_of(
+    db: &TempDb,
+    net: &bigbrotr_replay::Handle,
+    class: Class,
+) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>, Arc<AtomicU64>) {
+    let (mut runner, reports, relays) = runner_alone(db, net, Some(OCT_1)).await;
+    for relay in &relays {
+        write_class(db, *relay, class).await;
+    }
+    let clock = Arc::new(AtomicU64::new(START_S));
+    runner.setup.clock = {
+        let clock = Arc::clone(&clock);
+        Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)))
+    };
+    runner.setup.every = READ_EVERY;
+    runner.setup.again = Some(AGAIN);
+    runner.parts.credit.set(CREDIT);
+    (runner, reports, relays, clock)
+}
+
+/// The plan alone, `at` seconds after the first step, as the loop of the runner runs it.
+async fn plan_at(runner: &mut Runner, clock: &AtomicU64, at: u64) {
+    clock.store(START_S + at, Ordering::SeqCst);
+    runner.now = (runner.setup.clock)();
+    runner.plan_again().await;
+}
+
+/// The walk of `relay` that runs goes on to its end, which the runner gets. `unread`: the ids of its check are not read,
+/// as `Checker::run` says it.
+async fn walked(
+    runner: &mut Runner,
+    reports: &mut mpsc::Receiver<Report>,
+    relay: RelayId,
+    unread: bool,
+) {
+    let end = loop {
+        match next_report(reports).await {
+            Report::Checkpoint {
+                session, stretch, ..
+            } => {
+                if unread {
+                    let top = stretch.t_to;
+                    runner.parts.hub.unproved(session, top);
+                }
+                read_actors(&runner.parts.actors)[&relay].check(session, Vec::new());
+            }
+            Report::SessionEnd(e) if runner.runs.contains_key(&e.session) => break e,
+            _ => {}
+        }
+    };
+    let unserved = false;
+    runner.toward(Toward::End { end, unserved }).await;
+}
+
+/// A server of `n` relays of `class` with 5 events of 2023-10 to 2023-11.
+async fn served_by(n: usize, class: ReplayClass) -> bigbrotr_replay::Handle {
+    bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(5),
+        relays: n,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![class; n],
+        served_log: None,
+    })
+    .await
+    .unwrap()
+}
+
+// Property: a session that covers nothing because our own store did not give what it needs starts again 30 s later and
+// not each second, though no failure of the relay is counted: a walk whose check had no ids, and a NIP-77 session with no
+// local set. Restricted: the relays answer everything. Source of truth: docs/spec/flow.md#history-start, the seconds by
+// hand; the runs of the runner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_of_ours_that_fails_waits_for_a_step() {
+    let db = TempDb::new().await;
+    let net = served_by(1, ReplayClass::Paged).await;
+    let (mut runner, mut reports, relays, clock) = runner_of(&db, &net, Class::Paged).await;
+    let relay = relays[0];
+    runner.step().await;
+    // The top is the clock until the relay has answered.
+    let from = |r: &Runner| -> Vec<u64> { r.runs.values().map(|r| r.range.t_from).collect() };
+    let first = from(&runner);
+    assert_eq!(first.len(), 1);
+    walked(&mut runner, &mut reports, relay, true).await;
+    for at in [1, 29] {
+        plan_at(&mut runner, &clock, at).await;
+        assert!(runner.runs.is_empty(), "asked again after {at} s");
+    }
+    assert_eq!(runner.ladder.failures(relay), 0);
+    plan_at(&mut runner, &clock, 30).await;
+    assert_eq!(from(&runner), first);
+
+    let db = TempDb::new().await;
+    let net = served_by(1, ReplayClass::Nip77(Nip77::default())).await;
+    let (mut runner, _reports, relays, clock) = runner_of(&db, &net, Class::Nip77).await;
+    runner.step().await;
+    let (relay, coming, _, charge) = runner.ready_rx.recv().await.unwrap();
+    assert_eq!(relay, relays[0]);
+    assert!(!runner.prepared(relay, coming, Ready::Nothing, charge).await);
+    for at in [1, 29] {
+        plan_at(&mut runner, &clock, at).await;
+        assert!(runner.coming.is_empty(), "read again after {at} s");
+    }
+    plan_at(&mut runner, &clock, 30).await;
+    assert!(runner.coming.contains_key(&relay));
+}
+
+// Property: with every place of the history pool in use, a relay that waits for its probe gets the first place that a
+// session gives back, before the next range of the relay that had it: else the plans between two steps take each place,
+// and the probe of a new relay finds one only when a session ends right before a step. Source of truth:
+// docs/spec/flow.md#history-start; a pool of one place, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_probe_goes_before_the_next_range() {
+    let db = TempDb::new().await;
+    let net = served_by(2, ReplayClass::Paged).await;
+    let (mut runner, mut reports, relays, clock) = runner_of(&db, &net, Class::Paged).await;
+    let [old, new] = [relays[0], relays[1]];
+    runner.setup.sockets = Sockets {
+        live: 1_000,
+        history: 1,
+    };
+    runner.step().await;
+    assert!(runner.runs.len() == 1 && runner.runs.values().all(|r| r.relay == old));
+    // The relay is due for a probe, as one with no class is.
+    runner.neg_errors.insert(new, NEG_ERRORS);
+    runner.step().await;
+    assert!(runner.probing.is_empty(), "no place is free");
+    walked(&mut runner, &mut reports, old, false).await;
+    plan_at(&mut runner, &clock, 1).await;
+    assert_eq!(runner.probing, HashSet::from([new]));
+    assert!(runner.runs.is_empty());
 }
