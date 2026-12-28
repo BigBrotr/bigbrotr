@@ -52,10 +52,61 @@ pub(super) async fn tick(db: &TempDb) {
     governor::upsert(db.postgres(), &row).await.unwrap();
 }
 
-/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
-/// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
-/// ended.
+/// The `recorded` installation and the statistics of the last day that ended, with a number in each document.
 pub(super) async fn world(db: &TempDb) -> [String; 2] {
+    let [event, author] = recorded(db).await;
+    let now = record::now_ms();
+    let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
+    let day = now / DAY - 1;
+    record::closed(db, u64::try_from(day).unwrap()).await;
+    for row in [
+        format!(
+            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
+            day - 6
+        ),
+        format!(
+            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
+             GROUP BY pubkey, kind"
+        ),
+        format!(
+            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
+        ),
+        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
+        format!(
+            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
+            seconds(now - 9 * DAY),
+            seconds(now)
+        ),
+        format!(
+            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
+        ),
+        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
+        format!(
+            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
+             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
+        ),
+        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
+        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
+        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
+        format!(
+            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
+        ),
+        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
+        format!(
+            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
+             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
+        ),
+        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
+    ] {
+        record::ch(db, &format!("INSERT INTO {row}")).await;
+    }
+    ranking(db, &author, u16::try_from(day).unwrap()).await;
+    [event, author]
+}
+
+/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; and four
+/// events, of which one is on two relays and one on none that is collected. Nothing is counted yet.
+pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
         R::active(1, "wss://relay.example.com", 1, "up"),
@@ -121,50 +172,6 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
             record::sighting(db, &e, *relay, at + 250).await;
         }
     }
-    let day = now / DAY - 1;
-    record::closed(db, u64::try_from(day).unwrap()).await;
-    for row in [
-        format!(
-            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
-            day - 6
-        ),
-        format!(
-            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
-             GROUP BY pubkey, kind"
-        ),
-        format!(
-            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
-        ),
-        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
-        format!(
-            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
-            seconds(now - 9 * DAY),
-            seconds(now)
-        ),
-        format!(
-            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
-        ),
-        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
-        format!(
-            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
-             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
-        ),
-        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
-        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
-        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
-        format!(
-            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
-        ),
-        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
-        format!(
-            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
-             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
-        ),
-        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
-    ] {
-        record::ch(db, &format!("INSERT INTO {row}")).await;
-    }
-    ranking(db, &author, u16::try_from(day).unwrap()).await;
     [record::hex_of(1, 1), author]
 }
 

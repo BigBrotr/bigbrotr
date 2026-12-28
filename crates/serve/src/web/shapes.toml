@@ -1,11 +1,14 @@
 # The shapes of an installation, and what its pages say on them (docs/spec/web.md#states, docs/EXIT.md#v0.6). The test
-# `web_states_matrix` builds each shape and reads each page on it.
+# `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it, and reads each page on it.
 #
 # [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
 # statements that turn the record of the test into that of this shape. `record = false`: nothing is stored.
 
 [[shape]]
 name = "default"
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
 
 [[shape]]
 name = "provenance off"
@@ -13,17 +16,13 @@ collect = 'provenance = "off"'
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'off', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE sightings",
-  "TRUNCATE TABLE arrival_spread",
-  "TRUNCATE TABLE id_checks",
-  "TRUNCATE TABLE no_holder_left",
-  "TRUNCATE TABLE selective_absence",
-  "TRUNCATE TABLE selective_absence_author",
 ]
 
 [[shape]]
 name = "provenance off, then on"
 clickhouse = [
-  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'off', '{\"default\":\"full\"}'), (now64(3) - INTERVAL 60 DAY, 'all', '{\"default\":\"full\"}')",
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'off', '{\"default\":\"full\"}'), (toStartOfMonth(now()), 'all', '{\"default\":\"full\"}')",
+  "DELETE FROM sightings WHERE first_seen < toStartOfMonth(now())",
 ]
 
 [[shape]]
@@ -31,7 +30,11 @@ name = "every kind lean"
 collect = 'default = "lean"'
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"lean\"}')",
-  "ALTER TABLE events UPDATE level = 'lean', content = '' WHERE 1 SETTINGS mutations_sync = 2",
+  # the level is part of the key of a row, so the rows are written anew
+  "CREATE TABLE kept ENGINE = Memory AS SELECT * FROM events",
+  "TRUNCATE TABLE events",
+  "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) SELECT kind, pubkey, created_at, id, sig, tags, '', content_len, 'lean', ins FROM kept",
+  "DROP TABLE kept",
 ]
 
 [[shape]]
@@ -39,12 +42,20 @@ name = "every kind meta"
 collect = 'default = "meta"'
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"meta\"}')",
-  "ALTER TABLE events UPDATE level = 'meta', content = '', tags = [] WHERE 1 SETTINGS mutations_sync = 2",
+  "CREATE TABLE kept ENGINE = Memory AS SELECT * FROM events",
+  "TRUNCATE TABLE events",
+  "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) SELECT kind, pubkey, created_at, id, sig, [], '', content_len, 'meta', ins FROM kept",
+  "DROP TABLE kept",
 ]
 
 [[shape]]
 name = "one kind skip"
-collect = 'kinds = { "20001" = "skip" }'
+collect = 'kinds = { "7" = "skip" }'
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\",\"7\":\"skip\"}')",
+  "DELETE FROM events WHERE kind = 7",
+  "DELETE FROM sightings WHERE kind = 7",
+]
 
 [[shape]]
 name = "monitor only"
@@ -57,32 +68,24 @@ clickhouse = [
   "TRUNCATE TABLE by_arrival",
   "TRUNCATE TABLE by_author",
   "TRUNCATE TABLE id_index",
-  "TRUNCATE TABLE derived_state",
-  "TRUNCATE TABLE kind_day",
-  "TRUNCATE TABLE author_kind",
-  "TRUNCATE TABLE deletion_log",
-  "TRUNCATE TABLE coverage_span",
-  "TRUNCATE TABLE author_volume_month",
-  "TRUNCATE TABLE arrival_spread",
-  "TRUNCATE TABLE id_checks",
-  "TRUNCATE TABLE deletion_compliance",
-  "TRUNCATE TABLE no_holder_left",
-  "TRUNCATE TABLE selective_absence",
-  "TRUNCATE TABLE selective_absence_author",
-  "TRUNCATE TABLE zap_month",
-  "TRUNCATE TABLE zap_signer_month",
-  "TRUNCATE TABLE list_span",
-  "TRUNCATE TABLE headline_log",
 ]
 postgres = ["DELETE FROM relay_status"]
 
 [[shape]]
 name = "a relay list"
 collect = 'relays = ["wss://relay.example.com", "wss://quiet.example.com", "wss://third.example.com"]'
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
 
 [[shape]]
 name = "census off"
-clickhouse = ["TRUNCATE TABLE checks", "TRUNCATE TABLE docs", "TRUNCATE TABLE relay_reach"]
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+  "TRUNCATE TABLE checks",
+  "TRUNCATE TABLE rounds",
+  "TRUNCATE TABLE docs",
+]
 postgres = [
   "DELETE FROM role_status WHERE role = 'census'",
   "UPDATE relay SET health = 'unknown', health_until = NULL, evidence_at = NULL",
@@ -97,15 +100,18 @@ name = "imported"
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
+  "TRUNCATE TABLE rounds",
   "TRUNCATE TABLE docs",
-  "TRUNCATE TABLE relay_reach",
   "TRUNCATE TABLE sessions",
-  "TRUNCATE TABLE coverage_span",
-  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings) VALUES (1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, 4, 5)",
+  "CREATE TABLE kept ENGINE = Memory AS SELECT * FROM sightings",
+  "TRUNCATE TABLE sightings",
+  "INSERT INTO sightings SELECT * REPLACE ('import' AS method, 1 AS src) FROM kept",
+  "DROP TABLE kept",
+  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings) SELECT 1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, (SELECT count() FROM events), (SELECT count() FROM sightings)",
 ]
 postgres = [
   "DELETE FROM role_status WHERE role = 'census'",
   "DELETE FROM relay_status",
   "UPDATE relay SET health = 'unknown', health_until = NULL, evidence_at = NULL",
-  "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), '{\"started_ms\": 1, \"source\": {\"name\": \"jsonl:corpus\"}, \"events\": {\"new\": 4}, \"new_before\": 0, \"report\": {\"ok\": true}}')",
+  "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), '{\"started_ms\": 1, \"source\": {\"name\": \"jsonl:corpus\"}, \"events\": {\"new\": 8}, \"new_before\": 0, \"report\": {\"ok\": true}}')",
 ]
