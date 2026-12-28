@@ -3,15 +3,17 @@
 //! month and kind, or, when it has no kind, those of its month, `low_coverage` with them, so no reader takes a month in
 //! which many relays gave no history for a month with fewer events.
 
-use bigbrotr_core::doc::{MonthCoverage, MonthKindCoverage, Sought};
+use bigbrotr_core::doc::{MissingWord, MonthCoverage, MonthKindCoverage, Sought};
 use bigbrotr_store::coverage::{self, Count};
+use serde::Serialize;
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
+use crate::kept::Rests;
 use crate::{Query, ReadError};
 
 /// The denominators of the counts of one answer.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Denominators<T> {
     /// The insert day (days since 1970-01-01) that the numbers are of: the first of the cut of the answer and the last
     /// closed days of `coverage_month` and `relay_day`, which do not wait for each other; 0 while `relay_day` has none.
@@ -19,12 +21,12 @@ pub struct Denominators<T> {
     pub as_of: u16,
     /// One for each count, in the order of the request.
     pub of: Vec<Denominator<T>>,
-    /// No `weighted_share` was read, because the weights do not fit the budget of the request.
-    pub over_budget: bool,
+    /// Why no `weighted_share` was read: `over_budget`, the weights do not fit the budget of the request.
+    pub missing: Option<MissingWord>,
 }
 
 /// The months that a caller prints `weighted_share` of.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum Weights<'a> {
     /// Every month of the counts; an answer whose weights do not fit the budget is refused.
     Every,
@@ -33,7 +35,7 @@ pub(crate) enum Weights<'a> {
     IfTheyFit(&'a [u32]),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum Denominator<T> {
     Of(T),
     /// History did not ask for the month at `as_of`, so a count of it has no denominator.
@@ -101,8 +103,25 @@ pub(crate) async fn month_kindless_weighed(
     read(q, &counts, weights, (cut, rest), print).await
 }
 
-/// Each of `counts` with what `print` makes of the name of its month, `YYYY-MM`, its kind and its denominators.
+/// Each of `counts` with what `print` makes of the name of its month, `YYYY-MM`, its kind and its denominators. It is the
+/// longest read of most questions, and the same one for all that ask of the same months, so they share it.
 async fn read<T>(
+    q: &Query,
+    counts: &[Count],
+    weights: Weights<'_>,
+    (cut, rest): (u16, Rest),
+    print: impl Fn(String, Option<u16>, &coverage::Denominators) -> T,
+) -> Result<Denominators<T>, ReadError>
+where
+    T: Clone + Serialize + Send + Sync + 'static,
+{
+    let asked = ("denominators", counts, weights, cut);
+    let read = computed(q, counts, weights, (cut, rest), print);
+    Box::pin(q.kept(asked, Rests::OnClosedDays, rest.left(), read)).await
+}
+
+/// `read` from the tables.
+async fn computed<T>(
     q: &Query,
     counts: &[Count],
     weights: Weights<'_>,
@@ -127,19 +146,19 @@ async fn read<T>(
     // While `coverage_month` has no day the store reads the sessions, up to any cut; nothing stands in for `relay_day`.
     let of_coverage = if of_coverage == 0 { cut } else { of_coverage };
     let as_of = cut.min(of_coverage).min(of_relays);
-    let (found, over_budget) = match weights {
+    let (found, missing) = match weights {
         Weights::Every => {
             let found = coverage::denominators(q.door(rest), counts, as_of).await;
-            (found, false)
+            (found, None)
         }
         Weights::IfTheyFit(of) => {
             let found = coverage::weighed(q.door(rest.half()), counts, of, as_of).await;
             match found {
                 Err(e) if e.limit().is_some() => {
                     let found = coverage::weighed(q.door(rest), counts, &[], as_of).await;
-                    (found, true)
+                    (found, Some(MissingWord::OverBudget))
                 }
-                found => (found, false),
+                found => (found, None),
             }
         }
     };
@@ -153,11 +172,7 @@ async fn read<T>(
             None => Denominator::NotAsked,
         })
         .collect();
-    Ok(Denominators {
-        as_of,
-        of,
-        over_budget,
-    })
+    Ok(Denominators { as_of, of, missing })
 }
 
 /// The month (YYYYMM) of the insert day `day`.
