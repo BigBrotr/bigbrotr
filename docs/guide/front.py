@@ -1,6 +1,6 @@
-"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the pages that
-signed events name, the blog from its first post on, and the page for a wrong address; and what a program reads of the whole
-site (docs/spec/product.md#site).
+"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the page on
+privacy, the pages that signed events name, the blog from its first post on, and the page for a wrong address; and what a
+program reads of the whole site (docs/spec/product.md#site).
 
 docs/guide/build builds them from the tree of the head. Standard library only.
 """
@@ -245,12 +245,22 @@ def build(root, out, commit, work, mdbook_bin, url, versions):
     shutil.copy2(root / "design/brand/png/mark.png", out / "brand/mark.png")
     # What the root of the site holds beside pages: the Nostr identity of the project and its pictures.
     shutil.copytree(guide_dir / "root", out, dirs_exist_ok=True)
+    (out / ".well-known/security.txt").write_text(security_txt(url, datetime.datetime.now(datetime.timezone.utc)), encoding="utf-8")
 
 
 def address(url, path):
     """The one address of a page, which every text of the project names: no name of a file, only the folder or the name
     of the page."""
     return url + re.sub(r"(^|/)index\.html$|\.html$", r"\1", path)
+
+
+def security_txt(url, now):
+    """/.well-known/security.txt (RFC 9116). It ends on the first day of a month, ten to eleven months after the build: the
+    RFC asks for less than a year."""
+    month = now.year * 12 + now.month - 1 + 11
+    return "".join("%s: %s\n" % field for field in (
+        ("Contact", guide.SECURITY), ("Expires", "%d-%02d-01T00:00:00Z" % (month // 12, month % 12 + 1)),
+        ("Preferred-Languages", "en"), ("Canonical", url + ".well-known/security.txt")))
 
 
 def finish(file, url, path, title, summary, more, blog):

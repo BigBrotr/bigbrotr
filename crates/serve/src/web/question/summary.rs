@@ -59,6 +59,8 @@ struct Row {
     words: &'static str,
     line: Html,
     cells: Vec<Option<Month>>,
+    /// In place of the cells where every one is none: why this installation has no such number, or that the log has none.
+    silent: Html,
 }
 
 struct Month {
@@ -82,7 +84,7 @@ struct Shown {
 {%- for row in rows -%}
 <tr><td class="w">{{ row.words }}{% if !row.cells.iter().all(Option::is_none) %}<br>{{ row.line }}{% endif %}</td>
 {%- if row.cells.iter().all(Option::is_none) -%}
-<td class="w" colspan="{{ row.cells.len() }}">{{ silent }}</td>
+<td class="w" colspan="{{ row.cells.len() }}">{{ row.silent }}</td>
 {%- else -%}
 {%- for cell in row.cells -%}
 <td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% endif %}{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% else %}{{ silent }}{% endif %}</td>
@@ -188,9 +190,9 @@ impl Asks for Summary {
             first: None,
             until: super::own::month_of(first - 1),
         });
-        let word = doc.missing.0.first().map(|(_, word)| *word);
-        let word = word.filter(|_| doc.items.is_empty());
-        let is_not_yet = word == Some(MissingWord::NotYet);
+        let mut words = doc.missing.0.iter().map(|(_, word)| *word);
+        let is_not_yet = doc.items.is_empty() && words.clone().any(|w| w == MissingWord::NotYet);
+        let word = words.next().filter(|_| doc.items.is_empty());
         let question = Question {
             silent: word.filter(|_| !is_not_yet),
             // the word is of a month that will come, and of one before the first count, which will not
@@ -249,13 +251,22 @@ impl Summary {
             .collect();
         months.reverse();
         let names = self.names();
-        let of: Vec<(&str, Vec<Option<&SummaryItem>>)> = MONTHLY
+        let silent = match doc.page.next {
+            Some(_) => Html::text("on a later page"),
+            None => state::unknown("not in the log"),
+        };
+        let why = |name: &Headline| {
+            let word = state::word(name.as_str(), &doc.missing);
+            let word = word.filter(|word| doc.page.next.is_none() && *word != MissingWord::NotYet);
+            word.map_or_else(|| silent.clone(), |word| state::unknown(word.label()))
+        };
+        let of: Vec<(&str, Html, Vec<Option<&SummaryItem>>)> = MONTHLY
             .iter()
             .filter(|(name, _)| names.contains(name))
             .map(|(name, words)| {
                 let own = || doc.items.iter().filter(|item| item.name == *name);
                 let item = |month: &i64| own().find(|item| month_of(item) == Some(*month));
-                (*words, months.iter().map(item).collect())
+                (*words, why(name), months.iter().map(item).collect())
             })
             .collect();
         let heads: Vec<String> = MONTHLY
@@ -266,7 +277,7 @@ impl Summary {
         let series: Vec<Series<'_>> = of
             .iter()
             .zip(&heads)
-            .map(|((_, items), name)| Series {
+            .map(|((.., items), name)| Series {
                 name,
                 values: items.iter().map(|item| value(*item)).collect(),
             })
@@ -286,7 +297,7 @@ impl Summary {
         let rows = of
             .into_iter()
             .zip(lines.lines)
-            .map(|((words, items), line)| Row {
+            .map(|((words, silent, items), line)| Row {
                 words: MONTHLY
                     .iter()
                     .map(|(_, of)| *of)
@@ -297,6 +308,7 @@ impl Summary {
                     .into_iter()
                     .map(|item| Some(shown(context, item?)))
                     .collect(),
+                silent,
             });
         let table = Numbers {
             months: months
@@ -306,10 +318,7 @@ impl Summary {
                     fmt::said(&fmt::month_said(year, month))
                 })
                 .collect(),
-            silent: match doc.page.next {
-                Some(_) => Html::text("on a later page"),
-                None => state::unknown("not in the log"),
-            },
+            silent: silent.clone(),
             rows: rows.collect(),
         };
         (Html::of(&table), Some(lines.numbers))

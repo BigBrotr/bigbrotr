@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, KBand, Period, SpreadBucket,
+    ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, KBand, MissingWord, Period, SpreadBucket,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -142,13 +142,25 @@ impl Asks for Spread {
         let span = self.own.span(&doc.range, Period::Month);
         let why = periods.why_none(&self.own, Some(self.kinds.first()), span);
         let next = doc.page.next.as_deref();
+        let silent = doc.silent();
+        // in the first week no count brings a number, so the word of a month that waits is not said
+        let first = doc.first_day.as_deref();
+        let first = first.filter(|_| silent == Some(MissingWord::NotYet));
         let mut question = Question {
             answer: self.answer(&periods, &bands),
-            nothing: Some((
-                format!("No {} came live from two relays", self.kinds.things(1)),
-                why,
-            )),
-            silent: doc.silent(),
+            nothing: Some(match first {
+                Some(day) => (
+                    "No number yet: an event has 7 days to arrive on other relays".to_owned(),
+                    format!(
+                        "The first ones are those of {day}, and come after the end of that day."
+                    ),
+                ),
+                None => (
+                    format!("No {} came live from two relays", self.kinds.things(1)),
+                    why,
+                ),
+            }),
+            silent: silent.filter(|_| first.is_none()),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             next: next.map(|next| self.own.to(&[], &[("cursor", next)])),

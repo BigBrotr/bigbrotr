@@ -679,6 +679,51 @@ async fn months_not_recorded_are_no_answer() {
     }
 }
 
+// Property: a relay of which no event is known to be missing, and none was audited, has the words for that and no 0, in the
+// list and on its own; and in the first week of an installation the page of the arrivals says when the first numbers come,
+// not that the next count brings them. Source of truth: the rows written here, docs/spec/api.md#res-stats and
+// docs/spec/statistics.md#arrival-spread.
+#[tokio::test]
+async fn what_is_not_known_is_no_zero() {
+    let db = filled().await;
+    without(&db, "selective_absence", "relay = 8 AND month = 202611").await;
+    without(&db, "arrival_spread", "true").await;
+    for sql in [
+        format!(
+            "INSERT INTO selective_absence (month, relay, kind, expected, refused_or_never, removed, audited, as_of) \
+             VALUES (202611, 8, 1, 500, 0, 0, 0, {D})"
+        ),
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    let list = rows(&page(addr, "/stats/selective-absence").await, "relays");
+    let row = list.iter().find(|row| row[0] == "wss://r8.example");
+    assert_eq!(
+        row.unwrap()[1..5],
+        ["500", "not audited", "0", "not audited"]
+    );
+    let one = "/stats/selective-absence?relay=wss://r8.example";
+    let one = words(&page(addr, one).await);
+    let says = "none of the 500 notes of November 2026 that were expected on the relay is known to be missing";
+    assert!(one.contains(says), "{one}");
+    assert!(!one.contains("was expected on the relay"), "{one}");
+
+    let spread = words(&page(addr, "/stats/arrival-spread").await);
+    for wanted in [
+        "No number yet: an event has 7 days to arrive on other relays",
+        "The first ones are those of 2026-12-16",
+    ] {
+        assert!(spread.contains(wanted), "{wanted}: {spread}");
+    }
+    assert!(!spread.contains("after the next count"), "{spread}");
+}
+
 // Property: while the last closed month waits for its count, a list of relays is of the month before it, also when the
 // request has more rows than one page; and a month that the reader names stays the one of the page. Source of truth: the
 // rows written here, docs/spec/web.md#stats-page, part 2.

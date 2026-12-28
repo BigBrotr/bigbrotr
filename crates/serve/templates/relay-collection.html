@@ -8,7 +8,7 @@
   {%- else %}
   <div class="scroll-x" tabindex="0"><table class="tbl dense"><thead><tr><th>Month</th><th class="num">Retention</th><th class="num">Superseded</th><th class="num">Deleted</th><th class="num">Expired</th><th class="num">No cause</th><th class="num">Back</th><th class="num">Ids audited</th><th class="num">No cause, share</th></tr></thead><tbody>
   {%- for r in removals -%}
-  <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ fmt::number(n) }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ state::unknown("not audited") }}{% endif %}</td></tr>
+  <tr><td><span class="d">{{ r.month }}</span></td>{% for n in r.causes %}<td class="num">{{ n }}</td>{% endfor %}<td class="num">{{ fmt::rounded(r.audited) }}</td><td class="num">{% if let Some(share) = r.share %}{{ share }}{% else %}{{ state::unknown("not audited") }}{% endif %}</td></tr>
   {%- endfor -%}
   </tbody></table></div>
   {%- endif %}

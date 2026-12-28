@@ -591,7 +591,8 @@ async fn cells_of_a_page() {
 
 // Property: while provenance is off a month is not known: one item stands for it in its place, with a word for each
 // column, and is a row of a page as any other; an answer of such months alone still has its list. The spot checks ask
-// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules.
+// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules,
+// and #arrival-spread for the first rows of the spread.
 #[tokio::test]
 async fn a_month_not_recorded_is_an_item() {
     let db = world().await;
@@ -648,12 +649,105 @@ async fn a_month_not_recorded_is_an_item() {
             let walked: Vec<Value> = pages.iter().flat_map(list).collect();
             assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
         }
-        // a month with no event has none to lose
+        // a month with no event has none to lose; but collect started fewer than 8 days ago, so an event of any month can
+        // still be in the 7 days of its spread
         let january = whole(&db, &q, &format!("{command} --month 2026-01")).await;
-        assert_eq!(january["items"], json!([]), "{command}");
+        let none = match *command {
+            "arrival-spread" => (Value::Null, json!({ "items": "not_yet" })),
+            _ => (json!([]), json!({})),
+        };
+        assert_eq!(
+            (&january["items"], &january["missing"]),
+            (&none.0, &none.1),
+            "{command}"
+        );
         let november = whole(&db, &q, &format!("{command} --month 2026-11")).await;
         assert_eq!(november["items"], json!(months[..1]), "{command}");
     }
+}
+
+/// collect started for the first time on the insert day `day`.
+async fn started(db: &TempDb, day: u16) {
+    let row = format!(
+        "{}, unhex('{}'), 'all', '{{\"default\":\"full\"}}', 0",
+        u64::from(day) * DAY,
+        "ab".repeat(32)
+    );
+    insert(
+        db,
+        "config_log",
+        "at, config_hash, provenance, levels, since",
+        &[&row],
+    )
+    .await;
+}
+
+// Property: no spread is counted before the seventh day after the first start of collect has ended, and until then an
+// empty answer names the insert day that brings the first rows; from that day on it is an empty list. Source of truth:
+// docs/spec/statistics.md#arrival-spread, an event of insert day a is counted on day a + 8; the starts written here.
+#[tokio::test]
+async fn arrival_spread_names_its_first_day() {
+    let db = world().await;
+    let q = query(&db).await;
+    run(&db, "TRUNCATE TABLE arrival_spread").await;
+    let doc = whole(&db, &q, "arrival-spread").await;
+    assert_eq!(
+        (&doc["items"], &doc["first_day"]),
+        (&Value::Null, &json!("2026-12-14"))
+    );
+    assert_eq!(doc["missing"], json!({"items": "not_yet"}));
+    for (day, first_day) in [(D - 7, json!("2026-12-10")), (D - 8, Value::Null)] {
+        started(&db, day).await;
+        let doc = whole(&db, &q, "arrival-spread").await;
+        let items = if first_day.is_null() {
+            json!([])
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            (&doc["items"], &doc["first_day"]),
+            (&items, &first_day),
+            "{day}"
+        );
+    }
+}
+
+// Property: of expected events of which none was audited nobody knows whether one was removed: `removed` is null, and
+// so is the share when no refusal is known either; a known refusal is the least of what is missing, and its share
+// stands. Source of truth: docs/spec/api.md#res-stats, "Absence"; the counts written here.
+#[tokio::test]
+async fn an_absence_that_nobody_audited_is_not_known() {
+    let db = world().await;
+    insert(
+        &db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &[
+            "202611, 3, 1, 50, 0, 0, 0, 20796",
+            "202611, 3, 5, 50, 10, 0, 0, 20796",
+        ],
+    )
+    .await;
+    let doc = whole(&db, &query(&db).await, "selective-absence --month 2026-11").await;
+    let of = |kind| item(&doc, "2026-11", C, kind);
+    let nothing = of(1);
+    assert_eq!(
+        (&nothing["removed"], &nothing["missing_share"]),
+        (&Value::Null, &Value::Null)
+    );
+    let words = |i: &Value| {
+        (
+            i["missing"]["removed"].clone(),
+            i["missing"]["missing_share"].clone(),
+        )
+    };
+    assert_eq!(words(nothing), (json!("not_audited"), json!("not_audited")));
+    let refused = of(5);
+    assert_eq!(
+        (&refused["removed"], &refused["missing_share"]),
+        (&Value::Null, &json!(0.2))
+    );
+    assert_eq!(words(refused), (json!("not_audited"), Value::Null));
 }
 
 // Property: an empty list says why it is empty, the list of the authors too: `[]` when nothing exists, `not_collected`
@@ -662,6 +756,8 @@ async fn a_month_not_recorded_is_an_item() {
 #[tokio::test]
 async fn analytics_empty_says_why() {
     let db = world().await;
+    // the first week has ended
+    started(&db, D - 30).await;
     let q = query(&db).await;
     let empty = async |q: &Query, command: &str, word: Option<&str>| {
         let doc = whole(&db, q, command).await;
@@ -787,4 +883,47 @@ async fn secret_paths_are_hidden() {
             "{command}"
         );
     }
+}
+
+// Property: with `author_share` 0 the answer names each author whose share is known, and leaves out one of whom no event
+// was audited and none refused: the job writes such a cell beside others of the item, and it has no share to compare.
+// Source of truth: docs/spec/statistics.md#selective-absence; the cells written here.
+#[tokio::test]
+async fn an_author_that_nobody_audited_does_not_stand_out() {
+    let db = world().await;
+    insert(
+        &db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &["202611, 3, 1, 500, 5, 0, 30, 20796"],
+    )
+    .await;
+    let (unknown, refused, kept) = ("ab".repeat(32), "cd".repeat(32), "ef".repeat(32));
+    let cell = |author: &str, counts: &str| {
+        format!("202611, 3, unhex('{author}'), 1, 25, 6, {counts}, 20796")
+    };
+    insert(
+        &db,
+        "selective_absence_author",
+        "month, relay, author, kind, expected, days, refused_or_never, removed, audited, as_of",
+        &[
+            &cell(&unknown, "0, 0, 0"),
+            &cell(&refused, "5, 0, 0"),
+            &cell(&kept, "0, 0, 25"),
+        ],
+    )
+    .await;
+    let command = "selective-absence --month 2026-11 --kinds 1 --author-share 0";
+    let doc = whole(&db, &query(&db).await, command).await;
+    let of_c = doc["authors"].as_array().unwrap().iter();
+    let of_c: Vec<_> = of_c.filter(|cell| cell["relay"] == C).collect();
+    let shares: Vec<_> = of_c
+        .iter()
+        .map(|c| (&c["author"], &c["missing_share"]))
+        .collect();
+    assert_eq!(
+        shares,
+        [(&json!(refused), &json!(0.2)), (&json!(kept), &json!(0.0))]
+    );
+    assert_eq!(item(&doc, "2026-11", C, 1)["authors_standing_out"], 2);
 }

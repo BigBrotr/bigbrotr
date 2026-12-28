@@ -418,6 +418,69 @@ async fn summary_names_what_is_to_come() {
     );
 }
 
+// Property: a headline that had its turn and got no number has the reason of this installation for a word, and is no 0:
+// the kind that it counts is at `skip`, or no arrival was recorded on some day that it reads. A number of an earlier
+// day that stands keeps the word, for no job brings a newer one. Source of truth: docs/spec/statistics.md#not-known;
+// the kinds, the starts of collect and the marks of the job written here.
+#[tokio::test]
+async fn summary_says_why_a_headline_has_no_number() {
+    let db = world().await;
+    turns(&db, &Headline::ALL).await;
+    let words = async |q: &Query| summary_of(q, &SummaryAsk::default()).await["missing"].clone();
+    let full = query(&db).await;
+    let unrecorded = json!({"events_on_relays_total": "not_recorded"});
+    assert_eq!(words(&full).await, unrecorded, "no event came from a relay");
+
+    let kinds = KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Skip)], Level::Full).unwrap();
+    let notes = query_storing(&db, kinds).await;
+    let mut of_notes = unrecorded.clone();
+    for name in ["authors_note_month", "one_relay_share", "relays_p50"] {
+        of_notes[name] = json!("not_collected");
+    }
+    assert_eq!(words(&notes).await, of_notes);
+    let (day, before) = ("2026-12-09", "2026-12-08");
+    shown(
+        &db,
+        &[
+            (before, "authors_note_month", "2026-11-01", 3.0, NONE),
+            (day, "events_total", ALL_TIME, 31.0, NONE),
+            (day, "events_on_relays_total", ALL_TIME, 30.0, NONE),
+        ],
+    )
+    .await;
+    of_notes
+        .as_object_mut()
+        .unwrap()
+        .remove("events_on_relays_total");
+    assert_eq!(words(&notes).await, of_notes);
+    assert_eq!(words(&full).await, json!({}));
+
+    let off = format!(
+        "{}, unhex('{}'), 'off', '{{\"default\":\"full\"}}', 0",
+        u64::from(D - 40) * DAY,
+        "ab".repeat(32)
+    );
+    insert(
+        &db,
+        "config_log",
+        "at, config_hash, provenance, levels, since",
+        &[&off],
+    )
+    .await;
+    let arrivals = [
+        "one_relay_share",
+        "relays_90",
+        "relays_half",
+        "relays_month",
+        "relays_p50",
+    ];
+    let of_arrivals: BTreeMap<&str, &str> = arrivals
+        .iter()
+        .map(|name| (*name, "not_recorded"))
+        .collect();
+    assert_eq!(words(&query(&db).await).await, json!(of_arrivals));
+}
+
 // Property: the pages of a walk hold each item of the whole answer once, by headline in the order of the list and then
 // from the oldest period; a total of authors whose first month a removal moved is one item, with the oldest month that
 // it still covers; `since`, `until` and `month` keep the periods that start in them and leave out what has no period;

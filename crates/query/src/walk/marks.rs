@@ -7,14 +7,15 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::Marks;
+use bigbrotr_core::doc::{Marks, MissingWord};
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_store::periods::{PeriodRow, Periods};
 
 use super::estimate::of_keys;
 use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
-use crate::presence::{DELETION, PeriodRow, Periods, VANISH};
+use crate::presence::{DELETION, VANISH};
 
 /// The parts of the rows and of the time of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
@@ -34,8 +35,8 @@ type Winners = HashMap<(u16, String, String), (u64, String)>;
 pub(crate) struct Asked {
     /// The last closed insert day of `deletion`: a request that arrived after it marks no item. 0 before the first one.
     pub(crate) to: u16,
-    /// Whether the table can have every kind 5 up to that day, and every kind 62.
-    pub(crate) has: [bool; 2],
+    /// Whether the table has the targets of every kind 5 up to that day, and of every kind 62; else the word.
+    pub(crate) requests: [Result<(), MissingWord>; 2],
 }
 
 /// A key of a table: a tuple of the values of its first columns, or a condition of its own.
@@ -262,9 +263,9 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
         .into_iter()
         .map(|c| {
             format!(
-                "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca), 0 \
+                "SELECT toString(tk), lower(hex(BLAKE3(target))), max(del_ca), 0, 0 \
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
-                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)), 0 \
+                 UNION ALL SELECT 'day', '', toUInt64(max(done_ins)), 0, 0 \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
                  UNION ALL {}",
                 Periods::SQL
@@ -383,13 +384,14 @@ impl Reads<'_> {
         let mut requests = Requests::new();
         let (mut to, mut periods) = (0, Vec::new());
         for sql in of_requests {
-            for (tk, target, at, ms) in self.read::<PeriodRow>(&sql, f).await? {
+            for row in self.read::<PeriodRow>(&sql, f).await? {
+                let (tk, target, at, ..) = &row;
                 match tk.as_str() {
-                    "day" => to = u16::try_from(at).unwrap_or(u16::MAX),
+                    "day" => to = u16::try_from(*at).unwrap_or(u16::MAX),
                     "e" | "a" | "v" => {
-                        requests.insert((tk, target), at);
+                        requests.insert((tk.clone(), target.clone()), *at);
                     }
-                    _ => periods.push((tk, target, at, ms)),
+                    _ => periods.push(row),
                 }
             }
         }
@@ -398,7 +400,7 @@ impl Reads<'_> {
         self.marked = Some(Asked {
             // an earlier part of the page can have met a day less
             to: self.marked.map_or(to, |marked| marked.to.min(to)),
-            has: [DELETION, VANISH].map(|kind| self.q.has_requests(kind, &periods)),
+            requests: [DELETION, VANISH].map(|kind| self.q.knows_requests(kind, &periods)),
         });
         let winners = self.winners(f, &of_winners).await?;
         let relays = match sightings(rows) {

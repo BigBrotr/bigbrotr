@@ -235,22 +235,30 @@ fn stated(limit: &StatedLimit) -> String {
 }
 
 /// `11 of 1,054,220 audited`; with none audited nobody knows.
-fn removed(n: u64, audited: u64) -> Html {
-    if audited == 0 {
+fn removed(n: Option<u64>, audited: u64) -> Html {
+    let Some(n) = n else {
         return state::unknown(MissingWord::NotAudited.label());
-    }
+    };
     let of = format!("of {} audited", fmt::count(audited));
     cells::based(fmt::number(n), fmt::said(&of), None)
 }
 
+/// The share that is missing, or why there is none: that no event is known to be missing says nothing before an audit.
+fn missing(item: &SelectiveAbsence) -> Html {
+    match (
+        item.missing_share,
+        state::word("missing_share", &item.missing),
+    ) {
+        (Some(share), _) => fmt::share(share),
+        (None, Some(word)) => state::unknown(word.label()),
+        (None, None) => state::unknown("no event expected"),
+    }
+}
+
 fn what(item: &SelectiveAbsence) -> [Cell; 5] {
-    let share = match item.missing_share {
-        Some(share) => fmt::share(share),
-        None => state::unknown("no event expected"),
-    };
     [
         fmt::number(item.expected).into(),
-        share.into(),
+        missing(item).into(),
         fmt::number(item.refused_or_never).into(),
         removed(item.removed, item.audited).into(),
         fmt::number(item.authors_standing_out).into(),
@@ -346,7 +354,8 @@ pub(super) fn authors(
             None => Cell::name(&cell.author, None),
         };
         let place = own.map(|own| [own.relay_cell(&cell.relay), Cell::name(&cell.month, None)]);
-        let missing = cell.refused_or_never.saturating_add(cell.removed);
+        let missing = cell.refused_or_never;
+        let missing = missing.saturating_add(cell.removed.unwrap_or_default());
         let of = format!("{} of {}", fmt::count(missing), fmt::count(cell.expected));
         let missing = cells::based(fmt::share(cell.missing_share), fmt::said(&of), None);
         [author]
@@ -434,15 +443,22 @@ impl Expected {
     ) -> Option<Html> {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
-        let share = item.missing_share?;
+        if item.expected == 0 {
+            return None;
+        }
+        let expected = format!(
+            "of the {} {} of {} that were expected on the relay",
+            fmt::count(item.expected),
+            self.kinds.things(item.expected),
+            month_said(&item.month)
+        );
+        let words = match item.missing_share {
+            Some(_) => format!("{expected} are missing there"),
+            None => format!("none {expected} is known to be missing, and no audit looked for them"),
+        };
         let answer = Answer {
-            value: fmt::share(share),
-            words: fmt::said(&format!(
-                "of the {} {} of {} that were expected on the relay are missing there",
-                fmt::count(item.expected),
-                self.kinds.things(item.expected),
-                month_said(&item.month)
-            )),
+            value: missing(item),
+            words: fmt::said(&words),
             change: None,
             also: vec![
                 (
