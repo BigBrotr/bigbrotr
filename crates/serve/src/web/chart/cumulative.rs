@@ -284,6 +284,7 @@ fn write_marks(drawing: &mut Drawing, scale: &Scale, drawn: &Drawn<'_>, i: usize
                 y: Px(y),
                 radius: Px(3.5),
                 class: colour(i, many),
+                is_ring: false,
             },
         ]);
         // under the line at the right of the mark, where the line is higher; else over it at the left; and never on the

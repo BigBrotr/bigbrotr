@@ -107,7 +107,7 @@ fn at<T>(as_of: u16, of: impl Into<Vec<Denominator<T>>>) -> Denominators<T> {
     Denominators {
         as_of,
         of: of.into(),
-        over_budget: false,
+        missing: None,
     }
 }
 
