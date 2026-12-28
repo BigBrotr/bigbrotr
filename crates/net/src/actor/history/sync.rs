@@ -534,12 +534,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
-        let asks = local.asks.unwrap_or_else(|| self.ctx.history.now());
+        let asks = local.asks.unwrap_or_else(|| match note {
+            Some(Note::Present) => self.ctx.history.present(),
+            _ => self.ctx.history.now(),
+        });
         let no_kind = asks.kinds().is_some_and(|k| k.is_empty());
         self.unanswered = false;
         // An audit goes on with nothing and leaves nothing (`Handle::audit`).
         let is_audit = note == Some(Note::Audit);
-        let place = usize::from(note.is_some());
+        let is_history = matches!(note, None | Some(Note::Present));
+        let place = usize::from(!is_history);
         let parked = match is_audit {
             true => None,
             false => self.courses[place].take(),
@@ -549,7 +553,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let limits = &self.ctx.shared.limits;
         let mut c = match parked {
             Some(c) => c,
-            None => Course::new((w, asks.clone()), note.is_none(), local.room, limits),
+            None => Course::new((w, asks.clone()), is_history, local.room, limits),
         };
         let asked = Window {
             t_from: c.todo.w.t_from,

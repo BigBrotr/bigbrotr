@@ -117,7 +117,7 @@ where
 {
     let asked = ("denominators", counts, weights, cut);
     let read = computed(q, counts, weights, (cut, rest), print);
-    q.kept(asked, Rests::OnClosedDays, rest.left(), read).await
+    Box::pin(q.kept(asked, Rests::OnClosedDays, rest.left(), read)).await
 }
 
 /// `read` from the tables.

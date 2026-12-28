@@ -42,7 +42,7 @@ docker compose run --rm cli status
 
 ## Status
 
-Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The design is published at https://bigbrotr.github.io/bigbrotr/. The plan is in [ROADMAP.md](ROADMAP.md).
+Design phase. v0.3 is the first release to install, v0.4 is complete, and v0.5 is the stable release. The site is https://bigbrotr.com/. The plan is in [ROADMAP.md](ROADMAP.md).
 
 ## License
 

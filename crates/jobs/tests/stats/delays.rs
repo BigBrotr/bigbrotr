@@ -738,9 +738,9 @@ async fn a_removed_month() {
 }
 
 // Property: an author has a list of June that names A and one of July that names C. After a round of `keep` that removes
-// July alone, the list of July still holds: a new pair counts on C and not on A, and so do both after a rebuild of the
-// lists and of the lag. A list that comes then ends it. Source of truth: the rows by hand, and
-// docs/spec/statistics.md#write-relay-span.
+// July alone, the list of July stays, as the newest of its author, and still holds: a new pair counts on C and not on A,
+// and so do both after a rebuild of the lists and of the lag. A list that comes then ends it. Source of truth: the rows by
+// hand, docs/spec/statistics.md#write-relay-span and docs/spec/data.md#present-state.
 #[tokio::test]
 async fn a_list_holds_after_its_month_is_removed() {
     let rig = rig(&LAG_STEPS, D + 1).await;
@@ -762,8 +762,8 @@ async fn a_list_holds_after_its_month_is_removed() {
         .await
         .unwrap();
     rig.locate().await;
-    let months = "SELECT toYYYYMM(toDateTime(created_at)) FROM events WHERE kind = 10002";
-    assert_eq!(rig.read(months).await, ["202606"]);
+    let months = "SELECT toYYYYMM(toDateTime(created_at)) AS month FROM events WHERE kind = 10002 ORDER BY month";
+    assert_eq!(rig.read(months).await, ["202606", "202607"]);
     rebuilt(&rig, &["write_relay_span"], D).await;
     let mut next = Rows::default();
     let y = x + DAY * 1_000;

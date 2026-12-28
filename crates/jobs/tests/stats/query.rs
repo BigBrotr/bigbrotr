@@ -481,12 +481,17 @@ async fn analytics_as_of() {
 }
 
 // Property (`stats::analytics_kept_month`): when the source of a month was removed and the job of the month ran again,
-// the three questions of the month step answer it as before, and `kept` names it with the insert day of its numbers;
-// before, `kept` is empty, and so it is in an answer over other months. Source of truth: the answers before the prune;
+// the three questions of the month step answer it as before, and `kept` names it with the insert day of its numbers. A
+// month of which everything stays is computed again, answers as before too, and is not in `kept`. Before, `kept` is
+// empty, and so it is in an answer over other months. Source of truth: the answers before the prune;
 // docs/spec/statistics.md#month-kept.
 #[tokio::test]
 async fn analytics_kept_month() {
     let rig = answered().await;
+    // The job runs each month. October holds the relay list of the author alone.
+    for table in &TABLES[..3] {
+        overlap::run(&rig, table, 202_610, ONE).await.unwrap();
+    }
     let q = query(&rig).await;
     let documents = async || {
         let told = DeletionComplianceAsk::default();
@@ -507,10 +512,15 @@ async fn analytics_kept_month() {
         assert_eq!(doc["kept"], json!([]));
     }
     prune_before(&rig, "2026-12").await;
-    // the job runs October too, of which these tables have no row
+    // All of November went. The list is the newest one of its author and stays (docs/spec/data.md#present-state), so
+    // October is no removed month: its run reads the record again, and finds what it found before.
+    let left = "SELECT toYYYYMM(toDateTime(created_at)) AS month, kind, count() FROM events \
+                WHERE month < 202612 GROUP BY ALL ORDER BY ALL";
+    assert_eq!(rig.read(left).await, ["202610 10002 1"]);
     for (table, month) in TABLES[..3].iter().flat_map(|t| [(t, 202_610), (t, MONTH)]) {
         let ran = overlap::run(&rig, table, month, ONE).await.unwrap();
-        assert!(matches!(ran, Run::Kept { .. }), "{table} {month}");
+        let is_kept = matches!(ran, Run::Kept { .. });
+        assert_eq!(is_kept, month == MONTH, "{table} {month}");
     }
     for (after, before) in documents().await.into_iter().zip(before) {
         assert_eq!(after["items"], before["items"]);

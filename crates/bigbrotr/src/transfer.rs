@@ -17,7 +17,7 @@ use crate::cli::{Failure, Global, Out};
 use crate::deploy::owner::Owner;
 use crate::key;
 use crate::login::User;
-use crate::render::inert;
+use crate::render::{self, inert};
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
     let name = cmd.name();
@@ -110,7 +110,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                 };
                 let work = Box::pin(cmd.run(run));
                 match interrupt::until(interrupt::ctrl_c(), work).await {
-                    Some(Ok(doc)) => out.document(&doc, |_| text(&doc)),
+                    Some(Ok(doc)) => out.document(&doc, |style| render::refetch::refetch(&doc, style)),
                     Some(Err(e)) => failed(&e, name, out),
                     None => interrupted(
                         if cmd.cancel {

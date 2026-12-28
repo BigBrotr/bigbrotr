@@ -30,6 +30,9 @@ const META_LOCATORS: u64 = 37;
 /// The events of the whole network that history asks for, and the relays that hold each of them.
 const HISTORY_EVENTS: u64 = 1_400_000_000;
 const HISTORY_COPIES: u64 = 35;
+/// The newest profiles, contact lists and relay lists among the events of history, in millionths
+/// (docs/spec/collect.md#present-state). Those from before a `since` are counted as all of them.
+const PRESENT: u64 = 90_000;
 /// A copy on the wire, and one of NIP-77: its id (docs/spec/collect.md#traffic).
 pub(super) const COPY: u64 = 2_500;
 const ID: u64 = 64;
@@ -238,6 +241,8 @@ pub(crate) struct Disk {
     /// The stored events of history and their bytes, once.
     pub(crate) history_events: u64,
     pub(crate) history: u64,
+    /// The bytes of `history` from before `since`.
+    pub(crate) present: u64,
     /// The large content in `month` and in `history`: the low end of each is without it.
     pub(crate) large_month: u64,
     pub(crate) large_history: u64,
@@ -270,7 +275,8 @@ impl Disk {
         let index = |of: fn(&Text) -> u64| text.map_or(0, |text| index_bytes(of(text)));
         let index_month = index(|text| text.month);
         let month = month_events(load.events_per_day);
-        let events = history_events(seeds, load, config.asks(today), today);
+        let events = history_events(seeds, load, config, today);
+        let present = present_events(seeds, load, config, today);
         let partition = PartitionSize {
             table: "events".into(),
             partition: String::new(),
@@ -288,6 +294,7 @@ impl Disk {
             month: per.bytes(month, per.total),
             history_events: mul_div(events, per.stored, PPM),
             history: per.bytes(events, per.total),
+            present: per.bytes(present, per.total),
             large_month: per.bytes(month, per.of_large),
             large_history: per.bytes(events, per.of_large),
             index_month,
@@ -433,7 +440,7 @@ pub(super) fn text(
     let received = |stored: u64| mul_div(stored, full, with.max(1)) + cipher;
     let (plain, compressed) = (received(plain), received(compressed));
     let month = month_events(load.events_per_day);
-    let history = history_events(seeds, load, config.asks(today), today);
+    let history = history_events(seeds, load, config, today);
     Ok(Text {
         history: history.saturating_mul(compressed),
         month: month.saturating_mul(compressed),
@@ -457,10 +464,14 @@ fn all_history(seeds: &Seeds, load: &Load) -> u64 {
     mul_div(HISTORY_EVENTS, load.events_per_day, network)
 }
 
-/// Those of them that `since` asks for.
-fn history_events(seeds: &Seeds, load: &Load, since: Window, today: Date) -> u64 {
+/// Those of them that history asks for: of every kind from `since` on, and the present state of people from before it.
+fn history_events(seeds: &Seeds, load: &Load, config: &Config, today: Date) -> u64 {
+    events_since(seeds, load, config, today) + present_events(seeds, load, config, today)
+}
+
+fn events_since(seeds: &Seeds, load: &Load, config: &Config, today: Date) -> u64 {
     let all = all_history(seeds, load);
-    match since {
+    match config.asks(today) {
         Window::All => all,
         Window::LiveOnly => 0,
         Window::From(day) => {
@@ -468,6 +479,16 @@ fn history_events(seeds: &Seeds, load: &Load, since: Window, today: Date) -> u64
             load.events_per_day.saturating_mul(days).min(all)
         }
     }
+}
+
+fn present_events(seeds: &Seeds, load: &Load, config: &Config, today: Date) -> u64 {
+    let is_asked = matches!(config.asks(today), Window::From(_));
+    if !is_asked || config.kinds.policy().present().is_empty() {
+        return 0;
+    }
+    let all = all_history(seeds, load);
+    let before = all - events_since(seeds, load, config, today);
+    before.min(mul_div(all, PRESENT, PPM))
 }
 
 // docs/spec/deploy.md#history-days.
@@ -532,7 +553,7 @@ pub(super) fn history_download(
     today: Date,
     seeds: &Seeds,
 ) -> Option<HistoryDownload> {
-    let events = history_events(seeds, load, config.asks(today), today);
+    let events = history_events(seeds, load, config, today);
     // Relays are asked only for the kinds that are stored; with no shares in the header, for all.
     let stored = seeds.bytes.as_ref().map_or(PPM, |bytes| {
         let (levels, _) = levels(&config.kinds);
@@ -787,6 +808,7 @@ mod tests {
             month: 44 * GB,
             history_events: 0,
             history: 673 * GB,
+            present: 0,
             large_month: 4 * GB,
             large_history: 63 * GB,
             index_month: 27 * GB,
@@ -952,20 +974,27 @@ mod tests {
 
         let whole = of(all, "").unwrap();
         let half = of(&format!("{all}\nsince = \"180 days\""), "").unwrap();
-        // 20 × 0.386 = 7.7 days and 33 × 0.386 = 12.7 days, a part of a day as one.
-        assert_eq!([half.days_low, half.days_high], [8, 13]);
+        // 180 days of 3 M events, and 9 % of 1.4 G for the present state of people: 666 M. 20 × 0.476 = 9.5 days and
+        // 33 × 0.476 = 15.7 days, a part of a day as one.
+        assert_eq!([half.days_low, half.days_high], [10, 16]);
         for (half, whole) in [
             (half.bytes_low, whole.bytes_low),
             (half.bytes_high, whole.bytes_high),
         ] {
             let (half, whole) = (half.unwrap(), whole.unwrap());
-            assert!(half.abs_diff(whole / 1400 * 540) < GB, "{half} of {whole}");
+            assert!(half.abs_diff(whole / 1400 * 666) < GB, "{half} of {whole}");
         }
         let week = of(&format!("{all}\nsince = \"7 days\""), "").unwrap();
-        assert_eq!([week.days_low, week.days_high], [1, 1]);
-        for none in ["\"none\"", "\"2027-05-12\""] {
-            assert_eq!(of(&format!("{all}\nsince = {none}"), ""), None, "{none}");
-        }
+        assert_eq!([week.days_low, week.days_high], [3, 4]);
+        // From today on: only the present state from before it, where a kind of it is stored.
+        let from_today = format!("{all}\nsince = \"2027-05-12\"");
+        let present = of(&from_today, "").unwrap();
+        assert_eq!([present.days_low, present.days_high], [2, 3]);
+        let skips = format!(
+            "{from_today}\n[collect.kinds]\n\"0\" = \"skip\"\n\"3\" = \"skip\"\n\"10002\" = \"skip\""
+        );
+        assert_eq!(of(&skips, ""), None);
+        assert_eq!(of(&format!("{all}\nsince = \"none\""), ""), None);
         assert_eq!(of("relays = [\"wss://relay.example.org\"]", ""), None);
         // docs/spec/collect.md#history-asks: the later of `since` and the first month of `keep`, today 2027-05-12.
         let kept = |rest: &str| of(&format!("{all}\n{rest}"), "");
