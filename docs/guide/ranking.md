@@ -4,7 +4,8 @@
 is their opinion, and no measure of trust or worth: other seeds give another order. With no seeds there is no ranking.
 
 To turn it on, write your seeds: [A ranking of the authors](setup.md#rank). It is made once a day, from the follow lists that are
-stored by then. How it is computed, step by step: [algorithm 1](https://bigbrotr.com/nip85/1).
+stored by then. In the browser it is the page `/rank`, with the name that each key gives itself. Nobody checked
+these names. How it is computed, step by step: [algorithm 1](https://bigbrotr.com/nip85/1).
 
 ## Read a rank
 

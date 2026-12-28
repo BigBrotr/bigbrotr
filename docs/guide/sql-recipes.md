@@ -12,7 +12,8 @@ function that a folder does not have. A test runs all the others on both and com
 Three groups, by what a read costs:
 
 - [Look something up](#look-something-up): one event, one author, one tag. Milliseconds.
-- [Read a statistic](#read-a-statistic): numbers that a job counted once a day. Milliseconds.
+- [Read a statistic](#read-a-statistic): numbers that a job counts once a day, so there are none on the first day.
+  Milliseconds.
 - [Scan the record](#scan-the-record): everything else, over `bb.event` and `bb.sighting`. Always give a range of
   `created_at`, as the recipes do, and a kind where you can: a scan with neither reads the whole record, and stops at the
   time limit of `reader`.

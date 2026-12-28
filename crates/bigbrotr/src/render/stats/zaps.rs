@@ -1,10 +1,10 @@
 //! The text of `stats zaps` (docs/spec/statistics.md#zap-month). What a receipt is and who signed most of them stand
 //! before the first amount. A document has millisatoshi; a terminal shows sats.
 
-use bigbrotr_core::doc::{ZapTarget, Zaps, ZapsDoc};
+use bigbrotr_core::doc::{self, ZapTarget, Zaps, ZapsDoc};
 
 use super::super::event::{npub, short};
-use super::super::form::{Columns, Listing, count, or_dash, percent_whole, thousands, word};
+use super::super::form::{Columns, Listing, count, or_dash, percent_whole, word};
 use super::super::inert::inert_line;
 use super::{Answer, Fact, Frame, PLAIN, Paged, table};
 use crate::cli::Style;
@@ -59,10 +59,7 @@ fn sats(style: &Style, msat: u64) -> String {
     if !style.tty {
         return msat.to_string();
     }
-    match (msat / 1_000, msat % 1_000) {
-        (whole, 0) => thousands(whole),
-        (whole, part) => format!("{}.{part:03}", thousands(whole)),
-    }
+    doc::sats(msat)
 }
 
 /// The type and the name of a target; an item with no number has them as they were asked. `is_key`: a target with no type
