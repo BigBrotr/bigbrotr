@@ -31,7 +31,7 @@ use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
-use bigbrotr_store::pg::rows::governor::{Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{REMOVAL, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
@@ -664,8 +664,8 @@ pub struct GovernorRow {
     /// The most that this memory held at the last governor tick, from `stages.store.wanted_max`, with the rows of
     /// `refetch` (docs/spec/flow.md#history-memory); 0 when the row does not say.
     pub wanted_max: u64,
-    /// The disk guard that held at that tick.
-    pub guard: Guard,
+    /// `none`, `history` or `collection`.
+    pub guard: String,
     /// The reason of the governor's last change.
     pub reason: String,
     pub tables_bytes: u64,

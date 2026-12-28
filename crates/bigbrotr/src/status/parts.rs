@@ -8,7 +8,6 @@ use bigbrotr_query::status::stages::{
 };
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
-use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -410,7 +409,7 @@ impl Parts for View {
             history_guard_bytes: guards.history,
             collection_guard_bytes: guards.collection,
             refuse_bytes: guards.refuse,
-            guard: g.guard.as_str().to_owned(),
+            guard: g.guard.clone(),
             months: g.months.as_ref().map(Months::of),
         })
     }

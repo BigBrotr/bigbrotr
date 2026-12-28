@@ -72,7 +72,6 @@ fn first_start() -> StatusDoc {
     doc["lag"]["live_p95_s"] = json!(1.4);
     doc["disk"]["used_bytes"] = json!(100_000_000);
     doc["disk"]["free_bytes"] = json!(3_600_000_000_000_u64);
-    doc["disk"]["guard"] = json!("none");
     doc["disk"]["days_to_history_guard"] = Value::Null;
     doc["backup"]["target"] = Value::Null;
     doc["notify"]["on"] = json!(false);
@@ -1561,9 +1560,9 @@ fn a_job_that_gives_way_on_the_maintain_line() {
 // there is one. Source of truth: docs/spec/flow.md#days and #disk, the guards in the document.
 #[test]
 fn a_disk_guard_names_the_jobs_that_wait() {
-    let said = |guard: &str, ranks: bool, line: &str| {
+    let said = |free: u64, ranks: bool, line: &str| {
         let mut doc = cli_status();
-        doc["disk"]["guard"] = json!(guard);
+        doc["disk"]["free_bytes"] = json!(free);
         doc["disk"]["history_guard_bytes"] = json!(50_000_000_000_u64);
         doc["disk"]["collection_guard_bytes"] = json!(40_000_000_000_u64);
         doc["disk"]["refuse_bytes"] = json!(30_000_000_000_u64);
@@ -1579,15 +1578,16 @@ fn a_disk_guard_names_the_jobs_that_wait() {
     let others =
         "monthly statistics, rebuilds and compaction wait for more than 52 GB of free space";
     let ranking = format!("ranking, {others}");
-    for (guard, of_days, of_others) in [
-        ("none", false, false),
-        ("history", false, true),
-        ("collection", true, true),
+    for (free, of_days, of_others) in [
+        (50_000_000_000, false, false),
+        (49_999_999_999, false, true),
+        (40_000_000_000, false, true),
+        (39_999_999_999, true, true),
     ] {
-        assert_eq!(said(guard, true, days), of_days, "{guard}");
-        assert_eq!(said(guard, true, &ranking), of_others, "{guard}");
-        assert_eq!(said(guard, false, others), of_others, "{guard}");
-        assert!(!said(guard, false, "ranking, monthly"), "{guard}");
+        assert_eq!(said(free, true, days), of_days, "{free}");
+        assert_eq!(said(free, true, &ranking), of_others, "{free}");
+        assert_eq!(said(free, false, others), of_others, "{free}");
+        assert!(!said(free, false, "ranking, monthly"), "{free}");
     }
 }
 

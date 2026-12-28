@@ -782,19 +782,8 @@ pub struct Disk {
     pub collection_guard_bytes: u64,
     /// Below it history stops: × 5/3.
     pub history_guard_bytes: u64,
-    /// The guard that holds: from its free space on, until there is 1/15 of `disk_free_min` more.
-    pub guard: DiskGuard,
     /// At the growth of the last 7 days; null while the growth is not known, and while the tables do not grow.
     pub days_to_history_guard: Option<u32>,
-}
-
-/// A guard of the free space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum DiskGuard {
-    None,
-    History,
-    Collection,
 }
 
 /// The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.
