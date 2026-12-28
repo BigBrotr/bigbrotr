@@ -522,12 +522,17 @@ async fn relays_of_each_day() {
     let target = "/stats/relay-census?by=software";
     let by = has_the_form(&db, addr, "relay_census", target).await;
     let doc = document(addr, &by, 0).await;
-    let on = |day: &str| items(&doc).iter().filter(move |item| item["day"] == day);
+    let on = |day: &str| {
+        let own = items(&doc).iter().filter(|item| item["day"] == day);
+        own.cloned().collect::<Vec<Value>>()
+    };
     let first = items(&doc)[0]["day"].as_str().unwrap();
     let seen = rows(&by, "values");
-    assert_eq!((seen.len(), on("2026-12-09").count()), (5, 5));
-    for (row, item) in seen.iter().zip(on("2026-12-09")) {
-        let start = on(first).find(|then| then["value"] == item["value"]);
+    assert_eq!((seen.len(), on("2026-12-09").len()), (5, 5));
+    for (row, item) in seen.iter().zip(&on("2026-12-09")) {
+        let start = on(first)
+            .into_iter()
+            .find(|then| then["value"] == item["value"]);
         let start = start.map_or_else(|| "0".to_owned(), |then| count(&then["relays"]));
         let wanted = [
             item["value"].as_str().unwrap().to_owned(),
