@@ -72,6 +72,9 @@ docker compose up -d
 ./bigbrotr status
 ```
 
+From the first release on, `curl -fsSL https://bigbrotr.com/install | sh` does the first three: it checks Docker, makes the
+folder and asks the questions.
+
 Right after the start, for up to two minutes, `status` says `starting`: type it again.
 `./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the
 best 20 relays and the third with `7d`.

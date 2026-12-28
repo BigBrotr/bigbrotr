@@ -12,7 +12,11 @@
 
 <p class="go"><a class="btn primary" href="#try">Run your own</a><a class="btn" href="docs/dev/index.html">Read the guide</a></p>
 
+<!-- before the first release -->
 <p class="small">Free and open source. No account, and no telemetry. The first release, 0.1.0, is in preparation.</p>
+<!-- from the first release on -->
+<p class="small">Free and open source. No account, and no telemetry.</p>
+<!-- end of both -->
 
 </div>
 
@@ -115,11 +119,18 @@ apart, for each relay and each month, so you know what a number proves.
 
 <div class="two"><div>
 
+<!-- before the first release -->
 **Until the first release,** one step comes before these: [build the image from the source](docs/dev/source.html), once.
 
 This small installation reads 20 relays and their last 7 days, on Linux with Docker. It needs 3 GB of memory and about 13 to
 18 GB of disk for the 7 days (estimates). When you like it, two lines in one file open it to the whole network and all of
 its history, and nothing starts again.
+<!-- from the first release on -->
+On Linux with Docker. The first line makes the folder `bigbrotr` and asks four questions. To try it small, answer the first
+one with the best 20 relays and the third one with `7d`: it needs 3 GB of memory and about 13 to 18 GB of disk for the 7
+days (estimates). When you like it, two lines in one file open it to the whole network and all of its history, and nothing
+starts again.
+<!-- end of both -->
 
 - [What it needs and what it costs](docs/dev/requirements.html)
 - [The installation, step by step](docs/dev/install.html)
@@ -127,6 +138,7 @@ its history, and nothing starts again.
 
 </div><div>
 
+<!-- before the first release -->
 ```sh
 # write the installation, in an empty folder
 mkdir bigbrotr && cd bigbrotr
@@ -142,6 +154,18 @@ docker compose up -d
 # look
 ./bigbrotr status
 ```
+<!-- from the first release on -->
+```sh
+# write the installation, in a new folder
+curl -fsSL https://bigbrotr.com/install | sh
+
+# start it
+cd bigbrotr && docker compose up -d
+
+# look
+./bigbrotr status
+```
+<!-- end of both -->
 
 </div></div>
 

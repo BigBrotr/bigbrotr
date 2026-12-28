@@ -1,0 +1,80 @@
+#!/bin/sh
+# BigBrotr in a new folder, with one line (docs/spec/deploy.md#one-line):
+#   curl -fsSL https://bigbrotr.com/install | sh
+#   curl -fsSL https://bigbrotr.com/install | sh -s -- FOLDER --yes       a folder, then flags of init: both can be left out
+#   curl -fsSL https://bigbrotr.com/install | BIGBROTR_VERSION=0.1.0 sh   another release than that of this file
+# It checks this host, makes the folder, and runs init in it with the command that the page of the installation has under
+# "The same by hand". It installs no Docker, asks for no sudo, and starts no service.
+# All of it is one function that the last line calls, so a download that was cut runs nothing.
+main() {
+  export LC_ALL=C
+  oldest_docker=27 oldest_compose=2.29.4
+  line='curl -fsSL https://bigbrotr.com/install | sh'
+  packages='the packages of Docker in the place of those of the system: https://docs.docker.com/engine/install/'
+  # no SENTENCE REPAIR: the end. The folder is made after the last call.
+  no() {
+    printf 'error: %s\nways forward:\n  %s\nnothing was written\n' "$1" "$2" >&2
+    exit 1
+  }
+  # older A B: the version A comes before B.
+  older() {
+    [ "$(printf '%s\n%s\n' "${1#v}" "$2" | sort -t . -k 1,1n -k 2,2n -k 3,3n | head -n 1)" != "$2" ]
+  }
+
+  version=${BIGBROTR_VERSION:-0.1.0}
+  case .$version. in *[!0-9.]* | *..* | *.*.*.*.*.*) version= ;; *.*.*.*.*) ;; *) version= ;; esac
+  [ "$version" ] || no "BIGBROTR_VERSION is no version of a release" "${line% sh} BIGBROTR_VERSION=0.1.0 sh"
+  [ "$(uname -s)" = Linux ] || no "this line is for Linux, and on a Mac or on Windows BigBrotr is only to try" \
+    "the same by hand: https://bigbrotr.com/docs/${version%.*}/install#by-hand"
+
+  command -v docker > /dev/null || no "this host has no Docker" "curl -fsSL https://get.docker.com | sudo sh"
+  host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2> /dev/null)
+  case $host in '' | unix://*) ;; *) no "Docker is on another host here ($host), and would make the folder there" \
+    "unset DOCKER_HOST DOCKER_CONTEXT; docker context use default" ;; esac
+  server=$(docker info --format '{{.ServerVersion}} {{.SecurityOptions}}' 2> /dev/null)
+  docker=${server%% *}
+  if [ -z "$docker" ]; then
+    why=$(docker info --format '{{.ServerVersion}}' 2>&1 > /dev/null | tail -n 1)
+    # shellcheck disable=SC2016 # the shell of the reader fills it in
+    case $why in *'permission denied while trying to connect'*) no "you may not use Docker" \
+      'sudo usermod -aG docker "$USER"   # then log in again; it gives you the rights of root' ;; esac
+    no "Docker does not answer: $why" "sudo systemctl start docker"
+  fi
+  older "$docker" $oldest_docker && no "Docker is $docker, and BigBrotr needs $oldest_docker or newer" "$packages"
+  case $server in *name=rootless* | *name=userns*) no "init cannot write your files in a rootless Docker, or in one with userns-remap" \
+    "an ordinary Docker: https://docs.docker.com/engine/install/" ;; esac
+  compose=$(docker compose version --short 2> /dev/null) || no "Docker has no Compose plugin" "$packages"
+  older "$compose" $oldest_compose &&
+    no "the Compose plugin is $compose, and BigBrotr needs $oldest_compose or newer" "$packages"
+
+  folder=bigbrotr
+  case ${1:--} in -*) ;; *) folder=$1 && shift ;; esac
+  case $folder in /*) ;; *) folder=$PWD/$folder ;; esac
+  input=/dev/tty terminal=-it
+  if ! (: < /dev/tty) 2> /dev/null; then
+    [ $# -gt 0 ] || no "init has no terminal to ask its questions on, so it needs its flags" "$line -s -- --yes"
+    input=/dev/null terminal=
+  fi
+  other="another folder: $line -s -- FOLDER"
+  case $folder in *:*) no "Docker takes no folder with a colon in its path: $folder" "$other" ;; esac
+  made=
+  if [ ! -d "$folder" ]; then
+    made=$(mkdir "$folder" 2>&1) || no "$folder cannot be made: ${made##*: }" "$other"
+    made=yes
+  elif [ ! -r "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
+    no "you may not write in $folder" "$other"
+  elif [ -n "$(find "$folder/." ! -name . -prune)" ]; then
+    no "$folder is not empty" "$other"
+  fi
+
+  trap : INT # Ctrl-C ends docker, and the lines after it run
+  # shellcheck disable=SC2086 # no word at all without a terminal
+  docker run --rm $terminal --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$folder:/run/bigbrotr" -w /run/bigbrotr \
+    "ghcr.io/bigbrotr/bigbrotr:$version" init "$@" < $input
+  code=$?
+  [ ! -f "$folder/compose.yaml" ] ||
+    printf "first, go into the folder:\n  cd '%s'\n" "$(printf '%s\n' "$folder" | sed "s/'/'\\\\''/g")" >&2
+  [ -z "$made" ] || rmdir "$folder" 2> /dev/null # it is empty when init wrote nothing
+  exit $code
+}
+{ main "$@"; }
