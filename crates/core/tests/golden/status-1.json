@@ -137,6 +137,7 @@
     "span_s": 485188,
     "as_of": "2027-05-17",
     "so_far_ms": null,
+    "is_about": false,
     "missing": {}
   },
   "imported": {

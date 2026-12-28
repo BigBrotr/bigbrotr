@@ -2047,6 +2047,11 @@
           ],
           "format": "int64"
         },
+        "is_about": {
+          "title": "Is about",
+          "description": "The count is that of the rows: an event that came again from the same relay, by another method or in another session, can count twice. Only before the first closed day.",
+          "type": "boolean"
+        },
         "last_seen_ms": {
           "title": "Last seen",
           "description": "When a relay last gave or announced an event for the first time, Unix milliseconds. Null with no arrival.",
@@ -2099,6 +2104,7 @@
         "span_s",
         "as_of",
         "so_far_ms",
+        "is_about",
         "missing"
       ]
     },

@@ -835,8 +835,8 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     s.row("stored", &[facts, sightings]);
 }
 
-/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, or why there is
-/// no number: the one text of the count.
+/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, with many of
+/// them `about 15.2 M`, or why there is no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some(count) = n.count else {
         let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
@@ -847,7 +847,8 @@ pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String
         (Some(day), _) => format!("up to {}", inert(day)),
         (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
     };
-    format!("{} {noun} {until}", number(count))
+    let about = if n.is_about { "about " } else { "" };
+    format!("{about}{} {noun} {until}", number(count))
 }
 
 /// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    DayEvents, Health, HealthDay, MissingWord, RelayAlert, RelayDoc, RelayState, SeenOnNoOther,
-    StatsRelayDoc,
+    DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc, RelayState,
+    SeenOnNoOther, StatsRelayDoc,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
@@ -461,6 +461,11 @@ struct Summary<'a> {
     operator: Operator<'a>,
 }
 
+/// What the relay gave before the first closed day, which counts each event once.
+#[derive(Template)]
+#[template(path = "relay-so-far.html")]
+struct SoFar(Received);
+
 /// The events of the last complete month that no other relay here has.
 struct NoOther {
     month: String,
@@ -501,11 +506,10 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let days = collection.and_then(|c| Some((c.days.as_deref()?, c.complete_to.as_deref()?)));
     let events = match days {
         Some((days, to)) => events_of_days(days, to),
-        None => {
-            let word = state::word("collection.days", &doc.missing);
-            let word = word.unwrap_or(MissingWord::NotYet);
-            words(state::block("Events seen", word, &why(word)))
-        }
+        None => match state::word("collection.days", &doc.missing) {
+            None | Some(MissingWord::NotYet) => words(Html::of(&SoFar(doc.received))),
+            Some(word) => words(state::block("Events seen", word, &why(word))),
+        },
     };
     let health = health(doc, last);
     let agent = app.installation.user_agent();

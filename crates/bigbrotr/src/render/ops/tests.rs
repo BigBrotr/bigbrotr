@@ -41,7 +41,7 @@ fn healthy() -> Value {
         "census": { "last_round_ms": 1_810_625_700_000_i64 },
         "data": { "exact": true, "events": 857_204_118, "sightings":
                   { "count": 8_301_557_004_u64, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
-                    "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
+                    "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null, "is_about": false,
                     "missing": {} } },
         "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                         "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0,
@@ -99,7 +99,7 @@ fn first_doctor() -> Value {
             "census": { "last_round_ms": null },
             "data": { "exact": true, "events": 0, "sightings":
                       { "count": 0, "relays": 0, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
-                        "so_far_ms": 1_810_625_990_000_i64, "missing": {} } },
+                        "so_far_ms": 1_810_625_990_000_i64, "is_about": false, "missing": {} } },
             "setup": [ { "id": "backup", "state": "none", "fix": [] }, { "id": "notify", "state": "off", "fix": [] },
                        { "id": "heartbeat", "state": "off", "fix": [] },
                        { "id": "ranking", "state": "off", "fix": [] } ],
@@ -121,7 +121,7 @@ fn sampled() -> Value {
             "ok": false,
             "data": { "exact": false, "events": 857_204_118, "sightings":
                       { "count": 8_301_557_004_u64, "relays": null, "first_seen_ms": null, "last_seen_ms": null,
-                        "span_s": null, "as_of": "2027-05-17", "so_far_ms": null,
+                        "span_s": null, "as_of": "2027-05-17", "so_far_ms": null, "is_about": false,
                         "missing": { "relays": "not_yet", "first_seen_ms": "not_yet", "last_seen_ms": "not_yet",
                                      "span_s": "not_yet" } } },
             "invariants_part": { "epochs": 4_012, "epochs_checked": 16, "events_checked": 512 },
@@ -175,7 +175,7 @@ fn largest_doctor() -> Value {
             "data": { "exact": true, "events": MOST, "sightings":
                       { "count": MOST, "relays": MOST, "first_seen_ms": 1_577_836_800_000_i64,
                         "last_seen_ms": 2_208_988_799_000_i64, "span_s": 631_151_999, "as_of": "2039-12-31",
-                        "so_far_ms": null, "missing": {} } },
+                        "so_far_ms": null, "is_about": false, "missing": {} } },
             "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": MOST },
             "disk": { "free_bytes": MOST, "free_ratio": 0.999_999, "refuse_bytes": MOST,
                       "collection_guard_bytes": MOST, "history_guard_bytes": MOST },

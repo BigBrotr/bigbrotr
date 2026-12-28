@@ -14,8 +14,10 @@ use crate::Query;
 use crate::error::date;
 
 /// How long a screen waits for all of it (start value): it is one line of many, and a slow engine holds none of the
-/// others. The read of a closed day takes some milliseconds.
-const WITHIN: Duration = Duration::from_secs(1);
+/// others. The read of a closed day takes some milliseconds, and on a loaded host a few of them over 1 s.
+const WITHIN: Duration = Duration::from_secs(3);
+/// So long the read of each pair may take of it (start value).
+const SCAN: Duration = Duration::from_secs(1);
 /// So many rows of the table `sightings` are read before the first closed day (start value): 2 M rows took 0.6 s with 2
 /// threads on the loaded development host, 4 M took 1.9 s.
 const FIRST_DAY: u64 = 2_000_000;
@@ -23,20 +25,46 @@ const FIRST_DAY: u64 = 2_000_000;
 /// The relays, and the ms of the first and the last arrival.
 type Arrivals = (u64, Option<i64>, Option<i64>);
 
-/// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, what
-/// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader`
-/// does and `reader_public` does not.
+/// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, of the
+/// record as it is. `ch`: the client of a user that takes a setting, as `reader` does and `reader_public` does not.
 pub async fn sightings(ch: &Client) -> Sightings {
-    let ends = Instant::now() + WITHIN;
-    match timeout_at(ends, closed(ch)).await {
-        Ok(Ok(Some(found))) => found,
-        Ok(Ok(None)) => match timeout_at(ends, so_far(ch)).await {
-            Ok(Ok(found)) => found,
-            // Too many rows for this read, or for its time.
-            _ => Sightings::none(MissingWord::NotYet),
-        },
+    let read = async {
+        match closed(ch).await? {
+            Some(found) => Ok(found),
+            None => first_day(ch).await,
+        }
+    };
+    let read: Result<Result<Sightings, Error>, _> = timeout_at(Instant::now() + WITHIN, read).await;
+    match read {
+        Ok(Ok(found)) => found,
         _ => Sightings::none(MissingWord::NotRead),
     }
+}
+
+/// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on the
+/// rows of the table, which the engine knows with no read.
+async fn first_day(ch: &Client) -> Result<Sightings, Error> {
+    let now = unix_ms(SystemTime::now());
+    // the user of a visitor takes no setting, so it gets no number here (docs/spec/web.md#home)
+    let sql = format!(
+        "SELECT assumeNotNull((SELECT count() FROM sightings)), \
+           assumeNotNull((SELECT count() FROM relays WHERE network = 'import')) \
+         SETTINGS max_execution_time = {}",
+        WITHIN.as_secs()
+    );
+    let (rows, imports): (u64, u64) = ch.query(&sql).fetch_one().await?;
+    if rows <= FIRST_DAY
+        && let Ok(Ok(found)) = timeout_at(Instant::now() + SCAN, so_far(ch)).await
+    {
+        return Ok(found);
+    }
+    Ok(match (rows, imports) {
+        // 0 is a number only of a record that keeps its sightings, and the scan did not say that it does
+        (0, _) => Sightings::none(MissingWord::NotRead),
+        (_, 0) => Sightings::about(rows, now),
+        // only a read of each row knows those that name no relay
+        _ => Sightings::none(MissingWord::NotYet),
+    })
 }
 
 /// `Arrivals` from the columns `relay`, `first` and `last`.
@@ -84,7 +112,7 @@ async fn so_far(ch: &Client) -> Result<Sightings, Error> {
            GROUP BY created_at, id, canon) \
          SETTINGS max_rows_to_read = {FIRST_DAY}, max_execution_time = {}",
         arrivals("canon", "at", "at"),
-        WITHIN.as_secs()
+        SCAN.as_secs()
     );
     let now = unix_ms(SystemTime::now());
     type Row = (u64, u64, u64, Option<i64>, Option<i64>);
@@ -111,6 +139,7 @@ fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arri
             .map(|(first, last)| first.abs_diff(last) / 1000),
         as_of: None,
         so_far_ms: None,
+        is_about: false,
         missing: Missing::default(),
     }
 }

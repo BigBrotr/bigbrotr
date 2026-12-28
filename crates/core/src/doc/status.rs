@@ -321,6 +321,9 @@ pub struct Sightings {
     pub as_of: Option<String>,
     /// The time of the read, Unix milliseconds, while no insert day is closed; null after.
     pub so_far_ms: Option<i64>,
+    /// The count is that of the rows: an event that came again from the same relay, by another method or in another
+    /// session, can count twice. Only before the first closed day.
+    pub is_about: bool,
     pub missing: Missing,
 }
 
@@ -341,6 +344,7 @@ impl Sightings {
             span_s: None,
             as_of: None,
             so_far_ms: None,
+            is_about: false,
             missing: Missing(paths.map(|path| (path.to_owned(), word)).collect()),
         }
     }
@@ -350,6 +354,14 @@ impl Sightings {
         let mut doc = Sightings::none(MissingWord::NotYet);
         doc.missing.0.retain(|(path, _)| path != Self::COUNT);
         (doc.count, doc.as_of) = (Some(count), Some(as_of));
+        doc
+    }
+
+    /// So many rows at `now_ms`, before the first closed day: the relays and the times wait for it.
+    pub fn about(rows: u64, now_ms: i64) -> Sightings {
+        let mut doc = Sightings::none(MissingWord::NotYet);
+        doc.missing.0.retain(|(path, _)| path != Self::COUNT);
+        (doc.count, doc.so_far_ms, doc.is_about) = (Some(rows), Some(now_ms), true);
         doc
     }
 
