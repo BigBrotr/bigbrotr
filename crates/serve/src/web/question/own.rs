@@ -60,11 +60,12 @@ impl Own {
         }
     }
 
-    pub(super) fn limit(&self, limit: u16) -> u16 {
+    /// The rows that the reader asks for, of the `most` that the page has room for (docs/spec/web.md#speed).
+    pub(super) fn limit(&self, most: u16) -> u16 {
         if self.address.has("limit") {
-            self.page.limit
+            self.page.limit.min(most)
         } else {
-            limit
+            most
         }
     }
 

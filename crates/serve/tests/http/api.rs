@@ -421,10 +421,11 @@ async fn analytics_routes_equal_query() {
     let ask = ArrivalSpreadAsk {
         range,
         kinds: vec![1],
+        sort: stats::Sort::Events,
         as_of: Some(20_796),
     };
     let doc = stats::arrival_spread(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/arrival-spread?month=2026-11&kinds=1&as_of=2026-12-09";
+    let target = "/v1/stats/arrival-spread?month=2026-11&kinds=1&as_of=2026-12-09&sort=events";
     same(addr, target, doc, "\"events\":9").await;
     let first = Paging { limit: 1, ..page };
     let doc = stats::arrival_spread(q, &ArrivalSpreadAsk::default(), first, ANSWER).await;
@@ -763,7 +764,7 @@ async fn refused_by_name() {
         ),
         (
             "/v1/stats/arrival-spread?relay=wss://r1.example&sort=marker".to_owned(),
-            json!(["relay", "sort"]),
+            json!(["sort", "relay"]),
         ),
         (
             "/v1/stats/spot-checks?kinds=1&sort=marker&min_answers=-1".to_owned(),

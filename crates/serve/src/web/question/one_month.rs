@@ -3,8 +3,9 @@
 //! page has the months of that relay.
 
 use bigbrotr_core::doc::{
-    CollectionOf, CollectionScope, DeletionComplianceDoc, DeletionComplianceItem, MissingWord,
-    OverlapDoc, Period, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
+    ArrivalSpreadDoc, ArrivalSpreadItem, CollectionOf, CollectionScope, DeletionComplianceDoc,
+    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OverlapDoc, Period,
+    SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -14,6 +15,7 @@ use super::periods::State;
 use super::table::Cell;
 use crate::web::blocks::Choice;
 use crate::web::fmt;
+use crate::web::head::Visit;
 use crate::web::home::{last_month, month_before, month_said};
 use crate::web::html::Html;
 use crate::web::{relay, state};
@@ -26,13 +28,13 @@ const TRIES: usize = 3;
 /// Those that are tried where the whole request has numbers and more rows than one page.
 const MOST_TRIES: usize = 12;
 
-/// A document that has a row for each relay and month.
+/// A document that has rows for each month.
 pub(super) trait ByMonth {
     fn as_of(&self) -> &str;
     fn goes_on(&self) -> bool;
     /// The months that have a number, one for each item.
     fn months(&self) -> impl Iterator<Item = &str>;
-    /// The word in the place of its items.
+    /// The word in the place of its numbers, also where each month of it is not recorded.
     fn silent(&self) -> Option<MissingWord>;
 }
 
@@ -52,7 +54,9 @@ macro_rules! by_month {
             }
 
             fn silent(&self) -> Option<MissingWord> {
-                state::word("items", &self.missing)
+                let mut rows = self.items.iter().flat_map(|items| items.iter());
+                let is_off = rows.next().is_some() && self.months().next().is_none();
+                state::word("items", &self.missing).or(is_off.then_some(MissingWord::NotRecorded))
             }
         }
     )*};
@@ -68,6 +72,14 @@ by_month! {
     SelectiveAbsenceDoc: |item| match item {
         SelectiveAbsenceItem::Counted(item) => Some(&*item.month),
         SelectiveAbsenceItem::NotRecorded(_) => None,
+    };
+    NoHolderLeftDoc: |item| match item {
+        NoHolderLeftItem::Counted(item) => Some(&*item.month),
+        NoHolderLeftItem::NotRecorded(_) => None,
+    };
+    ArrivalSpreadDoc: |item| match item {
+        ArrivalSpreadItem::Counted(item) => Some(&*item.month),
+        ArrivalSpreadItem::NotRecorded(_) => None,
     };
 }
 
@@ -97,15 +109,19 @@ async fn if_counted<D>(
     }
 }
 
-/// The document of the month of the page. `read` gives that of a range, `true`: a range of one month. The last closed
-/// month is tried first, then those before it: a month is counted some days after its end. The whole request can be many
-/// pages, so it is read when none of the first has a number.
+/// The document of the month of the page. `read` gives that of a range, `true`: a range of one month. The last month that
+/// ended in the days of the statistics is tried first, then those before it: a month is counted some days after its end, and
+/// a relay or a kind that is not collected now can have numbers of an earlier one. The whole request can be many pages, so
+/// it is read when none of the first has a number.
 pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
+    visit: &Visit,
     own: &Own,
     asked: Range,
     read: impl Fn(Range, bool) -> F,
 ) -> Result<Found<D>, ReadError> {
-    let mut tried = own.last_month(&own.newest_day());
+    let counted_to = visit.query().counted_to(visit.budget()).await?;
+    let day = counted_to.map_or(own.newest(), |day| own.newest().min(day.into()));
+    let mut tried = own.last_month(&fmt::day(day));
     let mut every = None;
     for n in 0..MOST_TRIES {
         let Some((month, range)) = tried else {
@@ -121,11 +137,7 @@ pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
         }
         if let Some(doc) = if_counted(read(range, true)).await? {
             let is_closed = last_month(doc.as_of()).is_some_and(|last| month <= last);
-            // each other word is of the whole installation
-            let is_silent = doc
-                .silent()
-                .is_some_and(|word| word != MissingWord::NotRecorded);
-            if is_silent || is_closed && doc.months().next().is_some() {
+            if is_closed && doc.months().next().is_some() {
                 return Ok(Found {
                     month: Some(month),
                     doc,

@@ -28,6 +28,8 @@ use crate::web::{relay, state};
 /// The relays of the matrix, and those that a list has for one relay (docs/spec/web.md#stats, "The pages").
 const LARGEST: u16 = 30;
 const FIRST: u16 = 5;
+/// What a link to the pairs of one relay leaves out.
+const ALONE: [&str; 2] = ["cursor", "largest"];
 /// The pairs of the table.
 const PAIRS: u16 = 20;
 /// The groups of relays that a page names, and the relays of each.
@@ -115,7 +117,7 @@ impl Asks for Pairs {
             };
             async move { stats::overlap(q, &ask, paging, budget).await }
         };
-        let pairs = found(&self.own, self.ask.range, read).await?;
+        let pairs = found(visit, &self.own, self.ask.range, read).await?;
         let Some((_, range)) = pairs.month.as_deref().and_then(super::own::of_one) else {
             return Ok(Read {
                 pairs,
@@ -127,6 +129,7 @@ impl Asks for Pairs {
         let of_month = OverlapAsk {
             range,
             relay: None,
+            largest: None,
             sort: Sort::Start,
             ..self.ask.clone()
         };
@@ -177,7 +180,10 @@ impl Asks for Pairs {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             nothing: Some((
-                "No two relays share an event".to_owned(),
+                match self.ask.relay {
+                    Some(_) => "The relay shares no event with another one".to_owned(),
+                    None => "No two relays share an event".to_owned(),
+                },
                 periods(doc).why_none(&self.own, None, span),
             )),
             silent: state::word("items", &doc.missing),
@@ -388,7 +394,7 @@ impl Pairs {
             .iter()
             .map(|pair| {
                 relay::whole(&pair.relay_b)
-                    .map(|_| self.own.to(&["cursor"], &[("relay", &pair.relay_b)]))
+                    .map(|_| self.own.to(&ALONE, &[("relay", &pair.relay_b)]))
             })
             .collect();
         let rows: Vec<Rank<'_>> = items(doc)
@@ -441,7 +447,7 @@ impl Pairs {
             return None;
         }
         let relay = |url: &str| -> Cell {
-            relay::to(url, || self.own.to(&["cursor"], &[("relay", url)])).into()
+            relay::to(url, || self.own.to(&ALONE, &[("relay", url)])).into()
         };
         let row = |pair: &OverlapPair| {
             vec![
@@ -643,6 +649,7 @@ impl Pairs {
                 ("relay", &*first.relay_a),
                 ("sort", "events"),
                 ("limit", &*of_first),
+                ("largest", ""),
                 ("cursor", ""),
             ];
             sources.push(source(of_month(&with), None));

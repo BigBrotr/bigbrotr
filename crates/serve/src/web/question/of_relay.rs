@@ -32,6 +32,8 @@ const MONTHS: i64 = 12;
 const KINDS: u16 = 12;
 
 pub(in crate::web) struct OfRelay {
+    /// The first month of the tables, `2026-01`.
+    since: String,
     checks: Result<SpotChecksDoc, ReadError>,
     deletions: Result<DeletionComplianceDoc, ReadError>,
     /// Its month, and the events of it.
@@ -68,15 +70,18 @@ impl Request<'_> {
     }
 }
 
-/// The start of the months of a table, `2026-01`.
-fn first_month(today: i64) -> String {
-    month_of(month_before(today - 1, MONTHS - 1))
-}
-
-pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, today: i64) -> OfRelay {
+/// One read after the other: the tab has others beside these, and a request holds two slots at most
+/// (docs/spec/api.md#budget).
+pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, yesterday: i64) -> OfRelay {
     let (q, budget) = (visit.query(), visit.budget());
-    let since = When::parse(&first_month(today)).map_or(Since::Recent, Since::At);
-    let range = Range { since, until: None };
+    // the months are those of the numbers: on the first days of a month the calendar is ahead of them
+    let counted_to = q.counted_to(budget).await.ok().flatten();
+    let last = counted_to.map_or(yesterday, |day| yesterday.min(day.into()));
+    let since = month_of(month_before(last, MONTHS - 1));
+    let range = Range {
+        since: When::parse(&since).map_or(Since::Recent, Since::At),
+        until: None,
+    };
     let checks = SpotChecksAsk {
         range,
         relay: Some(url.clone()),
@@ -89,14 +94,11 @@ pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, today: i64) -> O
         kinds: vec![NOTE],
         ..DeletionComplianceAsk::default()
     };
-    let checks = stats::spot_checks(q, &checks, all(), budget);
-    let deletions = stats::deletion_compliance(q, &deletions, all(), budget);
-    let absence = absence(visit, url, today);
-    let (checks, (deletions, absence)) = visit.both(checks, visit.both(deletions, absence)).await;
     OfRelay {
-        checks,
-        deletions,
-        absence,
+        checks: stats::spot_checks(q, &checks, all(), budget).await,
+        deletions: stats::deletion_compliance(q, &deletions, all(), budget).await,
+        absence: absence(visit, url, last).await,
+        since,
     }
 }
 
@@ -105,13 +107,13 @@ pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, today: i64) -> O
 async fn absence(
     visit: &Visit,
     url: &RelayUrl,
-    today: i64,
+    day: i64,
 ) -> Option<(String, Result<SelectiveAbsenceDoc, ReadError>)> {
     let first = Paging {
         limit: KINDS,
         after: None,
     };
-    let last = last_month(&fmt::day(today - 1))?;
+    let last = last_month(&fmt::day(day))?;
     let before = month_of(month_before(fmt::first_of(&last)?, 1));
     let mut found = None;
     for month in [last, before] {
@@ -136,20 +138,14 @@ async fn absence(
 }
 
 impl OfRelay {
-    pub(in crate::web) fn blocks(
-        &self,
-        context: &Context,
-        url: &RelayUrl,
-        today: i64,
-    ) -> [Answered; 3] {
+    pub(in crate::web) fn blocks(&self, context: &Context, url: &RelayUrl) -> [Answered; 3] {
         let request = Request {
             context,
             address: Address(vec![("relay".to_owned(), url.as_str().to_owned())]),
         };
-        let since = first_month(today);
         [
-            of_checks(&request, &self.checks, &since),
-            of_deletions(&request, &self.deletions, &since),
+            of_checks(&request, &self.checks, &self.since),
+            of_deletions(&request, &self.deletions, &self.since),
             of_absence(&request, self.absence.as_ref()),
         ]
     }

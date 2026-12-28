@@ -9,6 +9,7 @@ use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
+use super::one_month::ByMonth;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -141,7 +142,7 @@ impl Asks for NoneLeft {
                 format!("No holder of a {} is known", self.kinds.things(1)),
                 why,
             )),
-            silent: state::word("items", &doc.missing),
+            silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question()
@@ -217,8 +218,14 @@ impl NoneLeft {
                 Some((first_day(&item.month)?, value))
             };
             let cells = |item: &NoHolderLeft| {
-                let cells = [item.events, item.caused, item.not_audited].map(fmt::count);
-                Some((first_day(&item.month)?, cells.into()))
+                let [events, caused, unknown] =
+                    [item.events, item.caused, item.not_audited].map(fmt::count);
+                let caused = if is_audited(item) {
+                    caused
+                } else {
+                    not_audited().to_owned()
+                };
+                Some((first_day(&item.month)?, vec![events, caused, unknown]))
             };
             let items = doc.items.iter().flat_map(|items| items.iter());
             let off = items.filter_map(|item| match item {

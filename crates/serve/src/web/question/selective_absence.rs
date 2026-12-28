@@ -11,7 +11,7 @@ use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::one_month::{Found, RELAYS, found, months_of, not_recorded};
+use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -110,7 +110,7 @@ impl Asks for Expected {
         };
         match self.ask.relay {
             Some(_) => months_of(&self.own, self.ask.range, read).await,
-            None => found(&self.own, self.ask.range, read).await,
+            None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
 
@@ -129,10 +129,14 @@ impl Asks for Expected {
         let mut question = Question {
             notices: vec![other_causes(doc)],
             nothing: Some((
-                format!("No {} was expected on a relay", self.kinds.things(1)),
+                format!(
+                    "No {} was expected on {} relay",
+                    self.kinds.things(1),
+                    self.ask.relay.as_ref().map_or("a", |_| "the")
+                ),
                 why,
             )),
-            silent: state::word("items", &doc.missing),
+            silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question_of(month)

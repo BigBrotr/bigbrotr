@@ -148,7 +148,10 @@ impl Asks for Reached {
         question.under.extend(of_list(&read.scope));
         if items.is_empty() {
             question.nothing = Some((
-                "No relay was checked".to_owned(),
+                match self.ask.relay {
+                    Some(_) => "The relay was not checked".to_owned(),
+                    None => "No relay was checked".to_owned(),
+                },
                 format!("The census has no check of such a relay in the {days} to {to}."),
             ));
             return (question, counted);

@@ -755,6 +755,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             let ask = ArrivalSpreadAsk {
                 range,
                 kinds,
+                sort,
                 as_of,
             };
             serde_json::to_value(stats::arrival_spread(q, &ask, page, ANSWER).await?)
@@ -849,7 +850,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 52] = [
+const COMMANDS: [&str; 53] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -885,6 +886,7 @@ const COMMANDS: [&str; 52] = [
     "relay wss://dormant.example.com",
     "arrival-spread",
     "arrival-spread --month 2026-11 --kinds 1",
+    "arrival-spread --month 2026-11 --sort events",
     "spot-checks",
     "spot-checks --month 2026-11 --relay wss://old.example.com --min-answers 21 --sort served_share",
     "spot-checks --sort relay",
@@ -2237,6 +2239,7 @@ async fn most_shared_events_first() {
         (format!("overlap --largest 3 --relay {A}"), "largest"),
         ("overlap --largest 1".to_owned(), "largest"),
         ("overlap --largest 1001".to_owned(), "largest"),
+        ("arrival-spread --sort events".to_owned(), "sort"),
         ("deletion-compliance --sort events".to_owned(), "sort"),
         (
             "selective-absence --since 2026-10 --until 2026-11 --sort events".to_owned(),

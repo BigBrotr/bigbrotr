@@ -1258,6 +1258,7 @@ fn v04_tree() {
         "stats deletions --month 2026-11 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
         "stats overlap --month 2026-11 --largest 30 --sort events",
+        "stats arrival-spread --month 2026-11 --sort events",
         "stats deletion-compliance --month 2026-11 --sort events",
         "stats selective-absence --month 2026-11 --sort events",
         "stats overlap --relay wss://a.example.com --group-containment 0.99 --group-min-shared 10000 --limit 3 \

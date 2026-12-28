@@ -9,7 +9,7 @@ use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::one_month::{Found, RELAYS, found, months_of, not_recorded};
+use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -97,7 +97,7 @@ impl Asks for Targets {
         };
         match self.ask.relay {
             Some(_) => months_of(&self.own, self.ask.range, read).await,
-            None => found(&self.own, self.ask.range, read).await,
+            None => found(visit, &self.own, self.ask.range, read).await,
         }
     }
 
@@ -116,12 +116,16 @@ impl Asks for Targets {
         let mut question = Question {
             nothing: Some((
                 format!(
-                    "No relay held a {} as the deletion request for it came",
+                    "{} {} as the deletion request for it came",
+                    match self.ask.relay {
+                        Some(_) => "The relay held no",
+                        None => "No relay held a",
+                    },
                     self.kinds.things(1)
                 ),
                 why,
             )),
-            silent: state::word("items", &doc.missing),
+            silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question_of(month)
@@ -205,7 +209,7 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
         false => fmt::number(n),
     };
     // no spot check asked the relay for one of them
-    let served = item.still_served.map(fmt::number);
+    let served = item.still_served.map(known);
     let served = served.unwrap_or_else(|| state::unknown("not measured"));
     [
         fmt::number(item.told).into(),

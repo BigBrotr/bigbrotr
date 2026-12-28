@@ -248,12 +248,13 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
 #[utoipa::path(
     get,
     path = "/v1/stats/arrival-spread",
-    params(Periods, Kinds, AsOf, PagedOrFile)
+    params(Periods, Kinds, MostFirst, AsOf, PagedOrFile)
 )]
 async fn arrival_spread(caller: Caller, mut p: Params) -> Listed<ArrivalSpreadDoc> {
     let ask = ArrivalSpreadAsk {
         range: range(&mut p),
         kinds: p.list("kinds", params::number),
+        sort: p.one("sort", params::word).unwrap_or_default(),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page_or_file();

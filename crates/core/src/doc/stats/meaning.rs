@@ -317,7 +317,7 @@ meanings! {
             question: Question::ArrivalSpread,
             axis: Axis::CreatedAt,
             periods: &[Period::Month],
-            params: &[any("kinds")],
+            params: &[any("kinds"), SORT],
             denominator: Some("events, per month, kind and band of relays"),
             views: &["bb.arrival_spread"],
             field: None,

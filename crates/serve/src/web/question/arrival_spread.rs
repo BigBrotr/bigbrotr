@@ -9,13 +9,13 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, ArrivalSpreadAsk, insert_day};
+use bigbrotr_query::stats::{self, ArrivalSpreadAsk, Sort, insert_day};
 
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::delay::from_to;
 use super::kinds::Kinds;
-use super::one_month::not_recorded;
+use super::one_month::{ByMonth, not_recorded};
 use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
@@ -33,6 +33,8 @@ use crate::web::{relay_cells as cells, state};
 
 /// The rows of the table of the kinds; the document has them all.
 const ROWS: usize = 12;
+/// The parameters of the document of every kind of a month.
+const EVERY: [(&str, &str); 2] = [("kinds", ""), ("sort", "events")];
 /// An event is counted so many days after its first live arrival: 7 days have ended then.
 const COUNTED_AFTER: i64 = 8;
 
@@ -71,6 +73,7 @@ impl Asks for Spread {
         let ask = ArrivalSpreadAsk {
             range: range(p),
             kinds: kinds.shown(),
+            sort: Sort::Start,
             as_of: p.one("as_of", insert_day),
         };
         Spread { own, ask, kinds }
@@ -97,6 +100,8 @@ impl Asks for Spread {
                 let ask = ArrivalSpreadAsk {
                     range,
                     kinds: Vec::new(),
+                    // a page has the bands of 83 kinds: those with the most events
+                    sort: Sort::Events,
                     ..self.ask.clone()
                 };
                 Some((month, stats::arrival_spread(q, &ask, all(), budget).await))
@@ -143,7 +148,7 @@ impl Asks for Spread {
                 format!("No {} came live from two relays", self.kinds.things(1)),
                 why,
             )),
-            silent: state::word("items", &doc.missing),
+            silent: doc.silent(),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             next: next.map(|next| self.own.to(&[], &[("cursor", next)])),
@@ -329,7 +334,9 @@ impl Spread {
         let kind = self.kinds.first();
         let of = |doc: &'a ArrivalSpreadDoc| -> Vec<&'a ArrivalSpread> {
             let items = counted(doc).filter(|item| item.month == *month);
-            items.filter(|item| item.kind == kind).collect()
+            let mut bands: Vec<_> = items.filter(|item| item.kind == kind).collect();
+            bands.sort_by_key(|item| u8::from(item.k_band));
+            bands
         };
         let bands = kinds.as_ref().map(of).unwrap_or_default();
         if bands.is_empty() {
@@ -471,9 +478,7 @@ impl Spread {
         };
         let mut lines = vec![table.into()];
         if most.len() > ROWS || doc.page.next.is_some() {
-            lines.push(rest(
-                context.json(self.own.of_month(month, &[("kinds", "")])),
-            ));
+            lines.push(rest(context.json(self.own.of_month(month, &EVERY))));
         }
         Some(block(Html::of(&super::Lines { lines })))
     }
@@ -498,7 +503,7 @@ impl Spread {
         });
         let mut sources = vec![source(document, sql)];
         if let Some((month, _)) = &read.month {
-            sources.push(source(self.own.of_month(month, &[("kinds", "")]), None));
+            sources.push(source(self.own.of_month(month, &EVERY), None));
         }
         sources
     }

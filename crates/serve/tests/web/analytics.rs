@@ -5,11 +5,14 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use bigbrotr_core::doc::{QUESTIONS, thousands};
+use bigbrotr_core::policy::{KindPolicy, Selector};
+use bigbrotr_core::{Kind, Level};
+use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
-use crate::common::{OPS, asked};
+use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
 use crate::questions::{
     AT_ONCE, a_year, document, documents, links, open, open_keeping, page, rows, words,
@@ -508,6 +511,15 @@ async fn overlap_thresholds_in_url() {
     let others = words(within(&wide, "groups"));
     assert_ne!(others, groups);
     assert!(others.contains("80.0 % or more"), "{others}");
+    let doc = document(addr, &wide, 0).await;
+    let joined = doc["groups"]["months"][0]["joined"].as_array().unwrap();
+    assert!(!joined.is_empty());
+    for group in joined {
+        // the page names twelve relays of a group
+        let group = group.as_array().unwrap().iter().take(12);
+        let group: Vec<&str> = group.map(|relay| relay.as_str().unwrap()).collect();
+        assert!(others.contains(&group.join(", ")), "{group:?}: {others}");
+    }
     let every = links(&wide);
     let mut months = every
         .iter()
@@ -550,6 +562,120 @@ async fn overlap_thresholds_in_url() {
         out.contains("not in the stored set") && out.contains("SQL recipe 13"),
         "{out}"
     );
+
+    // the relays of the pairs as a parameter: the parts of one relay have it no more, and no link asks for both
+    let few = has_the_form(&db, addr, "overlap", "/stats/overlap?largest=3").await;
+    assert_eq!(rows(&few, "pairs").len(), 3);
+    let one = words(within(&few, "one"));
+    assert!(
+        one.contains("Where else the events of r1.example are"),
+        "{one}"
+    );
+}
+
+/// Takes away the rows of `table` that `what` names.
+async fn without(db: &TempDb, table: &str, what: &str) {
+    let sql = format!("ALTER TABLE {table} DELETE WHERE {what} SETTINGS mutations_sync = 2");
+    ch(db, &sql).await;
+}
+
+// Property: a relay with no row says so of itself, and not of every relay; a relay or a kind that is not collected now has
+// the last month in which it has numbers; a relay of which nothing is known after the requests has no 0; and the kinds of a
+// month begin with the one that has the most events, however many there are. Source of truth: the rows written here,
+// docs/spec/web.md#states ("unknown is not zero") and #stats-page, part 2.
+#[tokio::test]
+async fn a_relay_with_no_row_says_it_of_itself() {
+    let db = filled().await;
+    let active = "INSERT INTO relay_state_log (relay, at, to_state, health) \
+                  SELECT number, '2026-01-01 00:00:00', 'active', 'up' FROM numbers(1, 18)";
+    ch(&db, active).await;
+    for (table, relays) in [
+        ("overlap", "r1 = 7 OR r2 = 7"),
+        ("id_checks", "relay = 7"),
+        ("deletion_compliance", "relay = 7"),
+        ("selective_absence", "relay = 7"),
+        ("relay_reach", "relay = 7"),
+        // the relay 19 is dormant
+        ("overlap", "(r1 = 19 OR r2 = 19) AND month = 202611"),
+        ("deletion_compliance", "kind = 7 AND month = 202611"),
+    ] {
+        without(&db, table, relays).await;
+    }
+    let check =
+        format!("INSERT INTO id_checks VALUES (4, 202611, 'deleted_target', {D} - 9, 0, 1, 0)");
+    ch(&db, &check).await;
+    let more = format!(
+        "INSERT INTO arrival_spread (month, kind, kb, b, ins, n) \
+         SELECT 202611, 100 + number, band, 6, {D}, 2000000 + number FROM numbers(150) ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band"
+    );
+    ch(&db, &more).await;
+    let addr = open(&db).await;
+    for (path, wanted) in [
+        ("overlap", "The relay shares no event with another one"),
+        ("spot-checks", "The relay was not asked again by an id"),
+        (
+            "deletion-compliance",
+            "The relay held no note as the deletion request for it came",
+        ),
+        ("selective-absence", "No note was expected on the relay"),
+        ("relay-reach", "The relay was not checked"),
+    ] {
+        let target = format!("/stats/{path}?relay=wss://r7.example");
+        let text = words(&page(addr, &target).await);
+        assert!(text.contains(wanted), "{target}: {text}");
+    }
+    let gone = words(&page(addr, "/stats/overlap?relay=wss://r19.example").await);
+    assert!(
+        gone.contains("The pairs that share the most events, October 2026"),
+        "{gone}"
+    );
+
+    let told = page(addr, "/stats/deletion-compliance?relay=wss://r4.example").await;
+    let last = rows(&told, "months").pop().unwrap();
+    assert_eq!(last[2..5], ["not audited"; 3], "{last:?}");
+
+    let spread = rows(&page(addr, "/stats/arrival-spread").await, "kinds");
+    assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));
+
+    let store = db.store_as(&db.reader().await).await;
+    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap();
+    let core = query_storing(&db, store, skipped).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(private(&db, core).await, http::api(), pages).await;
+    let text = words(&page(addr, "/stats/deletion-compliance?kinds=7").await);
+    assert!(text.contains("Each relay, October 2026"), "{text}");
+}
+
+// Property: where the relays of the events were not recorded a page says so, and never that there is none. Source of truth:
+// docs/spec/web.md#states, "Provenance off for the period".
+#[tokio::test]
+async fn months_not_recorded_are_no_answer() {
+    let db = filled().await;
+    for sql in [
+        "TRUNCATE TABLE config_log",
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES ('2025-12-01 00:00:00', 'off', '{\"default\":\"full\"}', 0)",
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate('2026-01-15') + number * 30, 1, toUInt16(toDate('2026-01-16') + number * 30), 50, 1, 0 FROM numbers(11)",
+        "INSERT INTO seen_day (ins, month, events) \
+         SELECT toUInt16(toDate('2026-01-16') + number * 30), toStartOfMonth(toDate('2026-01-15') + number * 30), 50 \
+         FROM numbers(11)",
+    ] {
+        ch(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    for path in [
+        "overlap",
+        "arrival-spread",
+        "deletion-compliance",
+        "deletion-compliance?relay=wss://r1.example",
+        "no-holder-left",
+        "selective-absence",
+    ] {
+        let page = page(addr, &format!("/stats/{path}")).await;
+        let text = words(within(&page, "main"));
+        assert!(text.contains(": not recorded"), "{path}: {text}");
+        assert!(!text.contains("None has a date"), "{path}: {text}");
+    }
 }
 
 // Property: while the last closed month waits for its count, a list of relays is of the month before it, also when the

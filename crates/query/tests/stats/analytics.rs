@@ -315,9 +315,9 @@ async fn spot_checks_two_shares() {
     );
 }
 
-// Property: with `sort` `events` the relays of one month go by the targets that they were told of, or by the expected events,
-// the most first and two equal ones by relay and kind, page after page, each once. Source of truth: the same items in the
-// order of the relays, put in order here; docs/spec/api.md#res-stats.
+// Property: with `sort` `events` the items of one month go by their events, by the targets that a relay was told of, or by the
+// expected events, the most first and two equal ones in the order of `start`, page after page, each once. Source of truth:
+// the same items in the order of `start`, put in order here; docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn most_events_first() {
     let db = world().await;
@@ -328,7 +328,10 @@ async fn most_events_first() {
     ];
     let columns = "month, relay, kind, told, still_served, still_announced, removed, as_of";
     insert(&db, "deletion_compliance", columns, &same).await;
+    let bands = ["202611, 9, 5, 4, 20796, 8", "202611, 7, 2, 4, 20796, 8"];
+    insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &bands).await;
     for (question, count) in [
+        ("arrival-spread", "events"),
         ("deletion-compliance", "told"),
         ("selective-absence", "expected"),
     ] {

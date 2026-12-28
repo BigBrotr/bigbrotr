@@ -871,11 +871,14 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 page,
             )
         }
-        StatsCmd::ArrivalSpread { kinds, page, .. } => {
+        StatsCmd::ArrivalSpread {
+            kinds, order, page, ..
+        } => {
             let kinds = kinds.kinds.clone();
             let ask = ArrivalSpreadAsk {
                 range,
                 kinds,
+                sort: sorted(order),
                 as_of,
             };
             Ask::ArrivalSpread(ask, page)

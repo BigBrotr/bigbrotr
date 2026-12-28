@@ -471,6 +471,8 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         kinds: Kinds,
         #[command(flatten)]
+        order: Order,
+        #[command(flatten)]
         page: Page,
         #[command(flatten)]
         file: AsFile,

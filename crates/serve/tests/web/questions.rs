@@ -1093,6 +1093,9 @@ async fn the_largest_address_has_its_budget() {
         "/stats/spot-checks",
         "/stats/spot-checks?since=all&relay=wss://r1.example",
         "/stats/relay-reach",
+        "/stats/overlap?limit=500",
+        "/stats/relay-reach?limit=500",
+        "/stats/spot-checks?limit=500",
         "/relays/wss/r1.example?view=collection",
         "/stats/summary?since=all",
         "/stats/summary",
@@ -1114,10 +1117,10 @@ async fn the_largest_address_has_its_budget() {
             "/stats/replication?since=all&compare=year",
             "/stats/replication?since=all",
             "/stats/delay?since=all",
-            "/stats/deletion-compliance?",
+            "/stats/deletion-compliance?limit=500",
             "/stats/deletion-compliance?since=all&relay=wss://r1.example",
             "/stats/no-holder-left?since=all",
-            "/stats/selective-absence?",
+            "/stats/selective-absence?limit=500",
             "/stats/selective-absence?since=all&relay=wss://r1.example",
         ];
         let of = of.map(|target| format!("{target}&kinds={kinds}").replace("?&", "?"));

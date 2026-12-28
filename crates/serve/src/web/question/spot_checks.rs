@@ -91,7 +91,7 @@ impl Asks for Answers {
         };
         match one {
             true => months_of(&self.own, self.ask.range, read).await,
-            false => found(&self.own, self.ask.range, read).await,
+            false => found(visit, &self.own, self.ask.range, read).await,
         }
     }
 
@@ -109,7 +109,10 @@ impl Asks for Answers {
         let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             nothing: Some((
-                "No relay was asked again by an id".to_owned(),
+                match self.ask.relay {
+                    Some(_) => "The relay was not asked again by an id".to_owned(),
+                    None => "No relay was asked again by an id".to_owned(),
+                },
                 periods.why_none(&self.own, None, span),
             )),
             silent: state::word("items", &doc.missing),

@@ -23,7 +23,8 @@ pub enum Sort {
     #[default]
     Start,
     /// The most events first: of an overlap those that both relays hold, of the targets of deletion requests those that the
-    /// relay was told of, of an absence the expected ones. One period only.
+    /// relay was told of, of an absence the expected ones, of the arrivals those of a kind and a number of relays. One
+    /// period only.
     Events,
 }
 

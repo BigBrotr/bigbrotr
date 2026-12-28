@@ -121,9 +121,10 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
             let filter = filter_of(of);
             let coverage = q.coverage(By::Relay, &filter, DEFAULT_LIMIT, None, budget);
             let stats = statistics(of, Range::default());
-            let answered = of_relay::read(of.visit, url, today(of));
-            let both = of.visit.both(coverage, answered);
-            let (stats, (coverage, answered)) = of.visit.both(stats, both).await;
+            let yesterday = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
+            let answered = of_relay::read(of.visit, url, yesterday);
+            let then = async { (coverage.await, answered.await) };
+            let (stats, (coverage, answered)) = of.visit.both(stats, then).await;
             Read::Collection(stats?.map(Box::new), coverage?, Box::new(answered))
         }
         Tab::Sessions => {
@@ -151,10 +152,6 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
     })
 }
 
-fn today(of: &Of<'_>) -> i64 {
-    of.now_ms.div_euclid(fmt::DAY_MS)
-}
-
 fn filter_of(of: &Of<'_>) -> CoverageFilter {
     CoverageFilter {
         relay: Some(of.url.clone()),
@@ -173,7 +170,7 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
         },
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(stats, coverage, answered) => {
-            let answered = answered.blocks(of.visit.context(), of.url, today(of));
+            let answered = answered.blocks(of.visit.context(), of.url);
             of_collection(of, doc, (stats.as_deref(), coverage), answered)
         }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
