@@ -120,15 +120,16 @@ pub(super) fn draw(
     let mut paths = Vec::new();
     for (i, points) in points.iter().enumerate() {
         let class = colour(i, many);
+        let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
+        let (alone, joined): (Vec<&[Point]>, Vec<&[Point]>) = runs.partition(|run| run.len() == 1);
+        let path = |runs, area| path(runs, n, scale.top, area);
         if !many {
-            paths.push(Path::line(
-                format!("area {class}"),
-                path(points, n, scale.top, true),
-            ));
+            paths.push(Path::line(format!("area {class}"), path(&joined, true)));
         }
+        paths.push(Path::line(format!("line {class}"), path(&joined, false)));
         paths.push(Path::line(
-            format!("line {class}"),
-            path(points, n, scale.top, false),
+            format!("line alone {class}"),
+            path(&alone, false),
         ));
     }
     paths.retain(|path| !path.d.is_empty());
@@ -137,23 +138,6 @@ pub(super) fn draw(
         height: Px(scale.height),
         paths,
     });
-
-    for (i, points) in points.iter().enumerate() {
-        for run in points.chunk_by(|a, b| a.k + 1 == b.k) {
-            // the last value has its own dot
-            if let [p] = run
-                && !ends.iter().any(|(of, last, ..)| *of == i && last.k == p.k)
-            {
-                drawing.marks.push(Mark::Dot {
-                    x: Pc(centre(p.k, n)),
-                    y: Px(scale.y(p.v)),
-                    radius: Px(2.5),
-                    class: colour(i, many),
-                    is_ring: false,
-                });
-            }
-        }
-    }
 
     let places: Vec<f64> = ends.iter().map(|(_, last, ..)| scale.y(last.v)).collect();
     let places = spread(&places, 16.0, TOP, scale.floor() + 6.0);
@@ -251,10 +235,10 @@ fn end_label(
         .unwrap_or_else(|| label(3, false))
 }
 
-/// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point has none: it
-/// is a dot.
-fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
-    let piece = |run: &[Point]| {
+/// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point goes to
+/// itself, which the round cap of the stylesheet draws as a dot.
+fn path(runs: &[&[Point]], n: usize, top: f64, area: bool) -> String {
+    let piece = |run: &&[Point]| {
         let mut places: Vec<(f64, f64)> = run
             .iter()
             .map(|p| (centre(p.k, n) * FIELD, FIELD - p.v / top * FIELD))
@@ -264,6 +248,8 @@ fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
             if area {
                 places.insert(0, (first.0, FIELD));
                 places.push((last.0, FIELD));
+            } else if run.len() == 1 {
+                places.push(last);
             }
         }
         let places: Vec<String> = places
@@ -272,8 +258,7 @@ fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
             .collect();
         format!("M{}{}", places.join(" L"), if area { "Z" } else { "" })
     };
-    let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
-    let pieces: Vec<String> = runs.filter(|run| run.len() > 1).map(piece).collect();
+    let pieces: Vec<String> = runs.iter().map(piece).collect();
     pieces.join(" ")
 }
 

@@ -545,7 +545,7 @@ fn table_twin_equals_marks() {
         let marks = marks(&found, form, width);
         let line: Vec<(f64, f64)> = marks
             .iter()
-            .filter(|m| m.class.starts_with("line"))
+            .filter(|m| m.class.starts_with("line") && !m.class.contains("alone"))
             .flat_map(|m| m.at.clone())
             .collect();
         let area = marks.iter().find(|m| m.class.starts_with("area")).unwrap();
@@ -556,12 +556,8 @@ fn table_twin_equals_marks() {
             .unwrap();
         let ring = marks.iter().find(|m| m.class.contains("band-out"));
         let ring = ring.unwrap();
-        // the day alone between two gaps is a dot, wider than the line
-        let dots = marks.iter().filter(|m| m.class.starts_with("mk"));
-        let dots: Vec<&Mark> = dots.filter(|m| !m.class.contains("band-out")).collect();
-        let [alone] = dots[..] else {
-            panic!("{form}: {dots:?}")
-        };
+        // the day alone between two gaps goes to itself, wider than the line
+        let alone = marks.iter().find(|m| m.class.contains("alone")).unwrap();
         let unit = (floor - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
         let plot = 2.0 * line[0].0 * n;
         let mut points = line.iter();
@@ -1202,7 +1198,11 @@ fn gap_is_hatched() {
     let labels = texts(&found, "chart-w", 720.0);
     let label = labels.iter().find(|(.., text)| text.starts_with("10,100"));
     let (_, end, text) = label.unwrap();
-    assert!(*end <= hatch.at[0].0 + 0.5, "{text}: {end} over {hatch:?}");
+    let left = f64::from(svgs(of_form(&found, "chart-w"))[0][0].padding("pl-"));
+    assert!(
+        *end - left <= hatch.at[0].0 + 0.5,
+        "{text}: {end} over {hatch:?}"
+    );
 
     let months = Plot {
         x: Axis::Months {
@@ -1875,7 +1875,8 @@ fn odd_values_are_named() {
         .iter()
         .find(|m| m.class.starts_with("mk") || m.class == "mk")
         .unwrap();
-    assert!(one.iter().all(|m| !m.class.starts_with("line")), "{one:?}");
+    let piece = one.iter().find(|m| m.class.starts_with("line")).unwrap();
+    assert!(near(dot.at[0].0, piece.at[0].0, 0.02) && near(dot.at[0].1, piece.at[0].1, 0.02));
     assert!(dot.at[0].1 > TOP && dot.at[0].1 < TOP + 150.0);
 
     let equal = marks(&line(whole(&[7.0; 5])), "chart-w", 720.0);

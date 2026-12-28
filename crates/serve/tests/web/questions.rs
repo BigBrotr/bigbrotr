@@ -145,6 +145,7 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
                 rows.last_mut().unwrap().push(tag.text.clone());
                 is_cell = true;
             }
+            "/table" => is_cell = false,
             _ if is_cell => {
                 let cell = rows.last_mut().and_then(|row| row.last_mut());
                 cell.unwrap().push_str(&tag.text);
@@ -1226,6 +1227,7 @@ async fn the_first_month_has_its_answer() {
         "replication",
         "replication_month",
         "delay_first",
+        "headline_log",
     ] {
         ch(&db, &format!("TRUNCATE TABLE {table}")).await;
     }

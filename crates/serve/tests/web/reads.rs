@@ -19,7 +19,8 @@ const RAW: [&str; 7] = [
 ];
 
 // Property (`web::no_chart_reads_raw_events`): on a record with complete days, the pages of the network read no table with
-// a row for each event, nor its marks; the page of an author reads them as often as the documents of the author and of its latest events do
+// a row for each event, nor its marks, but the list of the cited events, which reads those that it shows by their keys; the
+// page of an author reads them as often as the documents of the author and of its latest events do
 // (docs/spec/web.md#author), so no part of it has a read of its own; and no page sends more statements than its number
 // here. Source of truth: the statements that ClickHouse logged for each page and for the two documents, with the tables
 // that each of them read.
@@ -67,7 +68,6 @@ async fn no_chart_reads_raw_events() {
         ("/stats/deletions?compare=previous", 20),
         ("/stats/zaps", 0),
         ("/stats/zaps?target_type=p", 0),
-        // the event of each row is read by its key, from the table of the events
         ("/stats/cited", 0),
         ("/rank", 0),
         (author.as_str(), 11),
@@ -107,10 +107,11 @@ async fn no_chart_reads_raw_events() {
     assert!(!of_documents.is_empty());
     for (door, _) in doors.iter().filter(|(door, _)| !door.starts_with("/v1/")) {
         let raw = raw_at(door);
-        let wanted = if *door == author {
-            of_documents.len()
-        } else {
-            0
+        let wanted = match *door {
+            door if door == author => of_documents.len(),
+            // the place of each event of the list by its id, and then the events by their whole keys
+            "/stats/cited" => 2,
+            _ => 0,
         };
         assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");
     }

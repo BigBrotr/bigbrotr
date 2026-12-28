@@ -231,7 +231,7 @@ impl RankPage {
                 Some((false, false)) | None => None,
             },
             page: Page {
-                place: Some(Place::Statistics),
+                place: Some(Place::Rank),
                 method: HOW.map(fmt::said).into(),
                 share: Some(Share {
                     path: PATH.to_owned(),

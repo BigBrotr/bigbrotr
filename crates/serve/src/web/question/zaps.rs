@@ -195,7 +195,7 @@ impl Asks for Amounts {
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts);
         question.draw(self.over_time(doc, last), &counted, next);
         question.under.extend(unknown(read.of_month()));
-        question.under.extend(self.page_of_target(context));
+        question.under.extend(self.page_of_target(context, read));
         question.parts.extend(self.list(read));
         question
             .parts
@@ -540,7 +540,7 @@ impl Amounts {
     }
 
     /// The page of the one key.
-    fn page_of_target(&self, context: &Context) -> Option<Html> {
+    fn page_of_target(&self, context: &Context, read: &Read) -> Option<Html> {
         #[derive(Template)]
         #[template(
             source = r#"The receipts that name one key: <a href="{{ href }}">its author page</a>."#,
@@ -549,9 +549,13 @@ impl Amounts {
         struct Author {
             href: String,
         }
-        let Some(Zapped::Key(_)) = self.ask.target else {
+        // an id with no type is a key where a receipt names it as one
+        let mut types = items(&read.over_time).filter_map(|item| item.target_type);
+        let is_key = matches!(self.ask.target, Some(Zapped::Key(_)))
+            || types.any(|of| of != ZapTarget::Event);
+        if !is_key {
             return None;
-        };
+        }
         let person = Person::of(&self.target()?, None)?;
         context.leads(crate::web::author::PATH).then(|| {
             Html::of(&Author {

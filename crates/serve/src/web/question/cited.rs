@@ -67,8 +67,8 @@ const COLUMNS: [Column; 6] = [
 ];
 
 struct Row {
-    authors: u64,
-    counts: Vec<Option<u64>>,
+    authors: String,
+    counts: Vec<String>,
     id: String,
     /// None for an event that is not in the record.
     stored: Option<Stored>,
@@ -240,8 +240,13 @@ fn list<'a>(items: impl Iterator<Item = &'a CitedEvent> + Clone) -> Html {
     let has = |(_, _, count): &&Column| items.clone().any(|item| count(item).is_some());
     let columns: Vec<&Column> = COLUMNS.iter().filter(has).collect();
     let row = |item: &CitedEvent| Row {
-        authors: item.authors,
-        counts: columns.iter().map(|(_, _, count)| count(item)).collect(),
+        authors: fmt::count(item.authors),
+        counts: {
+            let counts = columns.iter().map(|(_, _, count)| count(item));
+            counts
+                .map(|n| n.map(fmt::count).unwrap_or_default())
+                .collect()
+        },
         id: item.id.clone(),
         stored: item.event.as_ref().map(|event| Stored {
             author: Person::of(&event.pubkey, None),

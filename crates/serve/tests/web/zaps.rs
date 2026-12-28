@@ -1,7 +1,7 @@
 //! `/stats/zaps` (docs/spec/web.md#stats): what the receipts state is what the document says, and stands under the words
 //! that a receipt is a claim. Over a socket.
 
-use bigbrotr_core::doc::thousands;
+use bigbrotr_core::doc::{MissingWord, thousands};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::{http, web};
@@ -55,7 +55,7 @@ fn cells(item: &Value) -> Vec<String> {
     let n = |n: &Value| thousands(n.as_u64().unwrap());
     if item["receipts"].is_null() {
         let mut cells = vec![String::new(); 11];
-        "not measured".clone_into(&mut cells[0]);
+        MissingWord::NotMeasured.label().clone_into(&mut cells[0]);
         cells[10] = n(&item["unknown"]);
         return cells;
     }
@@ -121,7 +121,7 @@ async fn the_amounts_are_claims_of_the_document() {
     );
     let chart = rows(&every, "nums-over-time");
     let september = chart.iter().find(|row| row[0] == "2026-09").unwrap();
-    assert_eq!(september[1], "not measured", "{chart:?}");
+    assert_eq!(september[1], MissingWord::NotMeasured.label(), "{chart:?}");
     let october = chart.iter().find(|row| row[0] == "2026-10").unwrap();
     assert_eq!(october[1..4], ["100,002.02", "5", "20,000"], "{chart:?}");
 
@@ -196,6 +196,9 @@ async fn receipts_that_are_not_read_have_no_amount() {
         );
         assert!(text.contains("it proves no payment"), "{text}");
         assert!(!text.contains("sats stated in"), "{text}");
-        assert!(months(&page).is_empty(), "{text}");
+        assert!(
+            page.iter().all(|tag| tag.get("id") != Some("months")),
+            "{text}"
+        );
     }
 }
