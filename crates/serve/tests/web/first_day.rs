@@ -367,6 +367,10 @@ async fn home_from_the_first_minute() {
 async fn the_catalogue_says_a_shared_reason_once() {
     let db = first_hour().await;
     collecting(&db).await;
+    // it began today: the first full day has not ended
+    ch(&db, "TRUNCATE TABLE config_log").await;
+    let began = r#"INSERT INTO config_log (at, provenance, levels, since) VALUES (now64(3), 'all', '{"default":"full"}', 0)"#;
+    ch(&db, began).await;
     let addr = serve(&db).await;
     let first = asked(addr, "/v1/stats", OPS).await.ok()["first_count"]["at_ms"].clone();
     let first =
