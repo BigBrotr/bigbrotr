@@ -308,7 +308,7 @@ fn live_goes_on_until_the_collection_guard() {
     assert_eq!(gov::decide(&flood, &full, MAX, &GUARDS), closed);
     let reason = step(&free(299), &full, MAX, &GUARDS, false).reason.unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &no_other, MAX, &GUARDS, false)
+    let reason = step(&free(239), &history, MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");

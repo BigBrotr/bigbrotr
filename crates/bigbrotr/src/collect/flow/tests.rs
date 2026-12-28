@@ -171,7 +171,6 @@ async fn guard_closes_subscriptions() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 3).await;
-    let flood = relays[2].0;
 
     let writers = db.writers().await;
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
@@ -179,19 +178,12 @@ async fn guard_closes_subscriptions() {
     });
     let Chains {
         rows: items,
-        mut acks,
+        acks,
         cold,
         run: chain,
         ..
     } = testkit::chains(writers);
     let map = admit::SharedMap::default();
-    let shares = Shares::new(
-        Sample {
-            every: 1,
-            floor: 30,
-        },
-        SAMPLE,
-    );
     let mut registry = Registry::default();
     let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
@@ -200,7 +192,7 @@ async fn guard_closes_subscriptions() {
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map: Arc::clone(&map),
-        shares: shares.clone(),
+        shares: Shares::default(),
         hub: None,
         refused: None,
         board: Board::default(),
@@ -215,7 +207,7 @@ async fn guard_closes_subscriptions() {
     let stage = tokio::spawn(admit::stage(
         Inbox::one(stage_rx, stage_tx.clone()),
         items,
-        acks.clone(),
+        acks,
         admission,
         stopping_rx,
     ));
