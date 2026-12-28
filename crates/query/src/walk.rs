@@ -2614,17 +2614,34 @@ mod tests {
                     kind: 30_023,
                     created_at: month(i % months),
                     pk: format!("{i:016x}"),
-                    idp: format!("{i:064x}"),
+                    idp: format!("{i:016x}{i:048x}"),
                 })
                 .collect();
             let f = Filter {
                 kinds: (30_000..31_000).collect(),
                 ..tagged(vec!["x".to_owned()])
             };
-            let reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            let mut reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            // by arrival: the prefixes of `by_arrival`, and the ids of the coordinates of a filter
+            let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
+            let of_arrival = |l: Loc| Loc {
+                pk: l.pk[8..].to_owned(),
+                idp: prefix(&l.idp),
+                ..l
+            };
+            let locs: Vec<Loc> = locs.into_iter().map(of_arrival).collect();
+            let ids = Member::Ids(&ids);
+            reads.push(body_read::<Body>(
+                &f,
+                Order::Asked,
+                "",
+                (&locs, RUN),
+                &ids,
+                1,
+            ));
             let bytes: Vec<usize> = reads.iter().map(String::len).collect();
             assert!(
-                bytes.len() == 1 && bytes[0] < FIELD_BYTES - 4_096,
+                bytes.len() == 2 && bytes.iter().all(|n| *n < FIELD_BYTES - 4_096),
                 "{months}: {bytes:?}"
             );
         }

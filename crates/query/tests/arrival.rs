@@ -501,13 +501,13 @@ async fn a_page_of_large_events_reads_them_once() {
     let q = query(&db).await;
     let mut epoch = E0;
     let mut after = None;
-    for (n, bytes, want) in [
+    for (n, hundreds, want) in [
         (
             250,
-            "if(number = 120, 1200000, 10000)",
+            "if(number = 120, 12000, 100)",
             vec![(99, 1), (21, 1), (1, 1), (99, 1), (30, 1)],
         ),
-        (300, "3000", vec![(298, 2), (2, 1)]),
+        (300, "30", vec![(298, 2), (2, 1)]),
     ] {
         let id =
             format!("unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('{n:02x}', 28)))");
@@ -516,7 +516,7 @@ async fn a_page_of_large_events_reads_them_once() {
             &format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                  SELECT 1, SHA256(toString(number % 97)), {T0} - number * 40000, {id}, unhex(repeat('00', 64)), [], \
-                 repeat('x', {bytes}) AS text, length(text), 'full', {INS} FROM numbers({n})"
+                 repeat(repeat('x', 100), {hundreds}) AS text, length(text), 'full', {INS} FROM numbers({n})"
             ),
         )
         .await;
@@ -533,8 +533,8 @@ async fn a_page_of_large_events_reads_them_once() {
             items.extend(of_page);
             after = next;
         }
-        assert_eq!(items, stored, "{bytes} bytes");
-        assert_eq!(pages, want, "{bytes} bytes");
+        assert_eq!(items, stored, "{hundreds}");
+        assert_eq!(pages, want, "{hundreds}");
     }
 }
 
