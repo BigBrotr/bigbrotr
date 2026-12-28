@@ -660,7 +660,7 @@ pub(crate) const RULES: &[Rule] = &[
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
         sends: false,
-        when: "the seen-on-no-other share of one relay above 25%, of 10 relays or more",
+        when: "the seen-on-no-other share of one relay above 25% where collect asks 10 relays or more",
         condition: |i| {
             if i.shares.len() < SEEN_ON_NO_OTHER_OF {
                 return None;

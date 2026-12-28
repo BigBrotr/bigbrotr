@@ -1180,11 +1180,14 @@ mod pace {
             self.base_ms + i64::try_from((at - self.start).as_millis()).unwrap()
         }
 
-        /// The sleeps that run now to a deadline before `end`, and the earliest deadline of all.
-        fn waiting(&self, end: Tick) -> (usize, Option<Tick>) {
+        /// The sleeps that run now, but for those to one of `ends` or less than 1 ms after it, and the earliest deadline
+        /// of all.
+        fn waiting(&self, ends: &[Tick]) -> (usize, Option<Tick>) {
             let waits = self.waits.lock().unwrap();
-            let before = waits.range(..end).map(|(_, n)| n).sum();
-            (before, waits.keys().next().copied())
+            let ms = Duration::from_millis(1);
+            let is_end = |at: Tick| ends.iter().any(|end| (*end..*end + ms).contains(&at));
+            let others = waits.iter().filter(|(at, _)| !is_end(**at));
+            (others.map(|(_, n)| n).sum(), waits.keys().next().copied())
         }
     }
 
@@ -1335,14 +1338,14 @@ mod pace {
         // The time of each `GET`: that of the clock when the driver sees it, before it moves the clock.
         let mut gets_ms: Vec<i64> = Vec::new();
         let length = Duration::from_millis(u64::try_from(finished - base_ms).unwrap());
-        // Each open that waits for the pace has a sleep to this end, or a later one, beside the gaps of the hosts.
-        let round_end = start + length;
-        let far = start + Duration::from_secs(86_400);
+        // Beside the gaps of the hosts each open that waits for the pace sleeps to the end of the round, and each `GET`
+        // to 2 min after it (docs/spec/census.md#pace, rule 6).
+        let ends = [start + length, start + length + Duration::from_secs(120)];
         let drive = async {
             loop {
                 tokio::task::yield_now().await;
                 assert!(first.elapsed() < DEADLINE, "the paced round did not end");
-                let ((paced, turn), (apart, end)) = (turns.waiting(far), gaps.waiting(round_end));
+                let ((paced, turn), (apart, end)) = (turns.waiting(&[]), gaps.waiting(&ends));
                 let Some(next) = turn.into_iter().chain(end).min() else {
                     continue;
                 };
@@ -1527,9 +1530,9 @@ async fn late_not_failed() {
 
 // Property: at the key 1 the round of 20 relays that are due 10 s before its end makes the opens of its 3 turns before
 // that end, and their `GET`s after it. The other 17 relays get no connection and no `open`, `read`, `http` or `nip11` row,
-// and PostgreSQL counts no connection for them, so they are due in the next round. Source of truth:
-// docs/spec/census.md#pace, rule 6 ("when its round ends before its turn it makes no connection, the budget gets it
-// back"); 10 s hold the turns at 0, 4 and 8 s; the upgrades of the replay relays and `conns_day`, read here with SQL.
+// so they are due in the next round, and their budget is whole at the time of the count. Source of truth:
+// docs/spec/census.md#pace, rule 6 ("when its round ends before its turn … it makes no connection, the budget gets it
+// back"); 10 s hold the turns at 0, 4 and 8 s; the upgrades of the replay relays and `conns_full`, read here with SQL.
 #[tokio::test]
 async fn no_turn_in_the_round() {
     use bigbrotr_store::writer::CheckKind;
@@ -1551,10 +1554,15 @@ async fn no_turn_in_the_round() {
         assert_eq!(relays(kind), opened, "{kind:?}");
     }
     let counted = counted(&db, &paced.ids).await;
-    let with_one = counted.iter().filter(|(_, _, in_day)| *in_day > 0);
-    let with_one: Vec<(i32, i64)> = with_one.map(|(relay, _, n)| (*relay, *n)).collect();
-    let want: Vec<(i32, i64)> = opened.iter().map(|relay| (*relay, 2)).collect();
-    assert_eq!(with_one, want);
+    assert_eq!(counted.len(), 20);
+    for (relay, full, _) in counted {
+        let is_whole = full == Some(pace::HOUR - 10_000);
+        assert_eq!(
+            is_whole,
+            !opened.contains(&relay),
+            "relay {relay}: {full:?}"
+        );
+    }
 }
 
 // Property: `bigbrotr census` reads its file and its seed list as `config check` does. A seed list with a URL that the
