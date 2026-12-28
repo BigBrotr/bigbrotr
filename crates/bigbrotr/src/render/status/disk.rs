@@ -116,11 +116,7 @@ fn tables(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         return;
     }
     let size = |n: u64| {
-        if style.tty {
-            bytes(n)
-        } else {
-            n.to_string()
-        }
+        if style.tty { bytes(n) } else { n.to_string() }
     };
     let named = if style.tty && !style.detail {
         NAMED

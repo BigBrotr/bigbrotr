@@ -485,9 +485,9 @@ fn a_fix_changes_something() {
     assert!(looks > 20 && steps > 20, "{looks} looks, {steps} steps");
 }
 
-// Property (`render::no_empty_row`): no screen of `status` or of a part has a row whose every fact is none, zero or
-// absent; the same screen with `-v` has the rows that go. Source of truth: docs/spec/cli.md#first-screen, rule 6; the
-// words of a value that is not there, by hand.
+// Property (`render::no_empty_row`): no screen of a terminal has a row whose every fact is none, zero or absent, and the
+// record of `status` and of a part in a pipe has none either; the same screen with `-v` has the rows that go. Source of
+// truth: docs/spec/cli.md#first-screen, rule 6; the words of a value that is not there, by hand.
 #[test]
 fn no_empty_row() {
     let is_empty = |fact: &str| ["none", "none yet", "0", "\u{2014}", "0 relays"].contains(&fact);
@@ -503,10 +503,16 @@ fn no_empty_row() {
     let mut wrong = Vec::new();
     let mut under_v = BTreeSet::new();
     for screen in all() {
+        let asked = screen.typed.ends_with(" -v");
+        // a key that is not there is what `key show` tells
+        if !asked && !screen.typed.starts_with("bigbrotr key") {
+            let text = screen.text(&TTY);
+            let rows = text.lines().filter(|line| says_nothing(line));
+            wrong.extend(rows.map(|row| format!("{}: {row}", screen.name)));
+        }
         if !screen.typed.starts_with("bigbrotr status") {
             continue;
         }
-        let asked = screen.typed.ends_with(" -v");
         if !asked {
             let rows = screen
                 .in_a_pipe()
@@ -532,16 +538,35 @@ fn no_empty_row() {
     }
 }
 
-// Property (`render::a_problem_is_named_once`): no command stands twice on a screen of `status` or of one of its parts,
-// and the alert that the verdict names has no second line. Source of truth: docs/spec/cli.md#first-screen, rule 4.
+/// A row of a terminal, `label  fact · fact`, or a line that goes on under one, with no fact that says something.
+fn says_nothing(line: &str) -> bool {
+    let line = line.trim_start_matches(['\u{2713}', '\u{2717}', '!']);
+    let label = line.trim_start().split("  ").next().unwrap_or_default();
+    let indent = line.len() - line.trim_start().len();
+    let of_a_row = indent <= 2 && label.starts_with(|c: char| c.is_ascii_lowercase());
+    let facts = match () {
+        () if of_a_row => &line[indent + label.len()..],
+        // a deeper line is of a way forward
+        () if (8..=14).contains(&indent) => line,
+        () => return false,
+    };
+    let facts = facts.trim();
+    let none = |fact: &str| {
+        let is_zero = fact.ends_with(" 0") || of_a_row && fact.starts_with("0 ");
+        is_zero || ["none", "none yet", "0", "\u{2014}"].contains(&fact)
+    };
+    !facts.is_empty() && facts.split(" \u{b7} ").all(none)
+}
+
+// Property (`render::a_problem_is_named_once`): no command stands twice on a screen, and the alert that the verdict of
+// `status` or of one of its parts names has no second line. Source of truth: docs/spec/cli.md#first-screen, rule 4.
 #[test]
 fn a_problem_is_named_once() {
     let mut fixes = 0;
-    for screen in all()
-        .iter()
-        .filter(|s| s.typed.starts_with("bigbrotr status"))
-    {
-        let text = screen.in_a_pipe().unwrap();
+    for screen in all() {
+        let Some(text) = screen.in_a_pipe() else {
+            continue;
+        };
         let mut given = BTreeSet::new();
         for line in text.lines() {
             let (head, command) = line.split_once('\t').unwrap_or((line, ""));
@@ -549,6 +574,9 @@ fn a_problem_is_named_once() {
                 assert!(given.insert(command), "{}: {line}", screen.name);
                 fixes += 1;
             }
+        }
+        if !screen.typed.starts_with("bigbrotr status") {
+            continue;
         }
         let verdict = text.lines().find_map(|line| line.strip_prefix("verdict\t"));
         let reason = verdict.and_then(|facts| facts.split(['\t', ':']).nth(1));

@@ -184,7 +184,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
 }
 
 /// The end of a list of relays on a terminal: `… N more`, then `matching` and `counts`. False when nothing follows the
-/// rows: in a pipe, and before the last page.
+/// rows: in a pipe, and before the last page. With `-v` the addresses, and the counts that are 0.
 fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> bool {
     if !style.tty || listing.more {
         return false;
@@ -195,28 +195,28 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
     }
     let c = &doc.counts;
     let addresses = c.addresses.collected.zip(c.addresses.collected_cdn);
-    let addresses = addresses.map_or_else(
-        || "on addresses that are not checked yet".to_owned(),
-        |(addresses, cdn)| on_addresses(style, addresses, cdn),
-    );
+    let addresses = || match addresses {
+        None => " on addresses that are not checked yet".to_owned(),
+        Some((addresses, cdn)) => format!(" {}", on_addresses(style, addresses, cdn)),
+    };
+    let addresses = style.detail.then(addresses).unwrap_or_default();
+    let some = |what: &str, n: u64, flags: &str| {
+        (style.detail || n > 0).then(|| format!("{what} {}{flags}", thousands(n)))
+    };
+    let collected = format!("collected {}{addresses}", thousands(c.collected));
     for facts in [
-        vec![format!("{} matching", thousands(doc.matching))],
+        vec![Some(format!("{} matching", thousands(doc.matching)))],
+        vec![Some(collected), some("known", c.known, "")],
         vec![
-            format!("collected {} {addresses}", thousands(c.collected)),
-            format!("known {}", thousands(c.known)),
+            some("wait (rate limit)", c.paused, ""),
+            some("refuse this installation", c.refusing, ""),
         ],
         vec![
-            format!("wait (rate limit) {}", thousands(c.paused)),
-            format!("refuse this installation {}", thousands(c.refusing)),
-        ],
-        vec![
-            format!("candidates {} (--candidates)", thousands(c.candidates)),
-            format!(
-                "aliases {} (--scope known --state alias)",
-                thousands(c.aliases)
-            ),
+            some("candidates", c.candidates, " (--candidates)"),
+            some("aliases", c.aliases, " (--scope known --state alias)"),
         ],
     ] {
+        let facts: Vec<String> = facts.into_iter().flatten().collect();
         for line in wrap(&facts, DOT, WIDTH) {
             let _ = writeln!(s, "{line}");
         }

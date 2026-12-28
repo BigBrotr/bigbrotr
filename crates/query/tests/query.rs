@@ -567,7 +567,7 @@ async fn scan_under_sql_limits() {
     );
     assert_eq!(
         e.to_string(),
-        "ClickHouse counted more rows for one read than its row limit; the budget is 1000 rows or 3600 s"
+        "ClickHouse counted more rows for one read than its row limit; the budget is 1,000 rows or 3600 s"
     );
     // three scans, then the page of the checks
     let all = statements(&db, &reader, 5).await;
@@ -782,7 +782,7 @@ async fn read_over_a_limit_of_its_user() {
         assert!(e.problem().budget.is_some());
         assert_eq!(
             e.to_string(),
-            format!("{memory}; the budget is 200000000 rows or 3600 s")
+            format!("{memory}; the budget is 200,000,000 rows or 3600 s")
         );
     }
 

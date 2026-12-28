@@ -8,7 +8,7 @@ mod common;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::EventsDoc;
+use bigbrotr_core::doc::{EventsDoc, thousands};
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
@@ -780,8 +780,10 @@ async fn too_many_addresses() {
     assert_eq!(
         refused.problem().detail,
         format!(
-            "the next read of the plan arrival takes about {rows} rows, more than this request has left for it (all \
-             the reads of a request share its budget); the budget is {max} rows or {} s",
+            "the next read, of the events in the order of their arrival, takes about {} rows, more than this request has \
+             left for it (all the reads of a request share its budget); the budget is {} rows or {} s",
+            thousands(rows),
+            thousands(max),
             ANSWER.max_time.as_secs()
         )
     );

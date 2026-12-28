@@ -54,3 +54,21 @@ async fn wait_is_in_the_body() {
     let (doc, _) = hidden(&db).await;
     assert_eq!(waits(&doc), json!([[], 62]));
 }
+
+// Property: a refused field has its right form in its reason, and no way forward that only says so stands under it; the
+// document keeps `fix`, as over HTTP. Source of truth: docs/spec/cli.md#rules, the range of a kind.
+#[tokio::test]
+async fn a_refused_field_says_its_form() {
+    let db = record::database().await;
+    let file = config(&db, "form", &["wss://listed.example.net"], None);
+    let env = env(&db, &file).await;
+    let out = bigbrotr(&["query", "--kinds", "70000"], &env, "");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        text(&out.stderr),
+        "error: The filter is not valid\nkinds: 70000 is not a kind: a number from 0 to 65535\n"
+    );
+    let out = bigbrotr(&["--json", "query", "--kinds", "70000"], &env, "");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["fix"], json!(["fix the fields shown"]));
+}

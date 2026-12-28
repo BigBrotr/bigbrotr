@@ -257,14 +257,16 @@ pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
         .map_err(ch_error("read the partitions"))?;
     Ok(rows
         .into_iter()
-        .map(|(table, partition, parts, rows, bytes, record)| PartitionSize {
-            table,
-            partition,
-            parts,
-            rows,
-            bytes,
-            record,
-        })
+        .map(
+            |(table, partition, parts, rows, bytes, record)| PartitionSize {
+                table,
+                partition,
+                parts,
+                rows,
+                bytes,
+                record,
+            },
+        )
         .collect())
 }
 
