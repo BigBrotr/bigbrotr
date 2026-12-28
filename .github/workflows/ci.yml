@@ -242,7 +242,8 @@ jobs:
             fi
           done
 
-  # It builds no test binary: 124 to 155 s; about 400 s on a slow runner with a cold clippy and the design check.
+  # The gate: 124 to 230 s, about 400 s on a slow runner with a cold clippy and the design check. Then the site: the
+  # binary 126 s, and its tests.
   checks:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
@@ -283,7 +284,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook@${{ steps.mdbook.outputs.version }}
-      - name: The tests of the site build and of docs/guide/check, each class at the same time
+      - name: The tests of the site build and of docs/guide/check, in four parts at the same time
         timeout-minutes: 20
         env:
           BIGBROTR_BIN: ${{ github.workspace }}/target/debug/bigbrotr
@@ -294,11 +295,17 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           BIGBROTR_BUILD_COMMIT=$GITHUB_SHA cargo build --locked --bin bigbrotr
-          classes=$(sed -n 's/^class \(.*\)(unittest.TestCase):$/\1/p' docs/guide/test)
-          for class in $classes; do docs/guide/test "$class" > "$RUNNER_TEMP/site-$class.log" 2>&1 & done
-          red=0; for class in $classes; do wait -n || red=1; done
-          cat "$RUNNER_TEMP"/site-*.log
-          [ -n "$classes" ] && exit "$red"
+          # By turns, as the slow tests of a class stand side by side: 105 s in place of 333 s on the development host.
+          awk '/^class .*TestCase/ { sub(/\(.*/, "", $2); class = $2 } /^    def test_/ { sub(/\(.*/, "", $2); print class "." $2 }' \
+            docs/guide/test > "$RUNNER_TEMP/site-tests"
+          for i in 0 1 2 3; do
+            docs/guide/test $(awk "NR % 4 == $i" "$RUNNER_TEMP/site-tests") > "$RUNNER_TEMP/site-$i.log" 2>&1 &
+          done
+          red=0; for i in 0 1 2 3; do wait -n || red=1; done
+          cat "$RUNNER_TEMP"/site-?.log
+          ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p' "$RUNNER_TEMP"/site-?.log | awk '{ n += $1 } END { print n + 0 }')
+          echo "$ran of $(wc -l < "$RUNNER_TEMP/site-tests") tests"
+          [ "$ran" = "$(wc -l < "$RUNNER_TEMP/site-tests")" ] && [ "$ran" -gt 0 ] && exit "$red"
 
   # The dependencies of the jobs above, saved for every later run: the push run of dev may skip those jobs, and a cache
   # of another branch serves no other run and takes room from dev's. With an entry for the key (a full match) the job
