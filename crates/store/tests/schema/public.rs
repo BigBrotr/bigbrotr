@@ -404,10 +404,11 @@ fn a_statement_of_the_core_has_no_setting() {
             .any(|name| line.contains(&format!("{{{name}}}")))
     };
     let bare = constant.replace_all(&core, "");
-    let bare = bare
-        .lines()
-        .filter(|line| set.is_match(line) || inline(line));
-    let bare: Vec<&str> = bare.collect();
+    // the name can stand in the line after `SETTINGS`
+    let of_text = set.find_iter(&bare).map(|found| found.as_str());
+    let bare: Vec<&str> = of_text
+        .chain(bare.lines().filter(|line| inline(line)))
+        .collect();
     assert!(bare.is_empty(), "a setting of its own: {bare:?}");
 }
 

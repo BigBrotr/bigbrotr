@@ -27,7 +27,7 @@ use bigbrotr_store::applied::left;
 
 use super::form::{
     age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
-    minute, or_dash, rounded, thousands, word,
+    minute, or_dash, rounded, rounded_up, thousands, word,
 };
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
@@ -837,7 +837,10 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// collect.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
-    let sightings = vec![sightings(&doc.sightings, short)];
+    let sightings = vec![sightings(&doc.sightings, |v| match doc.sightings.count {
+        Some(_) => short(v),
+        None => rounded_up(style, v).unwrap_or_else(|| count(style, v)),
+    })];
     let events = doc.stored.map(|n| {
         let shown = rounded(style, n).map_or_else(|| count(style, n), |v| format!("about {v}"));
         format!("{shown} {}", if n == 1 { "event" } else { "events" })
@@ -882,7 +885,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
 }
 
 /// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, with many rows
-/// `at most 15.2 M`, or why there is no number: the one text of the count.
+/// `at most 15.3 M`, or why there is no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some((most, count)) = n.number() else {
         let why = n.no_count().unwrap_or(MissingWord::NotRead).label();

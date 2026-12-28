@@ -11,15 +11,17 @@ use bigbrotr_store::reading::{Read, Reading};
 use clickhouse::error::Error;
 use tokio::time::{Instant, timeout_at};
 
-use crate::Query;
 use crate::error::date;
 use crate::walk::SIGHTING_ROWS;
+use crate::{Budget, Query};
 
 /// How long a screen waits for all of it (start value): it is one line of many, and a slow engine holds none of the
 /// others. The read of a closed day takes some milliseconds, and on a loaded host a few of them over 1 s.
 const WITHIN: Duration = Duration::from_secs(3);
 /// So long the read of each pair may take of it (start value).
 const SCAN: Duration = Duration::from_secs(1);
+/// The rows that each other statement of it may read: those of a visitor, whose page has the same number.
+const ROWS: Option<u64> = Some(Budget::ANONYMOUS.max_rows_to_read);
 /// So many rows of the table `sightings` are read before the first closed day (start value): 2 M rows took 0.6 s with 2
 /// threads on the loaded development host, 4 M took 1.9 s.
 const FIRST_DAY: u64 = 2_000_000;
@@ -38,13 +40,14 @@ pub async fn sightings(ch: &Client) -> Sightings {
 
 /// `sightings` by the statements that `limited` makes of a text, with the time and the rows that it may take.
 async fn read(limited: impl Limited) -> Sightings {
+    let ends = Instant::now() + WITHIN;
     let read = async {
         match closed(&limited).await? {
             Some(found) => Ok(found),
-            None => first_day(&limited).await,
+            None => first_day(&limited, ends).await,
         }
     };
-    let read: Result<Result<Sightings, Error>, _> = timeout_at(Instant::now() + WITHIN, read).await;
+    let read: Result<Result<Sightings, Error>, _> = timeout_at(ends, read).await;
     match read {
         Ok(Ok(found)) => found,
         _ => Sightings::none(MissingWord::NotRead),
@@ -52,12 +55,13 @@ async fn read(limited: impl Limited) -> Sightings {
 }
 
 /// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on no
-/// count, but the most that it can be.
-async fn first_day(limited: &impl Limited) -> Result<Sightings, Error> {
+/// count, but the most that it can be. The read of the pairs ends at `ends`, the end of all, so the most is said then too.
+async fn first_day(limited: &impl Limited, ends: Instant) -> Result<Sightings, Error> {
     let now = unix_ms(SystemTime::now());
-    let (rows, imports): (u64, u64) = limited(SIGHTING_ROWS, WITHIN, None).fetch_one().await?;
+    let (rows, imports): (u64, u64) = limited(SIGHTING_ROWS, WITHIN, ROWS).fetch_one().await?;
+    let ends = ends.min(Instant::now() + SCAN);
     if rows <= FIRST_DAY
-        && let Ok(Ok(found)) = timeout_at(Instant::now() + SCAN, so_far(limited)).await
+        && let Ok(Ok(found)) = timeout_at(ends, so_far(limited)).await
     {
         return Ok(found);
     }
@@ -90,7 +94,7 @@ async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
         arrivals("relay", "first_seen", "last_seen")
     );
     type Row = (u16, u8, u64, u64, u64, Option<i64>, Option<i64>);
-    let row: Row = limited(&sql, WITHIN, None).fetch_one().await?;
+    let row: Row = limited(&sql, WITHIN, ROWS).fetch_one().await?;
     let (day, ahead, events, count, relays, first, last) = row;
     if day == 0 {
         return Ok(None);
@@ -151,5 +155,67 @@ impl Query {
     pub async fn sightings(&self) -> Sightings {
         let q = self.whole();
         read(|sql, left, rows| q.statement(sql, left, rows, "query sightings".to_owned())).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bigbrotr_store::Store;
+    use bigbrotr_store::testkit::TempDb;
+
+    use super::*;
+
+    /// So many pairs of one relay, each one row.
+    const PAIRS: u64 = 100_000;
+
+    /// A record with no closed day, and its reads as `reader`.
+    async fn a_first_day() -> (TempDb, Store) {
+        let db = TempDb::new().await;
+        let loader = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+        let rows = format!(
+            "INSERT INTO sightings SELECT 1700000000 + number, toFixedString(toString(number), 32), 1, 'live', 0, \
+             now64(3), 1, 1 FROM numbers({PAIRS})"
+        );
+        // the user of the dictionary of the relay map (docs/spec/security.md#secrets), which every test makes
+        let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
+        for sql in [user, &loader, &rows] {
+            db.clickhouse().query(sql).execute().await.unwrap();
+        }
+        let store = db.store_as(&db.reader().await).await;
+        (db, store)
+    }
+
+    fn limited_by(ch: &Client) -> impl Limited {
+        move |sql: &str, left: Duration, rows: Option<u64>| {
+            Reading::from(ch.clone()).limited(left, rows).query(sql)
+        }
+    }
+
+    // Property: the number of the rows is not below the pairs, and no row of the table is read for it, also after a prune,
+    // which hides rows with a lightweight delete. Source of truth: the rows written here, and the `read_rows` of the
+    // engine.
+    #[tokio::test]
+    async fn the_rows_are_known_with_no_read_of_them() {
+        let (db, store) = a_first_day().await;
+        let limited = limited_by(store.clickhouse());
+        for pairs in [PAIRS, PAIRS / 2] {
+            let prune = format!("DELETE FROM sightings WHERE created_at >= 1700000000 + {pairs}");
+            db.clickhouse().query(&prune).execute().await.unwrap();
+            let read = limited(SIGHTING_ROWS, WITHIN, ROWS);
+            let (rows, read) = read.fetch_counted::<(u64, u64)>().await.unwrap();
+            assert!(rows[0].0 >= pairs, "{rows:?} of {pairs}");
+            assert!(read < 1_000, "{read} rows are read for {pairs} pairs");
+        }
+    }
+
+    // Property: where the time of all ends in the read of the pairs, the answer is the most that the count can be, and no
+    // failure of the engine. Source of truth: the rows written here.
+    #[tokio::test]
+    async fn the_most_is_said_when_the_time_ends_in_the_scan() {
+        let (_db, store) = a_first_day().await;
+        let limited = limited_by(store.clickhouse());
+        let found = first_day(&limited, Instant::now()).await.unwrap();
+        let at = found.so_far_ms.unwrap();
+        assert_eq!(found, Sightings::at_most(PAIRS, at));
     }
 }

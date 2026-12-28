@@ -1930,7 +1930,7 @@ Release: v0.3.
 <a id="sql-limits"></a>
 ### The reader users and their limits
 
-Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of the schema file. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so no statement of the core has one in its text: the limits of a request go beside it, for `reader` alone (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
+Two read-only users. `reader` serves the operator: the CLI reads, `bigbrotr sql`, BI tools, agents, and `serve` for requests with a token. `reader_public` serves only `serve`, for anonymous requests in `public` mode; nobody else gets its password, and it reads only the tables and views that an answer reads. A statement of the query core that reads another one needs its name in the grant of the schema file. The engine refuses every setting of a statement of `reader_public` (`readonly = 1`), so a statement of this user has none: for `reader` alone the limits of a request go beside the text, and a clause goes into it (test `schema::public::a_statement_of_the_core_has_no_setting`). Each has its own concurrency limit, so a crowd of anonymous requests cannot take the operator's slots.
 
 ```sql
 -- migrations/clickhouse/0001_record.sql: the reader of v0.3. Each statement gives its object the definition of the

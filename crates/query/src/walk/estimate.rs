@@ -23,9 +23,11 @@ const PARTS: u64 = 16;
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
 
-/// The rows of `sightings`, which the engine knows with no read, and the relays that stand for an import. The pairs of an
-/// event and a relay are no more than these rows (`Sightings::count_at_most`).
-pub(crate) const SIGHTING_ROWS: &str = "SELECT assumeNotNull((SELECT count() FROM sightings)), \
+/// The rows of `sightings`, from the marks of its parts, and the relays that stand for an import. The pairs of an event
+/// and a relay are no more than these rows (`Sightings::count_at_most`). A `count()` would read the table while a part has
+/// rows that a prune hid; the marks count those too.
+pub(crate) const SIGHTING_ROWS: &str = "SELECT \
+     assumeNotNull((SELECT sum(rows_in_granule) FROM mergeTreeIndex(currentDatabase(), 'sightings'))), \
      assumeNotNull((SELECT count() FROM relays WHERE network = 'import'))";
 
 /// What a way costs for a range of `created_at`.
