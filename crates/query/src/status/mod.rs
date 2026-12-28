@@ -525,16 +525,13 @@ fn judged(
         {
             return first_check();
         }
-        // A person who stopped both starts both.
+        // Each other role that is stopped too: one command starts them all.
         None => {
-            let mut gone = vec![Service::Maintain];
-            let collect = lives.iter().any(collect_stopped);
-            collect.then(|| gone.insert(0, Service::Collect));
-            let value = match collect {
-                true => "collect and maintain do not run",
-                false => "maintain does not run",
-            };
-            (value.to_owned(), service::start(&gone))
+            let stopped = |s: &Service| lives.iter().any(|r| r.stopped && r.role == s.name());
+            let gone = Service::ALL.into_iter();
+            let gone = gone.filter(|s| *s == Service::Maintain || stopped(s));
+            let gone: Vec<Service> = gone.collect();
+            (do_not_run(&gone), service::start(&gone))
         }
     };
     Verdict {
@@ -542,6 +539,17 @@ fn judged(
         reason: None,
         value: Some(value),
         fix: vec![fix],
+    }
+}
+
+/// `maintain does not run`, `collect, census and maintain do not run`.
+fn do_not_run(services: &[Service]) -> String {
+    let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!("{} and {last} do not run", rest.join(", "))
+        }
+        _ => format!("{} does not run", names.join("")),
     }
 }
 

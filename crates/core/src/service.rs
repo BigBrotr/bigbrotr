@@ -86,8 +86,38 @@ pub fn way(command: &str) -> &'static str {
 
 /// Starts those of `services` that do not run. `up -d` alone makes each container again whose definition changed after
 /// its start, the engines under a role too; `--no-recreate` leaves the ones that are there, and still makes one that
-/// was removed.
+/// was removed. With all the roles in `services` (collect is in none where no relay is to be read) it names none, so it
+/// starts what no row of a role names too, as the service `reader`: an `up` that is cut short leaves them all stopped
+/// (docs/spec/deploy.md#cut-short).
 pub fn start(services: &[Service]) -> String {
+    const UP: &str = "docker compose up -d --no-recreate";
+    let each = [Service::Census, Service::Maintain, Service::Serve];
+    if each.iter().all(|role| services.contains(role)) {
+        return UP.to_owned();
+    }
     let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
-    format!("docker compose up -d --no-recreate {}", names.join(" "))
+    format!("{UP} {}", names.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a start names the services that do not run; with every role in the list it names none, with collect and
+    // without it, so that it also starts what has no row. Source of truth: docs/spec/cli.md#repairs, the texts by hand.
+    #[test]
+    fn a_start_of_every_role_names_none() {
+        use Service::{Census, Collect, Maintain, Postgres, Serve};
+        for (services, names) in [
+            (&[Collect, Census, Maintain, Serve][..], ""),
+            (&[Census, Maintain, Serve], ""),
+            (&Service::ALL, ""),
+            (&[Collect, Census, Serve], " collect census serve"),
+            (&[Collect, Maintain], " collect maintain"),
+            (&[Postgres], " postgres"),
+        ] {
+            let want = format!("docker compose up -d --no-recreate{names}");
+            assert_eq!(start(services), want);
+        }
+    }
 }

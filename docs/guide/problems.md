@@ -30,6 +30,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | `not applied` stays after that | a file in `deploy/` was edited by hand | `docker compose restart` with the name of the role |
 | `cannot reach ClickHouse`, or `cannot reach PostgreSQL` | the database was stopped, or it cannot start | the commands under the error, in their order: the first starts it when it does not run, the last has the reason when it does not start |
 | `bigbrotr.toml has an error, and the roles run on without the edit` | a mistake in your last edit; nothing has stopped | `./bigbrotr config check` names the line; then apply |
+| `collect, census, maintain and serve do not run` | `docker compose up -d` ended too early: Ctrl-C, a closed terminal, a power loss | `docker compose up -d` again; nothing is lost |
 | a role restarts again and again | mostly too little memory for the relays | `./bigbrotr config check` names the need; raise `memory`, or take fewer relays |
 | live is more than 5 seconds behind | a slow disk, or one that other programs use | `./bigbrotr doctor --probe` measures it and says which. A disk that is too slow: move the data to an SSD, [The disk](disk.md#move) |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |

@@ -2,7 +2,7 @@ $ bigbrotr status
 verdict   fail
           RoleDown: collect status row 3600 s old, census status row 3660 s old,
           maintain status row 3720 s old, serve status row 3780 s old
-          fix: docker compose up -d --no-recreate collect census maintain serve
+          fix: docker compose up -d --no-recreate
           more: docker compose logs collect --tail 50
 collect   ○ stale     last tick 1 h ago, its last numbers:
                       0 of 1,812 relays answer · 1,641 connect now

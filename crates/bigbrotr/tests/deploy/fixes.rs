@@ -66,6 +66,10 @@ fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: 
         fix = found.clone().unwrap_or_default();
         found.is_some()
     });
+    if services.len() > 1 {
+        let verdict = answer(release, "status")["verdict"].clone();
+        assert_eq!(verdict["fix"], serde_json::json!([fix]), "{verdict}");
+    }
     let typed = release.command("sh", &["-c", &fix]).output().unwrap();
     text(&typed, &fix);
     until(&format!("{fix} ends the fault of {services:?}"), || {
@@ -87,13 +91,17 @@ fn installed() -> Release {
 
 /// Property: with the roles stopped, and with a role that ended with no clean stop, the first repair that the command
 /// prints, typed as printed in the install folder, ends that fault, and no container of the installation has another
-/// id: not one of an engine, whose start again ends every other role. Source of truth: the ids that Docker gives, and
+/// id: not one of an engine, whose start again ends every other role. With `reader` stopped beside the roles, as an
+/// `up` that is cut short leaves them (docs/spec/deploy.md#cut-short), the one repair of `status` and that of `doctor`
+/// are the same, and `reader` runs again too. Source of truth: the ids and the state that Docker gives, and
 /// docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = installed();
     let [(roles, command), ..] = STOPPED;
+    text(&release.compose(&["stop", "reader"]), "stop reader");
     ended_and_repaired(&release, "stop", roles, command);
+    assert_eq!(release.inspect("reader")["State"]["Running"], true);
     ended_and_repaired(&release, "kill", &["collect"], "status");
 }
 
