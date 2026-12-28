@@ -120,15 +120,16 @@ pub(super) fn draw(
     let mut paths = Vec::new();
     for (i, points) in points.iter().enumerate() {
         let class = colour(i, many);
+        let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
+        let (alone, joined): (Vec<&[Point]>, Vec<&[Point]>) = runs.partition(|run| run.len() == 1);
+        let path = |runs, area| path(runs, n, scale.top, area);
         if !many {
-            paths.push(Path::line(
-                format!("area {class}"),
-                path(points, n, scale.top, true),
-            ));
+            paths.push(Path::line(format!("area {class}"), path(&joined, true)));
         }
+        paths.push(Path::line(format!("line {class}"), path(&joined, false)));
         paths.push(Path::line(
-            format!("line {class}"),
-            path(points, n, scale.top, false),
+            format!("line alone {class}"),
+            path(&alone, false),
         ));
     }
     paths.retain(|path| !path.d.is_empty());
@@ -236,8 +237,8 @@ fn end_label(
 
 /// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point goes to
 /// itself, which the round cap of the stylesheet draws as a dot.
-fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
-    let piece = |run: &[Point]| {
+fn path(runs: &[&[Point]], n: usize, top: f64, area: bool) -> String {
+    let piece = |run: &&[Point]| {
         let mut places: Vec<(f64, f64)> = run
             .iter()
             .map(|p| (centre(p.k, n) * FIELD, FIELD - p.v / top * FIELD))
@@ -257,7 +258,7 @@ fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
             .collect();
         format!("M{}{}", places.join(" L"), if area { "Z" } else { "" })
     };
-    let pieces: Vec<String> = points.chunk_by(|a, b| a.k + 1 == b.k).map(piece).collect();
+    let pieces: Vec<String> = runs.iter().map(piece).collect();
     pieces.join(" ")
 }
 

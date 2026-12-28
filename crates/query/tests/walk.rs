@@ -334,7 +334,6 @@ async fn page_ends_at_its_bytes() {
                     items.len()
                 );
                 if let (Some(before), Some(next)) = (before, items.first())
-                    && !is_sorted
                     && f.relay.is_none()
                 {
                     let next = serde_json::to_vec(next).unwrap().len();

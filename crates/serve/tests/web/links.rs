@@ -191,7 +191,7 @@ fn out_of_place(tags: &[Tag]) -> Option<&Tag> {
 pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
     const ASIDE: [&str; 8] = ["head", "svg", "nav", "h1", "details", "form", "code", "pre"];
     let mut depth = 0;
-    let (mut href, mut is_answer) = (None, false);
+    let (mut href, mut is_answer, mut is_meaning) = (None, false, false);
     // each character with the link that it is a part of
     let mut seen: Vec<(char, Option<&str>)> = Vec::new();
     for tag in tags {
@@ -200,6 +200,9 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
             "/a" => href = None,
             "p" => is_answer = tag.is("ans") || tag.is("also") || tag.is("chart-y"),
             "/p" => is_answer = false,
+            // the closed text behind the "i" of a title: a sentence of the document, word for word
+            "div" if tag.is("pop") => is_meaning = true,
+            "/div" => is_meaning = false,
             name if ASIDE.contains(&name) => depth += 1,
             name if name
                 .strip_prefix('/')
@@ -213,7 +216,7 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
         if !["a", "/a", "span", "/span", "b", "/b", "code", "/code"].contains(&&*tag.name) {
             seen.push((' ', None));
         }
-        if depth == 0 && !is_answer {
+        if depth == 0 && !is_answer && !is_meaning {
             seen.extend(tag.text.replace('\u{a0}', " ").chars().map(|c| (c, href)));
         }
     }
