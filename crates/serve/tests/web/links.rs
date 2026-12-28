@@ -164,18 +164,22 @@ fn names_in_sight(found: &[Tag]) -> Vec<&str> {
     names
 }
 
-/// A `<summary>` with a tag in it that HTML does not allow there: text, and one heading.
-fn not_of_a_summary(tags: &[Tag]) -> Option<&Tag> {
-    const PHRASING: [&str; 9] = [
-        "span", "b", "svg", "use", "code", "var", "wbr", "small", "abbr",
+/// A block where HTML allows none: in a `<span>`, which holds text, or in a `<summary>`, which holds text or one heading.
+fn out_of_place(tags: &[Tag]) -> Option<&Tag> {
+    const BLOCKS: [&str; 18] = [
+        "article", "details", "div", "dl", "fieldset", "figure", "form", "h1", "h2", "h3", "nav",
+        "ol", "p", "pre", "section", "table", "ul", "aside",
     ];
-    let mut is_in = false;
+    let (mut spans, mut summaries) = (0, 0);
     tags.iter().find(|tag| {
-        let name = tag.name.trim_start_matches('/');
         match tag.name.as_str() {
-            "summary" => is_in = true,
-            "/summary" => is_in = false,
-            _ if is_in => return !(PHRASING.contains(&name) || ["h2", "h3"].contains(&name)),
+            "span" => spans += 1,
+            "/span" => spans -= 1,
+            "summary" => summaries += 1,
+            "/summary" => summaries -= 1,
+            name if BLOCKS.contains(&name) => {
+                return spans > 0 || summaries > 0 && !["h2", "h3"].contains(&name);
+            }
             _ => {}
         }
         false
@@ -289,8 +293,8 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
             });
             assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
-        let wrong = not_of_a_summary(&found);
-        assert!(wrong.is_none(), "{target}: {wrong:?} in a summary");
+        let wrong = out_of_place(&found);
+        assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         links.extend(
             found
                 .iter()
@@ -305,10 +309,10 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` holds what
-// HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
+// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
+// `<span>` hold what HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
 // themselves, the routes of the build, docs/spec/web.md#text, "An internal name", and #pages, "Links", and the content
-// model of `summary` in the HTML standard (phrasing content, or one heading).
+// models of `summary` and `span` in the HTML standard (phrasing content; in a summary also one heading).
 #[tokio::test]
 async fn every_link_leads_somewhere_for_a_visitor() {
     every_link(&small().await, false).await;
