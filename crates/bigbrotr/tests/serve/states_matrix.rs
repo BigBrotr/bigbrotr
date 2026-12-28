@@ -16,7 +16,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::conformance::{pairs, recorded, sha256, tick};
+use super::conformance::{again, is_late, pairs, recorded, sha256, tick};
 use super::one_count::words;
 use super::record::{self, DAY};
 use super::{installed, ops, page, serving};
@@ -188,6 +188,7 @@ async fn reads(name: &str) {
     let pairs = pairs(&event, &author, record::now_ms() / 1000);
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
+    let page = |ask: &str| again(|| page(addr, ask, &[&bearer]), |(.., body)| is_late(body));
     let mut wrong = String::new();
     for row in &matrix.page {
         let none = Case::default();
@@ -200,7 +201,7 @@ async fn reads(name: &str) {
                 .replace("{event}", &event)
                 .replace("{author}", &npub)
                 .replace("{nip11}", &sha256("bb"));
-            let (status, _, body) = page(addr, &ask, &[&bearer]);
+            let (status, _, body) = page(&ask);
             let text = words(&body);
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
@@ -220,9 +221,10 @@ async fn reads(name: &str) {
         };
         let pair = pairs.iter().find(|pair| pair.schema == document);
         let pair = pair.unwrap_or_else(|| panic!("{document} has a pair"));
-        let (status, _, body) = page(addr, &pair.path, &[&bearer]);
+        let (status, _, body) = page(&pair.path);
         let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
-        let (exit, out, err) = folder.run(&args, &env);
+        let is_cut = |(_, out, err): &(_, String, String)| is_late(out) || is_late(err);
+        let (exit, out, err) = again(|| folder.run(&args, &env), is_cut);
         let doc: Value = serde_json::from_str(&body).unwrap();
         let refused = case.refused.as_ref().or(row.refused.as_ref());
         let of = format!("{document} at {}", pair.path);

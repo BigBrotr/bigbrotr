@@ -8,8 +8,8 @@ use axum::extract::Path;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventDoc, EventPresence, EventRelay, GoneByCause, Missing, PresenceWord, Proof, RemovalCause,
-    Stored, TransitionState, UnknownByReason, UnknownReason,
+    EventDoc, EventPresence, EventRelay, GoneByCause, Missing, MissingWord, PresenceWord, Proof,
+    RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
@@ -125,7 +125,10 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
         // the presence stands at the W of live, or at the instant of the reader: history can be behind it
-        Some(p) => (q.data_time().await?.min(p.at_ms), None),
+        Some(p) => (
+            q.data_time().await?.min(p.at_ms),
+            (p.counts.relays == 0).then(uncounted),
+        ),
         None => (q.data_time().await?, Some(unrecorded(q, &doc).await?)),
     };
     let known = Beside {
@@ -151,7 +154,7 @@ struct Beside<'a> {
     is_all: bool,
     declared: &'a Declared,
     person: &'a Person,
-    /// Why the document has no presence.
+    /// Why no number says which relays had it.
     unrecorded: Option<Html>,
     as_of_ms: i64,
 }
@@ -218,6 +221,21 @@ async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
     let why: Reason = missing::reason(word, Origin::Record, &q.collection().await?);
     Ok(state::block("Which relays had it", word, &why))
+}
+
+/// In the place of `0 of 0 collected relays`: an import brought the event, and collect has read no relay.
+fn uncounted() -> Html {
+    let text = "this installation has read no relay up to this instant, and does not count those that an import names";
+    let why = Reason {
+        text: text.to_owned(),
+        fix: None,
+    };
+    state::block("Which relays had it", MissingWord::NotCollected, &why)
+}
+
+/// The presence that has a relay to count.
+fn with_relays(doc: &EventDoc) -> Option<&EventPresence> {
+    doc.presence.as_ref().filter(|p| p.counts.relays > 0)
 }
 
 /// `served 24`, a part of the line of the presence: its lens, its words, its count, the list of these relays.
@@ -826,8 +844,6 @@ impl<'a> EventPage<'a> {
             Some(FirstLive::After(delay)) => (Some(delay), None),
             other => (None, other),
         };
-        let presence = doc.presence.as_ref();
-        let is_imported = presence.is_some_and(|p| is_imported(doc, p));
         EventPage {
             page: Page {
                 title: format!("Event {} · kind {}", fmt::cut_id(id), kind.0),
@@ -850,17 +866,17 @@ impl<'a> EventPage<'a> {
                 ..base
             },
             title: title(&context, doc),
-            answer: presence.map(|p| answer(p, delay, is_imported)),
+            answer: with_relays(doc).map(|p| answer(p, delay)),
             person: known.person,
             kind,
             notice: notice(doc, view),
             unrecorded: known.unrecorded,
-            line: presence
-                .map(|p| line(p, &path, is_imported))
+            line: doc
+                .presence
+                .as_ref()
+                .map(|p| line(p, &path))
                 .unwrap_or_default(),
-            meter: (presence.filter(|_| !is_imported))
-                .map(meter)
-                .unwrap_or_default(),
+            meter: with_relays(doc).map(meter).unwrap_or_default(),
             writes: declared
                 .relays
                 .iter()
@@ -995,6 +1011,10 @@ impl<'a> EventPage<'a> {
         u64::try_from(self.gone_shown().len()).is_ok_and(|shown| shown < self.gone_count)
     }
 
+    fn has_relays(&self) -> bool {
+        with_relays(self.doc).is_some()
+    }
+
     fn tags_left(&self) -> usize {
         let all = self.doc.event.tags.as_ref().map_or(0, Vec::len);
         all.saturating_sub(self.tags.len())
@@ -1005,27 +1025,9 @@ impl<'a> EventPage<'a> {
     }
 }
 
-/// Each relay of the event is one that an import names. Nothing asked these relays, so none of them is absent and none is
-/// a collected one.
-fn is_imported(doc: &EventDoc, presence: &EventPresence) -> bool {
-    let c = &presence.counts;
-    let by = doc.sightings.as_ref().map(|s| &s.by_method);
-    by.is_some_and(|by| by.live + by.req + by.neg == 0) && c.served == c.relays
-}
-
 /// How many of the collected relays had it, and how long it took to come here.
-fn answer(presence: &EventPresence, delay: Option<Html>, is_imported: bool) -> Html {
+fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let c = &presence.counts;
-    if is_imported {
-        let relays = if c.served == 1 { "relay" } else { "relays" };
-        let answer = Answer {
-            value: fmt::number(c.served),
-            words: Html::text(&format!("{relays} had it, by an import")),
-            change: None,
-            also: Vec::new(),
-        };
-        return answer.into();
-    }
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         value: fmt::number(c.served + c.announced),
@@ -1102,20 +1104,17 @@ fn by_cause(by: &GoneByCause) -> Vec<(Option<&'static str>, u64)> {
 }
 
 /// The parts of the presence, which add up to the relays; a reason with no relay is left out.
-fn line(presence: &EventPresence, path: &str, is_imported: bool) -> Vec<Counted> {
+fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
     let c = &presence.counts;
     let at = fmt::rfc3339(presence.at_ms);
     let list = |word: &str| Some(format!("{path}?presence={word}&at={at}"));
-    let mut line = vec![Counted {
-        lens: Lens::Ok,
-        words: "served by",
-        count: c.served,
-        link: None,
-    }];
-    if is_imported {
-        return line;
-    }
-    line.extend([
+    let mut line = vec![
+        Counted {
+            lens: Lens::Ok,
+            words: "served by",
+            count: c.served,
+            link: None,
+        },
         Counted {
             lens: Lens::Open,
             words: "announced by",
@@ -1128,7 +1127,7 @@ fn line(presence: &EventPresence, path: &str, is_imported: bool) -> Vec<Counted>
             count: c.absent,
             link: list("absent").filter(|_| c.absent > 0),
         },
-    ]);
+    ];
     let unknown = reasons(&c.unknown_by_reason).into_iter();
     line.extend(unknown.filter(|(_, n)| *n > 0).map(|(why, count)| Counted {
         lens: Lens::Unknown,
@@ -1163,11 +1162,7 @@ fn meter(presence: &EventPresence) -> Html {
 
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
 fn description(doc: &EventDoc) -> String {
-    match &doc.presence {
-        Some(p) if is_imported(doc, p) => format!(
-            "An event of kind {} that an import brought here, stored on {}.",
-            doc.event.kind, doc.insert_day
-        ),
+    match with_relays(doc) {
         Some(p) => format!(
             "Served by {} and announced by {} of {} at {}.",
             fmt::count(p.counts.served),
@@ -1176,8 +1171,13 @@ fn description(doc: &EventDoc) -> String {
             fmt::day_of(p.at_ms)
         ),
         None => format!(
-            "An event of kind {}, stored on {}. Which relays had it was not recorded.",
-            doc.event.kind, doc.insert_day
+            "An event of kind {}, stored on {}. Which relays had it was not {}.",
+            doc.event.kind,
+            doc.insert_day,
+            match doc.presence {
+                Some(_) => "collected",
+                None => "recorded",
+            }
         ),
     }
 }

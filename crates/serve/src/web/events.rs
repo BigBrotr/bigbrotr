@@ -1105,7 +1105,8 @@ fn refused(
     let json = base.context.json(own.to(JSON, &[], &[]));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let adds = doc.fix.iter();
-    let status = base.context.to("/status", "");
+    let is_ops = base.context.reader.is_ops();
+    let status = base.context.to("/status", "").filter(|_| is_ops);
     let from = match e {
         ReadError::SearchBuilding { from, .. } => *from,
         _ => None,
@@ -1570,27 +1571,29 @@ mod tests {
         assert!(page.contains("the budget is"), "{page}");
     }
 
-    // Property: a refusal of a search speaks to a reader of the page: each change that it names is a link, a time is a day,
-    // and the search with the change has a range that is not empty. Source of truth: docs/spec/web.md#search.
+    // Property: a refusal of a search speaks to a reader of the page: a change that the page can make is a link, a time is a
+    // day, the search with the change has a range that is not empty, and only an operator is led to the status page. Source
+    // of truth: docs/spec/web.md#search and #access.
     #[test]
     fn a_search_that_waits_leads_on() {
         // 2026-11-28 14:03:11 UTC
         let from = 1_795_874_591;
-        let context = Context {
-            reader: Reader::Visitor,
-            mounted: super::super::pages().mounted(),
-            ..Context::default()
-        };
-        let page = |query: &str, e: ReadError| {
+        let page_of = |reader, query: &str, e: ReadError| {
+            let context = Context {
+                reader,
+                mounted: super::super::pages().mounted(),
+                ..Context::default()
+            };
             let address = address(query);
             let filter = Asked::of_parameters(address.0.clone(), 0).unwrap().filter;
             let form = Form::new(&address, &filter, READY);
             let base = Page {
-                context: context.clone(),
+                context,
                 ..Page::default()
             };
             refused(base, &address, &filter, form, e.problem(), &e).to_string()
         };
+        let page = |query: &str, e| page_of(Reader::Visitor, query, e);
         let building = |from| ReadError::SearchBuilding { progress: 41, from };
         for query in ["search=zebra&until=5", "search=zebra"] {
             let page = page(query, building(Some(from)));
@@ -1602,12 +1605,17 @@ mod tests {
             assert!(!words.contains("1795874591"), "{words}");
             assert!(page.contains("created from 2026-11-28 on"), "{page}");
         }
+        let again = "search again when the index is built";
         let none = page("search=zebra", building(None));
         assert!(!none.contains("bigbrotr status"), "{none}");
-        assert!(
-            none.contains("<a href=\"/status\">search again when the index is built</a>"),
-            "{none}"
-        );
+        assert!(none.contains(again) && !none.contains("/status"), "{none}");
+        let operator = Reader::Token {
+            ops: true,
+            public: true,
+        };
+        let none = page_of(operator, "search=zebra", building(None));
+        let link = format!("<a href=\"/status\">{again}</a>");
+        assert!(none.contains(&link), "{none}");
         let kinds = NoSearch::Kinds(KindRuns::readable());
         let kinds = page("search=zebra&kinds=7", ReadError::SearchUnavailable(kinds));
         assert!(

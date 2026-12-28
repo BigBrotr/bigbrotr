@@ -608,6 +608,23 @@ fn pair_list_complete() {
     assert_eq!(paired, table);
 }
 
+/// Whether an answer says that its time ended. While the shared server stalls, a read of 10 s says nothing else.
+pub(super) fn is_late(said: &str) -> bool {
+    said.contains("the time of the request ended")
+}
+
+/// The answer of `ask`, which is asked again while `is_none` says that it is none.
+pub(super) fn again<T>(ask: impl Fn() -> T, is_none: impl Fn(&T) -> bool) -> T {
+    let mut answer = ask();
+    for _ in 0..30 {
+        if !is_none(&answer) {
+            break;
+        }
+        answer = ask();
+    }
+    answer
+}
+
 /// Property: a command with `--json` and its request with an `ops` token give one document, byte for byte but for the
 /// escapes of the terminal, and each page after the first with the same cursor, to the last. Two answers of the command
 /// that are equal have the answer of the route between them, so what a role writes meanwhile is no difference. What is
@@ -625,30 +642,16 @@ async fn cli_equals_http() {
     .await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
-    // While the shared server stalls, a read of 10 s says nothing of its answer when its time ended: it is asked again.
-    let is_late = |said: &str| said.contains("the time of the request ended");
     let shown = |folder: &Folder, args: &[String]| {
         let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-        let mut out = folder.run(&args, &env);
-        for _ in 0..30 {
-            if !is_late(&out.2) {
-                break;
-            }
-            out = folder.run(&args, &env);
-        }
-        out
+        again(|| folder.run(&args, &env), |out| is_late(&out.2))
     };
     let page = |addr, path: &str, headers: &[&str]| {
-        let mut answer = page(addr, path, headers);
-        for _ in 0..30 {
-            // `busy`: the graph of the ranking is still on its way
-            let is_busy = answer.0 == 503 && answer.2.contains("problems#busy");
-            if !(answer.0 == 422 && is_late(&answer.2) || is_busy) {
-                break;
-            }
-            answer = page(addr, path, headers);
-        }
-        answer
+        // `busy`: the graph of the ranking is still on its way
+        let is_none = |(status, _, body): &(u16, String, String)| {
+            *status == 422 && is_late(body) || *status == 503 && body.contains("problems#busy")
+        };
+        again(|| page(addr, path, headers), is_none)
     };
     let same = |schema: &str, args: &[String], path: &str| {
         let mut last = None;

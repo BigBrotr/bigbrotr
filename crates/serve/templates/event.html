@@ -73,7 +73,7 @@
   <dt>arrivals kept</dt><dd class="w">{% if doc.presence.is_some() %}of every relay{% else %}no: which relays had it is not known{% endif %}</dd></dl>
 </section>
 </div>
-{%- if doc.presence.is_some() %}
+{%- if self.has_relays() %}
 <section class="group" id="provenance" aria-labelledby="h-provenance">
   <h2 id="h-provenance">Which relays had it</h2>
 <div class="grid">
