@@ -409,6 +409,9 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     if facts.public_without_proxy {
         doc.warn(public_without_proxy());
     }
+    if let Some(old) = facts.compose.as_deref().and_then(old_compose) {
+        doc.warn(old);
+    }
     doc.folders(&facts.folders);
     Ok(doc)
 }
@@ -441,6 +444,34 @@ fn public_without_proxy() -> Finding {
             "with a reverse proxy of your own, write its address in [serve] trusted_proxies".to_owned(),
         ],
     }
+}
+
+/// The first Compose plugin that stops the roles before it makes an engine again (docs/spec/deploy.md#compose).
+const COMPOSE: &str = "2.29.4";
+
+/// The warning of a Compose plugin before `COMPOSE` (docs/spec/cli.md#doctor). `found`: what `docker compose version
+/// --short` prints, also with the suffix of a distribution; a text that starts with no number says nothing.
+fn old_compose(found: &str) -> Option<Finding> {
+    let numbers = |version: &str| -> Vec<u32> {
+        version
+            .trim_start_matches('v')
+            .split(|c: char| !c.is_ascii_digit())
+            .map_while(|n| n.parse().ok())
+            .collect()
+    };
+    let version = numbers(found);
+    (!version.is_empty() && version < numbers(COMPOSE)).then(|| Finding {
+        key: "compose".to_owned(),
+        severity: Severity::Warning,
+        detail: format!(
+            "the Compose plugin is {found}, and {COMPOSE} is the first that stops the roles before it makes an engine \
+             again: with this one a change of memory stops ClickHouse under them, and collect has no clean stop"
+        ),
+        fix: vec![format!(
+            "take docker-compose-plugin {COMPOSE} or newer from the packages of Docker: \
+             https://docs.docker.com/engine/install/"
+        )],
+    })
 }
 
 /// `doctor` with the `Args` of a test.
@@ -1672,7 +1703,36 @@ impl Progress {
 
 #[cfg(test)]
 mod tests {
-    use super::{Invariant, invariant_finding};
+    use super::{Invariant, invariant_finding, old_compose};
+
+    // Property: a Compose plugin before 2.29.4 is a warning that names it, also with the `v` or the suffix of a
+    // distribution; that version, a newer one and a text that is no version give none. Source of truth: the versions
+    // here, in the forms that Docker, Debian, Ubuntu and Docker Desktop give them.
+    #[test]
+    fn an_old_compose_is_named() {
+        let named = |found| old_compose(found).map(|f| f.detail.contains(found));
+        for old in [
+            "2.29.3",
+            "v2.17.0",
+            "2.26.1-4",
+            "2.24.6+ds1-0ubuntu1~22.04.1",
+            "1.29.2",
+            "2.9.10",
+        ] {
+            assert_eq!(named(old), Some(true), "{old}");
+        }
+        for good in [
+            "2.29.4",
+            "2.29.7-desktop.1",
+            "2.30.0",
+            "v2.40.3",
+            "5.8.1",
+            "",
+            "dev",
+        ] {
+            assert_eq!(named(good), None, "{good}");
+        }
+    }
 
     // Property: a finding of a record check names the stored insert days above 0, up to five one by one, and above
     // five their count and the first. Source of truth: the days given here and `date -u` of each.

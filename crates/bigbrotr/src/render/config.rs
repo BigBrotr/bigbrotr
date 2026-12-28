@@ -648,9 +648,19 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     }
     let mut lines = vec![doc.apply.join(" && ")];
     let services: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
-    let mut roles = services.clone();
-    let collect = roles.contains(&"collect");
+    let engines = engines(&services);
+    let collect = services.contains(&"collect");
     let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
+    // Compose stops every role before it makes an engine again, and starts them after it.
+    let mut roles = services;
+    if !engines.is_empty() {
+        roles.clone_from(&engines);
+        roles.push(if stops {
+            "every other role"
+        } else {
+            "every role"
+        });
+    }
     if stops {
         roles.retain(|role| *role != "collect");
         lines.push("it stops collect, so no relay is read".to_owned());
@@ -661,10 +671,12 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             format!("{} and {last}", others.join(", "))
         };
-        // Only collect holds live sockets, and it waits for each engine.
-        let gap = if !engines(&services).is_empty() {
+        // Only collect holds live sockets.
+        let gap = if stops {
+            ""
+        } else if !engines.is_empty() {
             ": no relay is read until the engines answer again, and the gap is fetched again as req"
-        } else if collect && !stops {
+        } else if collect {
             ": live sockets close for a few seconds, and the gap is fetched again as req"
         } else {
             ""

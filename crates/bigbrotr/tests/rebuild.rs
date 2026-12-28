@@ -1593,9 +1593,9 @@ async fn statistics_reload_the_relay_map() {
     }
 }
 
-/// `bigbrotr <args>` with collect stopped, which must exit 0: what it printed. It runs in a directory of its own: an
-/// import writes its report below the current one. The run has a thread of its own, so another installation goes on beside
-/// it.
+/// `bigbrotr <args>`, with collect stopped or inside `beside_collect`, which must exit 0: what it printed. It runs in a
+/// directory of its own: an import writes its report below the current one. The run has a thread of its own, so another
+/// installation goes on beside it.
 async fn exits_0(db: &TempDb, args: &[&str]) -> String {
     let file = config(db, Some("1GB"));
     let dir = file.with_extension("dir");
@@ -1887,7 +1887,12 @@ async fn relay_map_undo() {
              VALUES (3, toDateTime64({INS} * 86400, 3, 'UTC'), 'active', 'alias', 'unknown', 2, 'operator')"
         );
         record::ch(db, &copied).await;
-        canon::daily(db.store(), SystemTime::now()).await.unwrap();
+        // The folder has the map of the decision: an export takes the loaded one.
+        let loaded = canon::daily(db.store(), SystemTime::now()).await.unwrap();
+        assert!(
+            matches!(loaded, canon::Daily::Reloaded { version: 1, .. }),
+            "{loaded:?}"
+        );
         let collect = db.store().collect_lock().await.unwrap();
         beside_collect(db, &collect, exits_0(db, &["export", "--out", &alias])).await;
         built(&folded, &alias, 2).await

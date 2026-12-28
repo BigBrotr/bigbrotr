@@ -1057,6 +1057,8 @@ From v0.3 `doctor` warns when the file is not applied to a running role, or when
 
 `doctor` warns `public mode without a proxy` when `[serve] access = "public"` while `COMPOSE_PROFILES` does not hold `proxy` and `[serve] trusted_proxies` is empty: TLS and the client address then rest on nothing in front of serve ([security.md#public-mode](security.md#public-mode), [deploy.md#public](deploy.md#public)). A warning, not a problem: exit 0 unless `--strict` (v0.6).
 
+`./bigbrotr doctor` warns, with the key `compose`, of a Compose plugin before 2.29.4, with the version that it found and the one to have: an older one stops an engine under its roles ([deploy.md#compose](deploy.md#compose)). It refuses nothing. The version comes from the wrapper, because no container sees Compose: a `doctor` that starts in another way does not know it and says nothing of it. Tests: `ops::doctor::tests::an_old_compose_is_named`, `cli::containers_of_their_own` (its case `doctor_names_an_old_compose`).
+
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
 
 `events_without_sighting` leaves out the events that a `prune --import` kept with no sighting, as collect can have received them with no trace, and no other event of their insert days ([data.md#prune-kept](data.md#prune-kept)). `doctor` says how many they are: the last line of `invariants` is `events kept by prune <n> (with no sighting, not counted)`, and the document has `"events_kept_by_prune": <n>` beside `invariants`. It is no fault and no warning, so it changes no exit code. With none, the item and the key are absent (v0.4).
@@ -1075,7 +1077,7 @@ At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at 
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)); the text has the `setup` line of `status` as its last line, and none when every part is set. `doctor` reads the gaps from its own environment, so it names them also before maintain has run, and counts none as a warning or a problem.
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, `--probe`, the bound of a run without it, detached parts, `parts`, `wrong_folders`, `setup`, backup, generated files, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, `--probe`, the bound of a run without it, detached parts, `parts`, `wrong_folders`, `setup`, `compose`, backup, generated files, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
 
 <a id="backup"></a>
 ## backup and restore
