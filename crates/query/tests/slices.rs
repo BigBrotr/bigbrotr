@@ -311,7 +311,8 @@ async fn a_relay_with_few_events_takes_few_statements() {
     assert!(estimates.count() <= 7, "{sent:?}");
 }
 
-// Property: the page of a relay reads and estimates no month that it has not reached, and finds the places of its events
+// Property: the page of a relay, alone or with another field, reads and estimates no month of `sightings` and of `events`
+// that it has not reached, and finds the places of its events
 // among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. The largest pages after each other
 // have all of them, for a reader with no token too. Source of truth: the first second of
 // the month before the newest event, `system.query_log`, as admin, with the granule of 1,024 rows of the DDL of `by_time`,
@@ -329,27 +330,35 @@ async fn a_relay_opens_the_months_that_its_page_reaches() {
     rebuild(&db, &ALL).await;
     merge(&db, &["by_time", "events"]).await;
     let q = query(&db).await;
-    let reads = Reads::from_now(&db).await;
-    let f = filter(r#"{"relay": "wss://r1.example.com", "limit": 99}"#);
-    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
-    assert_eq!(ids_of(&page), direct(&db, "1").await[..99]);
-    let sent = reads.all_so_far(&db).await;
-    let of_sightings: Vec<&Read> = sent
-        .iter()
-        .filter(|r| r.sql.contains("sightings"))
-        .collect();
-    assert!(of_sightings.len() >= 2, "{sent:?}");
-    for read in of_sightings {
-        let from = read.sql.split("created_at >= ").nth(1).unwrap();
-        let from: String = from.chars().take_while(char::is_ascii_digit).collect();
-        assert!(
-            from.parse::<u64>().unwrap() > end - 31 * 86_400,
-            "{}",
-            read.sql
-        );
+    let author = format!(r#", "authors": ["{A1}"]"#);
+    for field in ["", r#", "kinds": [1]"#, r#", "kinds": [1, 7]"#, &author] {
+        let reads = Reads::from_now(&db).await;
+        let f = filter(&format!(
+            r#"{{"relay": "wss://r1.example.com", "limit": 99{field}}}"#
+        ));
+        let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+        assert_eq!(ids_of(&page), direct(&db, "1").await[..99], "{field}");
+        let sent = reads.all_so_far(&db).await;
+        let of_months = |r: &&Read| {
+            r.sql.contains("sightings")
+                || r.sql.starts_with("EXPLAIN") && r.sql.contains("FROM events")
+        };
+        let of_months: Vec<&Read> = sent.iter().filter(of_months).collect();
+        assert!(of_months.len() >= 2, "{field}: {sent:?}");
+        for read in of_months {
+            let from = read.sql.split("created_at >= ").nth(1).unwrap();
+            let from: String = from.chars().take_while(char::is_ascii_digit).collect();
+            assert!(
+                from.parse::<u64>().unwrap() > end - 31 * 86_400,
+                "{field}: {}",
+                read.sql
+            );
+        }
+        if field.is_empty() {
+            let places = reads.of(&db, "by_time").await;
+            assert!((1..=3 * 1_024).contains(&rows(&places)), "{places:?}");
+        }
     }
-    let places = reads.of(&db, "by_time").await;
-    assert!((1..=3 * 1_024).contains(&rows(&places)), "{places:?}");
     let f = filter(r#"{"relay": "wss://r1.example.com", "limit": 500}"#);
     for q in [q, anonymous(&db).await] {
         let (mut got, mut after) = (Vec::new(), None);
