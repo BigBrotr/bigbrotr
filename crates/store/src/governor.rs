@@ -34,8 +34,12 @@ const MERGE_HOT: f64 = 0.9;
 const MERGE_CALM: f64 = 0.7;
 const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
-/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`): past it the jobs give way to live.
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
 pub const LIVE_LAG_S: f64 = 5.0;
+/// Past so many times the target the jobs give way to live, until it is back at the target (start value,
+/// docs/spec/flow.md#jobs-wait): a step that takes 15 s holds live back for less, and a wait after each one kept live
+/// late for longer in all.
+const GIVE_WAY_PAST: f64 = 3.0;
 /// The longest wait of the jobs for live at a stretch, and the part of it for which they then go on whatever live does
 /// (start values, docs/spec/flow.md#jobs-wait): so the jobs have a third of the time at least.
 const GIVE_WAY: Duration = Duration::from_mins(10);
@@ -227,8 +231,11 @@ pub struct GiveWay {
 }
 
 impl GiveWay {
-    /// Whether the jobs wait from the tick at `at` to the next one, with a live that is `late` or not.
-    pub fn tick(&mut self, at: SystemTime, late: bool) -> bool {
+    /// Whether the jobs wait from the tick at `at` to the next one, with a live that is `lag_s` seconds behind; `None`:
+    /// nobody knows.
+    pub fn tick(&mut self, at: SystemTime, lag_s: Option<f64>) -> bool {
+        let bound = if self.waits { 1.0 } else { GIVE_WAY_PAST };
+        let late = lag_s.is_some_and(|s| s > bound * LIVE_LAG_S);
         let last = self.at.replace(at);
         let since = last
             .and_then(|last| at.duration_since(last).ok())
@@ -873,9 +880,7 @@ impl Governor {
         }
         let live_lag_s = self.live_lag_s();
         let gave_way = self.give_way.waits;
-        let gives_way = self
-            .give_way
-            .tick(at, live_lag_s.is_some_and(|s| s > LIVE_LAG_S));
+        let gives_way = self.give_way.tick(at, live_lag_s);
         if gives_way != gave_way {
             let live_lag_s = live_lag_s.unwrap_or_default();
             match gives_way {

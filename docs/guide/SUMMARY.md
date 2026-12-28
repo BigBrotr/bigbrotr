@@ -39,6 +39,7 @@
 - [Configuration keys](reference/configuration.md)
 - [Alerts](alerts.md)
 - [Metrics](reference/metrics.md)
+- [HTTP API](reference/api.md)
 - [JSON documents](reference/schemas.md)
 - [API changes](reference/changes.md)
 - [Data dictionary](reference/dictionary.md)

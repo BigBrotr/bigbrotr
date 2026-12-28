@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
-use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, each_sliced, sliced};
+use bigbrotr_jobs::stats::run::{Cell, Session, Slice, Sliced, each_sliced, sliced};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
@@ -255,18 +255,22 @@ async fn a_heavy_second_costs_its_own_slice() {
         tables: &["events"],
         days: (day, day),
     };
-    let hours: Vec<Slice> = (0..5)
-        .map(|hour| Slice::new(T + 3_600 * hour, T + 3_600 * hour + 3_599))
+    let hours: Vec<Cell> = (0..5)
+        .map(|hour| Cell {
+            a: T + 3_600 * hour,
+            b: T + 3_600 * hour + 3_599,
+            n: AN_HOUR,
+        })
         .collect();
     let session = Session::open(job).await.unwrap();
-    each_sliced(job, &session, &[fill], &hours, AN_HOUR)
+    each_sliced(job, &session, fill, &hours, (AN_HOUR, AN_HOUR))
         .await
         .unwrap();
     let once = "SELECT count(), uniqExact(created_at, id) FROM blocks";
     assert_eq!(rig.read(once).await, ["4800 4800"]);
 
     let sent = sent(&rig, "blocks", 12).await;
-    let of = |hour: &Slice| -> Vec<i32> {
+    let of = |hour: &Cell| -> Vec<i32> {
         let in_it = sent
             .iter()
             .filter(|s| (hour.a..=hour.b).contains(&slice(&s.query).a));
@@ -559,30 +563,15 @@ async fn one_event_over_the_limit_fails_the_pass() {
     assert_eq!(rig.read(counts).await, ["4 4"]);
 }
 
-// Property: the parts of one second hold the rows that the whole second gives in each working table, with the cut at an
-// id that ends in a zero byte, and an id at each end of all ids. Source of truth: the pass in one slice.
-#[tokio::test]
-async fn parts_of_a_second_make_it_whole() {
-    let rig = Rig::new().await;
-    let cut = |last: u8| {
-        let mut id = [0xab; 32];
-        id[31] = last;
-        id
-    };
-    let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let events: Vec<Ev> = [LOWEST, cut(0), cut(1), HIGHEST]
-        .iter()
-        .map(|id| {
-            Ev::new(3, &hex32(1, 1), u64::MAX, &hex(*id), D)
-                .seen(2, "req", T + 9, D)
-                .tag(&["p"])
-        })
-        .collect();
-    rig.write(&events).await;
-    pass(&rig, rig.db.store()).await.unwrap();
-    let whole = working(&rig).await;
-    assert_eq!([8, 4, 4, 1], [0, 1, 2, 3].map(|t: usize| whole[t].len()));
+/// The body rows that `day_known` writes: those of the days before `D`.
+async fn known(rig: &Rig) -> Vec<String> {
+    let rows =
+        format!("SELECT created_at, hex(id), ins FROM day_bodies WHERE ins < {D} ORDER BY ALL");
+    rig.read(&rows).await
+}
 
+/// Makes each working table of the pass of `D` new, and the rows of `known` last, with what `send` does of its fill.
+async fn refill(rig: &Rig, send: impl AsyncFn(&Session, Sliced<'_>)) {
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
     let params = [
@@ -593,13 +582,19 @@ async fn parts_of_a_second_make_it_whole() {
         ("removed_sg", Vec::<u32>::new().into()),
         ("facets", true.into()),
         ("content", false.into()),
+        ("pairs", true.into()),
         ("sightings", "sightings".into()),
         ("canon", "canon".into()),
     ];
-    for table in ["day_pairs", "day_events", "day_new", "day_tags"] {
+    for (file, table) in [
+        ("day_pairs", "day_pairs"),
+        ("day_events", "day_events"),
+        ("day_new", "day_new"),
+        ("day_tags", "day_tags"),
+        ("day_known", "day_bodies"),
+    ] {
         place::renew(rig.db.store(), table).await.unwrap();
-        let sql =
-            std::fs::read_to_string(format!("{}/sql/{table}.sql", env!("CARGO_MANIFEST_DIR")));
+        let sql = std::fs::read_to_string(format!("{}/sql/{file}.sql", env!("CARGO_MANIFEST_DIR")));
         let fill = Sliced {
             target: Target::Working(table),
             sql: &sql.unwrap(),
@@ -607,21 +602,104 @@ async fn parts_of_a_second_make_it_whole() {
             tables: &["sightings", "events"],
             days: (day, day),
         };
-        let second = Slice::new(u64::MAX, u64::MAX);
-        for part in [
-            Slice {
-                j: cut(0),
-                ..second
-            },
-            Slice {
-                i: cut(1),
-                ..second
-            },
-        ] {
-            sliced(rig.job(), &session, fill, part).await.unwrap();
-        }
+        send(&session, fill).await;
     }
-    assert_eq!(working(&rig).await, whole);
+}
+
+// Property: the parts of one second hold the rows that the whole second gives in each working table, with the cut at an
+// id that ends in a zero byte, and an id at each end of all ids; an event known from the day before is in one part, once.
+// Source of truth: the pass in one slice, and the events written here.
+#[tokio::test]
+async fn parts_of_a_second_make_it_whole() {
+    let rig = Rig::new().await;
+    let cut = |last: u8| {
+        let mut id = [0xab; 32];
+        id[31] = last;
+        id
+    };
+    let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let event = |id: [u8; 32], ins: i32| {
+        Ev::new(3, &hex32(1, 1), u64::MAX, &hex(id), ins)
+            .seen(2, "req", T + 9, D)
+            .tag(&["p"])
+    };
+    let mut events: Vec<Ev> = [LOWEST, cut(0), cut(1), HIGHEST]
+        .map(|id| event(id, D))
+        .into();
+    events.extend([[1; 32], [0xfe; 32]].map(|id| event(id, D - 1)));
+    rig.write(&events).await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = (working(&rig).await, known(&rig).await);
+    assert_eq!([12, 6, 4, 1], [0, 1, 2, 3].map(|t: usize| whole.0[t].len()));
+    assert_eq!(whole.1.len(), 2);
+
+    let second = Slice::new(u64::MAX, u64::MAX);
+    let parts = [
+        Slice {
+            j: cut(0),
+            ..second
+        },
+        Slice {
+            i: cut(1),
+            ..second
+        },
+    ];
+    refill(&rig, async |session, fill| {
+        for part in parts {
+            sliced(rig.job(), session, fill, part).await.unwrap();
+        }
+    })
+    .await;
+    assert_eq!((working(&rig).await, known(&rig).await), whole);
+}
+
+// Property: an hour that the size cuts, whose rows do not lie evenly in its time, gives each working table the rows of one
+// slice; the slices follow each other with no key in two. One in three of the events is known from the day before, and two
+// share each second. Source of truth: the pass in one slice, the events written here, and `system.query_log`.
+#[tokio::test]
+async fn parts_of_an_hour_make_it_whole() {
+    const HOUR: u64 = T + 3_600;
+    let rig = Rig::new().await;
+    let events: Vec<Ev> = (0..60_u64)
+        .map(|n| {
+            // half of them in the first quarter of the hour
+            let at = HOUR + 4 * (n / 2) * (n / 2);
+            let id = hex32(u8::try_from(n * 4).unwrap(), n);
+            let ins = if n % 3 == 0 { D - 1 } else { D };
+            Ev::new(1, &hex32(1, n % 7), at, &id, ins)
+                .seen(2, "req", T + 9, D)
+                .tag(&["p"])
+        })
+        .collect();
+    rig.write(&events).await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = (working(&rig).await, known(&rig).await);
+    assert_eq!(
+        [whole.0[0].len(), whole.0[2].len(), whole.1.len()],
+        [120, 40, 20]
+    );
+    let one = sent(&rig, "day_pairs", 1).await.len();
+
+    // 40 bodies and 100 sightings of the day
+    let hour = [Cell {
+        a: HOUR,
+        b: HOUR + 3_599,
+        n: 140,
+    }];
+    refill(&rig, async |session, fill| {
+        let sizes = (20, 20);
+        each_sliced(rig.job(), session, fill, &hour, sizes)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!((working(&rig).await, known(&rig).await), whole);
+    let sent = sent(&rig, "day_pairs", one + 7).await;
+    let slices: Vec<Slice> = sent[one..].iter().map(|s| slice(&s.query)).collect();
+    assert!(slices.len() >= 7, "{slices:?}");
+    apart(&slices);
+    let ends = (slices[0].a, slices[slices.len() - 1].b);
+    assert_eq!(ends, (HOUR, HOUR + 3_599));
 }
 
 /// A fill of the table `blocks` with a row per event of its slice. The last row makes an array of `{last}` numbers for each
