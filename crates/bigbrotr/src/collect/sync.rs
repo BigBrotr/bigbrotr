@@ -43,7 +43,7 @@ pub(super) struct Came {
     /// The relay did not end it for good: a fault, a stop or a brake of this installation cut it, the window goes on by
     /// pages, or the next probe of the relay says how to ask it.
     pub(super) again: bool,
-    /// When it ended, Unix seconds.
+    /// When it ended, by the clock of the last plan, Unix seconds.
     pub(super) at: u64,
 }
 

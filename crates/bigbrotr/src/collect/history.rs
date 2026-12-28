@@ -2406,8 +2406,7 @@ impl Runner {
         // It can close NIP-77 alone: the next probe says so. A refused range of several months says nothing of the relay.
         let login = status == Status::RefusedAuth && e.method == Method::Neg && !of_length;
         if login {
-            let at = unix_s((self.setup.clock)());
-            self.logins.entry(run.relay).or_insert(at);
+            self.logins.entry(run.relay).or_insert(unix_s(self.now));
         }
         if let Part::Sync(id) = run.part
             && !matches!(retry, Some(Retry::Auth(_)))
@@ -2422,13 +2421,12 @@ impl Runner {
                 status,
                 covered: written,
                 again: ours || of_length || by_pages || login,
-                at: unix_s((self.setup.clock)()),
+                at: unix_s(self.now),
             };
             self.syncs.came(id, came);
             self.end_syncs().await;
         } else if status == Status::Refused {
-            let at = unix_s((self.setup.clock)());
-            self.syncs.refuses(run.relay, at);
+            self.syncs.refuses(run.relay, unix_s(self.now));
             self.end_syncs().await;
         }
         // A window of the operator is no pass: only an audit writes what the relay lost, and history asks no month twice.

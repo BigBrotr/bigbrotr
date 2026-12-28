@@ -23,7 +23,7 @@ use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::kept::Rests;
-use crate::windows::{Range, bottom, covered, covered_share, cut, second, starts, union, without};
+use crate::windows::{self, Range, bottom, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
 pub(crate) const DAY_S: u64 = 86_400;
@@ -172,11 +172,12 @@ struct Spans {
     failed: Vec<(u64, u64, String)>,
 }
 
-/// A canonical relay and a method, with the columns of `windows::starts`.
+/// A canonical relay and a method, with the sessions that a refusal ended and the columns of `windows::starts`.
 #[derive(Debug, Row, Deserialize)]
-struct Starts {
+struct Asked {
     relay: u32,
     method: String,
+    refused: u64,
     first: u64,
     failed: u64,
 }
@@ -373,35 +374,33 @@ impl Query {
             last = Some(place);
             page.push((rows, windows));
         }
+        let relays = page
+            .iter()
+            .filter_map(|(rows, _)| Some(rows.first()?.relay));
         // Only an open start asks where the history of each relay itself starts.
-        let starts = match since {
-            0 => {
-                let relays = page
-                    .iter()
-                    .filter_map(|(rows, _)| Some(rows.first()?.relay));
-                self.starts(relays, day, rest).await?
-            }
-            _ => Vec::new(),
+        let asked = self.asked(relays, day, since == 0, rest).await?;
+        let of = |relay: u32, method: Option<Method>| {
+            asked.iter().filter(move |s| {
+                s.relay == relay && method.is_none_or(|method| s.method == method.as_str())
+            })
         };
         let oldest = |windows: &Windows, relay: u32, method: Option<Method>| {
-            let of = starts.iter().filter(|s| {
-                s.relay == relay && method.is_none_or(|method| s.method == method.as_str())
-            });
+            let of = of(relay, method);
             let (first, failed) = of.fold((u64::MAX, u64::MAX), |(first, failed), s| {
                 (first.min(s.first), failed.min(s.failed))
             });
             failed.min(bottom(&windows.ok, first).unwrap_or(u64::MAX))
         };
 
-        let (mut items, mut ids) = (Vec::new(), BTreeMap::new());
+        let mut items = Vec::new();
         for (rows, windows) in page {
             let Some(Spans { relay, url, .. }) = rows.first() else {
                 continue;
             };
             let methods = rows.chunk_by(|a, b| a.method == b.method);
             let methods = methods.filter_map(|of| Some((of.first()?.method(), of)));
-            let methods = methods.map(|(method, of)| {
-                let windows = Windows::of(of, range)?;
+            let methods = methods.map(|(method, rows)| {
+                let windows = Windows::of(rows, range)?;
                 Ok(MethodCoverage {
                     method,
                     covered_share: covered_share(
@@ -411,10 +410,10 @@ impl Query {
                         range,
                     ),
                     windows: windows.list,
-                    refused: 0,
+                    refused: of(*relay, Some(method)).map(|s| s.refused).sum(),
                 })
             });
-            ids.insert(*relay, items.len());
+            let methods: Vec<MethodCoverage> = methods.collect::<Result<_, LookupError>>()?;
             items.push(RelayCoverage {
                 relay: url.clone(),
                 covered_share: covered_share(
@@ -424,76 +423,46 @@ impl Query {
                     range,
                 ),
                 windows: windows.list,
-                refused: 0,
-                methods: methods.collect::<Result<_, LookupError>>()?,
+                refused: methods.iter().map(|of| of.refused).sum(),
+                methods,
             });
-        }
-        for (relay, method, n) in self.refusals(ids.keys().copied(), day, rest).await? {
-            let Some(item) = ids.get(&relay).and_then(|i| items.get_mut(*i)) else {
-                continue;
-            };
-            let mut methods = item.methods.iter_mut();
-            if let Some(of) = methods.find(|of| of.method.as_str() == method) {
-                of.refused = n;
-                item.refused += n;
-            }
         }
         Ok((items, next))
     }
 
-    /// The sessions of each of `relays` and each method that ended with a refusal of the document, up to the insert day
-    /// `day`, but for those of the present state, which no coverage takes (docs/spec/statistics.md#coverage).
-    async fn refusals(
+    /// What the sessions of each of `relays` by each method say up to the insert day `day`, but for those of the present
+    /// state, which no coverage takes (docs/spec/statistics.md#coverage): how many ended with a refusal of the document,
+    /// and with `starts` where the history of the relay starts, which reads every session of it.
+    async fn asked(
         &self,
         relays: impl Iterator<Item = u32>,
         day: u16,
+        starts: bool,
         rest: Rest,
-    ) -> Result<Vec<(u32, String, u64)>, LookupError> {
+    ) -> Result<Vec<Asked>, LookupError> {
         let ids: Vec<String> = relays.map(|id| id.to_string()).collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
-        let sql = format!(
-            "WITH addresses AS ( \
-               SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical \
-               FROM bigbrotr.relays FINAL WHERE canonical IN ({})) \
-             SELECT a.canonical, toString(s.method) AS method, uniqExact(s.id) \
-             FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
-             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') \
-               AND s.status IN ('refused_auth', 'refused_size', 'refused_age') \
-               AND NOT JSONExtractBool(s.filter, 'present') \
-               AND s.ins <= {day} GROUP BY a.canonical, method",
-            ids.join(", ")
-        );
-        self.read(&sql, "refusals of the relays", rest).await
-    }
-
-    /// Where the history of each of `relays` starts by each method, up to the insert day `day` (`windows::starts`).
-    async fn starts(
-        &self,
-        relays: impl Iterator<Item = u32>,
-        day: u16,
-        rest: Rest,
-    ) -> Result<Vec<Starts>, LookupError> {
-        let ids: Vec<String> = relays.map(|id| id.to_string()).collect();
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
+        let refused = "s.status IN ('refused_auth', 'refused_size', 'refused_age')";
         let sql = format!(
             "WITH addresses AS ( \
                SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical \
                FROM bigbrotr.relays FINAL WHERE canonical IN ({})), \
                JSONExtract(filter, 'Tuple(since UInt64, until UInt64)') AS f \
-             SELECT a.canonical AS relay, toString(s.method) AS method, {} \
+             SELECT a.canonical AS relay, toString(s.method) AS method, uniqExactIf(s.id, {refused}) AS refused, {} \
              FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
-             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') AND s.status != 'open' \
-               AND JSONHas(filter, 'until') AND NOT JSONExtractBool(filter, 'present') \
-               AND s.ins <= {day} GROUP BY a.canonical, method",
+             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') AND {} \
+               AND NOT JSONExtractBool(filter, 'present') AND s.ins <= {day} GROUP BY a.canonical, method",
             ids.join(", "),
-            starts()
+            windows::starts(),
+            if starts {
+                "s.status != 'open'"
+            } else {
+                refused
+            }
         );
-        self.read(&sql, "starts of the history of the relays", rest)
-            .await
+        self.read(&sql, "sessions of the relays", rest).await
     }
 
     /// The months that history asks for at the end of the insert day `day` and `f` allows, the newest first. With

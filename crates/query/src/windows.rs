@@ -36,10 +36,11 @@ pub(crate) fn covered_share(
 /// operator asked (docs/spec/collect.md#relay-sync) can lie anywhere, so it says neither. `f` is the `since` and the
 /// `until` of the filter.
 pub(crate) fn starts() -> String {
+    let none = u64::MAX;
+    let own = format!("JSONHas(filter, 'until') AND NOT {SYNC}");
     format!(
-        "min(if(t_from < t_to AND NOT {SYNC}, t_from, {none})) AS first, \
-         min(if((f.since < t_from OR t_to <= f.until) AND NOT {SYNC}, f.since, {none})) AS failed",
-        none = u64::MAX
+        "min(if({own} AND t_from < t_to, t_from, {none})) AS first, \
+         min(if({own} AND (f.since < t_from OR t_to <= f.until), f.since, {none})) AS failed"
     )
 }
 
