@@ -2024,6 +2024,7 @@ fn each_hold_has_its_fix() {
         next_quota_ms: Some(NOW + 86_400_000),
     });
     let memory = "a higher memory under [resources] in bigbrotr.toml";
+    let of_collect = "a higher memory under [resources] or collect under [resources.memory_parts] in bigbrotr.toml";
     for (input, edit) in [
         (Input::Parts, Some(memory)),
         (Input::Merges, Some(memory)),
@@ -2031,8 +2032,8 @@ fn each_hold_has_its_fix() {
         (Input::Chain, Some(memory)),
         (Input::Wanted, None),
         (Input::Disk, None),
-        (Input::Cold, Some(memory)),
-        (Input::Memory, Some(memory)),
+        (Input::Cold, Some(of_collect)),
+        (Input::Memory, Some(of_collect)),
         (
             Input::Transfer,
             Some("A higher transfer_per_month in bigbrotr.toml"),

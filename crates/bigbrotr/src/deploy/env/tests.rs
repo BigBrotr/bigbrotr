@@ -7,6 +7,10 @@ use crate::date::Date;
 /// its `.env`, on a machine of `machine` cores.
 fn plan_of(keys: &str, env: &str, machine: u64) -> Result<Plan, Refusal> {
     let text = format!("[collect]\nrelays = [\"wss://relay.example.com\"]\n{keys}\n");
+    plan_of_file(text, env, machine)
+}
+
+fn plan_of_file(text: String, env: &str, machine: u64) -> Result<Plan, Refusal> {
     let list = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.example.com  # 0.178 1\n";
     let seeds = crate::config::seeds::parse(list).unwrap();
     let checked = crate::config::check_text(text, Date::new(2026, 12, 23).unwrap(), &seeds);
@@ -94,6 +98,65 @@ fn a_global_option_moves_no_command() {
             }
         }
     }
+}
+
+/// Property: the limits of ClickHouse and collect in `.env` are those of the table by the relays, at each size and each
+/// number of relays, and those of the other services are the same at all of them. A `clickhouse` by hand keeps its part,
+/// and collect has what the table says. Source of truth: the tables of docs/spec/config.md#shares.
+#[test]
+fn memory_goes_where_it_is_used() {
+    let spec = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/spec/config.md"
+    ))
+    .unwrap();
+    let (_, table) = spec.split_once("<a id=\"parts-by-relays\"></a>").unwrap();
+    let rows: Vec<Vec<&str>> = table
+        .lines()
+        .skip(4)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+        .collect();
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    let list = |n: usize| {
+        let urls = (0..n).map(|i| format!("\"wss://r{i}.example.com\""));
+        format!("[{}]", urls.collect::<Vec<_>>().join(", "))
+    };
+    let relays = [list(1), list(100), list(2_000), "\"discovered\"".to_owned()];
+    let limits = |relays: &str, memory: &str, by_hand: &str| {
+        let text = format!(
+            "[collect]\nrelays = {relays}\n[resources]\nmemory = {memory}\n{by_hand}\n[search]\nenabled = false\n"
+        );
+        let plan = plan_of_file(text, "", 4).unwrap_or_else(|r| panic!("{memory}: {}", r.what));
+        [
+            "CLICKHOUSE",
+            "COLLECT",
+            "POSTGRES",
+            "SERVE",
+            "CENSUS",
+            "MAINTAIN",
+        ]
+        .map(|service| {
+            let (_, rest) = plan.env.split_once(&format!("{LIMIT}{service}=")).unwrap();
+            let bytes: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            bytes.parse::<u64>().unwrap()
+        })
+    };
+    let gb = |bytes: u64| crate::render::form::gb(bytes);
+    for row in &rows {
+        let memory = row[0].trim_matches('`');
+        for (relays, want) in relays.iter().zip(&row[1..]) {
+            let [clickhouse, collect, others @ ..] = limits(relays, memory, "");
+            assert_eq!(format!("{} + {} GB", gb(clickhouse), gb(collect)), *want);
+            assert_eq!(others, [256 << 20, 256 << 20, 128 << 20, 64 << 20]);
+        }
+    }
+    let by_hand = "memory_parts = { clickhouse = \"9GB\" }";
+    let [clickhouse, collect, ..] = limits(&relays[1], "\"64GB\"", by_hand);
+    assert_eq!(
+        (gb(clickhouse), gb(collect)),
+        ("9.00".into(), "1.16".into())
+    );
 }
 
 /// Property: a change that gives an engine another start changes the hash of that engine, so `status` names it as not

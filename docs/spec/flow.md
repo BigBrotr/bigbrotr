@@ -156,27 +156,27 @@ rule           sockets held ≥ history floor, else config check error
 
 The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memory to the container: an error here is an OOM, not a slowdown. collect measures its memory on the cgroup (`memory.current`), never on RSS.
 
-**How the collector share is split.** One key holds the memory of the whole stack (`memory`). Each service gets what its work needs, 2.87 GB together, and the rest goes to ClickHouse (69%) and to the collector (31%; [config.md#shares](config.md#shares)). Inside the collector share:
+**How the collector share is split.** One key holds the memory of the whole stack (`memory`). Each service gets what its work needs, 2.87 GB together, and the rest goes to ClickHouse (69%) and to the collector (31%, up to what its relays use; [config.md#shares](config.md#shares)). Inside the collector share:
 
 | | Small machine | Whole network, default | Load test machine |
 |---|---|---|---|
 | memory · active relays · `bandwidth` | 3 GB · 20 (`seeds:20`) · 5 MB/s | 7 GB · 1,812 · 5 MB/s | 24 GB · 2,000 · 20 MB/s |
 | sockets: live + history pool | 20 + 20 = 40 | 1,812 + 400 = 2,212 | 2,000 + 1,600 = 3,600 |
-| collector share: 786 MB + 31% × (memory − 2.87 GB) | 0.83 GB | 2.07 GB | 7.34 GB |
+| collector share: 786 MB + 31% × (memory − 2.87 GB), up to [its most](config.md#collect-most) | 0.83 GB | 2.07 GB | 3.27 GB |
 | socket reserve: sockets × 464 KiB | 0.02 GB | 1.05 GB | 1.71 GB |
 | message pool | 0.07 GB | 0.07 GB | 0.07 GB |
 | working memory (runtime, parsing, epoch buffers) | 0.50 GB | 0.50 GB | 0.50 GB |
-| **rest, in eighths** | 0.24 GB | 0.45 GB | 5.06 GB |
-| dedupe map: 1/8 ([collect.md#dedupe-map](collect.md#dedupe-map)) | 30 MB | 56 MB | 632 MB |
-| ids that it holds, at 64 B an id | 0.47 M | 0.88 M | 9.9 M |
-| live pool: 1/8 | 30 MB | 56 MB | 632 MB |
-| history cap: 2/8 | 60 MB | 112 MB | 1265 MB |
-| cold buffers: 1/8 | 30 MB | 56 MB | 632 MB |
-| cold per relay, in each lane: 1/16 of the cold buffers, from 2 MiB to 32 MB | 2.1 MB | 3.5 MB | 32 MB |
-| lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 632 MB |
-| lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 1265 MB |
+| **rest, in eighths** | 0.24 GB | 0.45 GB | 0.99 GB |
+| dedupe map: 1/8 ([collect.md#dedupe-map](collect.md#dedupe-map)) | 30 MB | 56 MB | 124 MB |
+| ids that it holds, at 64 B an id | 0.47 M | 0.88 M | 1.9 M |
+| live pool: 1/8 | 30 MB | 56 MB | 124 MB |
+| history cap: 2/8 | 60 MB | 112 MB | 248 MB |
+| cold buffers: 1/8 | 30 MB | 56 MB | 124 MB |
+| cold per relay, in each lane: 1/16 of the cold buffers, from 2 MiB to 32 MB | 2.1 MB | 3.5 MB | 7.7 MB |
+| lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 124 MB |
+| lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 248 MB |
 
-R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
+R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` up to the most of collect, and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
 
 ```
 $ bigbrotr config check
@@ -197,7 +197,7 @@ A `connections` number that the share cannot hold is an error, not a warning ([c
 |---|---|---|---|---|
 | Small machine, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 30 MB |
 | Whole network, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 56 MB |
-| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 632 MB |
+| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 124 MB |
 
 Counting what stays in RAM needs about 10 MB at 10 × live. The rest of the pool is time: while the chain waits for a slow disk the rows of live stay in RAM, and the pool of the whole network holds those of about 90 s at 1 × live (computed: 38 MB at 116 new events/s × 2,500 B and 2,555 known copies/s × 48 B).
 

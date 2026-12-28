@@ -1121,8 +1121,8 @@ fn relays_file(name: &str, n: usize, memory: &str, connections: Option<usize>) -
 
 /// Property: a file is refused for its collect share only when `connections` is above the socket room, whatever the
 /// relays and the memory; each fix that the error names passes once applied, and one socket more than the largest it
-/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (2,084), and its rule
-/// for a `connections` number.
+/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (2,084, and 633 for
+/// the most of collect with one relay), and its rule for a `connections` number.
 #[test]
 fn connections_above_the_room_are_refused() {
     let pass = |name: &str, relays: usize, memory: &str, connections: Option<usize>| {
@@ -1149,8 +1149,32 @@ fn connections_above_the_room_are_refused() {
             .parse()
             .unwrap()
     };
-    pass("room", 1, "6GB", Some(2_084));
-    assert_eq!(room(&refused(1, "6GB", 2_085)), 2_084);
+    // The memory that the message names, or the part of collect by hand, holds `n` sockets.
+    let pass_fixed = |message: &str, relays: usize, memory: &str, n: usize| {
+        let named_memory = named(message, "memory >= \"").map(|gb| gb + "GB");
+        let part = named(message, "collect = \"");
+        assert!(
+            named_memory.is_some() || part.is_some(),
+            "no fix: {message}"
+        );
+        let path = relays_file(
+            "memory",
+            relays,
+            named_memory.as_deref().unwrap_or(memory),
+            Some(n),
+        );
+        if let Some(gb) = part {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let part = format!("memory_parts = {{ collect = \"{gb}GB\" }}\n");
+            std::fs::write(&path, text + &part).unwrap();
+        }
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 0, "{message}: {doc}");
+    };
+    for (relays, x) in [(2_000, 2_084), (1, 633)] {
+        pass("room", relays, "6GB", Some(x));
+        assert_eq!(room(&refused(relays, "6GB", x + 1)), x);
+    }
     for memory in ["3GB", "9GB", "16GB"] {
         for relays in [1, 528, 4_000] {
             pass("auto", relays, memory, None);
@@ -1159,18 +1183,15 @@ fn connections_above_the_room_are_refused() {
             let x = room(&m);
             pass("conn", relays, memory, Some(x));
             refused(relays, memory, x + 1);
-            let gb = named(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
-            pass("memory", relays, &format!("{gb}GB"), Some(12_000));
+            pass_fixed(&m, relays, memory, 12_000);
         }
     }
-    // The need of these sockets is near `u64::MAX` bytes: the memory named is exact, and passes.
+    // The need of these sockets is near `u64::MAX` bytes: the part named is exact, and passes.
     let n = 313_000_000_000;
-    let m = refused(6, "6GB", n);
-    let gb = named(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
-    pass("memory", 6, &format!("{gb}GB"), Some(n));
-    // 2 × 10^13 sockets need more than `u64::MAX` bytes: no memory holds them, so the error names none.
+    pass_fixed(&refused(6, "6GB", n), 6, "6GB", n);
+    // 2 × 10^13 sockets need more than `u64::MAX` bytes: nothing holds them, so the error names no memory and no part.
     let m = refused(6, "16GB", 20_000_000_000_000);
-    assert!(!m.contains("memory >="), "{m}");
+    assert!(!m.contains("memory >=") && !m.contains("collect ="), "{m}");
     pass("room", 6, "16GB", Some(room(&m)));
 }
 
@@ -2343,10 +2364,59 @@ fn memory_follows_the_registry() {
         );
     }
     assert_eq!(rules("memory = \"5GB\"", 20, url.clone()), []);
-    let by_hand = rules("memory = \"3GB\"\nconnections = 100", 20, url);
+    let by_hand = rules("memory = \"3GB\"\nconnections = 100", 20, url.clone());
     assert!(
         by_hand.iter().all(|(rule, _)| rule != "registry-relays"),
         "{by_hand:?}"
+    );
+
+    // 12,000 relays: 12,400 sockets of 464 KiB and 0.77 GB beside them are 6.66 GB, and the most of collect is 5.97 GB.
+    runtime.block_on(async {
+        let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+                   SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
+                   FROM generate_series(1001, 12000) g";
+        db.postgres().execute(sql, &[]).await.unwrap();
+    });
+    let named = rules("memory = \"64GB\"", 20, url.clone());
+    let [(rule, message)] = &named[..] else {
+        panic!("{named:?}");
+    };
+    assert_eq!(rule, "registry-relays");
+    assert!(
+        message.contains("12,000 active relays, and the collect part is 5.97 GB at most, which holds 10,946 sockets")
+            && message.contains(" Write collect = \"7GB\" in [resources.memory_parts], with memory >= \"10GB\""),
+        "{message}"
+    );
+    let part = "memory = \"64GB\"\nmemory_parts = { collect = \"7GB\" }";
+    assert_eq!(rules(part, 20, url), []);
+}
+
+/// Property: with `clickhouse` by hand the memory that no service takes has a note that says how much it is and which key
+/// gives it to whom; with every part `"auto"` there is none. Source of truth: docs/spec/config.md#shares, point 4, by
+/// hand: 64 GB less 9 GB, less the 0.74 GB of the four other services, less the most of collect for one relay, 1.07 GB.
+#[test]
+fn memory_of_no_service_is_named() {
+    let notes = |resources: &str| {
+        let text = format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"64GB\"\n{resources}"
+        );
+        let (code, doc) = check(&file("unused-memory", &text), &[]);
+        assert_eq!(code, 0, "{doc}");
+        let notes = doc["notes"].as_array().unwrap().clone();
+        notes
+            .into_iter()
+            .filter(|n| n.as_str().unwrap().contains("go to no service"))
+            .collect::<Vec<Value>>()
+    };
+    assert_eq!(notes(""), Vec::<Value>::new());
+    let named = notes("memory_parts = { clickhouse = \"9GB\" }\n");
+    let [Value::String(note)] = &named[..] else {
+        panic!("{named:?}");
+    };
+    assert!(
+        note.starts_with("53.19 GB of memory go to no service: clickhouse is set by hand")
+            && note.contains("clickhouse = \"auto\""),
+        "{note}"
     );
 }
 

@@ -1282,10 +1282,10 @@ mod tests {
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
     // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
     // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
-    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, 1.25 GiB and 69 % of
-    // what `memory` has above the needs of all, 2,866,489,088: 1,342,177,280 + (6 × 10^9 − 2,866,489,088) × 0.69 =
-    // 3,504,299,809, and 15,924,299,809 for 24 GB, by hand; the cores of docs/spec/config.md#cores; the files written
-    // here.
+    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, by hand: `memory` less
+    // the 738,197,504 of the four other services and the part of collect. That is its most for one relay, 1,068,059,136,
+    // and for the discovered ones at 6 GB 786,114,304 and 31% of the 3,133,510,912 above the needs of all; the cores of
+    // docs/spec/config.md#cores; the files written here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1311,17 +1311,17 @@ mod tests {
             (
                 "6gb",
                 format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Ok(3_504_299_809),
+                Ok(4_193_743_360),
             ),
             (
                 "24gb",
                 format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Ok(15_924_299_809),
+                Ok(22_193_743_360),
             ),
             (
                 "own",
                 "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(3_504_299_809),
+                Ok(3_504_299_810),
             ),
             (
                 "small",

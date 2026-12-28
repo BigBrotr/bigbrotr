@@ -21,6 +21,8 @@ use crate::status::stages::{
 const OWN: &str = "bigbrotr status history";
 /// The key of the memory of every service.
 const MEMORY: &str = "memory under [resources]";
+/// The key of the memory of collect alone: beyond its most a higher `memory` gives it nothing.
+const OF_COLLECT: &str = "collect under [resources.memory_parts]";
 /// The column of the values of the limits, after an indent of two spaces.
 const VALUE: usize = 14;
 /// A value that the last tick did not read (docs/spec/api.md#res-status).
@@ -307,6 +309,12 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
                 Raise(key) if !raise.contains(key) => raise.push(key),
                 Raise(_) => {}
             }
+        }
+        if [Input::Cold, Input::Memory]
+            .iter()
+            .any(|i| doc.held_by.contains(i))
+        {
+            raise.push(OF_COLLECT);
         }
         let mut more = String::new();
         if !raise.is_empty() {

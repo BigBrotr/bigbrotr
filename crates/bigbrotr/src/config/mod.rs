@@ -67,7 +67,7 @@ use derived::Load;
 pub(crate) use derived::{
     AS_THE_LARGEST, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout,
     MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list,
-    census_gap, need, sockets_of_need, whole_gb,
+    by_hand, census_gap, need, room, sockets_of_need, whole_gb,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -253,6 +253,10 @@ impl Config {
             relay: self.serve.surfaces.contains(&Surface::Relay),
             places: self.census.geo_database.is_some() || self.census.asn_database.is_some(),
             collects: self.collects(),
+            most: derived::most(match &self.relays {
+                Relays::Discovered => derived::DISCOVERED,
+                Relays::Listed(list) => u64::try_from(list.len()).unwrap_or(u64::MAX),
+            }),
             parts: self.memory_parts,
         }
     }
@@ -2363,7 +2367,11 @@ pub(crate) mod tests {
             let memory = (first(inputs[0]) * 1e9) as u64;
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
-            let split = Split::of(memory, &Layout::default());
+            let layout = Layout {
+                most: derived::most(relays),
+                ..Layout::default()
+            };
+            let split = Split::of(memory, &layout);
             let c = Collect::of(split.collect, relays, Some(bandwidth), Connections::Auto);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];
