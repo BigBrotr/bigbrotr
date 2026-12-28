@@ -19,8 +19,8 @@ pub const PAGE_MAX: usize = 5_000;
 /// The least count that the next walks keep as the cut of a relay: in a window of a few events, an old event that comes
 /// between two requests gives equal counts too. A walk finds a smaller cut again in two answers.
 const CUT_MIN: usize = 20;
-/// The p95 event size of a relay that has no measurement: a request reserves this many bytes per event it can get
-/// (docs/spec/flow.md#permits, item 3).
+/// The least that a request reserves for each event it can get, and what a page reserves at a relay that has brought none
+/// yet (docs/spec/flow.md#permits, item 3).
 pub const EVENT_BYTES_START: usize = 2_500;
 /// A spot check of the walked stretch goes out after so many pages, or so many events, whichever comes first
 /// (docs/spec/collect.md#spot-checks, start values).
