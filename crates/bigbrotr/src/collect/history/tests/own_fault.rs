@@ -5,6 +5,7 @@ use bigbrotr_net::socks::Proxy;
 
 use super::asks::{next_report, runner_over, write_class};
 use super::*;
+use crate::collect::stages::Wait;
 
 const NOVEMBER: Window = Window {
     t_from: NOV_1,
@@ -66,6 +67,10 @@ async fn fails(
     let soon = START_S * 1_000 + 1;
     let [sessions, probes] = [&runner.ladder, &runner.unreached].map(|l| l.waits(relay, soon));
     assert_eq!(sessions, probes, "{relay:?}");
+    // `status` says it so too (docs/spec/flow.md#history-progress).
+    let said = if sessions { Wait::Relay } else { Wait::Fault };
+    let now_ms = i64::try_from(soon).unwrap();
+    assert_eq!(runner.wait_of(relay, false, None, now_ms), Some(said));
     (status, sessions)
 }
 

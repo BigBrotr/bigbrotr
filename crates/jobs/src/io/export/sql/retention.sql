@@ -1,5 +1,6 @@
 -- The horizons whose window overlaps the filter, of the insert days up to a cut: the columns of `bb.retention`
--- (docs/spec/data.md#views). A horizon has no kind: the filter on kinds takes no row out, as with the sessions.
+-- (docs/spec/data.md#views), but for `kind`, which the view of a folder reads from `kinds_skipped`. The filter on kinds
+-- takes no row out, as with the sessions.
 WITH
   (SELECT (groupArray(id), groupArray(url)) FROM (
 {{urls}}
