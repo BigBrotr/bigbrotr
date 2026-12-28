@@ -144,6 +144,12 @@ impl Groups {
     }
 }
 
+/// Those of `kinds` that are in `list`.
+pub(super) fn among(list: &[Kind], kinds: &[u16]) -> Vec<u16> {
+    let is_in = |kind: &u16| list.contains(&Kind(*kind));
+    kinds.iter().copied().filter(is_in).collect()
+}
+
 /// The NIPs of the registry, in the order of their words.
 pub(super) fn nips() -> Vec<&'static str> {
     let nips: BTreeSet<&str> = LINES.iter().map(|line| line.nip).collect();

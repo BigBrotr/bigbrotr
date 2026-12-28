@@ -5,7 +5,6 @@
 # Cargo.lock of this checkout at its version, and names by their checksums the toolchain of its Dockerfile, the binaries
 # that the archives hold and the images. With COMMIT also the origin: GitHub holds an attestation of each file and of the
 # two images that release.yml of this repository signed for that commit. Exit 1 names each thing that does not hold.
-# Not checked: demo.tar.gz, which is attached by hand after the run (docs/spec/web.md#demo).
 set -eu
 [ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: release-verify DIR VERSION [COMMIT]" >&2; exit 2; }
 version=$2 commit=${3:-} failed=0 root=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -24,7 +23,7 @@ for file in $files; do [ -s "$file" ] || no "$file is missing"; done
 
 sha256sum -c --quiet SHA256SUMS >&2 || no "a file does not fit SHA256SUMS"
 for file in *; do
-  case $file in SHA256SUMS | demo.tar.gz) continue ;; esac
+  [ "$file" != SHA256SUMS ] || continue
   awk -v file="$file" '$2 == file { found = 1 } END { exit !found }' SHA256SUMS || no "SHA256SUMS does not name $file"
 done
 
@@ -62,7 +61,7 @@ if [ -n "$commit" ]; then
     gh attestation verify "$1" --repo BigBrotr/bigbrotr --source-digest "$commit" \
       --signer-workflow BigBrotr/bigbrotr/.github/workflows/release.yml > /dev/null || no "no signed origin of $1"
   }
-  for file in *; do [ "$file" = demo.tar.gz ] || signed "$file"; done
+  for file in *; do signed "$file"; done
   for one in "$tag" "$runtime"; do
     name=${one%@*}
     case ${name##*/} in *:*) name=${name%:*} ;; esac

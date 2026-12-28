@@ -39,7 +39,7 @@ writes (below) has a second one of its own.
 
 It publishes nothing. Two things are there for the person who installs to turn on: a test that writes one small event of
 its own once a day, in place of the last one and with an end date when your relay knows NIP-40, and reads it back; and the
-publication of its measurements (NIP-66) on the relays that they name.
+publication of [its measurements](../nip66/index.html) (NIP-66) on the relays that they name.
 
 ## How much
 
@@ -88,7 +88,7 @@ There is no file to opt out. BigBrotr reads no `robots.txt`, and no NIP has such
 
 It stores the public events and that your relay had them. Of private messages and other encrypted kinds it keeps no
 content, unless its user chose to. Its user can search the events, export them and serve them to others. A request about
-data goes to the person who runs the installation: the project has none.
+data goes to the person who runs the installation: the project has only the data of its own one.
 
 ## How it shows your relay
 

@@ -1,5 +1,6 @@
-"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the blog from its
-first post on, and the page for a wrong address (docs/spec/product.md#smaller-outputs).
+"""The pages of the site that belong to no version: the landing page, how it works, the operators page, the page on
+privacy, the pages that signed events name, the blog from its first post on, and the page for a wrong address; and what a
+program reads of the whole site (docs/spec/product.md#site).
 
 docs/guide/build builds them from the tree of the head. Standard library only.
 """
@@ -19,8 +20,8 @@ POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
 PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
-DEMO = re.compile(r"<!-- with a demo -->\n(.*?)<!-- with no demo -->\n(.*?)<!-- end of the demo -->\n", re.S)
 BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
+CANONICAL = '<link rel="canonical" href="%s">'
 # The list of a landing page has this many posts.
 NEWEST = 3
 
@@ -134,7 +135,7 @@ def example(guide_dir):
     for n, says in ((count["served"], "relays gave it"), (count["absent"], "were asked for that time, and did not have it"),
                     (count["unknown"], "nobody knows: not asked for that time, or they refused")):
         out.append("<div><dt>%s</dt><dd>%s</dd></div>" % (format(n, ","), says))
-    out += ["</dl>", "<p>What <code>bigbrotr event %s --relays</code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
+    out += ["</dl>", "<p>What <code>bigbrotr event %s <span>--relays</span></code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
             "</figure>"]
     return "\n".join(out)
 
@@ -167,11 +168,9 @@ def picture(guide_dir, said):
     return "\n".join(out)
 
 
-def landing(root, text, found, demo):
+def landing(guide_dir, text, found):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
     the example, a picture, the posts."""
-    guide_dir = root / "docs/guide"
-    text = DEMO.sub(lambda m: m.group(1 if demo else 2), text)
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
 
     def part(m):
@@ -194,9 +193,8 @@ def versions_page(versions, version):
     return "\n".join(out) + "\n"
 
 
-def build(root, out, commit, work, mdbook_bin, url, demo, versions):
-    """These pages into out. url: the address of the site; demo: it has /demo/; versions: the releases with documents,
-    the newest first."""
+def build(root, out, commit, work, mdbook_bin, url, versions):
+    """These pages into out. url: the address of the site; versions: the releases with documents, the newest first."""
     guide_dir, src = root / "docs/guide", work / "src"
     found = posts(root)
     version = guide.workspace_version(root)
@@ -205,7 +203,7 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
         text = (guide_dir / name).read_text(encoding="utf-8")
         title, summary = head_of("docs/guide/" + name, text)
         if name == "landing.md":
-            title, text = "BigBrotr, the Nostr network observatory", landing(root, text, found, demo)
+            title, text = "BigBrotr, the Nostr network observatory", landing(guide_dir, text, found)
         pages[dst] = (title, summary, text, "")
     if found:
         says = "What we find in the Nostr network, and how BigBrotr is made."
@@ -214,9 +212,10 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
     for p in found:
         pages["blog/%s/index.md" % p.name] = (p.title, p.summary, p.page(), "")
     pages["docs/index.md"] = ("Documents", "The documents of each version of BigBrotr.", versions_page(versions, version), "")
+    documents = "docs/index.html" if versions else "docs/dev/index.html"
     pages["lost.md"] = ("No page here", "This address has no page.", (
         "# There is no page here\n\nThe address is wrong, or the page has gone.\n\n- [The first page](index.html)\n"
-        "- [Documents](docs/dev/index.html)\n") + ("- [Blog](blog/index.html)\n" if found else ""),
+        "- [Documents](%s)\n" % documents) + ("- [Blog](blog/index.html)\n" if found else ""),
         '<meta name="robots" content="noindex">')
     for path, (_, _, text, _) in pages.items():
         (src / path).parent.mkdir(parents=True, exist_ok=True)
@@ -228,37 +227,100 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
             shutil.copytree(p.files, src / "blog" / p.name, dirs_exist_ok=True)
     guide.assets(src / "assets", root)
     shutil.copy2(root / "design/brand/png/social-card.png", src / "assets/share.png")
-    guide.theme(guide_dir, work / "theme", "", "the Nostr network observatory", commit)
+    guide.theme(guide_dir, work / "theme", "", documents, "the Nostr network observatory", commit)
     guide.mdbook(src, out, "BigBrotr", mdbook_bin)
     for path, (title, summary, _, more) in pages.items():
         finish(out / (path[:-3] + ".html"), url, path[:-3] + ".html", title, summary, more, bool(found))
+    for name, dst in guide.SITE_PAGES.items():
+        if name != "landing.md":  # its parts are drawings: /llms.txt has its words
+            (out / dst).write_text(guide.plain((guide_dir / name).read_text(encoding="utf-8")), encoding="utf-8")
     # GitHub Pages answers a wrong address with this file, at that address: whole links hold for every folder.
     lost = (out / "lost.html").read_text(encoding="utf-8")
     (out / "404.html").write_text(re.sub(r'\b(href|src)="(?!https:|#)', r'\1="' + url, lost), encoding="utf-8")
     (out / "lost.html").unlink()
     if found:
         (out / "blog/atom.xml").write_text(feed(found, url), encoding="utf-8")
+    # The picture of the profile of a ranking, a constant of the binary (docs/spec/nip85.md#kind-0).
+    (out / "brand").mkdir()
+    shutil.copy2(root / "design/brand/png/mark.png", out / "brand/mark.png")
     # What the root of the site holds beside pages: the Nostr identity of the project and its pictures.
     shutil.copytree(guide_dir / "root", out, dirs_exist_ok=True)
+    (out / ".well-known/security.txt").write_text(security_txt(url, datetime.datetime.now(datetime.timezone.utc)), encoding="utf-8")
+
+
+def address(url, path):
+    """The one address of a page, which every text of the project names: no name of a file, only the folder or the name
+    of the page."""
+    return url + re.sub(r"(^|/)index\.html$|\.html$", r"\1", path)
+
+
+def security_txt(url, now):
+    """/.well-known/security.txt (RFC 9116). It ends on the first day of a month, ten to eleven months after the build: the
+    RFC asks for less than a year."""
+    month = now.year * 12 + now.month - 1 + 11
+    return "".join("%s: %s\n" % field for field in (
+        ("Contact", guide.SECURITY), ("Expires", "%d-%02d-01T00:00:00Z" % (month // 12, month % 12 + 1)),
+        ("Preferred-Languages", "en"), ("Canonical", url + ".well-known/security.txt")))
 
 
 def finish(file, url, path, title, summary, more, blog):
     """The title of a page and what a search, a shared link and a feed reader take from its head; more: what the page says
     in the place of its own address, when a search leaves it out; blog: the site has a feed."""
     e = lambda text: html.escape(text, quote=True)
-    address = url + re.sub(r"(^|/)index\.html$", r"\1", path)
+    own = address(url, path)
     whole = title if title.startswith("BigBrotr") else title + " · BigBrotr"
     head = ["<title>%s</title>" % e(whole), '<meta name="description" content="%s">' % e(summary),
-            more or '<link rel="canonical" href="%s">' % e(address),
+            more or CANONICAL % e(own),
             *(['<link rel="alternate" type="application/atom+xml" title="BigBrotr blog" href="%sblog/atom.xml">' % e(url)]
               if blog else []),
             *('<meta property="og:%s" content="%s">' % (k, e(v)) for k, v in (
-                ("site_name", "BigBrotr"), ("type", "website"), ("title", title), ("description", summary), ("url", address),
+                ("site_name", "BigBrotr"), ("type", "website"), ("title", title), ("description", summary), ("url", own),
                 ("image", url + "assets/share.png")) if not (more and k == "url"))]
     text, n = re.subn(r"<title>.*?</title>", lambda _: "\n".join(head), file.read_text(encoding="utf-8"), count=1, flags=re.S)
     if n != 1:
         fail("%s has no title" % path)
     file.write_text(text, encoding="utf-8")
+
+
+def opening(text):
+    """The first sentence of a page in plain Markdown, with no link."""
+    first = next(p for p in text.split("\n\n") if p.strip() and not p.startswith("#"))
+    words = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", guide.squash(first))
+    return re.match(r".*?[.!?](?= |$)|.*", words).group(0).removesuffix(":")
+
+
+def for_machines(root, site, url, kept):
+    """What a search engine and a program read of the whole site: each page of the documents names one copy as its address,
+    that of the first version of `kept` that has the page, else its own; /sitemap.xml has the pages that are their own,
+    /robots.txt names it, and /llms.txt says what the product is and has a line for each page of the guide, as Markdown."""
+    docs = site / "docs"
+    canonical = lambda path: CANONICAL % html.escape(address(url, path), quote=True)
+    for book in (f for f in docs.iterdir() if f.is_dir()):
+        for file in book.rglob("*.html"):
+            page = file.relative_to(book).as_posix()
+            if page.startswith("assets/"):  # the licence of a font
+                continue
+            one = next(version for version in (*kept, book.name) if (docs / version / page).is_file())
+            text = file.read_text(encoding="utf-8").replace("</title>", "</title>\n" + canonical("docs/%s/%s" % (one, page)), 1)
+            file.write_text(text, encoding="utf-8")
+    paths = sorted(file.relative_to(site).as_posix() for file in site.rglob("*.html"))
+    own = [address(url, path) for path in paths if canonical(path) in (site / path).read_text(encoding="utf-8")]
+    (site / "sitemap.xml").write_text("\n".join([
+        '<?xml version="1.0" encoding="utf-8"?>', '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+        *("<url><loc>%s</loc></url>" % html.escape(page) for page in own), "</urlset>", ""]), encoding="utf-8")
+    (site / "robots.txt").write_text("User-agent: *\nAllow: /\n\nSitemap: %ssitemap.xml\n" % url, encoding="utf-8")
+    line = lambda title, path, says: "- [%s](%s%s): %s" % (title, url, path, says)
+    about = {dst: head_of("docs/guide/" + name, (root / "docs/guide" / name).read_text(encoding="utf-8"))
+             for name, dst in guide.SITE_PAGES.items()}
+    out = ["# BigBrotr", "", "> " + about.pop("index.md")[1], "",
+           "Each page below is plain Markdown. Its address with no `.md` is the page for a browser.", "",
+           "## What it is", "", *(line(title, dst, says) for dst, (title, says) in about.items())]
+    book = docs / kept[0]
+    for group, pages in guide.chapters((book / "SUMMARY.md").read_text(encoding="utf-8")):
+        out += ["", "## " + (group or "Documents of version " + book.name), "", *(
+            line(title, "docs/%s/%s" % (book.name, path), opening((book / path).read_text(encoding="utf-8")))
+            for title, path in pages)]
+    (site / "llms.txt").write_text("\n".join([*out, ""]), encoding="utf-8")
 
 
 # ---------- the links ----------
@@ -280,13 +342,22 @@ class Links(HTMLParser):
                 self.links.add(value.split()[0])
 
 
+def markdown(file):
+    """The same of a page in Markdown. It has the places of its page for a browser, which mdBook made of the same text."""
+    text = guide.INLINE.sub("", guide.prose(file.read_text(encoding="utf-8")))
+    page = file.with_suffix(".html")
+    found = Links(page.read_text(encoding="utf-8") if page.is_file() else "")
+    found.links = Links(text).links | set(re.findall(r"\]\(([^)\s]+)\)", text))
+    return found
+
+
 def dead_links(site, url):
     """Every link of a page of the site to a page, a file or a place that the site does not have, as "page: link". A
-    link to the domain of the project is one to this site. The demo is built and checked elsewhere."""
-    pages = {}
-    for file in site.rglob("*.html"):
-        if file.relative_to(site).parts[0] != "demo":
-            pages[file] = Links(file.read_text(encoding="utf-8"))
+    link to the domain of the project is one to this site."""
+    pages = {file: Links(file.read_text(encoding="utf-8")) for file in site.rglob("*.html")}
+    for file in [*site.rglob("*.md"), site / "llms.txt"]:
+        if "assets" not in file.relative_to(site).parts:
+            pages[file] = markdown(file)
     out = []
     for file, page in sorted(pages.items()):
         rel = file.relative_to(site).as_posix()
