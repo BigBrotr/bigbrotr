@@ -436,6 +436,51 @@ class Build(unittest.TestCase):
                     self.assertEqual(json.loads(html.unescape(shown)), json.loads(golden.read_text()))
         self.assertEqual(sections, {})
 
+    def test_each_statistic_has_one_block_that_begins_with_its_meaning(self):
+        # The source of truth: the names that `schema json` prints, and the one word of `meaning` in the schema of each.
+        names = subprocess.run([str(BIN), "schema", "json"], capture_output=True, text=True, check=True).stdout.split()
+        page = (self.site / "docs/dev/methods.md").read_text()
+        blocks = dict(re.findall(r'^## .*<a id="([^"]+)"></a>\n\n(.+)$', page, re.M))
+        found = 0
+        for name in names:
+            if not name.startswith("stats."):
+                continue
+            found += 1
+            schema = json.loads((self.site / ("docs/dev/reference/schemas/%s.json" % name)).read_text())
+            meaning, = [of["enum"][0] for of in schema["$defs"].values() if len(of.get("enum", [])) == 1
+                        and of.get("description", "").startswith("The value of `meaning`")]
+            question = name.removeprefix("stats.").replace("_", "-")
+            with self.subTest(question):
+                self.assertEqual(blocks[question], meaning)
+                command = "./bigbrotr stats relay wss://nos.lol" if question == "relay" else "./bigbrotr stats " + question
+                self.assertIn("`%s`" % command, page)
+        self.assertGreater(found, 10)
+
+    def test_the_lines_to_cite_are_those_that_the_product_writes(self):
+        # The source of truth: the golden answer of the API and the golden folder, which tests of the crates write again.
+        page = html.unescape((self.site / "docs/dev/cite.html").read_text())
+        answer = json.loads((ROOT / "crates/core/tests/golden/stats.replication-1.json").read_text())
+        folder = (ROOT / "crates/jobs/tests/io/golden/jsonl/README.md").read_text()
+        for cite in (answer["cite"], re.search(r"```text\n(.*)\n```", folder).group(1)):
+            self.assertIn(cite, page)
+
+    def test_a_statistic_with_no_block_or_a_line_that_nothing_fills_fails_the_check(self):
+        page = (GUIDE / "methods.md").read_text()
+        other = "# Page\n\n<!-- cite: stats.nosuch -->\n\n<!-- answer: /v1/nosuch -->\n"
+        for text, reason in (
+                (page.replace("<!-- meaning: stats.delay -->\n", ""), "stats.delay: 0 pages of the guide define it, not one"),
+                (page + "\n<!-- meaning: stats.delay -->\n", "stats.delay: 2 pages of the guide define it, not one"),
+                (page + "\n<!-- meaning: stats.nosuch -->\n", "the binary has no meaning of stats.nosuch"),
+                (other, "page.md:3: the binary has no cite of stats.nosuch"),
+                (other, "page.md:5: the binary has no answer of /v1/nosuch")):
+            with self.subTest(reason):
+                folder = Path(tempfile.mkdtemp(dir=self.tmp))
+                (folder / "SUMMARY.md").write_text("# Summary\n\n- [Page](page.md)\n")
+                (folder / "page.md").write_text(text)
+                r = check(folder, "--bin", str(BIN))
+                self.assertEqual(r.returncode, 1, r.stderr)
+                self.assertIn(reason, r.stderr)
+
     def test_a_page_of_the_guide_lists_its_heads_and_leads_to_its_source(self):
         book = self.site / "docs/dev"
         for page in html_files(book):
@@ -455,14 +500,17 @@ class Build(unittest.TestCase):
         self.assertEqual({p.relative_to(book).with_suffix(".html") for p in book.rglob("*.md")
                           if p.name != "SUMMARY.md" and "assets" not in p.parts},
                          {p.relative_to(book) for p in html_files(book) if "assets" not in p.parts})
-        # The source of truth: the page as it is written. Its blocks are the same, and what only the site reads is gone.
+        # The source of truth: the page as it is written. Its blocks are the same, with those that the binary fills, and what
+        # only the site reads is gone.
+        document = json.loads(guide.run(BIN, "schema", "openapi"))
         for page in guide.pages(GUIDE):
             name = page.name
             if name in ("landing.md", "SUMMARY.md"):
                 continue
             made = (self.site / guide.SITE_PAGES[name] if name in guide.SITE_PAGES else book / name).read_text()
             with self.subTest(name):
-                self.assertEqual([b[1:3] for b in guide.blocks(made)], [b[1:3] for b in guide.blocks(page.read_text())])
+                written = guide.filled(ROOT, document, page.read_text())
+                self.assertEqual([b[1:3] for b in guide.blocks(made)], [b[1:3] for b in guide.blocks(written)])
                 self.assertNotRegex(guide.prose(made), r"<!--|\{ *#")
         # A reference has tables and blocks of Markdown, and the place that a link names.
         for page in (book / "reference").glob("*.md"):
@@ -644,8 +692,8 @@ class Build(unittest.TestCase):
         """A repository of its own with the files that the build reads, none committed, and the git command for it."""
         repo = self.tmp / name
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "design", "docs/guide", "migrations/clickhouse",
-                     "tests/acceptance"):
+        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "crates/jobs/tests/io/golden/jsonl", "design",
+                     "docs/guide", "migrations/clickhouse", "tests/acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)

@@ -32,9 +32,9 @@ pub enum Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum How {
     Added,
-    /// A new parameter without which the request is refused.
+    /// A new parameter, or a new key of a body, without which the request is refused.
     AddedAndRequired,
-    /// Its type before and its type now.
+    /// Its type before and its type now; of a parameter with all that it takes.
     Changed(String, String),
     Left,
 }
@@ -150,22 +150,24 @@ fn facts(document: &Value) -> Facts {
             };
             facts.insert((of.clone(), Part::Whole), whole);
             let parameters = operation["parameters"].as_array().into_iter().flatten();
+            let needs = |required: bool| if required { REQUIRED } else { "" };
             let parameters = parameters.map(|parameter| {
-                let needs = if parameter["required"] == true {
-                    REQUIRED
-                } else {
-                    ""
-                };
                 let says = said(parameter, "description");
+                let needs = needs(parameter["required"] == true);
                 (said(parameter, "name"), &parameter["schema"], needs, says)
             });
             // a filter in a body has the same names
             let body = &operation["requestBody"]["content"]["application/json"]["schema"];
+            let body = resolved(document, body);
+            let always = body["required"].as_array();
             let body = body["properties"].as_object().into_iter().flatten();
-            let body =
-                body.map(|(name, schema)| (name.clone(), schema, "", said(schema, "description")));
+            let body = body.map(|(name, schema)| {
+                let is_required = always.is_some_and(|always| always.iter().any(|key| key == name));
+                let says = said(schema, "description");
+                (name.clone(), schema, needs(is_required), says)
+            });
             for (name, schema, needs, says) in parameters.chain(body) {
-                let form = form_of(document, &[schema]) + needs;
+                let form = form_of(document, &[schema]) + &limits_of(document, schema) + needs;
                 words(document, &[schema], (&of, &name), &mut facts);
                 facts.insert((of.clone(), Part::Parameter(name)), Fact { form, says });
             }
@@ -349,6 +351,30 @@ fn form_of(root: &Value, schemas: &[&Value]) -> String {
     found.join(" or ")
 }
 
+/// What a parameter takes of its type: ` from 1 to 500`, a pattern, the start value, in the words of the reference "HTTP
+/// API" of the documentation.
+fn limits_of(root: &Value, schema: &Value) -> String {
+    let mut said = String::new();
+    let forms = all_forms(root, schema);
+    let items = forms.iter().map(|form| &form["items"]);
+    let items = items.flat_map(|items| all_forms(root, items));
+    for form in forms.iter().copied().chain(items) {
+        for (word, key) in [(" from ", "minimum"), (" to ", "maximum"), (" ", "pattern")] {
+            match &form[key] {
+                Value::Null => {}
+                Value::String(pattern) => said += &format!("{word}`{pattern}`"),
+                number => said += &format!("{word}{number}"),
+            }
+        }
+    }
+    // it stands beside a reference, never behind it
+    match &schema["default"] {
+        Value::Null => said,
+        Value::String(start) => format!("{said}, default `{start}`"),
+        start => format!("{said}, default `{start}`"),
+    }
+}
+
 /// What the key says of itself, else its type.
 fn said_of(root: &Value, schema: &Value) -> String {
     let own = schema["description"].as_str();
@@ -375,13 +401,12 @@ pub fn tables(changes: &[Change]) -> String {
             (part, _) => part.to_string(),
         };
         // a line break or a bar would end the cell
-        let says = change
-            .says
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace('|', "\\|");
-        text += &format!("| {part} | {} | {says} |\n", change.how);
+        let cell = |text: &str| {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words.join(" ").replace('|', "\\|")
+        };
+        let how = cell(&change.how.to_string());
+        text += &format!("| {part} | {how} | {} |\n", cell(&change.says));
     }
     text
 }
