@@ -62,6 +62,8 @@ use crate::status::stages::NoOther;
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
 
 const DAY_MS: i64 = 86_400_000;
+/// The `last_error` of a relay that the network of this host kept from being reached (`Fault::Path`).
+const NO_CONNECTION: &str = "the network of this host takes no new connection";
 
 /// What the history runner and the admission stage tell the rows, shared with them. A clone is the same board.
 #[derive(Clone, Default)]
@@ -958,6 +960,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.last_error = s.last_error.and_then(|fault| match fault {
         Fault::Check(r) => reason(r),
         Fault::Proxy => Some(DialError::ProxyUnreachable.to_string()),
+        Fault::Path => Some(NO_CONNECTION.to_owned()),
     });
     t.live_rate = Some(real(s.live_rate));
     t.live_event_at = s.live_event_at_ms.and_then(time);

@@ -1,7 +1,7 @@
 //! `path_pace` of `store::pg::rows` (docs/spec/data.md#postgresql, docs/spec/collect.md#learned-pace). The rows are written
 //! and read with SQL here where a function is not the one under test.
 
-use bigbrotr_core::path::{Kept, Learned, Opens, Tried};
+use bigbrotr_core::path::{Kept, Learned, Opens, Path, Tried};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::{governor, path_pace};
 use bigbrotr_store::testkit::TempDb;
@@ -30,12 +30,20 @@ async fn path_rows() {
     for kept in [
         Kept {
             learned,
-            holds: None,
+            ..Kept::default()
         },
-        Kept { learned, holds },
         Kept {
-            learned: None,
+            learned,
             holds,
+            path: Path::Broken,
+        },
+        Kept {
+            holds,
+            ..Kept::default()
+        },
+        Kept {
+            path: Path::BrokenV4,
+            ..Kept::default()
         },
     ] {
         c.keep_path(kept, t(DAY_START)).await.unwrap();
@@ -45,8 +53,9 @@ async fn path_rows() {
         assert_eq!(dump(pg, "path_pace").await.len(), 1);
     }
     for sql in [
-        "INSERT INTO path_pace VALUES (2, now(), 1, 20, now(), NULL)",
+        "INSERT INTO path_pace VALUES (2, now(), NULL, 1, 20, now(), NULL)",
         "UPDATE path_pace SET pace = 1, broke = NULL, broke_at = now()",
+        "UPDATE path_pace SET broken = 'v6'",
         "UPDATE path_pace SET pace = 0, broke = 20, broke_at = now()",
     ] {
         let refused = pg.execute(sql, &[]).await.unwrap_err();

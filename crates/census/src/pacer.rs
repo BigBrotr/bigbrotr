@@ -84,7 +84,7 @@ impl Pacer {
     pub(crate) async fn due(&self) {
         loop {
             self.due.notified().await;
-            if self.state().learner.pace() > 1 {
+            if self.state().learner.kept().path == Path::Works {
                 return;
             }
         }

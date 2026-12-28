@@ -25,13 +25,14 @@ fn ten(turns: u64, passed: u64) -> Opens {
     }
 }
 
-/// The row: the pace, the pace that broke, the count of connections that the network holds.
-type Row = (Option<i32>, Option<i32>, Option<i32>);
+/// The row: whether the path is broken now, the pace, the pace that broke, the count of connections that the network
+/// holds.
+type Row = (bool, Option<i32>, Option<i32>, Option<i32>);
 
 async fn row(w: &World) -> Option<Row> {
-    let sql = "SELECT pace, broke, holds FROM path_pace";
+    let sql = "SELECT broken IS NOT NULL, pace, broke, holds FROM path_pace";
     let row = w.db.postgres().query_opt(sql, &[]).await.unwrap()?;
-    Some((row.get(0), row.get(1), row.get(2)))
+    Some((row.get(0), row.get(1), row.get(2), row.get(3)))
 }
 
 /// Cuts the relays of the canary off, or lets them serve again.
@@ -69,13 +70,13 @@ async fn a_path_that_breaks_paces_the_installation() {
         assert!(first.elapsed() < DEADLINE, "no probe");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(row(&w).await, Some((Some(1), Some(20), None)));
+    assert_eq!(row(&w).await, Some((true, Some(1), Some(20), None)));
     assert_eq!(w.gap(), Duration::from_secs(4));
     canary(&w, true).await;
     w.judge(T0 + 2 * SLICE_MS).await;
     w.dialled(30, ten(10, 9)).await;
     w.judge(T0 + 3 * SLICE_MS).await;
-    assert_eq!(row(&w).await, Some((Some(2), Some(20), None)));
+    assert_eq!(row(&w).await, Some((false, Some(2), Some(20), None)));
     w.stop().await;
     let stored: Vec<(String, String)> =
         (rounds(&w).await.into_iter()).map(|r| (r.1, r.2)).collect();
@@ -95,8 +96,8 @@ async fn a_path_that_breaks_paces_the_installation() {
     w.stop().await;
 }
 
-// Property: while the network takes no new connection at the lowest pace beside those that are open, the row says how
-// many are open, after the second round in a row, with the pace of the key as it is; a round that passes takes the row
+// Property: while the network takes no new connection at the lowest pace beside those that are open, the row says so,
+// and after the second round in a row how many are open, with the pace of the key as it is; a round that passes takes the row
 // away. Source of truth: docs/spec/collect.md#learned-pace, "Too few connections"; the rows read with SQL.
 #[tokio::test]
 async fn a_full_network_counts_its_connections() {
@@ -104,7 +105,10 @@ async fn a_full_network_counts_its_connections() {
     w.learns = Some(1);
     canary(&w, false).await;
     w.start().await;
-    for (k, want) in [(1, None), (2, Some((None, None, Some(320))))] {
+    for (k, want) in [
+        (1, Some((true, None, None, None))),
+        (2, Some((true, None, None, Some(320)))),
+    ] {
         w.dialled(30, ten(10, 1)).await;
         w.judge(T0 + k * SLICE_MS).await;
         assert_eq!(row(&w).await, want, "round {k}");

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::path::{Kept, Learned};
+use bigbrotr_core::path::{Kept, Learned, Path};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
 use bigbrotr_store::coordination::Ledger;
@@ -688,21 +688,27 @@ fn traffic_null_without_cap() {
 }
 
 // Property: `status` says what the network carries while that is less than the key: the pace, the key, the pace that broke
-// it and when, and the way out that needs no person; where the network holds fewer connections than there are relays,
-// how many it holds and the key that helps, 9/10 of them. While nothing broke it, or when the key is as low as what it
-// carries, `network` is `null` and has no line. Source of truth: docs/spec/api.md#res-status (`network`),
-// docs/spec/collect.md#learned-pace; the numbers by hand.
+// it and when, and that it is the key again by itself 24 h after that; that the network takes no new connection now; and
+// where it holds fewer connections than there are relays, how many it holds and what the person can do: the key, 9/10 of
+// them, or another network. While nothing broke it, or when the key is as low as what it carries, `network` is `null` and
+// has no line. Source of truth: docs/spec/api.md#res-status (`network`), docs/spec/collect.md#learned-pace; the numbers
+// by hand.
 #[test]
 fn network_names_its_pace_and_its_connections() {
     let now = NOW;
-    let of = |learned: Option<(u32, u32)>, holds, key| {
+    let of = |path, learned: Option<(u32, u32)>, holds, key| {
         let mut rows = rows(governor(now, Some(part(now))));
         let learned = learned.map(|(pace, broke)| Learned {
             pace,
             broke,
             broke_at_ms: now - 3 * 3_600_000,
         });
-        rows.path = Kept { learned, holds };
+        let kept = Kept {
+            learned,
+            holds,
+            path,
+        };
+        rows.path = kept;
         let limits = Limits {
             new_connections_per_second: key,
             ..derived().limits()
@@ -714,8 +720,9 @@ fn network_names_its_pace_and_its_connections() {
         said.extend(lines.skip(1).take_while(|l| l.starts_with(' ')));
         (v.doc.network, said.join("\n"))
     };
-    let (doc, text) = of(Some((2, 20)), None, 20);
+    let (doc, text) = of(Path::Works, Some((2, 20)), None, 20);
     let want = NetworkPace {
+        broken: false,
         connections_per_s: 2,
         connections_per_s_max: 20,
         broke_per_s: Some(20),
@@ -725,21 +732,32 @@ fn network_names_its_pace_and_its_connections() {
     assert_eq!(doc, Some(want));
     assert_eq!(
         text,
-        "network   opens 2 connections/s, set to 20 · 20/s broke it 3 h ago\n          it rises by itself"
+        "network   opens 2 connections/s, set to 20 · 20/s broke it 3 h ago\n          \
+         it rises by itself, to 20/s in 21 h"
     );
-    let (doc, text) = of(Some((1, 2)), Some(320), 20);
+    let (doc, text) = of(Path::Broken, None, None, 20);
+    assert!(doc.unwrap().broken);
+    assert_eq!(
+        text,
+        "network   takes no new connection now ! · one relay at a time tries it"
+    );
+    let (_, text) = of(Path::BrokenV4, Some((1, 20)), None, 20);
+    assert!(text.starts_with("network   takes no new connection now !"));
+    assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
+    let (doc, text) = of(Path::Broken, Some((1, 2)), Some(320), 20);
     assert_eq!(doc.unwrap().holds, Some(320));
     assert_eq!(
         text,
-        "network   opens 1 connection/s, set to 20 · 2/s broke it 3 h ago\n          \
-         takes no new connection beside 320 open ones !\n          \
-         no pace helps · set [resources] connections = 288"
+        "network   takes no new connection beside 320 open ones !\n          \
+         set [resources] connections = 288 · or use a network that holds more\n          \
+         opens 1 connection/s, set to 20 · 2/s broke it 3 h ago\n          \
+         it rises by itself, to 20/s in 21 h"
     );
-    let (doc, text) = of(None, Some(1), 1);
+    let (doc, text) = of(Path::Broken, None, Some(1), 1);
     assert_eq!(doc.unwrap().connections_per_s, 1);
-    assert!(text.ends_with("connections = 1"), "{text}");
+    assert!(text.contains("connections = 1 ·"), "{text}");
     for (learned, key) in [(None, 20), (Some((2, 20)), 2)] {
-        assert_eq!(of(learned, None, key), (None, String::new()));
+        assert_eq!(of(Path::Works, learned, None, key), (None, String::new()));
     }
 }
 

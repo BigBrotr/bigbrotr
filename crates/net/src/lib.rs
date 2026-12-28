@@ -21,6 +21,7 @@ pub mod ssl;
 pub mod validate;
 pub mod verify;
 pub mod walk;
+mod way;
 
 use std::fmt;
 

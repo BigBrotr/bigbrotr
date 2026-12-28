@@ -112,6 +112,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
 CREATE TABLE path_pace (                 -- at most one row, written by the census after each round; no row: the pace of the new connections is the key (collect.md#learned-pace)
   id       smallint PRIMARY KEY CHECK (id = 1),
   at       timestamptz NOT NULL,         -- the last probe that judged it: 24 h later the row counts for nothing
+  broken   text CHECK (broken IN ('all', 'v4')), -- that probe reached nothing: over both families, or over IPv4 alone; NULL: it passed
   pace     integer CHECK (pace > 0),     -- new connections a second of the whole host, under the key; NULL: the key
   broke    integer CHECK (broke > 0),    -- the pace that broke the path last: for 24 h pace stays at half of it or less
   broke_at timestamptz,

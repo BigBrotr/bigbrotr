@@ -1149,7 +1149,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .page
         .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX))
         .min(shared.limits.page_max);
-    let own = Own::new(&url, &shared.guard, shared.auth.as_ref());
+    let own = Own::new(&url, &shared);
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -1744,10 +1744,13 @@ impl<R> Ctx<R> {
     }
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
-    /// its reason, one more in the run of failed ones. One that the proxy did not take is no outcome of the relay.
+    /// its reason, one more in the run of failed ones. One that the proxy or the network did not take is no outcome of the relay.
     fn dialled(&self, failed: Option<DialError>) {
         if failed == Some(DialError::ProxyUnreachable) {
             return self.note(|s| s.last_error = Some(Fault::Proxy));
+        }
+        if failed.is_some() && self.own.fault() == Some(OwnFault::Path) {
+            return self.note(|s| s.last_error = Some(Fault::Path));
         }
         let at = self.shared.clock.unix_ms();
         // A relay whose name has no address was not dialled.

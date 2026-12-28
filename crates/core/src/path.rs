@@ -114,8 +114,9 @@ impl Opens {
 }
 
 /// What a probe of the canary says of the path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Path {
+    #[default]
     Works,
     Broken,
     /// IPv4 alone: the translation of a carrier holds no IPv6. IPv6 alone is never a break: many hosts have none that
@@ -137,6 +138,8 @@ pub struct Learned {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub learned: Option<Learned>,
+    /// What the last probe said.
+    pub path: Path,
     /// The connections that collect held open while the path took no new one at the lowest pace: about as many as the
     /// network holds.
     pub holds: Option<u32>,
@@ -191,8 +194,8 @@ impl Learner {
         self.kept.pace(self.key)
     }
 
-    /// The opens of all roles in one tick. Whether a probe is due at once: under half of `FRESH_MIN` dials passed, and
-    /// there is a lower pace.
+    /// The opens of all roles in one tick. Whether a probe is due at once: under half of `FRESH_MIN` dials passed, on a
+    /// path that worked.
     pub fn tick(&mut self, opens: Opens) -> bool {
         self.ticks.push_back(opens);
         if self.ticks.len() > TICKS {
@@ -202,11 +205,12 @@ impl Learner {
         if self.fresh.asked < FRESH_MIN {
             return false;
         }
-        !std::mem::take(&mut self.fresh).passes(2) && self.pace() > 1
+        !std::mem::take(&mut self.fresh).passes(2) && self.kept.path == Path::Works
     }
 
     /// The probe at the end of a round at `at_ms`.
     pub fn round(&mut self, path: Path, at_ms: i64) {
+        self.kept.path = path;
         if path == Path::Works {
             (self.full, self.kept.holds) = (0, None);
             self.raise(at_ms);
@@ -239,6 +243,7 @@ impl Learner {
             Path::BrokenV4 => t.v4,
             Path::Broken | Path::Works => t.v4.plus(t.v6),
         };
+        self.kept.path = path;
         let broke = self.pace();
         if path == Path::Works || broke == 1 {
             return;
@@ -272,18 +277,21 @@ impl Learner {
         turns * 2 * 4 >= u64::from(self.pace()) * TICK_S * ticks * self.quarters
     }
 
-    /// Twice the pace after a round that used half of it: opens that did not go out prove nothing.
+    /// Twice the pace after a round that used half of it: opens that did not go out prove nothing. `KEEP_MS` after the
+    /// last break it is the key again, used or not: with few relays no round uses half of it, and a line that was bad
+    /// for one evening is not slow for good.
     fn raise(&mut self, at_ms: i64) {
+        if (self.kept.learned).is_some_and(|l| at_ms.saturating_sub(l.broke_at_ms) >= KEEP_MS) {
+            self.kept.learned = None;
+            self.ticks.clear();
+            return;
+        }
         let turns = self.ticks.iter().map(|t| t.turns).sum();
         let used = self.at_the_pace(turns, TICKS);
         let Some(l) = self.kept.learned.as_mut().filter(|_| used) else {
             return;
         };
-        let most = match at_ms.saturating_sub(l.broke_at_ms) < KEEP_MS {
-            true => l.broke / 2,
-            false => u32::MAX,
-        };
-        let pace = l.pace.saturating_mul(2).min(most).max(l.pace);
+        let pace = l.pace.saturating_mul(2).min(l.broke / 2).max(l.pace);
         if pace == l.pace {
             return;
         }
@@ -338,7 +346,7 @@ mod tests {
             broke_at_ms: 30_000,
         };
         assert_eq!(l.kept().learned, Some(broke));
-        assert!(!feed(&mut l, 26, 10, 2), "there is no lower pace");
+        assert!(!feed(&mut l, 26, 10, 2), "a path that is known to fail");
         l.round(Path::Broken, 300_000);
         assert_eq!(
             l.kept().learned,
@@ -362,6 +370,55 @@ mod tests {
         assert_eq!((l.pace(), l.kept()), (20, Kept::default()));
     }
 
+    // Property: what one bad evening taught ends 24 h after the last break, with the first probe that passes, also where
+    // too few relays are left to use the pace; a probe that fails then keeps it, and a second break starts the 24 h again.
+    // Source of truth: the rule of docs/spec/collect.md#learned-pace, the clock that this test moves.
+    #[test]
+    fn a_bad_evening_ends_by_itself() {
+        let evening = |at_ms| {
+            let mut l = Learner::new(20, true, Kept::default());
+            feed(&mut l, 2, 200, 190);
+            feed(&mut l, 1, 200, 12);
+            l.broke(Path::Broken, at_ms);
+            assert_eq!(l.pace(), 1);
+            l
+        };
+        let mut l = evening(0);
+        // 40 relays connect again in 40 s; then nothing opens, each round for a day.
+        feed(&mut l, 4, 10, 10);
+        for at in (300_000..DAY).step_by(300_000) {
+            feed(&mut l, TICKS, 0, 0);
+            l.round(Path::Works, at);
+            assert_eq!(l.pace(), 1, "{at}");
+        }
+        l.round(Path::Broken, DAY);
+        assert_eq!(l.pace(), 1, "the path fails now");
+        l.round(Path::Works, DAY + 300_000);
+        assert_eq!(l.kept(), Kept::default());
+        let mut l = evening(DAY - 1);
+        l.round(Path::Works, DAY + 1);
+        assert_eq!(l.pace(), 1);
+        l.round(Path::Works, 2 * DAY - 1);
+        assert_eq!(l.pace(), 20);
+    }
+
+    // Property: what the last probe said is kept beside the pace, whatever caused it: a line that is down breaks no pace,
+    // and yet no new connection goes.
+    #[test]
+    fn the_last_probe_is_kept() {
+        let mut l = Learner::new(20, true, Kept::default());
+        l.broke(Path::Broken, 1);
+        let down = Kept {
+            path: Path::Broken,
+            ..Kept::default()
+        };
+        assert_eq!((l.kept(), l.pace()), (down, 20));
+        l.round(Path::BrokenV4, 2);
+        assert_eq!(l.kept().path, Path::BrokenV4);
+        l.round(Path::Works, 3);
+        assert_eq!(l.kept(), Kept::default());
+    }
+
     // Property: a round raises the pace only when the opens of the round went out at half of it or more, counted from
     // the last change; a second break under the first one holds the pace under its own half.
     #[test]
@@ -372,7 +429,7 @@ mod tests {
                 broke,
                 broke_at_ms: 0,
             }),
-            holds: None,
+            ..Kept::default()
         };
         let mut l = Learner::new(20, true, learned(4, 20));
         feed(&mut l, TICKS, 19, 19);
@@ -393,7 +450,8 @@ mod tests {
                     broke: 8,
                     broke_at_ms: 5
                 }),
-                holds: None
+                path: Path::Broken,
+                ..Kept::default()
             }
         );
         for pace in [2, 4, 4] {
@@ -509,7 +567,7 @@ mod tests {
                 broke: 40,
                 broke_at_ms: 0,
             }),
-            holds: None,
+            ..Kept::default()
         };
         assert_eq!(kept(8).pace(20), 8);
         assert_eq!(kept(8).pace(5), 5, "the key is the ceiling");

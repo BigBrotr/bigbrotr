@@ -892,7 +892,7 @@ pub(crate) async fn direct(
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
     match connect(&checked, deadline).await {
         Ok(won) => {
-            table.raced(Outcomes::won(won.peer.ip()));
+            table.raced(url, Outcomes::won(won.peer.ip()));
             places.iter().for_each(|(_, slot)| slot.reached());
             let local = won.stream.local_addr().ok().map(|a| url::reached(a.ip()));
             let wire = Wire {
@@ -912,7 +912,7 @@ pub(crate) async fn direct(
             Ok((won.stream, wire))
         }
         Err(lost) => {
-            table.raced(lost.outcomes);
+            table.raced(url, lost.outcomes);
             let phases = Phases {
                 dns_ms: dns.dns_ms,
                 ..Phases::lost(lost.started, lost.ended)

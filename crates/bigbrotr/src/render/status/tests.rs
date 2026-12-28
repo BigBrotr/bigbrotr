@@ -238,6 +238,7 @@ fn on_a_slow_network(holds: Option<u32>) -> StatusDoc {
     let mut doc = first_start();
     let now = doc.as_of_ms;
     doc.network = Some(NetworkPace {
+        broken: holds.is_some(),
         connections_per_s: if holds.is_some() { 1 } else { 2 },
         connections_per_s_max: 20,
         broke_per_s: Some(20),

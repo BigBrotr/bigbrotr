@@ -20,6 +20,7 @@ use bigbrotr_core::doc::{
     MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface, SetupGap, SetupId,
     Sightings, StatusDoc, Verdict, VerdictState,
 };
+use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{Service, only_reads};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
@@ -933,9 +934,10 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("traffic", &[facts]);
 }
 
-/// `opens 2 connections/s, set to 20 · 20/s broke it 3 h ago · it rises by itself`: the pace that the path carries, and
-/// why it is not the one of the configuration. A network that holds fewer connections than there are relays gives no
-/// way out but fewer connections.
+/// `opens 2 connections/s, set to 20 · 20/s broke it 3 h ago · it rises by itself, to 20/s in 21 h`: the pace that the
+/// path carries, and why it is not the one of the configuration; before it, that the network takes no new connection now.
+/// A network that holds fewer connections than there are relays gives no way out but fewer connections, or another
+/// network.
 pub(super) fn network(
     s: &mut Screen<'_>,
     style: &Style,
@@ -943,27 +945,7 @@ pub(super) fn network(
     now_ms: i64,
 ) {
     let Some(n) = network else { return };
-    let pace = counted(
-        style,
-        n.connections_per_s.into(),
-        "connection/s",
-        "connections/s",
-    );
-    let limit = count(style, n.connections_per_s_max.into());
-    let mut groups = vec![vec![match n.connections_per_s < n.connections_per_s_max {
-        true => format!("opens {pace}, set to {limit}"),
-        false => format!("opens {pace}"),
-    }]];
-    if let (Some(broke), Some(at)) = (n.broke_per_s, n.broke_ms) {
-        let broke = count(style, broke.into());
-        groups[0].push(format!(
-            "{broke}/s broke it {} ago",
-            age_between(at, now_ms)
-        ));
-        if n.holds.is_none() {
-            groups[0].push("it rises by itself".to_owned());
-        }
-    }
+    let mut groups = Vec::new();
     if let Some(holds) = n.holds {
         let open = count(style, holds.into());
         groups.push(vec![format!(
@@ -973,9 +955,28 @@ pub(super) fn network(
         // The checks of the census need some of them.
         let most = (holds - holds / 10).max(1);
         groups.push(vec![
-            "no pace helps".to_owned(),
             format!("set [resources] connections = {most}"),
+            "or use a network that holds more".to_owned(),
         ]);
+    } else if n.broken {
+        groups.push(vec![
+            format!("takes no new connection now {}", style.attention()),
+            "one relay at a time tries it".to_owned(),
+        ]);
+    }
+    let max = count(style, n.connections_per_s_max.into());
+    if n.connections_per_s < n.connections_per_s_max {
+        let now = n.connections_per_s.into();
+        let pace = counted(style, now, "connection/s", "connections/s");
+        let mut facts = vec![format!("opens {pace}, set to {max}")];
+        if let (Some(broke), Some(at)) = (n.broke_per_s, n.broke_ms) {
+            let broke = count(style, broke.into());
+            let ago = age_between(at, now_ms);
+            let ends = age_between(now_ms, at.saturating_add(KEEP_MS));
+            facts.push(format!("{broke}/s broke it {ago} ago"));
+            facts.push(format!("it rises by itself, to {max}/s in {ends}"));
+        }
+        groups.push(facts);
     }
     s.row("network", &groups);
 }

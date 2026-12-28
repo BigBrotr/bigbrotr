@@ -802,7 +802,8 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         (Err(NoClass::Nothing), None) => Err(match ours {
             Some(OwnFault::Proxy) => NoClass::Proxy,
             Some(OwnFault::Clock) => NoClass::Clock,
-            None => NoClass::Nothing,
+            // The table of this command is told of no path.
+            Some(OwnFault::Path) | None => NoClass::Nothing,
         }),
         (ended, _) => ended,
     };

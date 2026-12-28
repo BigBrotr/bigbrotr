@@ -10,7 +10,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use super::{Links, Missing, MissingWord, RankSurface, SearchSurface};
-use crate::path::Kept;
+use crate::path::{Kept, Path};
 use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
@@ -392,6 +392,8 @@ pub struct Traffic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct NetworkPace {
+    /// The last probe of the census reached nothing: the network takes no new connection now. Of IPv4 at least.
+    pub broken: bool,
     /// The new connections a second of all roles together now.
     pub connections_per_s: u32,
     /// The most of them: `new_connections_per_second`.
@@ -409,7 +411,9 @@ impl NetworkPace {
     pub fn of(kept: Kept, key: u32) -> Option<NetworkPace> {
         let pace = kept.pace(key);
         let learned = kept.learned.filter(|_| pace < key);
-        (learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
+        let broken = kept.path != Path::Works;
+        (broken || learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
+            broken,
             connections_per_s: pace,
             connections_per_s_max: key,
             broke_per_s: learned.map(|l| l.broke),

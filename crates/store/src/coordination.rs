@@ -538,13 +538,16 @@ impl Coordination {
 
     /// What the census learned of the path of the network, as of `now_ms`.
     pub async fn path(&self, now_ms: i64) -> Result<Kept, Error> {
-        let row = self
-            .run(Again::Always, |c| async move {
-                let row = path_pace::read(&c).await;
-                (c, row)
-            })
-            .await?;
-        Ok(Kept::at(row, now_ms))
+        self.probed_path().await.map(|row| Kept::at(row, now_ms))
+    }
+
+    /// The same with the time of the probe that left it, however old.
+    pub async fn probed_path(&self) -> Result<Option<(i64, Kept)>, Error> {
+        self.run(Again::Always, |c| async move {
+            let row = path_pace::read(&c).await;
+            (c, row)
+        })
+        .await
     }
 
     /// What the probe of the census at `at` leaves of it (`path_pace::write`).

@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::path::{Kept, Learned, Opens};
+use bigbrotr_core::path::{Kept, Learned, Opens, Path};
 use bigbrotr_core::unix_ms;
 use tokio_postgres::GenericClient;
 
@@ -17,10 +17,15 @@ pub async fn write(c: &impl GenericClient, kept: Kept, at: SystemTime) -> Result
         c.execute("DELETE FROM path_pace", &[]).await
     } else {
         let l = kept.learned;
+        let broken = match kept.path {
+            Path::Works => None,
+            Path::Broken => Some("all"),
+            Path::BrokenV4 => Some("v4"),
+        };
         c.execute(
-            "INSERT INTO path_pace (id, at, pace, broke, broke_at, holds) \
-             VALUES (1, $1, $2, $3, to_timestamp($4::bigint / 1000.0), $5) \
-             ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, pace = EXCLUDED.pace, broke = EXCLUDED.broke, \
+            "INSERT INTO path_pace (id, at, broken, pace, broke, broke_at, holds) \
+             VALUES (1, $1, $6, $2, $3, to_timestamp($4::bigint / 1000.0), $5) \
+             ON CONFLICT (id) DO UPDATE SET at = EXCLUDED.at, broken = EXCLUDED.broken, pace = EXCLUDED.pace, broke = EXCLUDED.broke, \
                broke_at = EXCLUDED.broke_at, holds = EXCLUDED.holds",
             &[
                 &at,
@@ -28,6 +33,7 @@ pub async fn write(c: &impl GenericClient, kept: Kept, at: SystemTime) -> Result
                 &l.map(|l| whole(l.broke)),
                 &l.map(|l| l.broke_at_ms),
                 &kept.holds.map(whole),
+                &broken,
             ],
         )
         .await
@@ -41,7 +47,7 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<(i64, Kept)>, Error> 
     let at = "read the pace that the path carries";
     let row = c
         .query_opt(
-            "SELECT at, pace, broke, broke_at, holds FROM path_pace WHERE id = 1",
+            "SELECT at, pace, broke, broke_at, holds, broken FROM path_pace WHERE id = 1",
             &[],
         )
         .await
@@ -58,6 +64,11 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<(i64, Kept)>, Error> 
             broke_at_ms: unix_ms(at),
         }),
         holds: get::<Option<i32>>(&r, 4, at)?.map(count),
+        path: match get::<Option<&str>>(&r, 5, at)? {
+            None => Path::Works,
+            Some("v4") => Path::BrokenV4,
+            Some(_) => Path::Broken,
+        },
     };
     Ok(Some((unix_ms(get(&r, 0, at)?), kept)))
 }

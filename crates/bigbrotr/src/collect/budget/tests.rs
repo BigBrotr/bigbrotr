@@ -217,7 +217,7 @@ async fn opens_at_the_learned_pace() {
     let db = TempDb::postgres_only().await;
     let time = Manual::new(T0);
     let learn = async |pace: i32, renewed: i64| {
-        let sql = "INSERT INTO path_pace VALUES (1, to_timestamp($1::bigint / 1000.0), $2, 20, now(), NULL) \
+        let sql = "INSERT INTO path_pace VALUES (1, to_timestamp($1::bigint / 1000.0), NULL, $2, 20, now(), NULL) \
                    ON CONFLICT (id) DO UPDATE SET at = excluded.at, pace = excluded.pace";
         db.postgres()
             .execute(sql, &[&renewed, &pace])
@@ -246,6 +246,38 @@ async fn opens_at_the_learned_pace() {
         .unwrap();
     budget.read().await;
     assert_eq!(gap(4), Duration::from_millis(67));
+}
+
+// Property: collect hears from the row of the census that the network takes no new connection, and that it takes them
+// again, also when that probe took the row away: the next read of the budgets holds the dials of history, and lets them
+// go. Source of truth: docs/spec/collect.md#own-fault, the rows written here.
+#[tokio::test]
+async fn hears_of_a_broken_path() {
+    let db = TempDb::postgres_only().await;
+    let time = Manual::new(T0);
+    let mut budget = budget(&db, &time).await;
+    let table = budget.table.clone();
+    let relay = canonical("wss://r.example.com").unwrap();
+    let mut row = async |sql: &str, want: bool| {
+        db.postgres().batch_execute(sql).await.unwrap();
+        budget.read().await;
+        assert_eq!(table.reach(&relay) == Reach::Wait, want, "{sql}");
+    };
+    let broken = |s: i64| {
+        format!(
+            "INSERT INTO path_pace (id, at, broken) VALUES (1, to_timestamp({}), 'all') \
+             ON CONFLICT (id) DO UPDATE SET at = excluded.at, broken = excluded.broken",
+            T0 / 1_000 + s
+        )
+    };
+    row(&broken(-1), true).await;
+    row(
+        "UPDATE path_pace SET broken = NULL, at = at + interval '1 s'",
+        false,
+    )
+    .await;
+    row(&broken(1), true).await;
+    row("DELETE FROM path_pace", false).await;
 }
 
 async fn rows(db: &TempDb) -> Map<String, RelayStatus> {

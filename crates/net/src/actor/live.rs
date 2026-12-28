@@ -568,8 +568,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     return After::Revisit;
                 }
                 self.ctx.dialled(Some(e.reason));
-                match e.reason {
-                    DialError::ProxyUnreachable => After::Own(OwnFault::Proxy),
+                match (e.reason, self.ctx.own.fault()) {
+                    (DialError::ProxyUnreachable, _) => After::Own(OwnFault::Proxy),
+                    (_, Some(OwnFault::Path)) => After::Own(OwnFault::Path),
                     _ => After::Failure,
                 }
             }

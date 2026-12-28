@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::pace::RELAY_CONNS;
-use bigbrotr_core::path::collect_gap;
+use bigbrotr_core::path::{Kept, collect_gap};
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
@@ -125,8 +125,10 @@ impl Budget {
     /// same rows before it dials.
     async fn read(&mut self) {
         // The pace that the census learned (docs/spec/collect.md#learned-pace); with no answer it stays as it is.
-        if let Ok(kept) = self.coordination.path(self.clock.unix_ms()).await {
+        if let Ok(row) = self.coordination.probed_path().await {
+            let kept = Kept::at(row, self.clock.unix_ms());
             self.table.pace(collect_gap(kept.pace(self.key)));
+            self.table.path(row.map(|(at_ms, _)| (at_ms, kept.path)));
         }
         let old = self.clock.unix_ms().saturating_sub(RELAY_CONNS.whole_ms());
         for new in std::mem::take(&mut self.waiting) {
