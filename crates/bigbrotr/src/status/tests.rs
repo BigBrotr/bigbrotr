@@ -2848,6 +2848,71 @@ fn a_stopped_collect() {
     }
 }
 
+// status::one_command_starts_every_stopped_role. Property: with maintain stopped the verdict names every role whose row
+// says `stopped`, and its one command starts them all; no line of a role repeats a part of it. With every role stopped,
+// as an `up` that is cut short leaves them, the command is that `up`, for `reader` is stopped too and has no row, and a
+// change can be half done; so it is with a role that was killed meanwhile, which is down. Source of truth: docs/spec/deploy.md#cut-short and docs/spec/cli.md#repairs; the words by hand.
+#[test]
+fn one_command_starts_every_stopped_role() {
+    let up = "docker compose up -d";
+    // The document with the roles `stopped`, and with the census killed 40 s ago when `killed`.
+    let of = |stopped: &[&str], killed: bool| {
+        let mut part = part(NOW);
+        part["stopped"] = json!(stopped.contains(&"collect"));
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles = well(NOW);
+        for role in &mut rows.roles {
+            if stopped.contains(&role.role.as_str()) {
+                role.state = State::Stopped;
+            } else if killed && role.role == Role::Census {
+                role.at = at(NOW - 40_000);
+            }
+        }
+        build(&rows, &derived().limits(), NOW).unwrap().doc
+    };
+    for (stopped, value, fix) in [
+        (
+            &["collect", "census", "maintain", "serve"][..],
+            "collect, census, maintain and serve do not run",
+            up.to_owned(),
+        ),
+        (
+            &["census", "maintain", "serve"],
+            "census, maintain and serve do not run",
+            up.to_owned(),
+        ),
+        (
+            &["collect", "maintain"],
+            "collect and maintain do not run",
+            format!("{up} --no-recreate collect maintain"),
+        ),
+        (
+            &["maintain"],
+            "maintain does not run",
+            format!("{up} --no-recreate maintain"),
+        ),
+    ] {
+        let doc = of(stopped, false);
+        let v = &doc.verdict;
+        assert_eq!(
+            (v.state, v.value.as_deref(), &v.fix),
+            (VerdictState::Unknown, Some(value), &vec![fix])
+        );
+        let text = text::status(&doc, &PIPE);
+        assert_eq!(text.matches(up).count(), 1, "{text}");
+    }
+
+    let doc = of(&["collect", "maintain", "serve"], true);
+    let (v, log) = (&doc.verdict, Service::Census.log());
+    assert_eq!(v.value.as_deref(), Some("census status row 40 s old"));
+    assert_eq!(v.fix, [up.to_owned(), log.clone()]);
+    let text = text::status(&doc, &PIPE);
+    assert_eq!(text.matches(up).count(), 1, "{text}");
+    // Collect runs, so no `up` was cut short.
+    let doc = of(&["maintain", "serve"], true);
+    assert_eq!(doc.verdict.fix, [Service::Census.start(), log]);
+}
+
 // status::a_migrate_that_hangs. Property: while a `migrate` lives and collect is down or never started, the first
 // screen gives the log of `migrate` as the one fix, and no start of a role; without it the start of collect. Source of
 // truth: docs/spec/deploy.md#upgrade (the roles wait for `migrate`), docs/spec/cli.md#rules (a fix that can be done).
