@@ -4,12 +4,15 @@ fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
                       clock off by -1815125760 s: nothing is signed
 STAGE     IN FLIGHT         OLDEST  RATE              USE
-sockets   4,294,967,295     —       10000000.0 MB/s   read pauses 1000000000 s
-          live                                        in 10 min
+sockets   4,294,967,295     —       10000000.0 MB/s   at most 1,812
+          live                                        read pauses 1000000000 s
+                                                      in 10 min
                                                       4,294,967,295 relays out
                                                       of live
-          4,294,967,295     —       10000000.0 MB/s   ██████████ 16666667 %
-          requests                                    of 60MB/s
+          397 history       —       10000000.0 MB/s   at most 400
+                                                      4,294,967,295 requests
+                                                      ██████████ 16666667 %
+                                                      of 60MB/s
 hosts     4,294,967,295     —       —                 4,294,967,295 of
           paused                                      4,294,967,295 hosts
                                                       refused in 24 h
@@ -29,6 +32,7 @@ dedupe    waiting           115740  —                 ████████
 writer    —                 1.2 s   —                 cold 10.00 TB
                                                       ██████████ 1953125 %
                                                       of 512 MB
+                                                      a relay at most 9.5 MB
 chain     epoch 17:46:39Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
           history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s
 engine    parts 87          —       —                 slow above 300 parts,

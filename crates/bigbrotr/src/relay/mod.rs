@@ -251,13 +251,12 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    // The file says which relays collect reads and the quota of one: only the relay document has them.
+    // The file says which relays collect reads: only the relay document has it.
     let (config, of_file) = if args.sessions || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
-        let (config, derived) = crate::file_to_read(global);
+        let (config, _) = crate::file_to_read(global);
         let of_file = OfFile {
-            cold_per_relay: derived.collect.cold_per_relay,
             auth: config.auth,
             own_hosts: config.own_hosts.clone(),
             postgres_url: match crate::postgres_url() {
@@ -312,7 +311,6 @@ impl Shown {
 
 /// What the relay document takes from the file of `-c`, and the address of its status row.
 pub(crate) struct OfFile {
-    cold_per_relay: u64,
     auth: bool,
     own_hosts: OwnHosts,
     postgres_url: String,
@@ -334,8 +332,8 @@ pub(crate) async fn shown(
             .map_err(|e| Failure::read(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
-            let of_file = (file.cold_per_relay, file.own_hosts.hold(url));
-            status::relay_now(&file.postgres_url, url, of_file, now_ms)
+            let own = file.own_hosts.hold(url);
+            status::relay_now(&file.postgres_url, url, own, now_ms)
                 .await
                 .map_err(|e| Failure::store(&e))?
         } else {
