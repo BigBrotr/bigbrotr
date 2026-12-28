@@ -356,9 +356,9 @@ mod tests {
     }
 
     // Property: the slices of a walk follow each other with no gap and no second twice, the first is an hour, each next
-    // one 16 times as long, five reach back 8 years less 10 days and six the second 0; those of months grow slower; `since` cuts the last one, and a
-    // range with no second gives none. Source of truth: docs/spec/api.md#read-paths ("The first slice", "The next
-    // slice"), the lengths added by hand.
+    // one 16 times as long, five reach back 8 years less 10 days and six the second 0; those of a table that is cut by
+    // months grow slower; `since` cuts the last one, and a range with no second gives none. Source of truth:
+    // docs/spec/api.md#read-paths ("The first slice", "The next slice"), the lengths added by hand.
     #[test]
     fn slices_reach_back() {
         let all = walk(&mut Slicer::new(None, NOW, 100), Some(NOW));
