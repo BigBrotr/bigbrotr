@@ -848,7 +848,7 @@ mod chain {
     // Property: after a crash with W of the bulk lane behind that of the live one, the start closes an open NIP-77
     // session at the W of its own lane and a live one at the W of the live lane, and no invariant of `doctor` is broken
     // before the first epoch of the next run. Source of truth: the W of the epochs made here, `sessions` by SQL,
-    // docs/spec/collect.md#start-stop-crash (step 3.3).
+    // docs/spec/collect.md#start-stop-crash (step 3.2).
     #[tokio::test]
     async fn start_closes_each_session_at_the_w_of_its_lane() {
         let db = TempDb::without_fsync().await;

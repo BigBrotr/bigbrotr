@@ -22,8 +22,8 @@ text_enum! {
     }
 }
 
-/// The locators that a mark can name (docs/spec/data.md#locators): the chain skips them under load, and a power loss can
-/// drop their last rows. `by_arrival` is written with the bodies and synced, so it is not one of them.
+/// The locators that a mark can name (docs/spec/data.md#locators): the chain skips them under load, and a stop can
+/// come before their rows. `by_arrival` is written with the bodies and never skipped, so it is not one of them.
 pub const LOCATORS: [Locator; 4] = [
     Locator::IdIndex,
     Locator::Tags,

@@ -25,7 +25,7 @@ mod chain {
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::ops::LOCATORS;
-    use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+    use bigbrotr_store::pg::rows::marked_day;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
     use bigbrotr_store::writer::{Cold, Lane, Writer};
@@ -275,8 +275,9 @@ mod chain {
         entries.insert(0, late);
         put_journal(&db, 7, i32::from(ins), &entries).await;
         // The cut epoch can have ended before the locator rows of its bodies.
-        let marked: BTreeSet<(Locator, i32)> =
-            LOCATORS.map(|table| (table, i32::from(SEAL_DAY))).into();
+        let marked: BTreeSet<(&str, i32)> = LOCATORS
+            .map(|table| (table.as_str(), i32::from(SEAL_DAY)))
+            .into();
         let stored: Vec<Journaled> = entries
             .iter()
             .filter(|e| events[..20].iter().any(|b| b.id.0 == e.3))
@@ -297,7 +298,8 @@ mod chain {
             assert!(journal(&db).await.is_empty(), "run {run}");
             assert_eq!(sightings_final(&db).await, want, "run {run}");
             let marks = marked_day::list(db.postgres()).await.unwrap();
-            let marks: BTreeSet<(Locator, i32)> = marks.iter().map(|m| (m.tbl, m.ins)).collect();
+            let marks: BTreeSet<(&str, i32)> =
+                marks.iter().map(|m| (m.tbl.as_str(), m.ins)).collect();
             assert_eq!(marks, marked, "run {run}");
             assert_eq!(sightings_without_event(&db).await, 0);
             put_journal(&db, 7, i32::from(ins), &entries).await;

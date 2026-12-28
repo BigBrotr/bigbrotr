@@ -56,9 +56,9 @@ services:
   migrate:                          # v0.1
     <<: *bb
     command: migrate
+    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
     volumes: [*disk]
     environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
-    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
     restart: "no"
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
   # join: deploy/collect.yaml

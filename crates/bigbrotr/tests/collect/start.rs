@@ -426,7 +426,8 @@ async fn as_of_goes_on_with_history_off() {
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
-// same sightings again, deletes the row and logs the epoch, moves the cursor, and exits 2, as for every missing grant,
+// same sightings again, deletes the row, marks the day of its stored bodies for each locator and logs the epoch, moves
+// the cursor, and exits 2, as for every missing grant,
 // with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
 // `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
@@ -463,6 +464,7 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(journal(&db).await, cut);
+    assert_eq!(marks(&db).await, BTreeSet::new());
     assert_eq!(sightings_final(&db).await, want);
     assert_eq!(moved_back(&log), None, "log:\n{log}");
     let at = async || positions(&db, &[s.ahead]).await[&s.ahead];
@@ -475,6 +477,12 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(status.code(), Some(2), "log:\n{log}");
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
+    // Of the locators no row of the ten bodies is known to be there.
+    let locators = ["id_index", "tags", "by_time", "by_author"];
+    assert_eq!(
+        marks(&db).await,
+        locators.map(|t| (t.to_owned(), ins)).into()
+    );
     assert_eq!(sightings_final(&db).await, want);
     assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
     assert_eq!(at().await, Some(s.w_ms), "log:\n{log}");
@@ -1112,124 +1120,55 @@ async fn known_after_restart() {
     }
 }
 
-/// The rows of `marked_day`: (table, insert day, `since` in Unix ms).
-async fn marks(db: &TempDb) -> BTreeSet<(String, i32, i64)> {
-    db.postgres()
-        .query(
-            "SELECT tbl::text, ins, (extract(epoch FROM since) * 1000)::bigint FROM marked_day",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect()
+/// The rows of `marked_day`: (table, insert day).
+async fn marks(db: &TempDb) -> BTreeSet<(String, i32)> {
+    let rows = db
+        .postgres()
+        .query("SELECT tbl::text, ins FROM marked_day", &[])
+        .await;
+    rows.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect()
 }
 
-/// The UTC day of a Unix millisecond, in days since 1970-01-01.
-fn day_of(ms: i64) -> i32 {
-    i32::try_from(ms.div_euclid(86_400_000)).unwrap()
-}
-
-// Property: after `kill -9` during an epoch, the restart marks for a rebuild each locator (`id_index`, `tags`,
-// `by_time`, `by_author`) on each insert day of the 24 h up to its start, before it closes the `open` sessions; a
-// clean stop marks none. The restart whose close of the `open` sessions ClickHouse refuses to the user `collect`
-// exits 2 with the marks written and the `open` row still there, so the marks come before the close; the next start
-// closes it and adds no mark. A start after a clean stop adds none.
-// Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.2 and 3.3: the marks after an unclean stop, the
-// close last) and docs/spec/data.md#postgresql (`marked_day`); the rows read with SQL; the days by hand from the
-// `since` that each mark keeps, which the test brackets by its own clock.
+// Property: after `kill -9` the next start closes the `open` session and marks no day for a rebuild when every epoch was
+// acknowledged, for the locator rows of such an epoch are on the disk; nor does a start after a clean stop. Source of
+// truth: docs/spec/data.md#unclean-stop; the rows read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn kill_9_marks_locator_days() {
+async fn a_kill_marks_no_day_of_an_acknowledged_epoch() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
-    let publish = |n: usize| {
+    // A mark of a locator insert that the writer skipped on a busy host stays as it is.
+    let mut marked = BTreeSet::new();
+    let mut was_killed = false;
+    for (n, is_killed) in [(3, false), (6, true), (9, false)] {
+        let c = live_only(&db, &urls(&net));
+        if was_killed {
+            repaired_and_live(&db, &c).await;
+        } else {
+            live_open(&db, &c, 1).await;
+        }
+        was_killed = is_killed;
+        assert_eq!(
+            marks(&db).await,
+            marked,
+            "the start before the copies up to {n}"
+        );
         let now_s = u64::try_from(now_ms() / 1000).unwrap();
-        for e in synthetic_at(n, now_s - 5) {
+        for e in synthetic_at(3, now_s - 5) {
             net.publish(0, e);
         }
-    };
-    // A clean stop, then a start: no mark.
-    let c = live_only(&db, &urls(&net));
-    live_open(&db, &c, 1).await;
-    publish(3);
-    wait_until("the copies are in the record", &c, || async {
-        count(&db, "SELECT count() FROM sightings").await >= 3
-    })
-    .await;
-    let (status, log) = c.term().await;
-    assert_eq!(status.code(), Some(0), "log:\n{log}");
-    let clean = marks(&db).await;
-    let c = live_only(&db, &urls(&net));
-    live_open(&db, &c, 1).await;
-    let (status, log) = c.term().await;
-    assert_eq!(status.code(), Some(0), "log:\n{log}");
-    assert_eq!(
-        marks(&db).await,
-        clean,
-        "a start after a clean stop marked a day"
-    );
-
-    // A kill during an epoch.
-    let c = live_only(&db, &urls(&net));
-    live_open(&db, &c, 1).await;
-    publish(3);
-    wait_until("the new copies are in the record", &c, || async {
-        count(&db, "SELECT count() FROM sightings").await >= 6
-    })
-    .await;
-    c.kill();
-    let killed = marks(&db).await;
-    db.revoke_insert("sessions").await;
-    let before = now_ms();
-    let (status, log) = exited(live_only(&db, &urls(&net))).await;
-    let after = now_ms();
-    assert_eq!(status.code(), Some(2), "log:\n{log}");
-    assert_eq!(
-        live(&db, "open").await,
-        1,
-        "the close went before the marks"
-    );
-    let marked = marks(&db).await;
-    let new: Vec<&(String, i32, i64)> = marked.difference(&killed).collect();
-    assert!(!new.is_empty(), "log:\n{log}");
-    let since = new[0].2;
-    assert!(before <= since && since <= after, "{new:?}");
-    let days: Vec<i32> = (day_of(since - 86_400_000)..=day_of(since)).collect();
-    for tbl in ["id_index", "tags", "by_time", "by_author"] {
-        for &d in &days {
-            assert!(
-                marked.iter().any(|(t, ins, _)| t == tbl && *ins == d),
-                "{tbl} day {d}: {marked:?}"
-            );
+        let copies = "SELECT count() FROM sightings";
+        wait_until("the copies are acknowledged", &c, || async {
+            count(&db, copies).await >= n && journal(&db).await.is_empty()
+        })
+        .await;
+        marked = marks(&db).await;
+        if is_killed {
+            c.kill();
+        } else {
+            let (status, log) = c.term().await;
+            assert_eq!(status.code(), Some(0), "log:\n{log}");
         }
     }
-    for (tbl, ins, at) in &new {
-        assert!(days.contains(ins) && *at == since, "{tbl} {ins} {at}");
-    }
-    assert_eq!(
-        marked.len(),
-        killed.len() + new.len(),
-        "a mark that was there changed"
-    );
-
-    db.grant_insert("sessions").await;
-    let c = live_only(&db, &urls(&net));
-    repaired_and_live(&db, &c).await;
-    let (status, log) = c.term().await;
-    assert_eq!(status.code(), Some(0), "log:\n{log}");
-    // The days of the first marks only: a restart after 00:00 UTC marks a new day too.
-    let of_days = |m: &BTreeSet<(String, i32, i64)>| -> Vec<(String, i32, i64)> {
-        m.iter()
-            .filter(|(_, ins, _)| days.contains(ins))
-            .cloned()
-            .collect()
-    };
-    assert_eq!(
-        of_days(&marks(&db).await),
-        of_days(&marked),
-        "the start after the repair marked again"
-    );
 }
 
 /// The replay relay of `sigterm_closes_history_at_w` with its own corpus and mode, on `RELAYS_AT`.

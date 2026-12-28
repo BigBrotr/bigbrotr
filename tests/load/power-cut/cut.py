@@ -1,0 +1,434 @@
+"""The guest side of the power-cut test (docs/spec/code.md#power-cut). As root, only inside its scratch machine.
+
+  cut.py cuts FORM FS EPOCHS CUTS   ClickHouse takes epochs on FS over dm-log-writes; then a look at the disk after each
+                                    acknowledgement and at CUTS points between them
+  cut.py errors FS                  what syncfs says of a failed write and of a disk that hangs
+
+FORM: once (one syncfs for each epoch), each (ClickHouse syncs each insert), none (no sync: the control, which must lose
+rows), merges (once, with the merged-away parts removed after 8 s), replace (once, with partitions replaced as prune does).
+"""
+
+import ctypes, json, os, random, re, select, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+LIVE, CUTS, SHARE = "/mnt/live", "/cuts", "/share"
+DATA, LOG, SPARE = "/dev/vdb", "/dev/vdc", "/dev/vdd"
+SYNCED = "fsync_after_insert = 1, fsync_part_directory = 1"
+TABLES = ("events sightings sessions id_index tags by_time by_author by_arrival collect_span session_span").split()
+VIEWS = ("collect_span_of_sessions", "session_span_of_sessions")
+BODIES, INS, T0 = 200, 20815, 1798000000000
+MONTHS = [1262304000, 1696118400, 1704067200, 1709251200]
+# The key of a body that a replace of its partition keeps.
+KEPT = "cityHash64(id) % 2 = 0"
+
+
+def sh(*command, check=True):
+    done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if check and done.returncode:
+        raise SystemExit(f"{command}: {done.stdout}")
+    return done.stdout.strip()
+
+
+def dm(*command, check=True):
+    # The guest has no udev, which dmsetup would wait for.
+    return sh("dmsetup", "--noudevsync", *command, check=check)
+
+
+# ClickHouse
+
+CONFIG = """<clickhouse>
+ <logger><level>warning</level><console>0</console><log>{log}</log></logger>
+ <http_port>{port}</http_port><listen_host>127.0.0.1</listen_host>
+ <path>{path}/</path><tmp_path>{path}/tmp/</tmp_path><user_files_path>{path}/user_files/</user_files_path>
+ <mark_cache_size>100000000</mark_cache_size><max_server_memory_usage>3000000000</max_server_memory_usage>
+ <background_pool_size>4</background_pool_size>
+ <users><default><password/><networks><ip>127.0.0.1</ip></networks><profile>default</profile><quota>default</quota></default></users>
+ <profiles><default/></profiles><quotas><default/></quotas>
+ <user_directories><users_xml><path>{conf}</path></users_xml></user_directories>
+ <storage_configuration><policies>
+  <record><volumes><main><disk>default</disk></main></volumes></record>
+  <derived><volumes><main><disk>default</disk></main></volumes></derived>
+ </policies></storage_configuration>
+ <merge_tree>
+  <number_of_free_entries_in_pool_to_execute_mutation>5</number_of_free_entries_in_pool_to_execute_mutation>
+  <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
+  <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>6</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
+  <max_suspicious_broken_parts>1000000</max_suspicious_broken_parts>
+  <max_suspicious_broken_parts_bytes>1000000000000</max_suspicious_broken_parts_bytes>
+ </merge_tree>
+</clickhouse>"""
+
+
+class Server:
+    """ClickHouse without root, as in an installation."""
+
+    def __init__(self, name, port, mount):
+        self.port, self.log, conf = port, f"/tmp/{name}.log", f"/tmp/{name}.xml"
+        with open(self.log, "w"):
+            os.chmod(self.log, 0o666)
+        with open(conf, "w") as f:
+            f.write(CONFIG.format(port=port, path=f"{mount}/clickhouse", conf=conf, log=self.log))
+        user = ["setpriv", "--reuid", "1000", "--regid", "1000", "--clear-groups"]
+        self.process = subprocess.Popen(
+            [*user, "clickhouse", "server", f"--config-file={conf}"], cwd="/tmp", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    def ask(self, sql, database="bigbrotr", timeout=600):
+        # An epoch has no bound on its months (docs/spec/data.md#partitions).
+        query = urllib.parse.urlencode({"database": database, "max_partitions_per_insert_block": 0})
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.port}/?{query}", sql.encode(), timeout=timeout) as r:
+                return r.read().decode().strip()
+        except urllib.error.HTTPError as e:
+            raise RuntimeError(e.read().decode()[:400]) from None
+
+    def is_up(self, limit=600):
+        end = time.time() + limit
+        while time.time() < end and self.process.poll() is None:
+            try:
+                return self.ask("SELECT 1", database="default", timeout=20) == "1"
+            except (OSError, RuntimeError):
+                time.sleep(0.5)
+        return False
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+
+    def said(self):
+        with open(self.log) as f:
+            return [line[:300] for line in f if "DB::Exception" in line][-2:]
+
+
+def schema():
+    """The tables of an epoch and their views, from the schema file of the product."""
+    with open(f"{SHARE}/0001_record.sql") as f:
+        text = f.read().replace("{restricted_kinds}", "4, 1059")
+    for kind, name in [("TABLE", t) for t in TABLES] + [("MATERIALIZED VIEW", v) for v in VIEWS]:
+        at = text.index(f"CREATE {kind} IF NOT EXISTS {name} ")
+        yield name, re.search(r".*?;(?=\s*(--[^\n]*)?\n)", text[at:], re.S).group(0).rstrip(";")
+
+
+def bodies(n, is_wide):
+    """The bodies of epoch n, in 4 months; those of a wide epoch in 160."""
+    month = "toUInt64(toUnixTimestamp(toDateTime('2020-01-01 00:00:00', 'UTC') + toIntervalMonth(i % 160)))" if is_wide else f"{MONTHS}[i % 4 + 1]"
+    return (
+        f"(SELECT number AS i, SHA256(concat('e{n}-', toString(i))) AS id, SHA256(concat('p{n}-', toString(i % 20))) AS pubkey, "
+        f"{month} + {n} * 1000 + i AS created_at, [1, 7, 4, 1059, 30023][i % 5 + 1] AS kind FROM numbers({BODIES}))"
+    )
+
+
+def steps(n, is_wide=False):
+    """The inserts of epoch n in the order of the chain (docs/spec/flow.md#epoch); those of one step run together."""
+    of, at = bodies(n, is_wide), f"fromUnixTimestamp64Milli({T0 + n})"
+    return [
+        [
+            f"INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) SELECT kind, pubkey, created_at, id, "
+            f"concat(SHA256(concat(id, 'a')), SHA256(concat(id, 'b'))), [['t', concat('v', toString(i))]], "
+            f"concat(hex(SHA512(id)), hex(SHA512(pubkey))), 256, 'full', {INS} FROM {of}",
+            f"INSERT INTO by_arrival SELECT {T0 + n}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM {of}",
+        ],
+        [
+            f"INSERT INTO sightings SELECT created_at, id, 17, 'live', 0, {at}, {INS}, kind FROM {of}",
+            f"INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM {of}",
+            f"INSERT INTO tags SELECT 't', concat('v', toString(i)), created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) FROM {of}",
+            f"INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM {of}",
+            f"INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM {of}",
+        ],
+        [
+            f"INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, ins, found, status) "
+            f"SELECT {n} * 10 + number, {n}, 'anon', 'req', '{{}}', {n} * 1000, {n} * 1000 + 900 + number, {at}, "
+            f"fromUnixTimestamp64Milli({T0 + n + 1000}), {INS}, 5, 'ok' FROM numbers(5)"
+        ],
+    ]
+
+
+# The call
+
+
+def syncer(folder):
+    """Holds `folder` open and calls syncfs once for each line of its input; on a new descriptor for the line `new`."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    held = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    print("open", flush=True)
+    for line in sys.stdin:
+        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY) if line == "new\n" else held
+        print("ok" if libc.syncfs(fd) == 0 else os.strerror(ctypes.get_errno()), flush=True)
+
+
+class Syncer:
+    """A role as in its container: the folder mounted read-only in a mount namespace of its own, no root, no capability."""
+
+    def __init__(self, mount):
+        script = (
+            f"mkdir -p /run/disk && mount --bind {mount}/disk /run/disk && mount -o remount,bind,ro /run/disk && "
+            "! touch /run/disk/x 2>/dev/null && exec setpriv --reuid 1234 --regid 1234 --clear-groups --bounding-set=-all "
+            f"--no-new-privs python3 {SHARE}/cut.py syncer /run/disk"
+        )
+        self.process = subprocess.Popen(["unshare", "-m", "sh", "-c", script], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert self.answer() == "open"
+
+    def send(self, line="held"):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
+    def answer(self):
+        return self.process.stdout.readline().strip()
+
+    def call(self, line="held"):
+        self.send(line)
+        return self.answer()
+
+    def has_answered(self):
+        return bool(select.select([self.process.stdout], [], [], 0)[0])
+
+    def end(self):
+        self.process.stdin.close()
+        self.process.wait()
+
+
+# The disk
+
+
+def make(fs, device):
+    options = {
+        "ext4": ["mkfs.ext4", "-q", "-F", "-E", "nodiscard,lazy_itable_init=0,lazy_journal_init=0"],
+        "xfs": ["mkfs.xfs", "-q", "-f", "-K"],
+    }[fs]
+    sh(*options, device)
+
+
+def mounted(name, table, fs):
+    """A file system `fs` on a new device `name` of device-mapper, at LIVE, with the two folders of an installation."""
+    os.makedirs(LIVE, exist_ok=True)
+    sh("wipefs", "-a", DATA)
+    dm("--noudevrules", "create", name, "--table", table)
+    dm("mknodes", name)
+    make(fs, f"/dev/mapper/{name}")
+    sh("mount", f"/dev/mapper/{name}", LIVE)
+    for folder in ("clickhouse", "disk"):
+        os.makedirs(f"{LIVE}/{folder}")
+    os.chown(f"{LIVE}/clickhouse", 1000, 1000)
+
+
+def unmounted(name):
+    sh("umount", LIVE)
+    dm("remove", "--retry", name)
+
+
+def entries(log):
+    """The writes of dm-log-writes, in the order in which they became durable: number, place, size, mark, place in the log."""
+    magic, _, count, sector = struct.unpack("<QQQI", os.pread(log, 28, 0))
+    assert magic == 0x6A736677736872, hex(magic)
+    at = sector
+    for i in range(count):
+        place, sectors, flags, length = struct.unpack("<QQQQ", os.pread(log, 32, at))
+        size = 0 if flags & 4 else sectors * sector  # a discard has no data
+        mark = os.pread(log, length, at + 32).rstrip(b"\0").decode() if flags & 8 else ""
+        yield i, place * sector, size, mark, at + sector
+        at += sector + size
+
+
+def write(form, fs, epochs):
+    """The epochs, on a disk whose log gets a mark at each acknowledgement. Returns the wide epochs."""
+    sh("dd", "if=/dev/zero", f"of={LOG}", "bs=1M", "count=4", "conv=fsync")
+    mounted("log", f"0 {sh('blockdev', '--getsz', DATA)} log-writes {DATA} {LOG}", fs)
+    server, wide = Server("live", 29361, LIVE), set() if form == "replace" else {epochs // 2}
+    assert server.is_up(), server.said()
+    server.ask("CREATE DATABASE bigbrotr", database="default")
+    for name, ddl in schema():
+        server.ask(ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0")))
+        if form == "merges" and name in TABLES:
+            soon = "old_parts_lifetime = 8, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 2"
+            server.ask(f"ALTER TABLE {name} MODIFY SETTING {soon}")
+    syncer = Syncer(LIVE)
+
+    def mark(name):
+        dm("message", "log", "0", "mark", name)
+
+    def sync():
+        if form not in ("each", "none"):
+            said = syncer.call()
+            assert said == "ok", said
+
+    syncer.call()
+    mark("start")
+    with ThreadPoolExecutor(8) as pool:
+        for n in range(1, epochs + 1):
+            for step in steps(n, n in wide):
+                list(pool.map(server.ask, step))
+            sync()
+            mark(f"ack-{n}")
+            if n % 5 == 0:
+                for table in ("events", "sightings", "id_index", "sessions"):
+                    server.ask(f"OPTIMIZE TABLE {table} FINAL")
+                mark(f"merged-{n}")
+                for _ in range(6 if form == "merges" else 0):  # the ticks of maintain, while ClickHouse removes the sources
+                    time.sleep(2)
+                    sync()
+                mark(f"removed-{n}")
+            if form == "replace" and n % 2 == 0:
+                parts = "SELECT DISTINCT partition_id FROM system.parts WHERE database = 'bigbrotr' AND table = 'events' AND active"
+                for part in server.ask(parts).split():
+                    server.ask("DROP TABLE IF EXISTS events_next")
+                    server.ask("CREATE TABLE events_next AS events")
+                    server.ask(f"INSERT INTO events_next SELECT * FROM events WHERE _partition_id = '{part}' AND {KEPT}")
+                    sync()
+                    server.ask(f"ALTER TABLE events REPLACE PARTITION ID '{part}' FROM events_next")
+                    mark(f"replaced-{n}-{part}")
+                time.sleep(3)  # ClickHouse removes the replaced parts
+                mark(f"removed-{n}")
+    time.sleep(1)
+    mark("end")
+    syncer.end()
+    server.kill()
+    unmounted("log")
+    return wide
+
+
+def missing(server, form, acked, wide):
+    """By table, the rows of the epochs 1..acked that are not there."""
+    of = "(" + " UNION ALL ".join(f"SELECT * FROM {bodies(n, n in wide)}" for n in range(1, acked + 1)) + ")"
+
+    def not_in(key, table, columns, where="1"):
+        return f"SELECT count() FROM {of} WHERE {where} AND {key} NOT IN (SELECT {columns} FROM {table})"
+
+    whole = "(kind, pubkey, created_at, id, concat(hex(SHA512(id)), hex(SHA512(pubkey))))"
+    queries = {
+        "events": not_in(whole, "events", "kind, pubkey, created_at, id, content", KEPT if form == "replace" else "1"),
+        "sightings": not_in("(created_at, id)", "sightings", "created_at, id"),
+        "tags": not_in("(created_at, substring(id, 1, 4))", "tags", "created_at, id4"),
+        "sessions": f"SELECT {acked} * 5 - uniqExact(id) FROM sessions WHERE id < ({acked} + 1) * 10",
+    }
+    for table in ("by_arrival", "id_index", "by_time", "by_author"):
+        queries[table] = not_in("(created_at, substring(id, 1, 8))", table, "created_at, id8")
+    for table in ("collect_span", "session_span"):
+        queries[table] = f"SELECT {acked} - uniqExact(relay) FROM {table} WHERE relay <= {acked}"
+    lost = {}
+    for table, query in queries.items():
+        try:
+            rows = int(server.ask(query))
+        except RuntimeError as e:
+            rows = str(e)
+        if rows:
+            lost[table] = rows
+    return lost
+
+
+def look(image, port, form, fs, acked, wide):
+    """What a fresh ClickHouse finds on the disk `image`."""
+    mount = f"/mnt/{port}"
+    os.makedirs(mount, exist_ok=True)
+    sh("mount", "-o", "loop,nouuid" if fs == "xfs" else "loop", image, mount)
+    server = Server(f"look-{port}", port, mount)
+    try:
+        if not server.is_up():
+            return {"no_start": server.said()}
+        broken = "SELECT concat(table, ' ', toString(count())) FROM system.detached_parts GROUP BY table ORDER BY table"
+        return {
+            "lost": missing(server, form, acked, wide) if acked else {},
+            "broken": server.ask(broken).split("\n"),
+            "check": [t for t in TABLES if server.ask(f"CHECK TABLE {t} SETTINGS check_query_single_value_result = 1") != "1"],
+        }
+    finally:
+        server.kill()
+        sh("umount", "-d", mount, check=False)
+
+
+def cuts(form, fs, epochs, count):
+    wide = write(form, fs, epochs)
+    os.makedirs(CUTS, exist_ok=True)
+    if not os.path.ismount(CUTS):
+        make("xfs", SPARE)
+        sh("mount", SPARE, CUTS)
+    log = os.open(LOG, os.O_RDONLY)
+    writes = list(entries(log))
+    marks = {i: mark for i, _, _, mark, _ in writes if mark}
+    first, last = (next(i for i, m in marks.items() if m == name) for name in ("start", "end"))
+    between = random.Random(form + fs).sample([i for i in range(first + 1, last) if i not in marks], count)
+    points = {i for i, m in marks.items() if i > first} | set(between)
+    disk = os.open(f"{CUTS}/disk.img", os.O_RDWR | os.O_CREAT | os.O_TRUNC)
+    os.ftruncate(disk, os.lseek(os.open(DATA, os.O_RDONLY), 0, os.SEEK_END))
+    acked, looks = 0, []
+    for i, place, size, mark, data in writes:
+        done = 0
+        while done < size:
+            done += os.pwrite(disk, os.pread(log, min(size - done, 1 << 22), data + done), place + done)
+        if mark.startswith("ack-"):
+            acked = int(mark[4:])
+        if i not in points:
+            continue
+        os.fsync(disk)
+        image = f"{CUTS}/{i}.img"
+        sh("cp", "--reflink=always", f"{CUTS}/disk.img", image)
+        found = look(image, 29400 + len(looks) % 50, form, fs, acked, wide)
+        os.unlink(image)
+        looks.append({"form": form, "fs": fs, "write": i, "cut": marks.get(i, "between"), "acked": acked, **found})
+        with open(f"{SHARE}/cuts.jsonl", "a") as f:
+            f.write(json.dumps(looks[-1]) + "\n")
+
+    def of(key):
+        return sum(1 for found in looks if found.get(key) and found[key] != [""])
+
+    tables = sorted({table for found in looks for table in found.get("lost", {})})
+    print(
+        f"{form} on {fs}: {len(looks)} cuts of {epochs} epochs, {len(looks) - count} at a mark and {count} between: {of('lost')} lost "
+        f"acknowledged rows{' of ' + ', '.join(tables) if tables else ''}, {of('no_start')} kept ClickHouse from its start, "
+        f"{of('check')} failed CHECK TABLE, {of('broken')} left parts that nobody acknowledged",
+        flush=True,
+    )
+    bad = of("lost") or of("no_start") or of("check")
+    sys.exit((1 if bad else 0) if form != "none" else (0 if of("lost") else 1))
+
+
+def errors(fs):
+    """A failed write is told once to each open folder, and only to one that was open before it; a hanging disk holds the call."""
+    size = sh("blockdev", "--getsz", DATA)
+    good, bad = f"0 {size} linear {DATA} 0", f"0 {size} flakey {DATA} 0 0 3600 1 error_writes"
+    mounted("fails", good, fs)
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def becomes(table):
+        dm("suspend", "--nolockfs", "--noflush", "fails")
+        dm("load", "fails", "--table", table)
+        dm("resume", "fails")
+
+    file = os.open(f"{LIVE}/data", os.O_RDWR | os.O_CREAT)
+    os.write(file, os.urandom(1 << 20))
+    sh("sync")
+    first, second = Syncer(LIVE), Syncer(LIVE)
+    said = {"nothing failed": [first.call(), second.call()]}
+    os.pwrite(file, os.urandom(1 << 20), 0)
+    becomes(bad)
+    libc.sync_file_range(file, ctypes.c_int64(0), ctypes.c_int64(0), 7)  # the writeback of the kernel, with nobody who waits
+    becomes(good)
+    said["open before the failed write, two calls"] = [first.call(), first.call()]
+    said["open since after it"] = first.call("new")
+    said["another one, open before it, two calls"] = [second.call(), second.call()]
+    os.pwrite(file, os.urandom(1 << 20), 0)
+    dm("suspend", "--nolockfs", "--noflush", "fails")
+    first.send()
+    time.sleep(5)
+    hung = not first.has_answered()
+    dm("resume", "fails")
+    said["a disk that hangs for 5 s"] = ["no answer" if hung else "an answer", first.answer()]
+    os.close(file)
+    first.end()
+    second.end()
+    unmounted("fails")
+    print(f"errors on {fs}: {json.dumps(said)}", flush=True)
+    told = ["Input/output error", "ok"]
+    assert list(said.values()) == [["ok", "ok"], told, "ok", told, ["no answer", "ok"]]
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "syncer":
+        syncer(sys.argv[2])
+    else:
+        assert os.path.exists(SPARE) and "init=/init.sh" in open("/proc/cmdline").read(), "only inside the scratch machine"
+        for module in ("dm-log-writes", "dm-flakey", "loop", "xfs", "ext4"):
+            sh("modprobe", module)
+        if sys.argv[1] == "cuts":
+            cuts(sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
+        else:
+            errors(sys.argv[2])

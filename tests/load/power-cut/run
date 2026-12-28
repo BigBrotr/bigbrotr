@@ -1,0 +1,43 @@
+#!/bin/bash
+# The power-cut test (docs/spec/code.md#power-cut): in a scratch machine, ClickHouse takes epochs on a disk whose log
+# says when each write became durable; the disk is then made again as it was at many points of that log, and a fresh
+# ClickHouse starts on each. Exit 0: no cut lost a row of an acknowledged epoch or kept ClickHouse from its start, and
+# the control, with no sync at all, did lose rows. It needs docker and no root; with /dev/kvm it is about ten times as fast.
+#   tests/load/power-cut/run [--fs ext4,xfs] [--epochs 24] [--cuts 24]
+set -eu
+cd "$(git rev-parse --show-toplevel)"
+fs=ext4,xfs epochs=24 cuts=24
+while [ $# -gt 0 ]; do
+  case $1 in
+    --fs) fs=$2 ;; --epochs) epochs=$2 ;; --cuts) cuts=$2 ;;
+    *) echo "usage: tests/load/power-cut/run [--fs ext4,xfs] [--epochs 24] [--cuts 24]" >&2; exit 2 ;;
+  esac
+  shift 2
+done
+dir=${BB_POWER_CUT:-/work/scratch/power-cut}/$(date -u +%Y%m%dT%H%M%SZ); mkdir -p "$dir/share" "$dir/disks"
+image=$(sed -n 's/^ *image: *\(clickhouse[^ ]*\).*/\1/p' compose.yaml | head -1)
+docker build -q -t bigbrotr-power-cut --build-arg "CLICKHOUSE=$image" tests/load/power-cut > /dev/null
+cp tests/load/power-cut/cut.py migrations/clickhouse/0001_record.sql "$dir/share/"
+for disk in data:3 log:20 cuts:30; do truncate -s "${disk#*:}G" "$dir/disks/${disk%:*}.img"; done
+{
+  echo "cd /share; failed=0"
+  for f in ${fs//,/ }; do echo "python3 cut.py errors $f || failed=1"; done
+  for f in ${fs//,/ }; do
+    for form in once each none merges replace; do echo "python3 cut.py cuts $form $f $epochs $cuts || failed=1"; done
+  done
+  echo 'exit $failed'
+} > "$dir/share/job.sh"
+fast=(-accel "tcg,thread=multi" -cpu max) kvm=()
+if [ -w /dev/kvm ]; then fast=(-accel kvm -cpu host) kvm=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)"); fi
+disks=()
+for disk in data log cuts; do disks+=(-drive "file=/disks/$disk.img,format=raw,if=virtio,cache=unsafe"); done
+docker run --rm --name "bigbrotr-power-cut-$$" --memory 7g --cpus 6 --cap-drop ALL --security-opt no-new-privileges:true \
+  --network none --user "$(id -u):$(id -g)" "${kvm[@]}" -v "$dir/share:/share" -v "$dir/disks:/disks" bigbrotr-power-cut \
+  qemu-system-x86_64 "${fast[@]}" -smp 6 -m 6G -nographic -no-reboot -kernel /vm/vmlinuz -initrd /vm/initrd \
+  -append "root=/dev/vda rw init=/init.sh console=ttyS0 panic=-1 quiet" \
+  -drive file=/vm/root.img,format=raw,if=virtio,snapshot=on "${disks[@]}" \
+  -virtfs local,path=/share,mount_tag=share,security_model=none -nic none > "$dir/console" 2>&1
+rm -r "$dir/disks"
+cat "$dir/share/job.out"
+echo "power-cut: every cut in $dir/share/cuts.jsonl" >&2
+tail -1 "$dir/share/job.out" | grep -qx 'exit 0'

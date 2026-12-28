@@ -3,7 +3,7 @@
 //! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -47,16 +47,15 @@ struct Checkpoint {
     /// part that is not here, so a part that stays set aside does not rebuild its table again at every start.
     #[serde(default)]
     broken: Vec<String>,
-    /// By table, the highest block number that is on the disk for sure: that of the active parts before a sync that
-    /// ended well. `None`: no such sync yet.
+    /// Of the last sync that ended well (`synced`); `None` before the first.
     #[serde(default)]
     on_disk: Option<Blocks>,
 }
 
-type Blocks = BTreeMap<String, i64>;
-
-/// The longest wait of one tick for the disk: a disk that hangs holds back this check alone.
-const SYNC_WAIT: Duration = Duration::from_secs(5);
+/// By table, a block number: every part whose blocks are at or below it was on the disk when a sync ended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Blocks(BTreeMap<String, i64>);
 
 /// The boot id of this host (`BOOT_ID`).
 pub fn boot_id() -> std::io::Result<String> {
@@ -93,7 +92,7 @@ impl Broken {
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
             return true;
         };
-        !self.has_sources && on_disk.get(&self.table).is_some_and(|last| first <= *last)
+        !self.has_sources && on_disk.0.get(&self.table).is_some_and(|last| first <= *last)
     }
 }
 
@@ -133,18 +132,24 @@ pub(super) async fn set_aside(
         .partition(|part| part.is_loss(on_disk.as_ref())))
 }
 
-/// By table, the highest block number of its active parts.
-async fn blocks(store: &Store) -> Result<Blocks, Error> {
-    let rows: Vec<(String, i64)> = store
-        .clickhouse()
-        .query(
-            "SELECT table, max(max_block_number) FROM system.parts \
-             WHERE database = currentDatabase() AND active GROUP BY table",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the parts"))?;
-    Ok(rows.into_iter().collect())
+/// The blocks of now, once they are on the disk. It puts the merges since the last call there too, before ClickHouse
+/// drops their sources (docs/spec/flow.md#one-sync), so maintain makes it all the time, one after the other. It
+/// borrows nothing: a slow disk holds this future and no tick.
+pub fn synced(store: &Store) -> impl Future<Output = Result<Blocks, Error>> + Send + use<> {
+    let (ch, disk) = (store.clickhouse().clone(), store.disk().clone());
+    async move {
+        let since = disk.since();
+        let rows: Vec<(String, i64)> = ch
+            .query(
+                "SELECT table, max(max_block_number) FROM system.parts \
+                 WHERE database = currentDatabase() AND active GROUP BY table",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the parts"))?;
+        disk.sync(since).await?;
+        Ok(Blocks(rows.into_iter().collect()))
+    }
 }
 
 /// What one check did.
@@ -158,10 +163,9 @@ pub struct Checked {
     pub runs: BTreeSet<String>,
 }
 
-/// At each tick: one sync of the disk, which also puts the merges since the last one on it before ClickHouse drops
-/// their sources, and the blocks that it covers (`Checkpoint::on_disk`).
+/// The check of each tick. It keeps `on_disk`, what the last `synced` gave, `None` while none ended.
 ///
-/// When ClickHouse or the host started since the last check (`started`), before it:
+/// When ClickHouse or the host started since the last check (`started`):
 /// - `view_tables` is filled again, as a stop can come between a row and what its view writes;
 /// - the broken parts that held nothing acknowledged are removed (`Broken::is_loss`);
 /// - each derived table with another broken part gets a `rebuild:<table>` job. Such a part of a locator can hold the rows
@@ -173,7 +177,12 @@ pub struct Checked {
 ///
 /// The jobs, the states and the new checkpoint are one transaction, so a run that stops before its end leaves the old
 /// checkpoint and the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host.
-pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
+pub async fn run(
+    store: &Store,
+    boot_id: &str,
+    on_disk: Option<Blocks>,
+    now: SystemTime,
+) -> Result<Checked, Error> {
     open_postgres(store).await?;
     let ch = store.clickhouse();
     let clickhouse_start: i64 = ch
@@ -186,16 +195,14 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         boot_id: boot_id.to_owned(),
     };
     let stored = checkpoint(store).await?;
-    if let Some(stored) = stored
+    if stored
         .as_ref()
-        .filter(|c| !started(Some(&c.seen), &now_seen))
+        .is_some_and(|c| !started(Some(&c.seen), &now_seen))
     {
-        let next = Checkpoint {
-            seen: stored.seen.clone(),
-            broken: stored.broken.clone(),
-            on_disk: Some(synced_blocks(store).await?),
-        };
-        job::set_position(store.postgres(), JOB, &json(&next), now).await?;
+        if let (Some(mut kept), Some(_)) = (stored, &on_disk) {
+            kept.on_disk = on_disk;
+            job::set_position(store.postgres(), JOB, &json(&kept), now).await?;
+        }
         return Ok(Checked::default());
     }
     view_tables::fill(ch, now).await?;
@@ -216,7 +223,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         .collect();
     let named = |p: &Broken| format!("{}/{}", p.table, p.name);
     let parts: Vec<String> = broken.iter().map(|p| named(p)).collect();
-    let before = stored.map(|c| c.broken).unwrap_or_default();
+    let (before, kept) = stored.map(|c| (c.broken, c.on_disk)).unwrap_or_default();
     let new = broken
         .iter()
         .zip(&parts)
@@ -242,7 +249,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     let checkpoint = Checkpoint {
         seen: now_seen,
         broken: parts,
-        on_disk: Some(synced_blocks(store).await?),
+        on_disk: on_disk.or(kept),
     };
     let checkpoint = json(&checkpoint);
     let at = "write the repair after a start";
@@ -276,18 +283,6 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         queued,
         runs,
     })
-}
-
-/// The blocks of now, once they are on the disk. An error when the disk does not say so in `SYNC_WAIT`.
-async fn synced_blocks(store: &Store) -> Result<Blocks, Error> {
-    let since = store.disk().since();
-    let blocks = blocks(store).await?;
-    match tokio::time::timeout(SYNC_WAIT, store.disk().sync(since)).await {
-        Ok(synced) => synced.map(|()| blocks),
-        Err(_) => Err(Error::DiskSync {
-            reason: format!("no answer in {} s", SYNC_WAIT.as_secs()),
-        }),
-    }
 }
 
 /// A struct of strings and numbers always serializes.
@@ -423,7 +418,7 @@ async fn rebuild_day(
 
 #[cfg(test)]
 mod tests {
-    use super::{Broken, Seen, started};
+    use super::{Blocks, Broken, Seen, started};
 
     // Property: a start of ClickHouse more than 1 s after the stored one, another boot id, or no stored check is a new
     // start; the same start (to 1 s, the error of two reads) and boot id, or an earlier start, is none. Source of truth:
@@ -462,7 +457,7 @@ mod tests {
             record: true,
             has_sources,
         };
-        let on_disk = [("events".to_owned(), 7)].into();
+        let on_disk = Blocks([("events".to_owned(), 7)].into());
         for (first, has_sources, is_loss) in [
             (Some(7), false, true),
             (Some(8), false, false),
@@ -475,7 +470,7 @@ mod tests {
             assert!(part.is_loss(None), "{part:?}");
         }
         // The table had no part at all when its last sync ended.
-        assert!(!part(Some(1), false).is_loss(Some(&[("tags".to_owned(), 7)].into())));
+        assert!(!part(Some(1), false).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
     }
 
     // Property: the boot id of this host reads as one line with no space around it. Source of truth: the kernel file

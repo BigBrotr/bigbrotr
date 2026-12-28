@@ -185,7 +185,7 @@ x-bigbrotr: &bb
     migrate: {condition: service_completed_successfully}
     clickhouse: &engine {condition: service_healthy, restart: true}   # an engine that is made again: the roles stop before it and start after it
     postgres: *engine
-x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
+x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there, and one that writes syncs the disk there
 services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.73.10@sha256:9c1e…07b2
@@ -221,6 +221,8 @@ services:
     <<: *bb
     command: migrate
     secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
+    volumes: [*disk]
+    environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
     restart: "no"
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
   collect:                          # v0.1
@@ -229,6 +231,8 @@ services:
     command: collect
     mem_limit: ${BIGBROTR_MEM_COLLECT:?run bigbrotr config env}
     secrets: [ch_collect, pg_bigbrotr]
+    volumes: [*disk]
+    environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
     ulimits: {nofile: {soft: 65536, hard: 65536}}
     healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "collect"]}
   census:                           # v0.3
@@ -237,6 +241,8 @@ services:
     command: census
     mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
     secrets: [ch_census, pg_bigbrotr]
+    volumes: [*disk]
+    environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
     healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "census"]}
   maintain:                         # v0.3
     <<: *bb
@@ -511,7 +517,7 @@ All data of an installation lives under one folder, `BIGBROTR_DATA` in `.env`, a
 
 **Every bind folder exists before Compose starts.** Docker creates a missing bind source as root, and a service that runs as the operator's uid then cannot write into it (measured: ClickHouse as uid 1000 on such a folder cannot start). So `config env` creates, owned by `BIGBROTR_UID` and `BIGBROTR_GID`, every bind source that the Compose files name under `BIGBROTR_DATA` (`clickhouse/`, `postgres/`, `disk/`, and `prometheus/` and `caddy/` when their profile is on) and the folder of a `file://` backup target, before the next `docker compose up -d`. This covers a new data folder of a rollback, a profile turned on later, and a backup disk mounted later. `config check` refuses (exit 2) a bind source that exists and is not owned by `BIGBROTR_UID`, and `doctor` has a problem for each beside its other checks. Both print the `chown` command that fixes it, and before it, for a folder of uid 0, the question `is its disk mounted?`: Docker makes that folder too when the backup disk is away. With the profile `observe` on, `config env` also creates the folder `local/observe` when it is missing, because `prometheus` mounts it, and with the profile `proxy` on the folder `local/caddy`; it writes nothing into them.
 
-<a id="disk-folder"></a>**The folder `disk/` is empty and stays empty.** maintain, serve and the `reader` mount it read-only at `/disk` and ask the file system under it for its free space (`BIGBROTR_DISK_DIR`). The `cli` asks the data folder itself, which it sees: its first run in a folder is the `config env` that makes the data folder, and a mount would have made that folder for root before it. So the free space of the data disk is read by the program that names it, also when ClickHouse and PostgreSQL cannot write any more ([flow.md#alerts](flow.md#alerts)), and none of them sees a file of an engine.
+<a id="disk-folder"></a>**The folder `disk/` is empty and stays empty.** collect, census, maintain, serve, `migrate` and the `reader` mount it read-only at `/disk` (`BIGBROTR_DISK_DIR`). All but the first two and `migrate` ask the file system under it for its free space; those that write rows make their one sync of the disk through it ([flow.md#one-sync](flow.md#one-sync)). The `cli` asks the data folder itself, which it sees: its first run in a folder is the `config env` that makes the data folder, and a mount would have made that folder for root before it. So the free space of the data disk is read by the program that names it, also when ClickHouse and PostgreSQL cannot write any more ([flow.md#alerts](flow.md#alerts)), and none of them sees a file of an engine.
 
 <a id="outside-folder"></a>**A folder outside the install folder.** `./bigbrotr` runs in a container, which sees the install folder and what Compose mounts. So `deploy/compose.yaml` mounts a `BIGBROTR_DATA` that lies elsewhere into the `cli` at its own path, and the folder of a `file://` target at `/backups`, as into the other services. The run of `config env` that first writes such a mount does not have it yet, and a folder that it made would go with its container. So this run makes no such folder. It names each one as not mounted, prints the command that makes them on the host before `docker compose up -d` (`sudo install -d -m 700 -o <uid> -g <gid> <folder>…`; a folder that is there keeps its content), and exits 0, because its files are written. From the next command on, `config env` and `config check` read the owner of the folder. They read the owner of a `file://` folder at `/backups`, and only when the `deploy/compose.yaml` that is there names that folder as the source: after a change of the target, `/backups` is still the earlier one (test: `generated::the_cli_reads_the_owner_at_the_mount_of_the_target`). When the command for the host was left out, Docker makes the mounted folder as root. A `file://` folder is then refused with the `chown` command. In a `BIGBROTR_DATA` of root `config env` cannot make `clickhouse/` and `postgres/`: it ends with exit 1 and prints the command for the host again. Test: `generated::config_env_runs_in_the_cli`.
 
@@ -604,7 +610,7 @@ Open: ClickHouse 26.8 on a Raspberry Pi 5. The hosted runner has another arm64 p
 
 | Part | What is measured | What the relays need |
 |---|---|---|
-| disk | synced writes a second: 4 KiB at one place of a file, each with an fsync, one after the other; their count over the sum of their times | 200 (start value), for every list of relays: the chain is bound by the parts that it syncs, not by rows, so an epoch of 10 rows costs almost as much as one of 100,000 ([flow.md#epoch](flow.md#epoch)) |
+| disk | synced writes a second: 4 KiB at one place of a file, each with an fsync, one after the other; their count over the sum of their times | 200 (start value), for every list of relays: PostgreSQL syncs each commit, and where one call does not cover an epoch ClickHouse syncs each file of its parts, so an epoch of 10 rows costs almost as much as one of 100,000 ([flow.md#one-sync](flow.md#one-sync)) |
 | processor | signature checks a second of one core: the fastest of 64 batches of 16, so neither the load of the host nor the limit of a container makes a fast core slow | one check for each new event: the events a day of the relays ÷ 86,400, and `bandwidth` ÷ 2,500 B from history. Collect has a quarter of `cores` for it ([config.md#cores](config.md#cores)). The default relays bring at most 2,035 a second |
 | memory | the total and the available memory | the computed need of the relays ([config.md#shares](config.md#shares)), and that of the text index where it is more ([config.md#search-cost](config.md#search-cost)) |
 
@@ -1138,11 +1144,11 @@ Release: v0.1 (forward-only migrations), v0.3 (`upgrade`, the schema lock and `m
 <a id="power-loss"></a>
 ## After a power loss
 
-Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the program repairs the rest at start:
+Nothing to type. An acknowledged epoch is on the disk whole ([flow.md#one-sync](flow.md#one-sync)), and the program repairs the rest at start:
 
-- collect moves each cursor above W back to W at every start, and it logs how many moved; then it marks the insert days of the last 24 h for a rebuild of the locators, and closes last the open sessions of the unclean stop, so a stop during the repair leaves the sign and the next start repairs again. So a gap of live is asked from data that the record holds, and what history covers is what `sessions` says ([collect.md#start-stop-crash](collect.md#start-stop-crash), start step 3).
-- maintain sees that ClickHouse restarted (server uptime below its last check) and marks the insert days of the last 24 h (start value) for a rebuild of the locators, which are written without fsync. The statistics tables are written with fsync, so they need no repair; a broken part of a derived table starts a rebuild of that table ([data.md#unclean-stop](data.md#unclean-stop)).
-- `doctor` reports ClickHouse's detached parts: a part that ClickHouse moved aside at start as broken or unexpected is a problem with its table and partition.
+- collect moves each cursor above W back to W at every start, and it logs how many moved; first it ends the epoch that the stop cut, and marks the insert days of its events for a rebuild of the locators; last it closes the open sessions of the unclean stop, so a stop during the repair leaves the sign and the next start repairs again. So a gap of live is asked from data that the record holds, and what history covers is what `sessions` says ([collect.md#start-stop-crash](collect.md#start-stop-crash), start step 3).
+- maintain sees that ClickHouse restarted and looks at the parts that ClickHouse moved aside at its start as broken. It removes those of the epoch that the stop cut, which nobody acknowledged, with a line in the log; another broken part of a derived table starts a rebuild of that table ([data.md#unclean-stop](data.md#unclean-stop)).
+- `doctor` counts the others: a broken part of a record table with acknowledged rows is a problem.
 - `migrate` makes the SQL users again. ClickHouse 26.8 writes the file of a user, a settings profile or a workload with no fsync, so a power loss can leave such a file empty or older while the ledger names its migration as applied; the password step rewrites the file of each user at every start. At each start the user step drops a user whose file ClickHouse cannot read (code 515: no statement on that user works until then), runs again each statement of the applied ClickHouse files that makes a user, a grant, a revoke, a settings profile, the CPU resource or a workload (these two only when the server holds another definition, [data.md#global-objects](data.md#global-objects)), then sets each password ([Secrets](#secrets)). Test: `schema::users::earlier_objects_take_the_file`, its case `user_step_repairs_after_a_power_loss`. Not covered yet (#2038), because `migrate` cannot run: an empty file of a settings profile stops ClickHouse at start (code 515, exit 3), and with the file of a workload that has children lost or empty ClickHouse starts and answers no statement (`all`) or ends by a signal (`reads`, exit 139). The file of the resource or of a workload with no child comes back.
 
 The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).

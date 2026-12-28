@@ -172,7 +172,7 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
             run("TRUNCATE TABLE session_span").await;
             run("TRUNCATE TABLE check_day").await;
         }
-        repair::run(db.store(), boot, now).await.unwrap();
+        repair::run(db.store(), boot, None, now).await.unwrap();
         assert_eq!(rows().await, found, "{boot}");
         let covered = if found.is_empty() { &[][..] } else { &covered };
         assert_eq!(spans().await, covered, "{boot}");
@@ -260,7 +260,7 @@ async fn a_part_that_a_stop_cut_is_removed() {
         for epoch in [1, 2] {
             // The blocks of the second epoch are above those of the check between the two.
             if checked == Some("between") && epoch == 2 {
-                repair::run(db.store(), before, now).await.unwrap();
+                repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
                 for table in ["events", "tags"] {
                     let sql = format!("TRUNCATE TABLE {table}");
                     db.clickhouse().query(&sql).execute().await.unwrap();
@@ -275,13 +275,13 @@ async fn a_part_that_a_stop_cut_is_removed() {
             .await;
         }
         if checked == Some("after") {
-            repair::run(db.store(), before, now).await.unwrap();
+            repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
         }
         for table in ["events", "tags"] {
             break_a_part(&db, table).await;
         }
         start_back(&db, 3).await;
-        let check = repair::run(db.store(), &boot, now).await.unwrap();
+        let check = repair::run(db.store(), &boot, None, now).await.unwrap();
         let rebuilds: &[&str] = if lost { &["rebuild:tags"] } else { &[] };
         assert_eq!(check.queued, rebuilds, "{case}");
         assert_eq!(
@@ -317,9 +317,9 @@ async fn a_merge_that_a_stop_cut_is_no_loss() {
             .await;
         }
         let before = "another boot";
-        repair::run(db.store(), before, now).await.unwrap();
+        repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
         merge_cut(&db, "events", is_older).await;
-        let check = repair::run(db.store(), &boot, now).await.unwrap();
+        let check = repair::run(db.store(), &boot, None, now).await.unwrap();
         assert_eq!(check.cut.len(), usize::from(is_older), "{check:?}");
         assert_eq!(
             broken_parts(db.store()).await.unwrap(),
@@ -686,7 +686,7 @@ async fn repair_as_the_sql_users() {
     let census = db.store_as("census").await;
     let collect = db.store_as("collect").await;
     for user in [&census, &collect] {
-        let refused = repair::run(user, "boot-a", now)
+        let refused = repair::run(user, "boot-a", None, now)
             .await
             .unwrap_err()
             .to_string();
@@ -699,7 +699,7 @@ async fn repair_as_the_sql_users() {
         .unwrap()
         .get(0);
     assert_eq!((checks, marks(&db).await), (0, Vec::new()));
-    repair::run(db.store(), "boot-a", now).await.unwrap();
+    repair::run(db.store(), "boot-a", None, now).await.unwrap();
     remove(&db, Locator::IdIndex, D).await;
     mark(&db, Locator::IdIndex, D).await;
     let refused = repair::rebuild_marked_with(&census, None, Hooks::default())
@@ -798,7 +798,7 @@ async fn marks_wait_for_the_queued_rebuild() {
     commit(&db, 1, &lost, D).await;
     commit(&db, 2, &synthetic_at(5, BASE + 40 * 86_400), D).await;
     let now = at(noon(D));
-    repair::run(db.store(), "boot-a", now).await.unwrap();
+    repair::run(db.store(), "boot-a", None, now).await.unwrap();
     // As an epoch leaves them that the start finished (docs/spec/data.md#locators).
     for (tbl, ins) in LOCATORS.into_iter().flat_map(|l| [(l, D - 1), (l, D)]) {
         mark(&db, tbl, ins).await;
@@ -818,7 +818,7 @@ async fn marks_wait_for_the_queued_rebuild() {
         let reason = break_a_part(&db, "id_index").await;
         assert!(reason.starts_with("broken"), "{reason}");
         start_back(&db, 3).await;
-        let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+        let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
         assert_eq!(check.queued, ["rebuild:id_index"]);
     };
     let mut progress = |_: &whole::MonthDone| ();
@@ -872,13 +872,13 @@ async fn broken_derived_part() {
     commit(&db, 1, &synthetic_at(6, BASE), D).await;
     let now = at(noon(D));
     assert_eq!(
-        repair::run(db.store(), "boot-a", now).await.unwrap().queued,
+        repair::run(db.store(), "boot-a", None, now).await.unwrap().queued,
         Vec::<String>::new()
     );
     let reason = break_a_part(&db, "tags").await;
     assert!(reason.starts_with("broken"), "{reason}");
     start_back(&db, 3).await;
-    let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+    let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
     assert_eq!(check.queued, ["rebuild:tags"]);
     assert_eq!(states(&db, Locator::Tags).await, ok("rebuilding"));
     assert_eq!(states(&db, Locator::IdIndex).await, (None, None));
@@ -892,13 +892,13 @@ async fn broken_derived_part() {
     with_go_ahead(&db, &collect, run).await.unwrap();
     start_back(&db, 3).await;
     assert_eq!(
-        repair::run(db.store(), "boot-a", now).await.unwrap().queued,
+        repair::run(db.store(), "boot-a", None, now).await.unwrap().queued,
         Vec::<String>::new()
     );
     let reason = break_a_part(&db, "events").await;
     assert!(reason.starts_with("broken"), "{reason}");
     start_back(&db, 3).await;
-    let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+    let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
     assert_eq!(check.queued, Vec::<String>::new());
     assert_eq!(
         rebuild_jobs(&db).await,
@@ -929,13 +929,13 @@ async fn broken_statistics_part() {
     ] {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
-    repair::run(db.store(), "boot-a", now).await.unwrap();
+    repair::run(db.store(), "boot-a", None, now).await.unwrap();
     for table in ["kind_day", "author_day"] {
         let reason = break_a_part(&db, table).await;
         assert!(reason.starts_with("broken"), "{table}: {reason}");
     }
     start_back(&db, 3).await;
-    let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+    let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
     assert_eq!(check.queued, ["rebuild:author_day", "rebuild:kind_day"]);
     let sql = "SELECT concat_ws(' ', tbl, done_ins, epoch, canon_removed, kept_months, state) FROM derived ORDER BY tbl";
     let held = db.postgres().query(sql, &[]).await.unwrap();
@@ -961,7 +961,7 @@ async fn broken_statistics_part() {
 async fn broken_part_of_a_run() {
     let db = TempDb::new().await;
     let now = at(noon(D));
-    repair::run(db.store(), "boot-a", now).await.unwrap();
+    repair::run(db.store(), "boot-a", None, now).await.unwrap();
     for run in [1, 2, 3] {
         super::backup::ranking_run(&db, run, true).await;
         let edge = format!("INSERT INTO rank_edges VALUES ({run}, 0, 1)");
@@ -973,7 +973,7 @@ async fn broken_part_of_a_run() {
     };
     let check = async || {
         start_back(&db, 3).await;
-        let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+        let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
         assert_eq!(check.queued, Vec::<String>::new());
         check.runs.into_iter().collect::<Vec<String>>()
     };

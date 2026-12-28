@@ -1567,7 +1567,7 @@ impl Writer {
             w.journal = journal?;
         }
         // A body with no `by_arrival` row would never be on the walk by arrival (docs/spec/data.md#locators). Neither
-        // waits for the other: the number is open until both are synced, and after a crash the journal row gives the
+        // waits for the other: the number is open until the epoch is acknowledged, and after a crash the journal row gives the
         // rows of the stored bodies before the number is released.
         let (by_arrival, events) = tokio::join!(
             maybe(

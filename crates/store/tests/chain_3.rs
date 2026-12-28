@@ -1019,7 +1019,7 @@ mod chain {
     }
 
     /// The start repair of collect in the order of docs/spec/collect.md#start-stop-crash (step 3.0, then the close of
-    /// step 3.3), by a new writer: the process that wrote the epoch is gone. Returns the sessions it closed.
+    /// step 3.2), by a new writer: the process that wrote the epoch is gone. Returns the sessions it closed.
     async fn start_repair(db: &TempDb) -> u64 {
         let mut w = db.writer().await;
         w.complete_journal().await.unwrap();
