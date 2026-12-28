@@ -25,6 +25,17 @@ whole months that prune --before can drop at once
   2027-01      events 23 GB · sightings 5.1 GB
   9,999,999,999,996 moreevents 70 GB · sightings 16 GB
 
+  TABLE                                     ROWS               SIZE       EACH ROW
+  a_table_with_a_name_of_forty_characters_  9,999,999,999,999  999.00 TB    99.9 B
+  sightings                                     8,301,557,004   71.39 GB     8.6 B
+  id_index                                        857,204,118   41.15 GB    48.0 B
+  by_author                                       857,204,118   21.43 GB    25.0 B
+  tags                                          2,144,010,295   19.30 GB     9.0 B
+  by_arrival                                      857,204,118   13.72 GB    16.0 B
+  by_time                                         857,204,118   12.86 GB    15.0 B
+  sessions                                         88,120,411     617 MB     7.0 B
+  4 more                                                           99 MB
+
 ways forward
     free space on this file system, or grow it
                       nothing resumes until collect runs again
