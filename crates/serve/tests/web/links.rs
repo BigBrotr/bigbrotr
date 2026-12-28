@@ -4,14 +4,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
-use bigbrotr_serve::http;
+use bigbrotr_core::doc::RouteAccess;
+use bigbrotr_query::LOOK;
+use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::common::{OPS, asked, get};
-use crate::first_day::{collecting, first_hour, serve};
+use crate::common::{OPS, asked, get, keeping, start};
+use crate::first_day::{collecting, first_hour};
 use crate::markup::{Tag, tags};
 use crate::story::story;
 
@@ -41,8 +43,9 @@ fn form(target: &str) -> String {
     format!("{page}?{}", names.join("&"))
 }
 
-/// Follows every link of this site from the home on, as an operator or as a visitor, and gives the forms of the addresses.
+/// Follows every link of this site from the home on, as an operator or as a visitor, and gives the paths that answered.
 async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
+    let mut asked = BTreeSet::new();
     let (mut seen, mut forms) = (BTreeSet::new(), BTreeMap::new());
     // as many requests as one address may have at once
     let places = Arc::new(Semaphore::new(4));
@@ -57,6 +60,8 @@ async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
             let of_form: &mut usize = forms.entry(form(&target)).or_default();
             *of_form += 1;
             if *of_form <= OF_A_FORM {
+                let path = target.split('?').next().unwrap_or_default();
+                asked.insert(path.to_owned());
                 let places = Arc::clone(&places);
                 asks.spawn(async move {
                     let _place = places.acquire_owned().await.unwrap();
@@ -69,7 +74,43 @@ async fn crawl(addr: SocketAddr, is_operator: bool) -> BTreeSet<String> {
             level.extend(links.into_iter().map(|href| (href, from.clone())));
         }
     }
-    forms.into_keys().collect()
+    asked
+}
+
+/// The routes that no page links: two forms, and two files that a crawler asks for by their names.
+const UNLINKED: [&str; 4] = ["/go", "/logout", "/robots.txt", "/sitemap.xml"];
+
+/// Whether `route`, `/relays/{*url}`, answers `path`.
+fn answers(route: &str, path: &str) -> bool {
+    let (mut route, mut path) = (route.split('/'), path.split('/'));
+    loop {
+        match (route.next(), path.next()) {
+            (None, None) => return true,
+            (Some(part), Some(own)) if part.starts_with("{*") => return !own.is_empty(),
+            (Some(part), Some(own)) if part == own => {}
+            (Some(part), Some(own)) if part.starts_with('{') && !own.is_empty() => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The crawl of `db` for a reader, over a serve that keeps its answers as an installed one: a page and the documents that it
+/// names are one read. It meets each page of this build that the reader can open.
+async fn every_link(db: &TempDb, is_operator: bool) {
+    let pages = web::with_api(web::pages());
+    let routes = pages.marks().to_vec();
+    let addr = start(keeping(db, LOOK).await, http::api(), pages).await;
+    let asked = crawl(addr, is_operator).await;
+    for (route, access) in routes {
+        let is_there = match access {
+            _ if UNLINKED.contains(&&*route) => false,
+            RouteAccess::Ops => is_operator,
+            // who is logged in has no link to the login
+            _ => route != "/login" || !is_operator,
+        };
+        let is_met = asked.iter().any(|path| answers(&route, path));
+        assert_eq!(is_met, is_there, "{route}: {asked:?}");
+    }
 }
 
 /// The documents that the fold "Cite, download, query" names after its source lines.
@@ -173,44 +214,28 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts. Source of truth: the answers themselves, and docs/spec/web.md#text, "An internal name".
+// parts. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers themselves,
+// the routes of the build, and docs/spec/web.md#text, "An internal name".
 #[tokio::test]
-async fn every_link_leads_somewhere() {
+async fn every_link_leads_somewhere_for_a_visitor() {
+    every_link(&small().await, false).await;
+}
+
+#[tokio::test]
+async fn every_link_leads_somewhere_for_an_operator() {
+    every_link(&small().await, true).await;
+}
+
+#[tokio::test]
+async fn every_link_leads_somewhere_in_the_first_hour() {
+    let first = first_hour().await;
+    tokio::join!(every_link(&first, false), every_link(&first, true));
+}
+
+/// A record with a page of each kind.
+async fn small() -> TempDb {
     let small = story("mara", "a text").await;
     crate::author::listed(&small).await;
     collecting(&small).await;
-    let first = first_hour().await;
-    let every = async |db: &TempDb| {
-        let addr = serve(db).await;
-        for is_operator in [false, true] {
-            let forms = crawl(addr, is_operator).await;
-            let has = |form: &str| forms.iter().any(|of| of.starts_with(form));
-            for page in [
-                "/?",
-                "/events?",
-                "/events/…?",
-                "/authors/…?",
-                "/coverage?",
-                "/map?",
-                "/stats?",
-                "/stats/summary?",
-                "/stats/events?",
-                "/stats/authors?",
-                "/stats/author-volume?",
-                "/stats/replication?",
-                "/stats/delay?",
-                "/stats/deletions?",
-                "/about?",
-                "/relays?",
-                "/relays/…?",
-                "/relays/…/…?",
-                "/relays/…/…?view",
-            ] {
-                assert!(has(page), "{page}: {forms:?}");
-            }
-            let of_operator = has("/status?") && has("/config?");
-            assert_eq!(of_operator, is_operator, "{forms:?}");
-        }
-    };
-    tokio::join!(every(&small), every(&first));
+    small
 }

@@ -7,12 +7,14 @@ use std::net::SocketAddr;
 use bigbrotr_core::doc::{QUESTIONS, thousands};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
+use bigbrotr_query::LOOK;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
-use crate::common::{OPS, app, asked, private, query_storing, start, tick};
+use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{D, world_with};
 use crate::status::ROLES;
@@ -161,6 +163,12 @@ async fn open(db: &TempDb) -> SocketAddr {
     start(app(db).await, http::api(), web::with_api(web::pages())).await
 }
 
+/// `open` with the memory of an installed serve: a page and the documents that it names are one read.
+async fn open_keeping(db: &TempDb) -> SocketAddr {
+    let pages = web::with_api(web::pages());
+    start(keeping(db, LOOK).await, http::api(), pages).await
+}
+
 async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
     let answer = asked(addr, target, OPS).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
@@ -215,6 +223,9 @@ const PAGES: [(&str, &str, &str); 7] = [
     ),
 ];
 
+/// The requests of one test at one time: each waits for the engine, one statement after the other.
+const AT_ONCE: usize = 4;
+
 // Property (`web::every_question_has_the_form`): each question page has the question of the core as its title, the closed
 // parts, the cite line of its document byte for byte, and a link to each document that it reads; the form has the fields
 // that its question takes and no other one; the address of the numbers of its insert day gives the same table, and a
@@ -224,139 +235,147 @@ const PAGES: [(&str, &str, &str); 7] = [
 #[tokio::test]
 async fn every_question_has_the_form() {
     let db = a_year().await;
-    let addr = open(&db).await;
-    for (name, path, more) in PAGES {
-        let of = QUESTIONS.iter().find(|of| of.name == name);
-        let is_kept = of.is_none_or(|of| of.built.unwrap().question.per_insert_day());
-        for target in [path.to_owned(), format!("{path}?{more}")] {
-            let page = page(addr, &target).await;
-            let text = words(&page);
-            if let Some(of) = of {
-                assert!(
-                    text.contains(of.asks) && text.contains(of.meaning),
-                    "{target}: {text}"
-                );
-            }
-            let first = document(addr, &page, 0).await;
-            let cite = first["cite"].as_str().unwrap();
-            let shown = page
-                .iter()
-                .any(|tag| tag.name == "code" && tag.text == cite);
-            assert!(shown, "{target}: {cite}: {text}");
-            let command = cite.rsplit_once(" · ").unwrap().1;
-            assert!(
-                text.contains(&format!("in a terminal: {command}")),
-                "{target}: {text}"
-            );
-            // the parts stand in one order: the question, what can be changed, its numbers, the closed parts
-            let main = words(within(&page, "main"));
-            let asks = of.map_or("How did the headline numbers change?", |of| of.asks);
-            let mut from = 0;
-            for part in [
-                "Statistics › ",
-                asks,
-                "3 months",
-                "Other dates and filters",
-                "Go on",
-                "The numbers",
-                "How it is counted",
-                "Cite, download, query",
-                cite,
-            ] {
-                let at = main[from..].find(part);
-                from += at.unwrap_or_else(|| panic!("{target}: {part}, after {from}: {main}"));
-                from += part.len();
-            }
-            // a link of the period changes nothing else
-            let kept = |href: &str| -> Vec<String> {
-                let query = href.split_once('?').map_or("", |(_, query)| query);
-                let times = ["since=", "until=", "month=", "cursor="];
-                let mut kept: Vec<String> = query
-                    .split('&')
-                    .filter(|p| !p.is_empty() && !times.iter().any(|time| p.starts_with(time)))
-                    .map(|p| p.replace("%2C", ","))
-                    .collect();
-                kept.sort_unstable();
-                kept
-            };
-            let nav = page
-                .iter()
-                .position(|tag| tag.name == "nav" && tag.get("aria-label") == Some("Period"));
-            let periods = page[nav.unwrap() + 1..]
-                .iter()
-                .take_while(|tag| tag.name != "/nav");
-            let periods: Vec<&str> = periods.filter_map(|tag| tag.get("href")).collect();
-            assert_eq!(periods.len(), 3, "{target}");
-            for href in periods {
-                assert_eq!(kept(href), kept(&target), "{target}: {href}");
-            }
-            for id in ["numbers", "method", "cite"] {
-                let fold = page
-                    .iter()
-                    .find(|tag| tag.name == "details" && tag.get("id") == Some(id));
-                assert!(fold.unwrap().get("open").is_none(), "{target}: {id}");
-            }
-            for of in documents(&page) {
-                let doc = asked(addr, &of, OPS).await;
-                assert_eq!(doc.status, 200, "{target}: {of}: {}", doc.text());
-            }
+    let addr = open_keeping(&db).await;
+    let targets = PAGES.iter().flat_map(|(name, path, more)| {
+        let targets = [(*path).to_owned(), format!("{path}?{more}")];
+        targets.map(|target| (*name, *path, target))
+    });
+    let has_it = |(name, path, target)| has_the_form(&db, addr, name, path, target);
+    stream::iter(targets)
+        .for_each_concurrent(AT_ONCE, has_it)
+        .await;
+}
 
-            // the fields are parameters of the document, and as_of only where an earlier day is exact
-            let fields: Vec<&str> = page
-                .iter()
-                .filter(|tag| tag.name == "input" && tag.get("type") == Some("text"))
-                .filter_map(|tag| tag.get("name"))
-                .filter(|name| *name != "q")
-                .collect();
-            assert!(
-                fields.contains(&"since") && fields.contains(&"month"),
-                "{target}: {fields:?}"
-            );
-            assert_eq!(fields.contains(&"as_of"), is_kept, "{target}: {fields:?}");
-            for field in fields {
-                let value = match field {
-                    "kinds" => "1",
-                    "name" => "events_month",
-                    "as_of" => "2026-12-09",
-                    _ => "2026-11",
-                };
-                let door = format!("/v1{path}?{field}={value}");
-                let doc = asked(addr, &door, OPS).await;
-                assert_eq!(doc.status, 200, "{door}: {}", doc.text());
-            }
+/// `target`, an address of the page `path` of the question `name`, has the form.
+async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, target: String) {
+    let of = QUESTIONS.iter().find(|of| of.name == name);
+    let is_kept = of.is_none_or(|of| of.built.unwrap().question.per_insert_day());
+    let page = page(addr, &target).await;
+    let text = words(&page);
+    if let Some(of) = of {
+        assert!(
+            text.contains(of.asks) && text.contains(of.meaning),
+            "{target}: {text}"
+        );
+    }
+    let first = document(addr, &page, 0).await;
+    let cite = first["cite"].as_str().unwrap();
+    let shown = page
+        .iter()
+        .any(|tag| tag.name == "code" && tag.text == cite);
+    assert!(shown, "{target}: {cite}: {text}");
+    let command = cite.rsplit_once(" · ").unwrap().1;
+    assert!(
+        text.contains(&format!("in a terminal: {command}")),
+        "{target}: {text}"
+    );
+    // the parts stand in one order: the question, what can be changed, its numbers, the closed parts
+    let main = words(within(&page, "main"));
+    let asks = of.map_or("How did the headline numbers change?", |of| of.asks);
+    let mut from = 0;
+    for part in [
+        "Statistics › ",
+        asks,
+        "3 months",
+        "Other dates and filters",
+        "Go on",
+        "The numbers",
+        "How it is counted",
+        "Cite, download, query",
+        cite,
+    ] {
+        let at = main[from..].find(part);
+        from += at.unwrap_or_else(|| panic!("{target}: {part}, after {from}: {main}"));
+        from += part.len();
+    }
+    // a link of the period changes nothing else
+    let kept = |href: &str| -> Vec<String> {
+        let query = href.split_once('?').map_or("", |(_, query)| query);
+        let times = ["since=", "until=", "month=", "cursor="];
+        let mut kept: Vec<String> = query
+            .split('&')
+            .filter(|p| !p.is_empty() && !times.iter().any(|time| p.starts_with(time)))
+            .map(|p| p.replace("%2C", ","))
+            .collect();
+        kept.sort_unstable();
+        kept
+    };
+    let nav = page
+        .iter()
+        .position(|tag| tag.name == "nav" && tag.get("aria-label") == Some("Period"));
+    let periods = page[nav.unwrap() + 1..]
+        .iter()
+        .take_while(|tag| tag.name != "/nav");
+    let periods: Vec<&str> = periods.filter_map(|tag| tag.get("href")).collect();
+    assert_eq!(periods.len(), 3, "{target}");
+    for href in periods {
+        assert_eq!(kept(href), kept(&target), "{target}: {href}");
+    }
+    for id in ["numbers", "method", "cite"] {
+        let fold = page
+            .iter()
+            .find(|tag| tag.name == "details" && tag.get("id") == Some(id));
+        assert!(fold.unwrap().get("open").is_none(), "{target}: {id}");
+    }
+    for of in documents(&page) {
+        let doc = asked(addr, &of, OPS).await;
+        assert_eq!(doc.status, 200, "{target}: {of}: {}", doc.text());
+    }
 
-            let own: Vec<String> = links(&page)
-                .into_iter()
-                .filter(|href| href.starts_with(path) && !href.starts_with("/v1"))
-                .map(str::to_owned)
-                .collect();
-            let later = own.iter().find(|href| href.contains("as_of="));
-            assert_eq!(later.is_some(), is_kept, "{target}: {own:?}");
-            if let Some(later) = later {
-                let again = self::page(addr, later).await;
-                assert_eq!(rows(&again, "numbers"), rows(&page, "numbers"), "{later}");
-            } else {
-                assert!(
-                    text.contains("This table keeps only its last state."),
-                    "{target}: {text}"
-                );
-                // the recipe of the question, where the documentation has one
-                let recipe = "The numbers of an earlier day, from the record: SQL recipe 12.";
-                assert_eq!(text.contains(recipe), name == "authors", "{target}: {text}");
-            }
-            assert!(own.len() >= 3, "{target}: {own:?}");
-            for href in own {
-                let answer = asked(addr, href.split('#').next().unwrap(), OPS).await;
-                assert_eq!(answer.status, 200, "{target}: {href}: {}", answer.text());
-            }
+    // the fields are parameters of the document, and as_of only where an earlier day is exact
+    let fields: Vec<&str> = page
+        .iter()
+        .filter(|tag| tag.name == "input" && tag.get("type") == Some("text"))
+        .filter_map(|tag| tag.get("name"))
+        .filter(|name| *name != "q")
+        .collect();
+    assert!(
+        fields.contains(&"since") && fields.contains(&"month"),
+        "{target}: {fields:?}"
+    );
+    assert_eq!(fields.contains(&"as_of"), is_kept, "{target}: {fields:?}");
+    for field in fields {
+        let value = match field {
+            "kinds" => "1",
+            "name" => "events_month",
+            "as_of" => "2026-12-09",
+            _ => "2026-11",
+        };
+        let door = format!("/v1{path}?{field}={value}");
+        let doc = asked(addr, &door, OPS).await;
+        assert_eq!(doc.status, 200, "{door}: {}", doc.text());
+    }
 
-            for sql in within(&page, "cite").iter().filter(|tag| tag.name == "pre") {
-                let sql = sql.text.replace("bb.", &format!("{}.bb_", db.name()));
-                let rows = format!("SELECT count() FROM ({sql})");
-                let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
-                assert!(rows > 0, "{target}: {sql}");
-            }
-        }
+    let own: Vec<String> = links(&page)
+        .into_iter()
+        .filter(|href| href.starts_with(path) && !href.starts_with("/v1"))
+        .map(str::to_owned)
+        .collect();
+    let later = own.iter().find(|href| href.contains("as_of="));
+    assert_eq!(later.is_some(), is_kept, "{target}: {own:?}");
+    if let Some(later) = later {
+        let again = self::page(addr, later).await;
+        assert_eq!(rows(&again, "numbers"), rows(&page, "numbers"), "{later}");
+    } else {
+        assert!(
+            text.contains("This table keeps only its last state."),
+            "{target}: {text}"
+        );
+        // the recipe of the question, where the documentation has one
+        let recipe = "The numbers of an earlier day, from the record: SQL recipe 12.";
+        assert_eq!(text.contains(recipe), name == "authors", "{target}: {text}");
+    }
+    assert!(own.len() >= 3, "{target}: {own:?}");
+    for href in own {
+        let answer = asked(addr, href.split('#').next().unwrap(), OPS).await;
+        assert_eq!(answer.status, 200, "{target}: {href}: {}", answer.text());
+    }
+
+    for sql in within(&page, "cite").iter().filter(|tag| tag.name == "pre") {
+        let sql = sql.text.replace("bb.", &format!("{}.bb_", db.name()));
+        let rows = format!("SELECT count() FROM ({sql})");
+        let rows: u64 = db.clickhouse().query(&rows).fetch_one().await.unwrap();
+        assert!(rows > 0, "{target}: {sql}");
     }
 }
 
@@ -1050,7 +1069,7 @@ pub(crate) async fn ten_years() -> TempDb {
 #[tokio::test]
 async fn the_largest_address_has_its_budget() {
     let db = ten_years().await;
-    let addr = open(&db).await;
+    let addr = open_keeping(&db).await;
     let kinds = ["1", "3", "6", "7", "10002", "30023"];
     let mut targets = [
         "/stats/events?since=2025-11&compare=year",
@@ -1087,14 +1106,9 @@ async fn the_largest_address_has_its_budget() {
         let of = of.map(|target| format!("{target}&kinds={kinds}").replace("?&", "?"));
         targets.extend(of);
     }
-    let mut over = Vec::new();
-    for target in &targets {
+    let sizes = stream::iter(&targets).map(|target| async move {
         let answer = asked(addr, target, OPS).await;
         assert_eq!(answer.status, 200, "{target}: {}", answer.text());
-        let bytes = answer.text().len();
-        if bytes > 100_000 {
-            over.push(format!("{target}: {bytes}"));
-        }
         if target.contains("compare=") {
             let page = tags(answer.text());
             let table = within(&page, "numbers");
@@ -1119,7 +1133,11 @@ async fn the_largest_address_has_its_budget() {
                 assert_eq!(shown.len(), 30, "{target}");
             }
         }
-    }
+        (target, answer.text().len())
+    });
+    let sizes: Vec<_> = sizes.buffer_unordered(AT_ONCE).collect().await;
+    assert_eq!(sizes.len(), targets.len());
+    let over: Vec<_> = sizes.iter().filter(|(_, size)| *size > 100_000).collect();
     assert!(over.is_empty(), "{over:#?}");
 
     // the headline numbers: each row has the newest 24 months whole, and the months before them are one link away
