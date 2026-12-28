@@ -275,3 +275,51 @@ macro_rules! as_html {
 as_html!(
     Title, Notice, Source, Info, Answer, Choices, Field, Pager, Tiles
 );
+
+/// The bytes of a row with names of ordinary length, and those of a row beside its names and links.
+const ORDINARY: usize = 800;
+const ROW: usize = 350;
+
+/// The first rows of a list, on a page that has a budget (docs/spec/web.md#speed): fewer where their names are long.
+pub struct First<T> {
+    pub rows: Vec<T>,
+    /// How many the list has after them.
+    pub more: usize,
+}
+
+impl<T> First<T> {
+    /// At most `most` rows, in the bytes of so many ordinary ones. `bytes`: what the names and links of a row need.
+    pub fn of(
+        all: impl ExactSizeIterator<Item = T>,
+        most: usize,
+        bytes: impl Fn(&T) -> usize,
+    ) -> First<T> {
+        let count = all.len();
+        let mut used = 0;
+        let has_room = |row: &T| {
+            let is_first = used == 0;
+            used += ROW + bytes(row);
+            is_first || used <= most * ORDINARY
+        };
+        let rows: Vec<T> = all.take(most).take_while(has_room).collect();
+        let more = count - rows.len();
+        First { rows, more }
+    }
+
+    /// The line under the rows, with a link to the document that has them all; nothing where the page has them all.
+    pub fn line(&self, things: &str, json: Option<&str>) -> Html {
+        #[derive(Template)]
+        #[template(
+            source = r#"<p class="cap">{{ fmt::number(more) }} more {{ things }} in {% if let Some(json) = json %}<a href="{{ json }}">the JSON</a>{% else %}the JSON{% endif %}.</p>"#,
+            ext = "html"
+        )]
+        struct More<'a> {
+            more: usize,
+            things: &'a str,
+            json: Option<&'a str>,
+        }
+        let more = self.more;
+        let line = (more > 0).then(|| Html::of(&More { more, things, json }));
+        line.unwrap_or_default()
+    }
+}

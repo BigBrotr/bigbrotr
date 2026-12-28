@@ -21,7 +21,7 @@ const DAY_BYTES: usize = 155;
 const MOST_MONTHS: i64 = 120;
 /// A chart with more periods has one form, and so has one beside a long filter: the page has no bytes for two
 /// (docs/spec/web.md#speed).
-const TWO_FORMS: usize = 60;
+pub(in crate::web) const TWO_FORMS: usize = 60;
 
 /// The numbers of many columns, of several kinds side by side or with `compare`, are those of the newest periods where the
 /// chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.

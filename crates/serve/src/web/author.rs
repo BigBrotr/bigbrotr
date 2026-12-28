@@ -19,7 +19,7 @@ use bigbrotr_query::{Filter, Newest, missing};
 use serde_json::Value as Json;
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title};
+use super::blocks::{Answer, First, Source, Title};
 use super::chart::{
     self, Axis, Chart, Compared, Frame, Part, Plot, Rank, Ranking, Share as Of, Tables, Value,
     Whole,
@@ -28,7 +28,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
-use super::question::Bars;
+use super::question::{Bars, TWO_FORMS};
 use super::state;
 use super::{about, event, events, fmt, relay};
 use crate::http::api::authors::key;
@@ -37,15 +37,14 @@ use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/authors/{pubkey}";
-/// The relays of the list that the page has: one kind 10002 can name 25,000.
-const DECLARED: usize = 100;
-/// The relays of "Where the events are", the most events first.
+/// The most rows of the lists of the page, whose document has them all: a kind 10002 alone can name 25,000 relays.
+const DECLARED: usize = 20;
 const RELAYS: usize = 10;
+const TARGETS: usize = 10;
+const SEEDS: usize = 20;
 const LATEST: u16 = 10;
 /// The months of the chart, to the month of the data: an author can write any date.
 const MONTHS: i64 = 120;
-/// The targets of deletion requests that the page has, those of the newest requests first.
-const TARGETS: usize = 30;
 /// The bytes of a target that this installation does not store: a tag can hold any text.
 const TARGET: usize = 24;
 /// The bytes of the text of a profile that the page has.
@@ -148,17 +147,20 @@ struct AuthorPage<'a> {
     answer: Option<Html>,
     doc: &'a AuthorDoc,
     person: Person,
-    declared: Vec<Declared>,
-    found: Vec<(&'a FoundOn, Html, Option<String>)>,
+    declared: First<Declared>,
+    found: First<(&'a FoundOn, Html, Option<String>)>,
     kinds: Vec<Kept>,
     /// The kinds as a ranked list, the most events first.
     ranked: Html,
     activity: Option<Activity>,
     /// The events of 90 days by the number of relays that held them.
     held: Option<Chart>,
-    /// The newest targets of the deletion requests, and how many the document has beside them.
-    asked: Vec<Asked>,
-    asked_more: usize,
+    /// The targets of the deletion requests, the newest first.
+    asked: First<Asked>,
+    /// The seeds of the rank.
+    seeds: First<&'a String>,
+    /// The document of the page, where this serve answers it.
+    json: Option<String>,
     /// What this page has nothing of, in sentences.
     absent: Vec<String>,
     latest: Html,
@@ -186,8 +188,11 @@ impl<'a> AuthorPage<'a> {
         // a list cannot be asked for by a relay whose path is hidden
         let seen_on = |relay: &str| relay::whole(relay).map(|_| address(&[("relay", relay)]));
         let list = doc.relay_list.as_deref().unwrap_or_default();
+        let list = list
+            .iter()
+            .map(|item| declared(&context, item, seen_on(&item.relay)));
         let found_on = doc.found_on.as_deref().unwrap_or_default();
-        let found = found_on.iter().take(RELAYS).map(|found| {
+        let found = found_on.iter().map(|found| {
             (
                 found,
                 relay::link(&context, &found.relay),
@@ -207,6 +212,8 @@ impl<'a> AuthorPage<'a> {
         let activity = months.and_then(|months| activity(months, doc.as_of_ms));
         let held = doc.relays_per_event.as_ref();
         let held = held.and_then(|held| relays_per_event(&held.buckets));
+        let seeds = doc.rank.as_ref().map(|rank| rank.run.seeds.as_slice());
+        let seeds = seeds.unwrap_or_default();
         let asked: Vec<Asked> = doc.deletions.iter().flat_map(asked).collect();
         AuthorPage {
             page: Page {
@@ -221,7 +228,7 @@ impl<'a> AuthorPage<'a> {
                     .collect(),
                 method: method(doc),
                 sources: vec![Source {
-                    json,
+                    json: json.clone(),
                     ..Source::new(&["bigbrotr.author/1"], doc.as_of_ms)
                 }],
                 share: Some(Share {
@@ -237,19 +244,18 @@ impl<'a> AuthorPage<'a> {
             }
             .into(),
             answer: answer(doc),
-            declared: list
-                .iter()
-                .take(DECLARED)
-                .map(|item| declared(&context, item, seen_on(&item.relay)))
-                .collect(),
-            found: found.collect(),
+            declared: First::of(list, DECLARED, Declared::bytes),
+            found: First::of(found, RELAYS, |(_, relay, events)| {
+                relay.as_str().len() + events.as_ref().map_or(0, String::len)
+            }),
             absent: absent(doc, activity.is_some()),
             ranked: ranked(&context, &kinds),
             kinds,
             activity,
             held,
-            asked_more: asked.len().saturating_sub(TARGETS),
-            asked: asked.into_iter().take(TARGETS).collect(),
+            asked: First::of(asked.into_iter(), TARGETS, |_| 0),
+            seeds: First::of(seeds.iter(), SEEDS, |_| 0),
+            json,
             has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
             latest: events::latest(&context, latest.items.as_deref().unwrap_or_default()),
             all_events: address(&[]),
@@ -263,11 +269,6 @@ impl<'a> AuthorPage<'a> {
     /// The label for a relay list that this installation cannot have.
     fn no_list(&self) -> Option<&'static str> {
         state::word("relay_list", &self.doc.missing).map(MissingWord::label)
-    }
-
-    /// The relays of the list.
-    fn listed(&self) -> usize {
-        self.doc.relay_list.as_ref().map_or(0, Vec::len)
     }
 
     fn at(&self, seconds: &u64) -> Html {
@@ -419,6 +420,14 @@ fn is_write(item: &DeclaredRelay) -> bool {
 /// A relay that this installation does not collect is a name: it can have no page here.
 fn has_page(item: &DeclaredRelay) -> bool {
     item.reason != Some(OutboxReason::NotCollected)
+}
+
+impl Declared {
+    /// What its name, its link and its meter need.
+    fn bytes(&self) -> usize {
+        let events = self.events.as_ref().map_or(0, String::len);
+        self.relay.as_str().len() + events + self.meter.as_str().len()
+    }
 }
 
 fn declared(context: &Context, item: &DeclaredRelay, events: Option<String>) -> Declared {
@@ -802,7 +811,7 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
     let frame = Frame {
         id: "months",
         what: "Events per month",
-        is_narrow: false,
+        is_narrow: values.len() > TWO_FORMS,
     };
     let plot = Plot {
         x: Axis::Months {
@@ -818,22 +827,31 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
     })
 }
 
-/// The text `about` of a profile, up to `ABOUT` bytes.
+/// The text `about` of a profile, up to `ABOUT` bytes of the page.
 fn about(profile: &Profile) -> Option<String> {
     let said: Json = serde_json::from_str(profile.content.as_deref()?).ok()?;
     let text = said.get("about")?.as_str()?.trim();
     if text.is_empty() {
         return None;
     }
-    Some(match event::cut(text, ABOUT) {
-        Some(head) => format!("{}…", fmt::visible(head)),
-        None => fmt::visible(text),
-    })
+    let mut text = fmt::visible(text);
+    let mut used = 0;
+    let end = text.char_indices().find_map(|(at, c)| {
+        used += Html::text(c.encode_utf8(&mut [0; 4])).as_str().len();
+        (used > ABOUT).then_some(at)
+    });
+    if let Some(end) = end {
+        text.truncate(end);
+        text.push('…');
+    }
+    Some(text)
 }
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{Missing, MissingWord, RankState};
+    use bigbrotr_core::doc::{
+        DeclaredRelayFields, KindEvents, Missing, MissingWord, MonthEvents, RankState,
+    };
 
     use super::*;
 
@@ -896,8 +914,8 @@ mod tests {
         let one = doc.relay_list.as_ref().unwrap()[0].clone();
         doc.relay_list = Some(vec![one; 1_100]);
         let page = html(&doc, Some("declared"), Operator::default());
-        assert_eq!(page.matches("<tr><td").count(), 100);
-        says(&doc, "declared", &["1,000 more relays in the JSON."]);
+        assert_eq!(page.matches("<tr><td").count(), 20);
+        says(&doc, "declared", &["1,080 more relays in the JSON."]);
         let page = text(&doc, None, Operator::default());
         assert!(page.contains("1,100 write relays declared"), "{page}");
     }
@@ -987,14 +1005,76 @@ mod tests {
             "deletions",
             &[
                 "the newest 2 of 31 requests",
-                "11 more targets in the JSON.",
+                "31 more targets in the JSON.",
             ],
         );
         let page = html(&doc, Some("deletions"), Operator::default());
-        assert_eq!(page.matches("<tr><td").count(), 30);
+        assert_eq!(page.matches("<tr><td").count(), 10);
 
         doc.deletions.as_mut().unwrap().items.clear();
         assert!(!text(&doc, None, Operator::default()).contains("Deletion requests and"));
+    }
+
+    /// The relay `n` with a host name of 253 characters, the longest that there is.
+    fn longest(n: usize) -> String {
+        let label = "r".repeat(63);
+        format!("wss://{label}.{label}.{label}.{}{n:04}", "r".repeat(57))
+    }
+
+    // Property: with the most rows that each block can have, relays of the longest host names and texts that are written
+    // with the most bytes, the page is under 100 KB. Source of truth: docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_page_has_its_budget() {
+        let mut doc = golden();
+        let one = doc.relay_list.as_ref().unwrap()[0].clone();
+        let named = |n| {
+            let fields = DeclaredRelayFields {
+                relay: longest(n),
+                ..one.clone().into()
+            };
+            fields.try_into().unwrap()
+        };
+        doc.relay_list = Some((0..1_100).map(named).collect());
+        let one = doc.found_on.as_ref().unwrap()[0].clone();
+        let named = |n| FoundOn {
+            relay: longest(n),
+            ..one.clone()
+        };
+        doc.found_on = Some((0..1_100).map(named).collect());
+        let held = doc.relays_per_event.as_mut().unwrap();
+        held.buckets = (1..=300)
+            .map(|n| RelaysBucket {
+                relays_min: n,
+                relays_max: n,
+                events: 1_000_000,
+            })
+            .collect();
+        let asked = &mut doc.deletions.as_mut().unwrap().items[0];
+        let one = asked.targets[0].clone();
+        let mut none = one.clone();
+        (none.event, none.kind, none.target) = (None, None, "<".repeat(100));
+        asked.targets = [one, none].into_iter().cycle().take(40).collect();
+        let one = doc.kinds.as_ref().unwrap()[0].clone();
+        let of = |kind| KindEvents {
+            kind,
+            ..one.clone()
+        };
+        doc.kinds = Some((0..=u16::MAX).map(of).collect());
+        doc.months = Some(
+            (0..240)
+                .map(|n| MonthEvents {
+                    month: format!("{}-{:02}", 2007 + n / 12, n % 12 + 1),
+                    events: 1_000_000 + n,
+                })
+                .collect(),
+        );
+        doc.profile.as_mut().unwrap().content = Some(
+            serde_json::json!({"name": "<".repeat(64), "about": "<".repeat(3_000)}).to_string(),
+        );
+        let run = &mut doc.rank.as_mut().unwrap().run;
+        run.seeds = vec![run.seeds[0].clone(); 1_000];
+        let page = html(&doc, None, Operator::default());
+        assert!(page.len() < 100_000, "{}", page.len());
     }
 
     // Property (`web::author_rank_counts`): the block prints the counts, then the rank, the position and the score with
