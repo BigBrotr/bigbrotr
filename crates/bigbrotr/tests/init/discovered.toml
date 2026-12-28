@@ -54,8 +54,8 @@ relays = "discovered"                # every active relay; the census adds new o
 memory = "7GB"                       # the whole installation; computed need for these answers: 6.2 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
-# bandwidth = "5MB/s"                # history and audit only; live is never limited
-# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
+# bandwidth = "5MB/s"                # the ceiling of history and audit; the live traffic comes beside it
+# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate), and less keeps fewer relays live
 # quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]

@@ -180,6 +180,7 @@ async fn relay_counts_from_rows() {
         CollectRelays {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
+            beyond_traffic: 0,
             connecting: of("probe"),
             // The relay whose upgrade never comes: no connection of it has ended yet. The flagged one waits for no
             // connection, but for its next probe, which can be a week away.

@@ -1170,7 +1170,7 @@ async fn pipe(client: TcpStream, target: (String, u16), fault: Arc<Mutex<Fault>>
 /// connection, the requests and refusals of a role, and those of the tick of collect.
 const COUNT_CONNECTION: &[u8] = b"attempts, conns_full, day";
 const COUNT_ASKED: &[u8] = b"attempts, day, requests_day";
-const COUNT_TICK: &[u8] = b"revisit_reason, day, requests_day";
+const COUNT_TICK: &[u8] = b"open_found, day, requests_day";
 
 /// `requests_day` and the `429` refusals of `refusals_day` of the row of `relay`, by SQL.
 async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
@@ -1187,7 +1187,8 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
 
 // Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
 // the row counted it once, and the next call counts on a new connection; so for each door that counts, a connection,
-// the requests and refusals of a role, and those of the tick of collect. Source of truth: a TCP proxy between the
+// the requests and refusals of a role, and those of the tick of collect, whose copies of the open sessions are those of
+// the last tick that PostgreSQL has, never a sum. Source of truth: a TCP proxy between the
 // `Coordination` and PostgreSQL that passes the count and closes both sockets once PostgreSQL has answered it whole
 // (`ReadyForQuery`: committed), and the counts by SQL.
 #[tokio::test]
@@ -1226,21 +1227,34 @@ async fn no_second_count() {
     c.add_asked(t(DAY_START + 5), &asked(5)).await.unwrap();
     assert_eq!(requests_refusals(&db, a).await, (3, 3));
 
-    let tick = [Tick::new(key(a))];
-    c.tick_relay_status(t(DAY_START + 6), &tick, &[], &asked(6))
+    // The open session 9 has a copy more at each tick.
+    let tick = |copies: u64| {
+        let open_found = Some(serde_json::json!({ "9": copies }));
+        let new = Tick::new(key(a));
+        [Tick { open_found, ..new }]
+    };
+    let copies = async || -> i64 {
+        let sql = "SELECT (open_found ->> '9')::bigint FROM relay_status WHERE relay = $1";
+        let row = db.postgres().query_one(sql, &[&key(a)]).await.unwrap();
+        row.get(0)
+    };
+    c.tick_relay_status(t(DAY_START + 6), &tick(1), &[], &asked(6))
         .await
         .unwrap();
+    assert_eq!(copies().await, 1);
     proxy.set(Fault::DropAnswer(COUNT_TICK));
     lost(
-        c.tick_relay_status(t(DAY_START + 7), &tick, &[], &asked(7))
+        c.tick_relay_status(t(DAY_START + 7), &tick(2), &[], &asked(7))
             .await
             .unwrap_err(),
     );
     assert_eq!(requests_refusals(&db, a).await, (5, 5), "counted once");
-    c.tick_relay_status(t(DAY_START + 8), &tick, &[], &asked(8))
+    assert_eq!(copies().await, 2, "the tick whose answer was lost");
+    c.tick_relay_status(t(DAY_START + 8), &tick(3), &[], &asked(8))
         .await
         .unwrap();
     assert_eq!(requests_refusals(&db, a).await, (6, 6));
+    assert_eq!(copies().await, 3);
     assert_eq!(
         conns(&db, a).await,
         (3, 3),

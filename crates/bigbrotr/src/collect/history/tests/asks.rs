@@ -791,6 +791,7 @@ pub(super) async fn runner_over(
             listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
             seeds: Arc::default(),
+            traffic: LiveTraffic::default(),
             since,
             keep: Keep::default(),
             present: false,

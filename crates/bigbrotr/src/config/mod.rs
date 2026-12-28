@@ -14,6 +14,7 @@ pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
+pub(crate) mod live_cap;
 mod loaded;
 mod phase_two;
 pub(crate) mod rank;
@@ -75,6 +76,7 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
+use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use phase_two::{CONNECTIONS_SHORT, connections_short, sized_values};
 pub(crate) use rank::Rank;
@@ -415,6 +417,9 @@ pub(crate) struct Derived {
     /// The relays that `collect` and `need` are for: those of the list, or those that the registry has (`for_relays`);
     /// 0 where collect does not run.
     pub(crate) reads: u64,
+    /// About how many of them `transfer_per_month` leaves live; `None`: every one.
+    pub(crate) live_relays: Option<u64>,
+    traffic: LiveTraffic,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
     /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
@@ -518,14 +523,27 @@ impl Derived {
             Relays::Listed(list) => Load::listed(&on_networks, list.iter().map(RelayUrl::as_str)),
         };
         let load = if collects { load } else { load.unread() };
+        let traffic = LiveTraffic::of(config.transfer_per_month, Some(&on_networks));
+        let live_relays = match &config.relays {
+            _ if !collects => load.relays,
+            Relays::Discovered => traffic.live((1..=on_networks.lines.len()).map(Some)),
+            Relays::Listed(list) => {
+                traffic.live(list.iter().map(|url| on_networks.line_of(url.as_str())))
+            }
+        };
         let reads = if collects { load.relays } else { 0 };
         let text = (config.search.enabled && collects)
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
         Derived {
+            collect: keys.share.split(Demand {
+                live: live_relays.min(reads),
+                ..Demand::of(reads)
+            }),
+            live_relays: (live_relays < load.relays).then_some(live_relays),
+            traffic,
             load,
             reads,
-            collect: keys.share.split(Demand::of(reads)),
             need: keys.need(reads),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
@@ -538,8 +556,19 @@ impl Derived {
     /// The connections and the computed need for `relays` in place of those of the list: collect sizes itself by the
     /// registry.
     pub(crate) fn for_relays(&mut self, relays: u64) {
+        let live = if relays > self.load.relays {
+            // Those past the list count as relays outside it.
+            let lines = 1..=usize::try_from(relays).unwrap_or(usize::MAX);
+            self.traffic.live(lines.map(Some))
+        } else {
+            self.live_relays.unwrap_or(relays).min(relays)
+        };
         self.reads = relays;
-        self.collect = self.share.split(Demand::of(relays));
+        self.live_relays = (live < relays).then_some(live);
+        self.collect = self.share.split(Demand {
+            live,
+            ..Demand::of(relays)
+        });
         self.need = self.keys.need(relays);
     }
 

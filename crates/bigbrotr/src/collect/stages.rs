@@ -137,11 +137,17 @@ pub(super) struct Reading {
     pub(super) verify: Option<Worked>,
 }
 
+/// The word of `States::count` for `revisit` of the traffic limit.
+pub(super) const TRAFFIC: &str = "traffic_limit";
+
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct States {
     pub(super) connected: u32,
+    /// `revisit`, but for the traffic limit.
     pub(super) revisit: u32,
+    /// `revisit` for the traffic limit (docs/spec/flow.md#live-cap).
+    pub(super) traffic: u32,
     pub(super) probe: u32,
     pub(super) spent: u32,
     pub(super) backoff: u32,
@@ -159,6 +165,7 @@ impl States {
         let n = match socket {
             "connected" => &mut self.connected,
             "revisit" => &mut self.revisit,
+            TRAFFIC => &mut self.traffic,
             "spent" => &mut self.spent,
             "backoff" => &mut self.backoff,
             "refused" if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => &mut self.refusing,
@@ -670,6 +677,7 @@ impl Tally {
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
+                beyond_traffic: s.traffic,
                 connecting: s.probe,
                 first_dial: s.first_dial,
                 first_dial_s,
@@ -716,7 +724,7 @@ impl Tally {
                     live: s.connected,
                     live_bytes_per_s: live_60s / window_s(MINUTE_MS),
                     read_pause_s: (now.pause_s - ten.pause_s).max(0.0),
-                    out_of_live: s.revisit,
+                    out_of_live: s.revisit + s.traffic,
                     history: count(reading.history),
                     history_requests: reading.seen.requests,
                     history_bytes_per_s: history_60s / window_s(MINUTE_MS),
@@ -1369,6 +1377,9 @@ mod tests {
         s.count("refused", None, at);
         s.count("probe", None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
+        s.count("revisit", None, at);
+        s.count(TRAFFIC, None, at);
+        assert_eq!((s.revisit, s.traffic, s.probe), (1, 1, 1));
     }
 
     // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.

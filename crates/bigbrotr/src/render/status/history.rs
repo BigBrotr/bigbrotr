@@ -5,8 +5,11 @@ use std::fmt::Write;
 
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::transfer::is_used;
 
-use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
+use super::super::form::{
+    age_between, bytes, count, disk_size, hour_minute, minute, percent_whole, ratio,
+};
 use super::super::inert::inert;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, history_done, late, runs};
@@ -183,7 +186,11 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Some(format!("{} today", disk_size(t.today_bytes))),
             match t.quota_bytes {
                 0 => "the cap leaves history none".to_owned(),
-                quota => format!("history waits at {}", disk_size(quota)),
+                quota => format!(
+                    "history waits at {} now, at {} in the day",
+                    disk_size(t.come_bytes),
+                    disk_size(quota)
+                ),
             },
         )
     }));
@@ -193,14 +200,19 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
 /// What took the traffic of history, and when it goes on.
 fn traffic(t: &DayTransfer, now_ms: i64) -> String {
     const DAY_MS: i64 = 86_400_000;
-    let Some(at) = t.next_quota_ms else {
+    let Some(at) = t.goes_on_ms else {
         return "live alone uses more traffic than transfer_per_month gives".to_owned();
     };
-    if t.quota_bytes > 0 && at.div_euclid(DAY_MS) == now_ms.div_euclid(DAY_MS) + 1 {
+    let days = at.div_euclid(DAY_MS) - now_ms.div_euclid(DAY_MS);
+    if t.quota_bytes > 0 && days == 0 {
+        let at = hour_minute(at);
+        return format!("it has used the traffic that it has got so far, and goes on at {at} UTC");
+    }
+    if t.quota_bytes > 0 && days == 1 {
         return "it has used the traffic of today, and goes on at 00:00 UTC".to_owned();
     }
     let at = minute(at);
-    if t.month_bytes >= t.cap_bytes {
+    if is_used(t.month_bytes, t.cap_bytes) {
         format!("the traffic of this month is at transfer_per_month, until {at} UTC")
     } else {
         format!("live alone uses what transfer_per_month leaves, at this pace until {at} UTC")
