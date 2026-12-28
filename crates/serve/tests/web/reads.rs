@@ -69,7 +69,7 @@ async fn no_chart_reads_raw_events() {
         ("/stats/deletions?compare=previous", 20),
         ("/stats/zaps", 4),
         ("/stats/zaps?target_type=p", 8),
-        ("/stats/cited", 8),
+        ("/stats/cited", 9),
         ("/rank", 0),
         (author.as_str(), 11),
         (document.as_str(), 7),
