@@ -1280,6 +1280,69 @@ async fn the_tail_waits_for_no_other_writer() {
     }
 }
 
+/// The second `created_at` of row `number` of a page over many months: the first second of each of 58 months from 2020-01
+/// on and the second before it, the first and the last ones of 2039 and 2040, then both ends of `created_at`.
+const OVER_MONTHS: &str = "arrayElement(arrayConcat( \
+    arrayMap(k -> toUInt64(toUnixTimestamp(toDateTime('2020-01-01 00:00:00', 'UTC') + toIntervalMonth(intDiv(k, 2))) - k % 2), \
+      range(116)), \
+    [toUInt64(2206310400), 2208988799, 2208988800, 0, 18446744073709551615]), number + 1)";
+const OF_MONTHS: u64 = 121;
+
+// Property: a page whose events lie in many months has each of them once and in its order, wherever a month ends, in pages
+// of any size: the walk by arrival, the tail of the relay and a page by `created_at`. It takes the statements of a page of
+// one month. Source of truth: a direct query over both tables, and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_page_over_many_months() {
+    let db = database().await;
+    let q = query(&db).await;
+    let author = format!("unhex('{A1}')");
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    for (salt, at, epoch) in [
+        ("far", OVER_MONTHS.to_owned(), E0),
+        ("near", format!("{T0} + number"), E0 + STEP),
+    ] {
+        bodies(&db, salt, OF_MONTHS, ["number % 3", &author, &at, "[]"]).await;
+        let of = format!(
+            "id IN (SELECT SHA256(concat('{salt}', toString(number))) FROM numbers({OF_MONTHS}))"
+        );
+        arrive(&db, &epoch.to_string(), &of).await;
+    }
+    let want = stored(&db, "1").await;
+    assert_eq!(want.len(), usize::try_from(2 * OF_MONTHS).unwrap());
+    for limit in [7, 121, 500] {
+        let (items, _) = to_its_end(&q, &by_arrival("", limit)).await;
+        assert_eq!(items, want, "{limit} a page");
+    }
+
+    // a page of the many months, and one of the one month
+    let mut after = None;
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        let reads = Reads::from_now(&db).await;
+        let (items, next) = page(&q, &by_arrival("", 121), after.as_ref()).await;
+        assert_eq!(items.len(), 121);
+        sent.push(reads.of(&db, "events").await.len());
+        after = next;
+    }
+    assert_eq!(sent, [1, 1]);
+
+    let of_tail = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
+    let ids: Vec<String> = of_tail
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| hex::encode(e.id().0))
+        .collect();
+    let want: Vec<String> = want.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(ids, want);
+
+    let ids: Vec<String> = want.iter().map(|id| format!("\"{id}\"")).collect();
+    let f = filter(&format!(r#"{{"ids": [{}], "limit": 500}}"#, ids.join(", ")));
+    rebuild(&db, &ALL).await;
+    let by_time = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&by_time), direct(&db, "1").await);
+}
+
 // Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the
 // rows, the bodies, and the versions of those that have any. It has up to 500 events of any number of
 // epochs, or as many as its bytes hold, and no event comes twice. Source of truth: `system.query_log`, as admin, and the
