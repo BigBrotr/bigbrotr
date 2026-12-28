@@ -74,6 +74,10 @@ at `/docs`, with five requests to copy.
 
 ## Read an answer
 
+The answer to a count, here of the reactions to one event:
+
+<!-- answer: /v1/events/count -->
+
 - `format` names the document and its version: `bigbrotr.events/1`. Ignore a key that you do not know: a later version can
   have more.
 - **`null` is "not known", and `0` is a count.** Where a value is missing for a known reason, `missing` has the reason.

@@ -24,8 +24,8 @@ A relay without NIP-62 ignores the request. Then a deletion (kind 5) with the id
 No relay has to do either. Two things help by themselves: readers take a NIP-66 event for expired three hours after the last one,
 and the test events have an end date.
 
-The events of the ranking (NIP-85) have a key that never leaves the program, so you cannot sign for them. Their profile says of which
-day they are, and they get old.
+The events of the ranking (NIP-85) are signed with a key that never leaves the program, so nobody can ask for these. Their profile
+says of which day they are.
 
 ## Then: the host
 

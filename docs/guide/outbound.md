@@ -11,9 +11,9 @@ leaves but the DNS questions for these hosts. There is no telemetry: this projec
 |---|---|---|---|---|
 | Reads: requests for events, for the document of a relay, for a list of relays | the relays, and the lists of relays that you name | nobody; the `User-Agent` is `bigbrotr`, with `contact` of `[identity]` when you set one | it is what BigBrotr does | on |
 | A login (NIP-42) | a relay that asks for one | the identity key | `auth = "on"` under `[collect]` | off |
-| A test event, once a day, to see whether a relay stores it | each relay that is tested | the probe key | `write_probe = true` under `[census]` | off |
-| What it measured of each relay (NIP-66) | the relays of `relays` under `[census.publish]` | the identity key, or the file of `key_file` | `enabled = true` under `[census.publish]` | off |
-| The ranking of keys (NIP-85) | the relays of `relays` under `[rank.publish]` | a key of its own for each list of seeds | `enabled = true` under `[rank.publish]`, with `[rank] seeds` | off |
+| A test event, once a day, to see whether a relay stores it | each relay that is tested; the profile of its key, only to the relays of `[census.publish]` | the probe key | `write_probe = true` under `[census]` | off |
+| What it measured of each relay (NIP-66), with the profile and the relay list of the key | the relays of `relays` under `[census.publish]` | the identity key, or the file of `key_file` | `enabled = true` under `[census.publish]` | off |
+| The ranking of keys (NIP-85), with the profile of the key | the relays of `relays` under `[rank.publish]` | a key of its own for each list of seeds | `enabled = true` under `[rank.publish]`, with `[rank] seeds` | off |
 | Messages when something is wrong, and the sign of life | the URLs that you wrote | nobody | the files `secrets/notify_url` and `secrets/heartbeat_url` | off |
 | The backup | your folder or object store | nobody | `BIGBROTR_BACKUP_URL` in `.env` | off |
 | The question for a new version | GitHub | nobody | `./bigbrotr upgrade`, when you type it | on request |

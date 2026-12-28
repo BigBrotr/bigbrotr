@@ -18,9 +18,9 @@ needs nothing from you:
 With `relays = "discovered"` each relay that answers is collected from. With a list of URLs, the others are known and checked, and
 nothing is read from them. `./bigbrotr relay discover` reads the stored events for new addresses now.
 
-**Two addresses of one relay.** `wss://relay.example.com` and `wss://relay.example.com/nostr` are often one relay. The census asks
-both for the same events, and counts them as one when the answers agree. When it is wrong, say so with
-`./bigbrotr relay alias`: `--of` names the relay that an address belongs to, and `--none` makes it a relay of its own.
+**Two addresses of one relay.** `wss://relay.example.com` and `wss://relay.example.com/nostr` are often one relay. The census
+compares what both answer, and counts them as one when it is the same. When it is wrong, say so with `./bigbrotr relay alias`:
+`--of` names the relay that an address belongs to, and `--none` makes it a relay of its own.
 
 ## What it checks
 
@@ -34,8 +34,9 @@ both for the same events, and counts them as one when the answers agree. When it
 
 `./bigbrotr relay show` with a URL has the newest results, and `--checks` all of them.
 
-**up, down, unknown.** A relay is `down` after some checks with no answer, one after the other. When many relays fail at the same moment, the
-fault is on your side: then the census judges nothing. A relay that refuses you is "refuses this installation", and never `down`.
+**up and down.** A relay is `down` after three rounds in a row with no answer: one failure is common, and says nothing. When many
+relays fail at the same moment, the fault is on your side, and the census judges none of them. A relay that answers and refuses
+you is not down: the word is "refuses this installation".
 
 ## The test that writes { #write-probe }
 

@@ -223,23 +223,12 @@ Release: v0.10.
 <a id="readers"></a>
 ## For a user: this installation as a provider
 
-The documentation page "Use this installation as your NIP-85 provider" holds this text:
+The documentation page [Use this installation as your NIP-85 provider](../guide/provider.md) is the one home of the text for a user, with an example of a kind 10040. It says:
 
-> An installation with NIP-85 publication on gives kind 30382 assertions for the keys above its floor. To let your client use them, add the service key and a relay URL to your kind 10040, one tag per value you want. `bigbrotr key show` prints the service key. The relay URL is one of two:
->
-> - **Served:** the address of the installation's own relay interface, for example `wss://observatory.example.org/relay`. Use it when your client can reach the installation.
-> - **Pushed:** one of the relays of `[rank.publish] relays`, for example `wss://relay.example.org`. Use it when the installation is not reachable from the internet.
->
-> Both hold the same events, with the same ids. In the example the installation serves its own events:
->
-> ```json
-> {"kind": 10040, "tags": [
->   ["30382:rank", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"],
->   ["30382:followers", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"]
-> ], "content": ""}
-> ```
->
-> The rank is the point of view of the installation's seeds, named in the kind 0 of the service key; it is not your own point of view. A key with no assertion is below the floor that the kind 0 states. When the operator changes the seeds, the service key changes: update your kind 10040. A private installation serves only readers that it admits (NIP-42 with a pubkey of its tokens file). The installation keeps no record of who asked.
+- An installation with this publication on gives kind 30382 assertions for the keys above its floor. A client uses them when its user adds the service key, which `bigbrotr key show` prints, and a relay URL to their kind 10040, one tag per value.
+- The relay URL is that of the installation's own relay interface (served), when the client can reach it, or one of `[rank.publish] relays` (pushed). Both hold the same events, with the same ids.
+- The rank is the point of view of the installation's seeds, named in the kind 0 of the service key, and not that of the reader. A key with no assertion is below the floor that the kind 0 states. When the operator changes the seeds, the service key changes, and the user updates their kind 10040.
+- A private installation serves only readers that it admits (NIP-42 with a pubkey of its tokens file). The installation keeps no record of who asked.
 
 Release: v0.10.
 
