@@ -62,10 +62,14 @@ const LISTED: usize = 20_000;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
-/// The most key ranges of one run in a read of `events`: neighbours in the key of the table, in one month (`by_month`).
-/// The engine holds each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more
-/// than twice the time of five runs (docs/spec/api.md#arrival, "Cost").
+/// The most key ranges of one run in a read of `events` (`by_month`): neighbours in the key of the table. The engine holds
+/// each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the
+/// time of five runs (docs/spec/api.md#arrival, "Cost").
 const RUN: usize = 100;
+/// The most rows of months that share a run (start value). The engine plans each run as a read of its own, which costs about
+/// as much as it is to hold so many rows against the parts of a few other months. They also bound the text of a
+/// statement: `TERMS` rows are in at most 53 runs, whatever their months.
+const FEW: usize = 20;
 /// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
 const KEY: &str = "kind, pubkey, created_at, id";
 /// Its columns beside the key that a page reads; the last one only for the words of a search.
@@ -1553,10 +1557,10 @@ impl<'q> Reads<'q> {
     }
 
     /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
-    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs. They
+    /// neighbours; `TERMS`: one for a month) that fit what is left of the budget together, and the length of their runs. They
     /// read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate (`is_small`), and
     /// all count when they are made (`read`). A granule is read once for each run that has a row there: where the runs do
-    /// not fit, the rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then
+    /// not fit, the rows of a month are one run. While that does not fit, the first half of the rows, up to the end of a group; then
     /// `422`.
     async fn fitting(
         &mut self,
@@ -2119,15 +2123,26 @@ fn standing_of(runs: impl Iterator<Item = String>) -> String {
 }
 
 /// The runs of `rows`, which are in the order of their months: up to `run` neighbours each, of one partition of `events`.
-/// The engine holds every row of a run against every part with the time of one of them, so a run over many months costs
-/// each of its rows in the parts of all of them.
-fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> impl Iterator<Item = &[T]> {
-    rows.chunk_by(move |a, b| Partition::of(at(a)) == Partition::of(at(b)))
-        .flat_map(move |month| month.chunks(run))
+/// Partitions with few rows share one, up to `FEW` rows. The engine holds every row of a run against every part with the
+/// time of one of them, so a long run over many months costs each of its rows in the parts of all of them.
+fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> Vec<&[T]> {
+    let mut runs = Vec::new();
+    // `n` rows of `rest` are of partitions that are complete and in no run yet
+    let (mut rest, mut n) = (rows, 0);
+    for month in rows.chunk_by(|a, b| Partition::of(at(a)) == Partition::of(at(b))) {
+        if n + month.len() > FEW {
+            let (few, others) = rest.split_at(n);
+            runs.extend(few.chunks(run));
+            (rest, n) = (others, 0);
+        }
+        n += month.len();
+    }
+    runs.extend(rest.chunks(run));
+    runs
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run` neighbours in one month.
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run` (`by_month`).
 /// `words`: the condition of its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
@@ -2184,7 +2199,11 @@ fn body_reads<T: Item>(
         format!(
             "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            standing_of(by_month(&chunk, run, |l| l.created_at).map(rows)),
+            standing_of(
+                by_month(&chunk, run, |l| l.created_at)
+                    .into_iter()
+                    .map(rows)
+            ),
             exact(f, page)
         )
     };
@@ -2489,6 +2508,76 @@ mod tests {
             fewer(Table::ByTime, &Filter::default()),
             ["add authors", "add kinds", narrow, sql]
         );
+    }
+
+    // Property: a run that holds more than `FEW` rows has those of one partition of `events` alone, and `run` at most; the
+    // runs together are the rows in their order, with the first and the last second of a month and both ends of `created_at`
+    // on their own side. Source of truth: docs/spec/data.md#conventions (`mon(created_at)`), and the times of `date -u`.
+    #[test]
+    fn a_long_run_is_in_one_month() {
+        let (y2020, feb, y2040) = (1_577_836_800, 1_580_515_200, 2_208_988_800);
+        let times = |at: u64, n: usize| vec![at; n];
+        let runs = |months: &[Vec<u64>], run: usize| -> Vec<Vec<u64>> {
+            let rows = months.concat();
+            let runs = by_month(&rows, run, |at| *at);
+            runs.into_iter().map(<[u64]>::to_vec).collect()
+        };
+        let edges = [
+            [times(0, 15), times(y2020 - 1, 15)].concat(),
+            [times(y2020, 15), times(feb - 1, 15)].concat(),
+            times(feb, 30),
+            times(y2040 - 1, 30),
+            [times(y2040, 15), times(u64::MAX, 15)].concat(),
+        ];
+        assert_eq!(runs(&edges, 30), edges);
+        let halves = runs(&edges, 20);
+        assert!(halves.iter().map(Vec::len).eq([20, 10].repeat(5)));
+        assert_eq!(halves.concat(), edges.concat());
+
+        // months with few rows: 20 rows together at most, and none of a month with more
+        let few = [
+            times(0, 1),
+            times(y2020, 19),
+            times(feb, 1),
+            times(y2040 - 1, 21),
+            times(y2040, 2),
+        ];
+        let want = [
+            [&few[0][..], &few[1]].concat(),
+            few[2].clone(),
+            few[3].clone(),
+            few[4].clone(),
+        ];
+        assert_eq!(runs(&few, 100), want);
+        assert_eq!(runs(&[], 100), Vec::<Vec<u64>>::new());
+    }
+
+    // Property: the text of a read of the most bodies has a form field, wherever in time they are: spread over every
+    // partition, with the longest prefixes that a path gives. Source of truth: `http_max_field_value_size` of ClickHouse
+    // (131,072), and the partitions of docs/spec/data.md#conventions, one for each month of 20 years and two more.
+    #[test]
+    fn a_read_over_all_months_has_a_form_field() {
+        let month = |i: u64| 1_577_836_800 + i * 2_629_800;
+        for months in [1, 86, 240] {
+            let locs: Vec<Loc> = (0..u64::from(TERMS))
+                .map(|i| Loc {
+                    kind: 30_023,
+                    created_at: month(i % months),
+                    pk: format!("{i:016x}"),
+                    idp: format!("{i:064x}"),
+                })
+                .collect();
+            let f = Filter {
+                kinds: (30_000..31_000).collect(),
+                ..tagged(vec!["x".to_owned()])
+            };
+            let reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            let bytes: Vec<usize> = reads.iter().map(String::len).collect();
+            assert!(
+                bytes.len() == 1 && bytes[0] < FIELD_BYTES - 4_096,
+                "{months}: {bytes:?}"
+            );
+        }
     }
 
     // Property: a body that two statements of one batch gave is on the page once, and the page is in its order. Source
