@@ -24,7 +24,7 @@ pub enum Plan {
     ByTime,
     /// `sort = arrived_ms`: the walk of `by_arrival` (docs/spec/api.md#arrival).
     Arrival,
-    /// `relay`: `sightings` by `created_at`, then `id_index` and the key of `events`.
+    /// `relay`: `sightings` by `created_at`, then `by_time` and the key of `events`.
     RelaySightings,
     /// `search`: the text index, with the other fields of the key of `events` beside it, then the key of `events`.
     Search,

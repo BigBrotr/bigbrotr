@@ -8,6 +8,11 @@ use crate::error::first_of_month;
 const HOUR: u64 = 3_600;
 /// Each slice of a page is this many times as long as the one before it.
 const GROWTH: u64 = 16;
+/// The same for a slice longer than a month of a table that is cut by months, where so many times as long is enough
+/// (`is_near`): the engine opens files in each part of a month, so a slice costs the months that it reaches behind the last
+/// row of the page (start value).
+const GROWTH_OF_MONTHS: u64 = 4;
+const MONTH: u64 = 30 * 86_400;
 /// The same for a count, whose slices are as long as its memory lets them be.
 const GROWTH_OF_COUNT: u64 = 2;
 /// The numbers of an hour of epochs: a number is a millisecond (docs/spec/flow.md#epoch-number).
@@ -75,6 +80,8 @@ pub(crate) struct Slicer {
     /// The length of the next slice; `None` before the first one.
     len: Option<u64>,
     growth: u64,
+    /// The one table of the walk is cut by months, so no read and no estimate is of months that the walk has not reached.
+    is_cut: bool,
     /// Each slice starts where a partition does: the text index says which rows of a part hold a word, whatever their
     /// time, so a part of a month costs as much as the month.
     of_months: bool,
@@ -88,7 +95,16 @@ impl Slicer {
             share: Share::new(budget),
             len: None,
             growth: GROWTH,
+            is_cut: false,
             of_months: false,
+        }
+    }
+
+    /// The slices of a table that is cut by months.
+    pub(crate) fn of_cut(since: Option<u64>, now: u64, budget: u64) -> Slicer {
+        Slicer {
+            is_cut: true,
+            ..Slicer::new(since, now, budget)
         }
     }
 
@@ -96,7 +112,7 @@ impl Slicer {
     pub(crate) fn of_months(since: Option<u64>, now: u64, budget: u64) -> Slicer {
         Slicer {
             of_months: true,
-            ..Slicer::new(since, now, budget)
+            ..Slicer::of_cut(since, now, budget)
         }
     }
 
@@ -112,6 +128,11 @@ impl Slicer {
     /// Whether the request took no slice yet.
     pub(crate) fn is_new(&self) -> bool {
         self.len.is_none()
+    }
+
+    /// Whether a request may ask what all of its range costs.
+    pub(crate) fn sees_whole(&self) -> bool {
+        !self.is_cut
     }
 
     /// Whether a range that ends at `top` holds a second of the filter.
@@ -171,7 +192,7 @@ impl Slicer {
     }
 
     /// Whether `s` is longer than the first slice of a request can be.
-    fn is_long(&self, s: &Slice) -> bool {
+    pub(crate) fn is_long(&self, s: &Slice) -> bool {
         if self.of_months {
             s.from < start_of_partition(self.end(s.to))
         } else {
@@ -196,9 +217,22 @@ impl Slicer {
         self.len = Some(s.len);
     }
 
+    /// Whether a page that lacks `lacks` rows more is near its end after a slice that gave `gave`: as many in each second
+    /// before it fill the page with a slice of `GROWTH_OF_MONTHS` times the length.
+    pub(crate) fn is_near(gave: usize, lacks: usize) -> bool {
+        let gave = u64::try_from(gave).unwrap_or(u64::MAX);
+        let lacks = u64::try_from(lacks).unwrap_or(u64::MAX);
+        gave.saturating_mul(GROWTH_OF_MONTHS) >= lacks
+    }
+
     /// The newest second below `s`, which was read to its end; `None` when the range of the filter ends with `s`.
-    pub(crate) fn below(&mut self, s: &Slice) -> Option<u64> {
-        self.len = Some(s.len.saturating_mul(self.growth));
+    /// `is_near`: whether the page is near its end.
+    pub(crate) fn below(&mut self, s: &Slice, is_near: bool) -> Option<u64> {
+        let next = s.len.saturating_mul(self.growth);
+        self.len = Some(match self.is_cut && is_near && next > MONTH {
+            true => s.len.saturating_mul(GROWTH_OF_MONTHS),
+            false => next,
+        });
         s.from.checked_sub(1).filter(|top| *top >= self.since)
     }
 }
@@ -317,13 +351,18 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     /// The slices of a walk from `top` that reads each to its end, with no halving.
-    fn walk(s: &mut Slicer, mut top: Option<u64>) -> Vec<Slice> {
+    fn walk(s: &mut Slicer, top: Option<u64>) -> Vec<Slice> {
+        walk_near(s, top, false)
+    }
+
+    /// The same for a page that is near its end after each slice, or after none.
+    fn walk_near(s: &mut Slicer, mut top: Option<u64>, is_near: bool) -> Vec<Slice> {
         let mut out = Vec::new();
         while s.reaches(top) {
             let slice = s.next(top);
             s.take(&slice, 0);
             out.push(slice);
-            match s.below(&slice) {
+            match s.below(&slice, is_near) {
                 Some(t) => top = Some(t),
                 None => break,
             }
@@ -332,9 +371,9 @@ mod tests {
     }
 
     // Property: the slices of a walk follow each other with no gap and no second twice, the first is an hour, each next
-    // one 16 times as long, five reach back 8 years less 10 days and six the second 0; `since` cuts the last one, and a
-    // range with no second gives none. Source of truth: docs/spec/api.md#read-paths ("The first slice", "The next
-    // slice"), the lengths added by hand.
+    // one 16 times as long, five reach back 8 years less 10 days and six the second 0; those of a table that is cut by
+    // months grow slower near the end of a page; `since` cuts the last one, and a range with no second gives none. Source
+    // of truth: docs/spec/api.md#read-paths ("The first slice", "The next slice"), the lengths added by hand.
     #[test]
     fn slices_reach_back() {
         let all = walk(&mut Slicer::new(None, NOW, 100), Some(NOW));
@@ -354,6 +393,13 @@ mod tests {
         for pair in all.windows(2) {
             assert_eq!(pair[1].to, Some(pair[0].from - 1));
         }
+        // a table that is cut by months, near the end of the page: 4 times as long once 16 times is more than a month
+        assert_eq!(walk(&mut Slicer::of_cut(None, NOW, 100), Some(NOW)), all);
+        let cut = walk_near(&mut Slicer::of_cut(None, NOW, 100), Some(NOW), true);
+        let from: Vec<u64> = cut.iter().map(|s| s.from).collect();
+        let back = [1, 17, 273, 1_297, 5_393, 21_777, 87_313, 349_457];
+        assert_eq!(from[..8], back.map(hours));
+        assert_eq!(from[8..], [0]);
         let since = NOW - 7_200;
         let cut = walk(&mut Slicer::new(Some(since), NOW, 100), Some(NOW));
         assert_eq!(cut.last().map(|s| s.from), Some(since));
@@ -386,7 +432,7 @@ mod tests {
             assert!(halves.iter().all(|h| h.to == top));
             // read as half an hour: the next one is 8 hours
             s.take(&halves[1], 0);
-            let below = s.below(&halves[1]);
+            let below = s.below(&halves[1], false);
             assert_eq!(below, Some(NOW - 1_800));
             assert_eq!(s.next(below).from, NOW - 1_800 - 16 * 1_800 + 1);
         }
@@ -403,13 +449,19 @@ mod tests {
     // quarter. Source of truth: the partition key of docs/spec/data.md#events, the calendar by hand.
     #[test]
     fn slices_of_months() {
-        // 2027-01-15, 2027-01-01, 2026-05-01, 2026-04-01, 2020-01-01
-        let (jan, may, apr, old) = (1_798_761_600, 1_777_593_600, 1_775_001_600, 1_577_836_800);
+        // 2027-01-15, 2027-01-01, 2026-11-01, 2026-05-01, 2026-04-01, 2026-03-01, 2023-06-01, 2020-01-01
+        let (jan, nov, may) = (1_798_761_600, 1_793_491_200, 1_777_593_600);
+        let (apr, mar, june) = (1_775_001_600, 1_772_323_200, 1_685_577_600);
+        let old = 1_577_836_800;
         assert_eq!(NOW, jan + 14 * 86_400 + 8 * 3_600);
         let all = walk(&mut Slicer::of_months(None, NOW, 100), None);
         let from: Vec<u64> = all.iter().map(|s| s.from).collect();
         // 14.3 days, 229 days back to 2026-05-16, 3,920 days back to 2015
         assert_eq!(from, [jan, may, 0]);
+        let all = walk_near(&mut Slicer::of_months(None, NOW, 100), None, true);
+        let from: Vec<u64> = all.iter().map(|s| s.from).collect();
+        // 14.3 days, 57 days back to 2026-11-04, 244 days back to 2026-03-02, 980 back to 2023-06-25, 4,016 back to 2012
+        assert_eq!(from, [jan, nov, mar, june, 0]);
         for pair in all.windows(2) {
             assert_eq!(pair[1].to, Some(pair[0].from - 1));
         }
@@ -422,8 +474,8 @@ mod tests {
             assert_eq!(half.from, start_of_partition(half.from));
             halves.push(half);
         }
-        // the sixteenth of it, for the longer ones start before 2020: 2023-06-01
-        assert_eq!(halves[1].from, 1_685_577_600);
+        // the sixteenth of it, for the longer ones start before 2020
+        assert_eq!(halves[1].from, june);
         let month = halves[halves.len() - 1];
         // 2026-12-01
         assert_eq!((month.from, month.to), (1_796_083_200, Some(jan - 1)));
