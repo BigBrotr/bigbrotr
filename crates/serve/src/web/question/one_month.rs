@@ -23,6 +23,8 @@ pub(super) const RELAYS: u16 = 75;
 
 /// The months that are tried for the answer, each a read: one is counted some days after its end.
 const TRIES: usize = 3;
+/// Those that are tried where the whole request has numbers and more rows than one page.
+const MOST_TRIES: usize = 12;
 
 /// A document that has a row for each relay and month.
 pub(super) trait ByMonth {
@@ -85,38 +87,61 @@ impl<D> Found<D> {
     }
 }
 
+/// The document of one month; none while the month waits for its count.
+async fn if_counted<D>(
+    read: impl Future<Output = Result<D, ReadError>>,
+) -> Result<Option<D>, ReadError> {
+    match read.await {
+        Err(ReadError::NoStatistics(_)) => Ok(None),
+        doc => doc.map(Some),
+    }
+}
+
 /// The document of the month of the page. `read` gives that of a range, `true`: a range of one month. The last closed
 /// month is tried first, then those before it: a month is counted some days after its end. The whole request can be many
-/// pages, so it is read when none of them has a number.
+/// pages, so it is read when none of the first has a number.
 pub(super) async fn found<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
     own: &Own,
     asked: Range,
     read: impl Fn(Range, bool) -> F,
 ) -> Result<Found<D>, ReadError> {
     let mut tried = own.last_month(&own.newest_day());
-    for _ in 0..TRIES {
+    let mut every = None;
+    for n in 0..MOST_TRIES {
         let Some((month, range)) = tried else {
             break;
         };
-        let doc = read(range, true).await?;
-        let is_closed = last_month(doc.as_of()).is_some_and(|last| month <= last);
-        // each other word is of the whole installation
-        let is_silent = doc
-            .silent()
-            .is_some_and(|word| word != MissingWord::NotRecorded);
-        if is_silent || is_closed && doc.months().next().is_some() {
-            return Ok(Found {
-                month: Some(month),
-                doc,
-                newest: None,
-            });
+        if n == TRIES {
+            let doc = read(asked, false).await?;
+            let goes_on = doc.goes_on();
+            every = Some(doc);
+            if !goes_on {
+                break;
+            }
+        }
+        if let Some(doc) = if_counted(read(range, true)).await? {
+            let is_closed = last_month(doc.as_of()).is_some_and(|last| month <= last);
+            // each other word is of the whole installation
+            let is_silent = doc
+                .silent()
+                .is_some_and(|word| word != MissingWord::NotRecorded);
+            if is_silent || is_closed && doc.months().next().is_some() {
+                return Ok(Found {
+                    month: Some(month),
+                    doc,
+                    newest: None,
+                });
+            }
         }
         tried = own.month_before(&month);
     }
-    let every = read(asked, false).await?;
-    let of = own.month_of_answer(every.as_of(), every.months(), every.goes_on());
-    let has_one = every.goes_on() || every.months().next().is_some();
-    let (month, doc) = match of.filter(|_| has_one) {
+    let every = match every {
+        Some(doc) => doc,
+        None => read(asked, false).await?,
+    };
+    // the last one that has a number, also while it runs
+    let newest = every.months().max().and_then(of_one);
+    let (month, doc) = match newest {
         Some((month, range)) => (Some(month), read(range, true).await?),
         None => (None, every),
     };
@@ -151,7 +176,7 @@ pub(super) async fn months_of<D: ByMonth, F: Future<Output = Result<D, ReadError
         let is_here = doc.months().any(|has| has == month);
         let alone = match is_here {
             true => None,
-            false => Some(read(range, true).await?),
+            false => if_counted(read(range, true)).await?,
         };
         if is_here
             || alone

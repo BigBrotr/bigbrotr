@@ -580,6 +580,23 @@ async fn a_month_that_waits_has_the_one_before_it() {
         );
         assert!(named.contains("November 2026"), "{path}: {named}");
     }
+
+    // of one relay too: where its months go on after the page, and on its own page
+    let one = "/stats/deletion-compliance?relay=wss://r1.example&limit=2";
+    let text = words(&page(addr, one).await);
+    assert!(
+        text.contains("of the 8,990 notes of October 2026"),
+        "{text}"
+    );
+    let text = words(&page(addr, "/relays/wss/r1.example?view=collection").await);
+    let head = "Events that the relay was expected to hold, October 2026";
+    assert!(text.contains(head), "{text}");
+
+    // and the last month that has a number, where more of them wait than are tried
+    let sql = "DELETE WHERE month >= 202608 SETTINGS mutations_sync = 2";
+    ch(&db, &format!("ALTER TABLE deletion_compliance {sql}")).await;
+    let text = words(&page(addr, "/stats/deletion-compliance").await);
+    assert!(text.contains("Each relay, July 2026"), "{text}");
 }
 
 // Property (`web::analytics_pages_from_documents`, the page of a relay; `stats_words_v08`): the three blocks of the tab

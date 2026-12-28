@@ -123,10 +123,11 @@ async fn absence(
             ..SelectiveAbsenceAsk::default()
         };
         let doc = stats::selective_absence(visit.query(), &ask, first, visit.budget()).await;
-        let is_empty = doc
-            .as_ref()
-            .is_ok_and(|doc| doc.items.as_ref().is_some_and(|items| items.is_empty()));
-        if !is_empty {
+        let has_none = match &doc {
+            Ok(doc) => doc.items.as_ref().is_none_or(|items| items.is_empty()),
+            Err(e) => matches!(e, ReadError::NoStatistics(_)),
+        };
+        if !has_none {
             return Some((month, doc));
         }
         found = found.or(Some((month, doc)));

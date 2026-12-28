@@ -100,7 +100,11 @@ impl Asks for NoneLeft {
                     kinds: Vec::new(),
                     ..self.ask.clone()
                 };
-                Some((month, stats::no_holder_left(q, &ask, all(), budget).await))
+                match stats::no_holder_left(q, &ask, all(), budget).await {
+                    // it waits for its count, and the months before it have none of the kind
+                    Err(ReadError::NoStatistics(_)) => None,
+                    kinds => Some((month, kinds)),
+                }
             }
             None => None,
         };

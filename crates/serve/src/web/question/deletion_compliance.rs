@@ -267,11 +267,11 @@ impl Targets {
         let kind = self.kinds.first();
         let item = items.find(|item| item.kind == kind && Some(&*item.month) == month)?;
         let told = format!(
-            "{} of {} that their authors asked to delete",
+            "of the {} {} of {} that their authors asked to delete",
+            fmt::count(item.told),
             self.kinds.things(item.told),
             month_said(&item.month)
         );
-        let told = format!("of the {} {told}", fmt::count(item.told));
         let answer = if is_unknown(item) {
             Answer {
                 value: state::unknown(MissingWord::NotAudited.label()),
@@ -281,7 +281,7 @@ impl Targets {
         } else {
             Answer {
                 value: fmt::rounded(item.removed),
-                words: fmt::said(&format!("{told}, the relay removed so many")),
+                words: fmt::said(&format!("removed by the relay, {told}")),
                 change: None,
                 also: vec![
                     (
