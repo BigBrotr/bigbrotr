@@ -14,6 +14,7 @@
 //! inside the pause of the writers (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of
 //! the collect fence, and a collect and imports that have stopped.
 
+pub mod author;
 mod import;
 pub(super) mod kept;
 mod keys;
@@ -1497,11 +1498,20 @@ impl Lock {
 }
 
 /// Runs the next steps of every action that stopped in the middle (`prune_log` `running`): maintain calls it at start,
-/// before its first job (docs/spec/data.md#prune-restart). Returns the ids it finished; `Err(PruneRunning)` while
-/// the action still runs in another process; `Err(CollectNotStopped)` when collect or an import has not stopped in
-/// 300 s, with each row as it was.
+/// before its first job, and at a tick that finds one (docs/spec/data.md#prune-restart). Returns the ids it finished;
+/// `Err(PruneRunning)` while the action still runs in another process; `Err(CollectNotStopped)` when collect or an import
+/// has not stopped in 300 s, with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
     finish_running_with(store, Hooks::default()).await
+}
+
+/// Whether an action stopped in the middle: its row is `running`, and no process has the lock of the actions.
+pub async fn stopped(store: &Store) -> Result<bool, Error> {
+    // The lock first: the action that frees it has written its row, so one that ends meanwhile is not found here.
+    let runs = store.postgres_run(Again::Always, |pg| async move {
+        lock::held(pg, &Key::PRUNE).await
+    });
+    Ok(!runs.await? && !Run::running(store).await?.is_empty())
 }
 
 /// `finish_running` with the hooks of a test: a `Halt` at step `s` acts once step `s` of a row is logged; `bound` in
@@ -2119,6 +2129,9 @@ async fn steps(
         // Before the `imports` row goes: an answer finds these kinds in one of the two rows at any moment.
         run.log(store, lock, "running").await?;
         rebuilds.extend(import::forget(store, lock, run.id, import).await?);
+    }
+    if let Form::Keys(Select::Author(author)) = run.form {
+        rebuilds.extend(author::leave(store, lock, run.id, author).await?);
     }
     if run.form.has_keys() {
         keys::forget(store, lock, run.id).await?;

@@ -68,6 +68,9 @@ pub struct StatusDoc {
     /// The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and
     /// `roles.collect` is null.
     pub collects: bool,
+    /// The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is
+    /// to run, and `roles.census` is null.
+    pub runs_census: bool,
     pub roles: Roles,
     /// The events that the record has got: what collect has written and what the imports brought. The count with no
     /// condition gives the same number. A later removal does not lower it. Null before the first of either.
@@ -78,6 +81,9 @@ pub struct StatusDoc {
     pub sightings: Sightings,
     /// The import that started last; null with none.
     pub imported: Option<Imported>,
+    /// The action of `bigbrotr prune` or `keep` that has not ended, of several the first; null with none, and while
+    /// ClickHouse does not answer.
+    pub prune: Option<OpenPrune>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
@@ -298,6 +304,17 @@ pub struct Imported {
     pub events: u64,
     /// Every row of the source was good; null before the end.
     pub ok: Option<bool>,
+}
+
+// docs/spec/data.md#prune-restart.
+/// An action that takes a part out of the record. It runs, or it stopped in the middle, and maintain goes on with it: until
+/// its end an answer can hold a part of what it removes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenPrune {
+    /// Its form, never what it removes: `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or
+    /// `import`.
+    pub what: String,
+    pub started_ms: i64,
 }
 
 // docs/spec/statistics.md#sighting-count.

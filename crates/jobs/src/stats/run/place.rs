@@ -4,8 +4,14 @@
 //!
 //! No statement here waits for the go-ahead: each moves parts and reads at most one row, and between the mark of a `sum`
 //! table and its checkpoint no pause may fall (docs/spec/statistics.md#sum-once).
+//!
+//! A person can remove an author while a step has the rows of that author in `<table>_next`. So a step whose rows count
+//! the insert days up to `day` takes such an author out before it puts them in place, and again after it: a removal can
+//! begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
+use bigbrotr_store::ops::doctor::Day;
+use bigbrotr_store::ops::prune::author;
 
 use super::{Session, failed, open};
 use crate::Error;
@@ -88,18 +94,26 @@ pub(super) async fn add_slice(
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
 /// nothing.
-pub async fn attach(store: &Store, next: Next) -> Result<(), Error> {
+pub async fn attach(store: &Store, next: Next, day: Day) -> Result<(), Error> {
     let table = next.table;
+    author::take_out(store, table, &format!("{table}_next"), day).await?;
     let attach = format!("ALTER TABLE {table} ATTACH PARTITION ALL FROM {table}_next");
-    run(store, &attach, table, "attach").await
+    run(store, &attach, table, "attach").await?;
+    Ok(author::take_out(store, table, table, day).await?)
 }
 
 /// The run of a month of a monthly table (`PARTITION BY month`): the rows of the month in `<table>_next` replace those of
 /// the table. `partition` is the id of the month, the value of the column `month`: `YYYYMM`, or `YYYYMMDD` for a `Date`.
 /// With no such row the month of the table is dropped: the engine refuses to replace a partition from an empty one
 /// (docs/spec/statistics.md#month-replace).
-pub async fn replace_partition(store: &Store, next: Next, partition: u32) -> Result<(), Error> {
+pub async fn replace_partition(
+    store: &Store,
+    next: Next,
+    partition: u32,
+    day: Day,
+) -> Result<(), Error> {
     let table = next.table;
+    author::take_out(store, table, &format!("{table}_next"), day).await?;
     let kind = format!("{table}.month");
     let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{id:String}} LIMIT 1");
     let new = open(store, &sql, &[("id", partition.to_string().into())], &kind)?
@@ -112,11 +126,19 @@ pub async fn replace_partition(store: &Store, next: Next, partition: u32) -> Res
         format!("DROP PARTITION ID '{partition}'")
     };
     let sql = format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}");
-    run(store, &sql, table, "replace").await
+    run(store, &sql, table, "replace").await?;
+    Ok(author::take_out(store, table, table, day).await?)
 }
 
 /// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped.
-pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
+pub async fn exchange(store: &Store, next: Next, day: Day) -> Result<(), Error> {
+    let table = next.table;
+    author::take_out(store, table, &format!("{table}_next"), day).await?;
+    swap(store, next).await?;
+    Ok(author::take_out(store, table, table, day).await?)
+}
+
+async fn swap(store: &Store, next: Next) -> Result<(), Error> {
     let table = next.table;
     let swap = format!("EXCHANGE TABLES {table}_next AND {table}");
     run(store, &swap, table, "exchange").await?;
@@ -213,7 +235,7 @@ async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error>
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
-    exchange(store, next(store, table).await?).await
+    swap(store, next(store, table).await?).await
 }
 
 /// Makes `<table>_<name>` new: the columns, the engine and the settings of `like`, and no row.

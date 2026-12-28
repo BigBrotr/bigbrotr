@@ -5,15 +5,18 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use bigbrotr_core::doc::{Cost, RankDoc, RankedKey};
+use bigbrotr_core::doc::{Cost, MissingWord, RankDoc, RankedKey};
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
-use bigbrotr_core::{PubKey, nip19};
+use bigbrotr_core::{Kind, Level, PubKey, nip19};
 use bigbrotr_query::{Query, RankAsk, ReadError, walk};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
 use serde_json::{Value, json};
 
-use common::{ANSWER, anonymous, budget, database, maintain_says, query, run, too_broad};
+use common::{
+    ANSWER, anonymous, budget, database, maintain_says, query, query_storing, run, too_broad,
+};
 
 /// A key of the second fixture: in another byte order than `key`.
 fn other(n: u8) -> [u8; 32] {
@@ -80,7 +83,7 @@ fn items(ranking: &Ranking) -> Vec<RankedKey> {
         position,
         rank: key.rank,
         score: key.score,
-        followers: u32::try_from(followers(key.pubkey)).unwrap(),
+        followers: Some(u32::try_from(followers(key.pubkey)).unwrap()),
     };
     (1..).zip(ranking.by_position()).map(of).collect()
 }
@@ -93,6 +96,34 @@ async fn refusal(q: &Query, ask: &RankAsk, after: Option<&str>) -> (u16, u8, Val
     let e = q.rank(ask, 5, after, ANSWER).await.unwrap_err();
     let problem = serde_json::to_value(e.problem()).unwrap();
     (e.problem().status, e.exit_code(), problem)
+}
+
+// Property (`rank::followers_that_are_not_known`): with the follow lists at `meta` or at `skip`, or stored at `meta` in
+// an earlier period, no key of the list has a number of followers, and the document has the word; the position, the
+// rank and the score stand. Source of truth: docs/spec/statistics.md#not-known, and the levels written here.
+#[tokio::test]
+async fn followers_that_are_not_known() {
+    let db = database().await;
+    let ranking = small(7);
+    ranking.write(&db).await;
+    let of = |level| KindPolicy::new(&[(Selector::Kind(Kind(3)), level)], Level::Full).unwrap();
+    let was_meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                    (1, 'all', '{\"default\":\"full\",\"3\":\"meta\"}', 0), (2, 'all', '{\"default\":\"full\"}', 0)";
+    for (level, period, word) in [
+        (Level::Meta, None, MissingWord::NotMeasured),
+        (Level::Skip, None, MissingWord::NotCollected),
+        (Level::Full, Some(was_meta), MissingWord::NotMeasured),
+    ] {
+        if let Some(period) = period {
+            run(&db, period).await;
+        }
+        let q = query_storing(&db, of(level)).await.ranking(true);
+        let doc = page(&q, &RankAsk::default(), 100, None).await;
+        assert_eq!(doc.missing.0, [("items.followers".to_owned(), word)]);
+        let mut want = items(&ranking);
+        want.iter_mut().for_each(|item| item.followers = None);
+        assert_eq!(doc.items, want, "{level:?}");
+    }
 }
 
 // Property (`rank::list_document`): with an older converged run and a newer one that did not converge, the document has
@@ -136,7 +167,7 @@ async fn list_document() {
     let expected = json!({
         "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
-        "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
+        "max_score": 0.3, "missing": {}, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });
     assert_eq!(head, expected);
 
@@ -224,6 +255,31 @@ async fn list_document() {
         doc.page.cost = Cost::default();
     }
     assert_eq!(both[0], both[1]);
+}
+
+// Property: a page passes over the position of an author who was removed and whom nobody follows, and the walk goes on
+// after it, also where a page would have no other key. Source of truth: the rows of the fixture without that key.
+#[tokio::test]
+async fn a_walk_passes_over_a_removed_key() {
+    let db = database().await;
+    let run_7 = small(7);
+    run_7.write(&db).await;
+    let mut left = items(&run_7);
+    left.retain(|key| ![8, 11].contains(&key.position));
+    run(&db, "DELETE FROM rank WHERE position IN (8, 11)").await;
+    let q = query(&db).await.ranking(true);
+    for limit in [1, 2, 3, 7, 10, 12] {
+        let (mut found, mut after) = (Vec::new(), None);
+        loop {
+            let doc = page(&q, &RankAsk::default(), limit, after.as_deref()).await;
+            found.extend(doc.items);
+            after = doc.page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found, left, "{limit}");
+    }
 }
 
 // Property: a walk of every page size gives each key once, over the end of the keys above 1 / nodes too. A walk that

@@ -1336,6 +1336,9 @@ impl Added {
         if !config.collects() {
             collect.scale = Some(0);
         }
+        if !config.runs_census() {
+            census.scale = Some(0);
+        }
         if config.networks.contains(&Network::Tor) {
             tor.scale = Some(1);
         }

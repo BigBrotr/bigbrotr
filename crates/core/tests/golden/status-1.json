@@ -31,6 +31,7 @@
     "postgres": 6
   },
   "collects": true,
+  "runs_census": true,
   "roles": {
     "collect": {
       "state": "paused",
@@ -148,6 +149,7 @@
     "events": 2143008,
     "ok": true
   },
+  "prune": null,
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,

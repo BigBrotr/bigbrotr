@@ -28,6 +28,7 @@ pub mod lookup;
 pub mod metrics;
 pub mod migrations;
 pub mod ops;
+pub mod periods;
 pub mod pg;
 mod problem;
 pub mod rank;

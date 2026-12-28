@@ -622,6 +622,36 @@ fn geo_file_with_no_place() {
     }
 }
 
+/// Property: the publication of the monitor with `relays = []` is a warning at its line, for it has nothing to say;
+/// with a relay to measure it is none. Source of truth: the warning column of docs/spec/config.md#errors and
+/// docs/spec/census.md#scope.
+#[test]
+fn a_monitor_with_no_relay() {
+    let publish = format!(
+        "[census.publish]\nenabled = true\nvantage = \"\"\nrelays = [\"wss://out.example.com\"]\nkey_file = \"{}\"\n",
+        monitor_key("no-relay")
+    );
+    for (case, collect, warned) in [
+        ("none", "[collect]\nrelays = []\n", true),
+        ("one", RELAYS, false),
+    ] {
+        let path = named(
+            &format!("outward-monitor-{case}"),
+            &format!("{collect}{MEMORY}{publish}"),
+        );
+        let (code, doc) = check(&path, &["--strict"]);
+        assert_eq!(code, if warned { 3 } else { 0 }, "{case}: {doc}");
+        let warnings = findings(&doc, "warnings");
+        assert_eq!(warnings.len(), usize::from(warned), "{case}: {doc}");
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning["rule"], "publish-relays");
+            assert_eq!(warning["line"], 6);
+            let message = warning["message"].as_str().unwrap();
+            assert!(message.contains("has nothing to say"), "{message}");
+        }
+    }
+}
+
 /// Property: publication with no place for `vantage = "auto"` is the one warning, exit 3 with `--strict`; a geohash,
 /// `""` and a database give none, nor does a file that publishes nothing; the vantage in force prints with publication
 /// on. Source of truth: the warning column of docs/spec/config.md#errors and the row `vantage` of #census.
@@ -711,14 +741,14 @@ fn tor_fixed_part() {
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
-/// Property: `relays = []` passes, also with `--strict`: collect does not run, one note says why, and no number speaks
-/// of a relay, an event of a day or a live socket. Source of truth: docs/spec/config.md#which-relays.
+/// Property: `relays = []` passes, also with `--strict`: collect and census do not run, one note says why, and no
+/// number speaks of a relay, an event of a day or a live socket. Source of truth: docs/spec/config.md#which-relays.
 #[test]
 fn only_imports_check() {
     let path = named("only-imports", &format!("[collect]\nrelays = []\n{MEMORY}"));
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");
-    let line = "collect does not run: relays = [] names no relay; the record holds what you import";
+    let line = "collect and census do not run: relays = [] names no relay; the record holds what you import";
     assert_eq!(doc["notes"], serde_json::json!([line]));
     assert_eq!(doc["estimate"]["collects"], false);
     for (part, key) in [

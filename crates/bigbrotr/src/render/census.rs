@@ -273,6 +273,15 @@ pub(super) fn words(style: &Style, [up, down, unknown]: [u64; 3], refusing: u64)
 
 /// Whether the census runs, and how many of the relays that it checks are up.
 fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String, Next) {
+    if !doc.measures {
+        let why = match doc.ok {
+            true => {
+                "The file names no relay to check. The census runs only to send the signed ranking to its relays."
+            }
+            false => "The census has nothing to do here: the file names no relay.",
+        };
+        return (why.to_owned(), Next::Nothing);
+    }
     if !doc.ok {
         let why = "Census does not run: no relay is checked.";
         return (why.to_owned(), Next::Run(vec![Service::Census.start()]));
@@ -316,7 +325,8 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
 fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     let last = match doc.last_check_ms {
         Some(at) => format!("last check {} ago", age_between(at, doc.as_of_ms)),
-        None => "no check yet".to_owned(),
+        None if doc.measures => "no check yet".to_owned(),
+        None => "no check".to_owned(),
     };
     let mut loop_facts: Vec<String> = doc
         .running_since_ms
@@ -328,7 +338,8 @@ fn head(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
     let pace = vec![
         match &doc.round {
             Some(round) => format!("round {}", round.number),
-            None => "no round has ended yet".to_owned(),
+            None if doc.measures => "no round has ended yet".to_owned(),
+            None => "no round".to_owned(),
         },
         format!("a round is {}", age(doc.round_s.saturating_mul(1_000))),
         format!(
@@ -396,6 +407,7 @@ pub(super) mod tests {
             ok: true,
             as_of_ms: as_of,
             verdict: Some(Verdict::ok()),
+            measures: true,
             running_since_ms: Some(since),
             round: Some(RoundItem {
                 number: 1748,
@@ -531,6 +543,26 @@ pub(super) mod tests {
             "{text}"
         );
         assert!(!text.contains("fix: "), "{text}");
+
+        // With no relay in the file nothing is on its way, whether the census sends events or does not run.
+        doc.measures = false;
+        for (ok, says) in [
+            (
+                true,
+                "The file names no relay to check. The census runs only to send the signed ranking to its \
+                 relays. Nothing to do. ",
+            ),
+            (
+                false,
+                "The census has nothing to do here: the file names no relay. Nothing to do. ",
+            ),
+        ] {
+            doc.ok = ok;
+            let text = status(&doc, &tty());
+            assert!(text.replace('\n', " ").contains(says), "{text}");
+            assert!(!text.contains(" yet") && !text.contains("fix: "), "{text}");
+        }
+        (doc.ok, doc.measures) = (true, true);
 
         let pipe = Style {
             tty: false,

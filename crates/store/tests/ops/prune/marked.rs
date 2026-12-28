@@ -2,7 +2,7 @@
 //! restart, and the room. Each event of the fixture has its reason written beside it, and the marks that the selection
 //! reads are rows of `deletion` planted here, as docs/spec/statistics.md#deletion says that the day job writes them.
 
-use bigbrotr_core::Kind;
+use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_store::ops::prune::MarkedDoc;
 use bigbrotr_store::pg::rows::job;
@@ -331,6 +331,51 @@ async fn fill_statistics(db: &TempDb) {
             random_rows(db, &table).await;
         }
     }
+}
+
+/// The statistics tables whose rows are of one author, with the column of the key, as docs/spec/data.md#stays-removed names
+/// them.
+const OF_AUTHOR: [(&str, &str); 9] = [
+    ("author_day", "pk8"),
+    ("author_kind", "pubkey"),
+    ("author_relay", "pk8"),
+    ("current", "pubkey"),
+    ("deletion", "author"),
+    ("list_span", "author"),
+    ("selective_absence_author", "author"),
+    ("write_relay_span", "pubkey"),
+    ("zap_signer_month", "signer"),
+];
+
+/// Gives `author` one more row in each table of `OF_AUTHOR`, that of another author under this key. `deletion` has its
+/// requests, and one more would mark an event.
+async fn rows_of(db: &TempDb, author: PubKey) {
+    let key = hex::encode(author.0);
+    for (table, column) in OF_AUTHOR.into_iter().filter(|(t, _)| *t != "deletion") {
+        let sql = format!(
+            "INSERT INTO {table} SELECT * REPLACE (CAST(substring(unhex('{key}'), 1, length({column})), toTypeName({column})) \
+             AS {column}) FROM {table} LIMIT 1"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+/// `kept_tables` without the rows of `author`, each of which is in a table of `OF_AUTHOR`.
+async fn kept_but(db: &TempDb, author: PubKey) -> BTreeMap<String, (u64, u64)> {
+    let mut kept = kept_tables(db).await;
+    let key = hex::encode(author.0);
+    for (table, column) in OF_AUTHOR {
+        let sql = format!(
+            "SELECT count(), sum(cityHash64(toString(tuple(*)))) FROM {table} WHERE NOT startsWith(unhex('{key}'), {column})"
+        );
+        let others: (u64, u64) = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+        let all = kept.insert(table.to_owned(), others).unwrap();
+        assert!(
+            0 < others.0 && others.0 < all.0,
+            "{table}: {others:?} of {all:?}"
+        );
+    }
+    kept
 }
 
 const PARTS: [i32; 3] = [202_411, 202_412, 202_501];
@@ -741,15 +786,19 @@ async fn lower_waits_for_room() {
 }
 
 // The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to
-// lean`, `--kinds`, `--author` and `--id`, every statistics table and every table that a prune does not name equals its
-// value before; the rows change only when maintain builds the table again. Source of truth: docs/spec/config.md#prune,
-// and the tables that `system.tables` lists.
+// lean`, `--kinds` and `--id`, every statistics table and every table that a prune does not name equals its value before;
+// the rows change only when maintain builds the table again. After `--author` each of them equals its value before
+// without the rows of that author: none of these is left, and no row of another author is gone or changed. Source of
+// truth: docs/spec/config.md#prune, docs/spec/data.md#stays-removed, and the tables that `system.tables` lists.
 #[tokio::test]
 async fn rewrites_keep_statistics() {
     let (db, cases) = setup().await;
     fill_statistics(&db).await;
+    let author = cases[0].e.pubkey;
+    rows_of(&db, author).await;
     let before = kept_tables(&db).await;
     assert!(before.values().all(|(rows, _)| *rows > 0));
+    let others = kept_but(&db, author).await;
     let since = History::LiveOnly;
     let of_kind = |to| kinds("1", to, None, to.map_or(Level::Skip, |_| Level::Lean));
     for action in [
@@ -763,10 +812,14 @@ async fn rewrites_keep_statistics() {
         of_kind(Some(Poorer::Lean)),
         of_kind(None),
         Action::Id(cases.iter().find(|c| c.e.kind.0 == 10_002).unwrap().e.id),
-        Action::Author(cases[0].e.pubkey),
+        Action::Author(author),
     ] {
         let doc = confirmed(db.store(), action.clone()).await;
         assert!(doc.rows > 0, "{action:?}");
-        assert_eq!(kept_tables(&db).await, before, "{action:?}");
+        let want = match action {
+            Action::Author(_) => &others,
+            _ => &before,
+        };
+        assert_eq!(&kept_tables(&db).await, want, "{action:?}");
     }
 }

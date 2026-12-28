@@ -120,7 +120,7 @@ pub use relay::{
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
-    WriteProbe, YesNoUnknown,
+    WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, ProbeRead, ProbeWrite, RelayAccess, RelayKeeps,
@@ -156,16 +156,17 @@ pub use stats::{
     StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat, StatsSummaryDoc,
     StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Targets, Theme,
     Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat,
-    ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
+    ZapsMeaning, known_removed, known_share, not_audited, params_slot, questions_of_the_build,
+    share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit,
-    MemoryUse, NextJob, Pending, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen,
-    Refetches, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState,
-    Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic,
-    Verdict, VerdictState, VerifyCycle, every_key_required,
+    MemoryUse, NextJob, OpenPrune, Pending, RankOver, RankRun, RankStatus, RefetchEnded,
+    RefetchOpen, Refetches, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 

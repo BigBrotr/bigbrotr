@@ -37,7 +37,7 @@
       "kind": 1,
       "expected": 800,
       "refused_or_never": 640,
-      "removed": 0,
+      "removed": null,
       "audited": 0,
       "missing_share": 0.8,
       "authors_standing_out": 0,
@@ -46,7 +46,9 @@
         "restricted_writes": false,
         "min_pow_difficulty": 20
       },
-      "missing": {}
+      "missing": {
+        "removed": "not_audited"
+      }
     },
     {
       "month": "2026-11",

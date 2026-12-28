@@ -15,6 +15,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Engine;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
+use bigbrotr_store::periods::{PeriodRow, Periods};
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
@@ -94,6 +95,14 @@ impl<'q> Reads<'q> {
     ) -> Result<Vec<T>, ReadError> {
         self.within(self.q.read_with(sql, params, what, self.rest))
             .await
+    }
+
+    /// What tells whether a number over the tags of a kind is known.
+    pub(super) async fn periods(&self) -> Result<Periods, ReadError> {
+        let rows = self
+            .rows("levels of the periods", Periods::SQL, &[])
+            .await?;
+        Ok(self.q.periods_of(rows).await?)
     }
 
     /// The refusal of a question whose table has no insert day.
@@ -643,14 +652,27 @@ pub(super) struct Closed {
 }
 
 impl Closed {
-    pub(super) async fn of(r: Reads<'_>, tables: &[&str]) -> Result<Closed, ReadError> {
+    /// The days of `tables`, and what tells whether a number over the tags of a kind is known, by one statement: a page
+    /// of relays asks for both.
+    pub(super) async fn of(r: Reads<'_>, tables: &[&str]) -> Result<(Closed, Periods), ReadError> {
         let off = r.within(r.q.unrecorded_days(r.rest)).await?;
         let sql = format!(
-            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
-            [tables, &WRITTEN].concat().join("', '")
+            "SELECT 'day', toString(tbl), toUInt64(done_ins), 0, 0 \
+             FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}') UNION ALL {}",
+            [tables, &WRITTEN].concat().join("', '"),
+            Periods::SQL
         );
-        let done = r.rows("last day of the tables", &sql, &[]).await?;
-        Ok(Closed { done, off })
+        let what = "last day of the tables and levels of the periods";
+        let rows: Vec<PeriodRow> = r.rows(what, &sql, &[]).await?;
+        let (days, periods): (Vec<_>, Vec<_>) =
+            (rows.into_iter()).partition(|(source, ..)| source == "day");
+        let done = (days.into_iter())
+            .map(|(_, table, day, ..)| (table, u16::try_from(day).unwrap_or(u16::MAX)));
+        let closed = Closed {
+            done: done.collect(),
+            off,
+        };
+        Ok((closed, r.q.periods_of(periods).await?))
     }
 
     /// The last insert day of `table`: that of the days that say what is recorded too, when some days have no

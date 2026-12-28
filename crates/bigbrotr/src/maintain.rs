@@ -249,6 +249,7 @@ fn ranking(
             relays: config.rank.publish.relays.clone(),
             controller: crate::key::identity_npub(crate::env),
             name: config.identity.name.clone(),
+            kinds: config.kinds.policy().clone(),
         }),
         bound: keys.split.rank,
         threads: usize::try_from(config.cores.of(machine) / 4)

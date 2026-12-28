@@ -431,33 +431,47 @@ impl Events {
             Err(e) => return Some(block(Body::Html(failed("What they were", e)))),
         };
         let items = parts.items.as_ref().filter(|items| items.len() > 1)?;
-        let named: Vec<(String, Option<String>, u64)> = items
+        struct Part {
+            name: String,
+            /// The page of the thing, and the same question of it alone.
+            page: Option<String>,
+            own: Option<String>,
+            events: u64,
+        }
+        let named: Vec<Part> = items
             .iter()
             .map(|item| {
-                let (name, href) = match (&item.group.kind, item.group.family, &item.group.nip) {
+                let (name, page, own) = match (&item.group.kind, item.group.family, &item.group.nip)
+                {
                     (Some(kind), ..) => {
                         let with = [("kinds", &*kind.to_string())];
-                        let own = || self.own.to(&["family", "by", "cursor"], &with);
-                        let href = context.kind(*kind).unwrap_or_else(own);
-                        (kind_said(*kind), Some(href))
+                        let own = self.own.to(&["family", "by", "cursor"], &with);
+                        (kind_said(*kind), context.kind(*kind), Some(own))
                     }
                     (None, Some(family), _) => {
                         let family = family.as_str();
-                        let href = self.own.to(&["by", "cursor"], &[("family", family)]);
-                        (family.to_owned(), Some(href))
+                        let own = self.own.to(&["by", "cursor"], &[("family", family)]);
+                        (family.to_owned(), Some(own.clone()), Some(own))
                     }
-                    (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None),
-                    (None, None, _) => ("defined by no NIP".to_owned(), None),
+                    (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None, None),
+                    (None, None, _) => ("defined by no NIP".to_owned(), None, None),
                 };
-                (name, href, item.numbers.events)
+                let events = item.numbers.events;
+                Part {
+                    name,
+                    page,
+                    own,
+                    events,
+                }
             })
             .collect();
         let rows: Vec<Rank<'_>> = named
             .iter()
-            .map(|(name, href, events)| Rank {
-                name,
-                link: href.as_deref(),
-                value: *events,
+            .map(|part| Rank {
+                name: &part.name,
+                link: part.page.as_deref(),
+                counted: part.own.as_deref(),
+                value: part.events,
                 before: None,
             })
             .collect();
