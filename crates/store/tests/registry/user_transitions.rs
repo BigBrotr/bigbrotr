@@ -350,6 +350,34 @@ async fn block_and_unblock() {
     }
 }
 
+// Property: a block and an unblock in one millisecond, and a block after the clock went back, are written one after the
+// other, 1 ms apart, and the state of the relay is that of the last one. Source of truth: the key (relay, at) of
+// relay_state_log (docs/spec/data.md#postgresql) and the rows read with SQL.
+#[tokio::test]
+async fn two_changes_in_one_millisecond() {
+    let db = TempDb::new().await;
+    let pg = session(&db).await;
+    let co = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let blk = url("wss://blk.example.com/fast");
+    let r = relay(&pg, blk.as_str(), "active", "up").await;
+    co.relay_block(&blk, &clock(2_000)).await.unwrap();
+    co.relay_unblock(&blk, &clock(2_000)).await.unwrap();
+    co.relay_block(&blk, &clock(1_000)).await.unwrap();
+    let after = |ms| t(2_000) + std::time::Duration::from_millis(ms);
+    let rows: Vec<_> = log_of(&pg, r)
+        .await
+        .into_iter()
+        .map(|row| (row.0, row.5))
+        .collect();
+    let wanted = [(0, "relay-block"), (1, "relay-unblock"), (2, "relay-block")];
+    assert_eq!(
+        rows,
+        wanted.map(|(ms, reason)| (after(ms), reason.to_owned()))
+    );
+    let blocked = ("blocked".to_owned(), "unknown".to_owned(), after(2), None);
+    assert_eq!(state_of(&pg, r).await, blocked);
+}
+
 // Property: one URL gives one row in relay or candidate (docs/spec/census.md#registry-writes): a block and an add, a
 // block and a seed, and an add and a listed URL (Store::relay_id) of one new URL, each pair at once (both wait on the
 // URL lock that the test holds, then race), give one row; an add then the listed URL leaves the relay alone, with

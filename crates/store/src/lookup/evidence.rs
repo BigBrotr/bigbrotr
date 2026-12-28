@@ -555,7 +555,7 @@ fn connections(lines: &[Line]) -> Result<Vec<Connection<'_>>, Error> {
 pub(super) struct Judged {
     /// The census rounds of 7 days.
     pub(super) open_success: OpenSuccess,
-    /// The `limited` rounds of 24 h, of both writers.
+    /// Those of 24 h that are `limited`.
     pub(super) limited: LimitedRounds,
     /// The relay after the last slice: its run of refusals with the facts of its words.
     pub(super) relay: Relay,
@@ -632,10 +632,13 @@ pub(super) fn judge(
         let (next, judged, _) = relay_state::judge(&relay, &slice);
         relay = next;
         for round in &judged {
-            let week = round.at_ms >= now_ms - WEEK_MS && round.at_ms <= now_ms;
-            if week && census_at.contains(&round.at_ms) {
-                count(&mut success, round.outcome);
+            // One set of rounds for both, so the limited ones of a day are among those of the week.
+            if !census_at.contains(&round.at_ms)
+                || !(now_ms - WEEK_MS..=now_ms).contains(&round.at_ms)
+            {
+                continue;
             }
+            count(&mut success, round.outcome);
             if round.outcome == Outcome::Limited && round.at_ms >= now_ms - DAY_MS {
                 limited.count += 1;
                 limited.answer = Some(answer(inside, round)?);

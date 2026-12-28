@@ -17,6 +17,21 @@ use common::{
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+/// Every event of the record was live on the relay `wss://r1.example.com`.
+async fn seen_on_one_relay(db: &TempDb) {
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, \
+             'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    ] {
+        run(db, &sql).await;
+    }
+}
+
 /// The newest second of the fixtures of 10 h.
 const END: u64 = T0 + 35_999;
 
@@ -241,7 +256,8 @@ async fn a_sorted_range_in_several_cuts() {
 #[tokio::test]
 async fn a_crowded_hour_is_one_slice() {
     let db = database().await;
-    let end = now() - 3_700;
+    let until = now();
+    let end = until - 3_700;
     let author = format!("unhex('{A1}')");
     let at = format!("{end} - number * 240");
     let row = ["if(number % 2 = 0, 1, 7)", &author, &at, "[]"];
@@ -258,7 +274,8 @@ async fn a_crowded_hour_is_one_slice() {
     .await;
     merge(&db, &["by_time"]).await;
     let q = query(&db).await;
-    let f = filter(&format!(r#"{{"authors": ["{A1}"], "kinds": [1, 7]}}"#));
+    let f = format!(r#"{{"authors": ["{A1}"], "kinds": [1, 7], "until": {until}}}"#);
+    let f = filter(&f);
     let path = path_of(&f, Table::ByTime);
     let reads = Reads::from_now(&db).await;
     let page = q.events_by(&f, Newest::OfAnyDate, None, path, ANSWER);
@@ -270,6 +287,28 @@ async fn a_crowded_hour_is_one_slice() {
         .filter(|n| *n > 100_000)
         .collect();
     assert!(large.len() == 1 && large[0] >= 2_500_000, "{reads:?}");
+}
+
+// Property: a relay with few events takes few statements for them, though its page asks for no month before it reaches it:
+// 88 events, 33 days apart. Source of truth: a direct query over `events`, the slices of docs/spec/api.md#read-paths ("The
+// next slice"): an hour, four of 16 times the length, the last of which ends the page's rows, and two down to the second 0,
+// and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_relay_with_few_events_takes_few_statements() {
+    let db = database().await;
+    let at = format!("{} - number * 2851200", now() - 60);
+    bodies(&db, "few", 88, ["1", &format!("unhex('{A1}')"), &at, "[]"]).await;
+    seen_on_one_relay(&db).await;
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let reads = Reads::from_now(&db).await;
+    let f = filter(r#"{"relay": "wss://r1.example.com"}"#);
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&page), direct(&db, "1").await);
+    let sent = reads.all_so_far(&db).await;
+    let slices = sent.iter().filter(|r| r.sql.contains("sightings"));
+    let estimates = slices.filter(|r| r.sql.starts_with("EXPLAIN"));
+    assert!(estimates.count() <= 7, "{sent:?}");
 }
 
 // Property: the page of a relay reads and estimates no month that it has not reached, and finds the places of its events
@@ -286,17 +325,7 @@ async fn a_relay_opens_the_months_that_its_page_reaches() {
         "if(number < 100, {end} - number * 30, {end} - intDiv(number, 100) * 2630000 - number)"
     );
     bodies(&db, "m", 2_400, ["1", &format!("unhex('{A1}')"), &at, "[]"]).await;
-    for sql in [
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
-         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
-            .to_owned(),
-        format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, \
-             'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
-        ),
-    ] {
-        run(&db, &sql).await;
-    }
+    seen_on_one_relay(&db).await;
     rebuild(&db, &ALL).await;
     merge(&db, &["by_time", "events"]).await;
     let q = query(&db).await;
@@ -334,6 +363,33 @@ async fn a_relay_opens_the_months_that_its_page_reaches() {
             }
         }
         assert_eq!(got, direct(&db, "1").await);
+    }
+}
+
+// Property: the number beside a list of a relay is right where the events are walked, as while a prune runs: 7,000 events of a
+// relay with an author, and with a tag, are more keys than one statement takes. Source of truth: the rows written here.
+#[tokio::test]
+async fn many_events_of_a_relay_are_counted_by_a_walk() {
+    let db = database().await;
+    let at = format!("{} - number * 10", now() - 60);
+    let author = format!("unhex('{A1}')");
+    bodies(&db, "n", 7_000, ["1", &author, &at, "[['t', 'x']]"]).await;
+    seen_on_one_relay(&db).await;
+    run(
+        &db,
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+         (1, now64(3), 'kind', '[9]', ['events'], 'running', 1, 0, now64(3))",
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    for field in [
+        format!(r#""authors": ["{A1}"]"#),
+        r##""#t": ["x"]"##.to_owned(),
+    ] {
+        let f = filter(&format!(r#"{{"relay": "wss://r1.example.com", {field}}}"#));
+        let n = q.count_to(&f, 10_001, budget(10_000_000)).await;
+        assert_eq!(n.unwrap(), Some(7_000), "{field}");
     }
 }
 
