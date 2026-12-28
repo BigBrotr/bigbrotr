@@ -782,7 +782,9 @@ async fn the_catalogue_says_why_there_is_no_number() {
         let row = |item: &Value| {
             let own = shown.iter().find(|row| item["asks"] == row[0]);
             let own = own.unwrap_or_else(|| panic!("{item}"))[1].clone();
-            match shared.find(&format!("{own}: ")) {
+            // what stands after the word of a question with no page is no part of its reason
+            let word = own.split("; no page yet").next().unwrap_or_default();
+            match shared.find(&format!("{word}: ")) {
                 Some(at) => shared[at..].to_owned(),
                 None => own,
             }

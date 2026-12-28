@@ -132,7 +132,7 @@ struct Silent {
 /// Where the answer of a question with no page is.
 #[derive(Template)]
 #[template(
-    source = r#"no page yet: {% if let Some(document) = document %}<a href="{{ document }}">its document</a> or {% endif %}<code>bigbrotr stats {{ question }}</code>"#,
+    source = r#"no page yet: read it {% if let Some(document) = document %}as <a href="{{ document }}">JSON</a>, or {% endif %}in a terminal with <code>bigbrotr stats {{ question }}</code>"#,
     ext = "html"
 )]
 struct Elsewhere<'a> {
@@ -488,7 +488,8 @@ fn page(
         page: Page {
             place: Some(Place::Statistics),
             as_of_ms,
-            numbers: vec![lines.numbers],
+            // before the first number there is no month to list
+            numbers: (n > 0).then_some(lines.numbers).into_iter().collect(),
             method: HOW.map(fmt::said).into(),
             sources: vec![Source {
                 json: context.json("/v1/stats".to_owned()),
@@ -534,7 +535,10 @@ mod tests {
         let nowhere = Context::default();
         let page = page(&nowhere, Page::default(), &doc, &BTreeMap::new());
         for item in &doc.items {
-            let command = format!("no page yet: <code>bigbrotr stats {}</code>", item.question);
+            let command = format!(
+                "no page yet: read it in a terminal with <code>bigbrotr stats {}</code>",
+                item.question
+            );
             assert!(page.as_str().contains(&command), "{command}: {page}");
         }
     }

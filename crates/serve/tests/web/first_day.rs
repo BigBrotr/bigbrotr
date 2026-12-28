@@ -377,6 +377,8 @@ async fn the_catalogue_says_a_shared_reason_once() {
         bigbrotr_core::time::created(u64::try_from(first.as_i64().unwrap() / 1000).unwrap());
     let page = tags(asked(addr, "/stats", OPS).await.text());
     let text = words(within(&page, "main"));
+    // no number yet, so no table of the numbers
+    assert!(page.iter().all(|tag| tag.get("id") != Some("numbers")));
     let first = format!("{} {} UTC", &first[..10], &first[11..16]);
     for once in [
         &*format!("the first full day is counted at {first}"),
