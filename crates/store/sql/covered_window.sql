@@ -8,8 +8,9 @@
 --         a window of those days whose session found an event
 --   read: n: when collect read the relay last, Unix ms, the greatest number while a session is open
 --   held: n: the created_at of the oldest event of an address of it
---   gone: the windows below the horizons that its audits found. A horizon says nothing of the kinds that its audit did not
---         ask (`retention.skipped`), and the rule takes the relay out for these too: fewer relays covered, never more
+--   gone: the windows below the horizons that its audits found, those of one `kind` alone apart. A horizon with no kind
+--         says nothing of the kinds that its audit did not ask (`retention.skipped`), and the rule takes the relay out for
+--         these too: fewer relays covered, never more
 -- {relay}: the one canonical relay that is asked for, 0 for all.
 WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'coverage_span') AS closed, 18446744073709551615 AS none,
      t_from < t_to AND t_from < {to:UInt64} AND t_to > {from:UInt64} AS is_asked
@@ -21,22 +22,22 @@ SELECT part, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS c
        arrayFilter((x, next, i) -> i = length(b) OR next > x,
                    arraySort(groupArrayIf(t_to, is_asked)) AS b, arraySlice(arrayPushBack(a, 0), 2),
                    arrayEnumerate(b)) AS ends,
-       if(part = 'read', max(n), min(n)) AS n
+       if(part = 'read', max(n), min(n)) AS n, kind
 FROM (
   SELECT 'span' AS part, relay, toUInt8(access) AS access, toUInt8(method) AS method, s.3 AS skipped,
-         s.1 AS t_from, s.2 AS t_to, none AS n
+         s.1 AS t_from, s.2 AS t_to, none AS n, CAST(NULL, 'Nullable(UInt16)') AS kind
   FROM coverage_span FINAL ARRAY JOIN spans AS s WHERE closed > 0
   UNION ALL
-  SELECT 'span', relay, toUInt8(access), toUInt8(method), s.3, s.1, s.2, if(s.4 = 1, s.1, none)
+  SELECT 'span', relay, toUInt8(access), toUInt8(method), s.3, s.1, s.2, if(s.4 = 1, s.1, none), NULL
   FROM session_span ARRAY JOIN spans AS s WHERE day > closed
   UNION ALL
   SELECT 'read', relay, 0, 0, [], 0, 0,
          if((max(live) AS l).1 > 0 AND l.2 = 0 OR (max(history) AS h).1 > 0 AND h.2 = 0,
-            none, toUInt64(toUnixTimestamp64Milli(max(last_at))))
+            none, toUInt64(toUnixTimestamp64Milli(max(last_at)))), NULL
   FROM collect_span GROUP BY relay
   UNION ALL
-  SELECT 'held', relay, 0, 0, [], 0, 0, first_ca FROM relay_span
+  SELECT 'held', relay, 0, 0, [], 0, 0, first_ca, NULL FROM relay_span
   UNION ALL
-  SELECT 'gone', relay, 0, 0, [], t_from, t_min, none FROM retention)
+  SELECT 'gone', relay, 0, 0, [], t_from, t_min, none, kind FROM retention)
 WHERE {relay:UInt32} = 0 OR canonical = {relay:UInt32}
-GROUP BY part, canonical, access, method, skipped
+GROUP BY part, canonical, access, method, skipped, kind

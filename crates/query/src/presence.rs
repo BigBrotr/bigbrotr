@@ -5,8 +5,8 @@
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
-    Cost, Costed, EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord,
-    References, Sought,
+    Cost, Costed, EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, Presence,
+    PresenceWord, References, Sought,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -136,7 +136,11 @@ impl Query {
         let first = first.map(|(words, limit)| rows(limit).map(|limit| (words, limit)));
         let seen = lookup::event_seen(self.door(found.rest), &found.head, first.transpose()?);
         let seen = seen.await;
-        let (parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
+        let (mut parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
+        let word = self.lacks_requests(parts.presence(), found.rest).await;
+        if let Some(word) = word.map_err(|e| self.of_id(found.refused(e)))? {
+            parts = parts.without_requests(word);
+        }
         Ok(SeenEvent {
             parts,
             relays: self.give(relays),
@@ -238,8 +242,14 @@ impl Query {
             {
                 return Err(ReadError::RelayWaits { url: url.clone() });
             }
-            read.map(|doc| self.give(doc))
-                .map_err(|e| self.of_id(found.refused(e)))
+            let mut doc = read.map_err(|e| self.of_id(found.refused(e)))?;
+            let word = self.lacks_requests(doc.presence.as_ref(), *rest).await;
+            if let Some(word) = word.map_err(|e| self.of_id(found.refused(e)))? {
+                doc.presence = doc.presence.map(Presence::without_requests);
+                let field = "presence.gone_by_cause.deleted".to_owned();
+                doc.missing.0.push((field, word));
+            }
+            Ok(self.give(doc))
         });
         let mut page = page.await?;
         page.cost.rows = page
@@ -290,6 +300,21 @@ impl Query {
             missing.0.push((field, MissingWord::NotRecorded));
         }
         missing
+    }
+
+    /// Why the removals of `presence` have no number of `deleted`: some can rest on a request, and `deletion` does not have
+    /// the targets of each one.
+    async fn lacks_requests(
+        &self,
+        presence: Option<&Presence>,
+        rest: Rest,
+    ) -> Result<Option<MissingWord>, LookupError> {
+        if !presence.is_some_and(|p| p.gone_by_cause.can_be_deleted()) {
+            return Ok(None);
+        }
+        let periods = rest.within(self.periods(rest)).await?;
+        let mut kinds = [DELETION, VANISH].into_iter();
+        Ok(kinds.find_map(|kind| self.knows_requests(kind, &periods).err()))
     }
 
     /// Whether `deletion` has the targets of each stored request of `kind`; else the word.

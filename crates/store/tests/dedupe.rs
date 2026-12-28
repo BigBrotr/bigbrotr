@@ -19,7 +19,9 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
 use bigbrotr_store::dedupe::known::{known_ids, stored};
-use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, lost_ids, relay_ids, stored_ids};
+use bigbrotr_store::dedupe::{
+    FirstHeld, NewestIds, Recent, Seen, first_held, lost_ids, relay_ids, stored_ids,
+};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -928,6 +930,103 @@ async fn local_set_excludes_removed() {
     })
     .await;
     assert_eq!(got.unwrap(), []);
+}
+
+// Property: for each kind asked, `first_held` gives the oldest second of an id that the relay has, by the record and by
+// what the caller knows to be gone, and the ids below it that the record says removed: by a `gone` row or by a horizon
+// of that kind. A kind with nothing left has no second, one that the relay never gave has nothing. The read starts again
+// when half of the kinds are found, and names no id of that second twice. 1,000 ids of a kind at most, the oldest first.
+// An id that the relay gave behind AUTH alone is one of them for an authenticated session alone. Source of truth: the
+// rows below, by hand.
+#[tokio::test]
+async fn first_held_of_each_kind() {
+    const FROM: u64 = 1_796_688_000;
+    let db = TempDb::new().await;
+    // The id, its second and its kind; whether the record says it gone.
+    for (n, second, kind, gone) in [
+        (10, 0, 1, true),
+        (11, 1, 1, false),
+        (12, 2, 1, false),
+        (13, 3, 7, false),
+        (14, 5, 3, true),
+        (15, 5, 7, false),
+        (16, 8, 1, false),
+        (17, 9, 3, false),
+        (18, 0, 9, false),
+    ] {
+        let id = format!("{FROM} + {second}, unhex(repeat('{n:02x}', 32)), 1");
+        let mut rows = vec![format!(
+            "sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {id}, 'req', 0, toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, {kind}"
+        )];
+        if gone {
+            rows.push(format!(
+                "transitions (created_at, id, relay, at, state, session) \
+                 SELECT {id}, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 'gone', 1"
+            ));
+        }
+        for row in rows {
+            let sql = format!("INSERT INTO {row}");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+    for sql in [
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             SELECT 1, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 1, 'anon', {FROM}, {FROM} + 5, 1, \
+                    [(0, 6), (8, 65535)]"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {FROM} + number, sipHash128(number) || sipHash128(number + 1), 2, 'req', 0, \
+                    toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, 1 FROM numbers(1200)"
+        ),
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+         SELECT created_at, id, relay, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 'gone', 1 FROM sightings \
+         WHERE relay = 2"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {FROM} + 4, unhex(repeat('13', 32)), 1, 'req_auth', 0, \
+                    toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, 3"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let key = |n: u8, second: u64| (FROM + second, EventId([n; 32]));
+    let collect = db.store_as("collect").await;
+    let range = (FROM, FROM + 10_000);
+    let kinds = [1, 3, 6, 7].map(Kind);
+    let now_gone = [key(11, 1), key(17, 9)];
+    let got = first_held(&collect, (RelayId(1), Access::Anon), range, &kinds, |id| {
+        now_gone.contains(id)
+    });
+    let first = |at: Option<u64>, lost: &[(u64, EventId)]| FirstHeld {
+        at: at.map(|second| FROM + second),
+        lost: lost.to_vec(),
+    };
+    let want = [
+        (Kind(1), first(Some(2), &[key(10, 0)])),
+        (Kind(3), first(None, &[key(14, 5)])),
+        (Kind(6), first(None, &[])),
+        (Kind(7), first(Some(5), &[key(13, 3)])),
+    ];
+    assert_eq!(got.await.unwrap(), want.into());
+    let of = (RelayId(1), Access::Auth);
+    let got = first_held(&collect, of, range, &[Kind(3)], |id| now_gone.contains(id));
+    let behind_auth = [(Kind(3), first(Some(4), &[]))];
+    assert_eq!(got.await.unwrap(), behind_auth.into());
+
+    let got = first_held(
+        &collect,
+        (RelayId(2), Access::Anon),
+        range,
+        &kinds[..1],
+        |_| false,
+    );
+    let lost = got.await.unwrap().remove(&Kind(1)).unwrap().lost;
+    let seconds: Vec<u64> = lost.iter().map(|(at, _)| at - FROM).collect();
+    assert_eq!(seconds, (0..1_000).collect::<Vec<u64>>());
 }
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no

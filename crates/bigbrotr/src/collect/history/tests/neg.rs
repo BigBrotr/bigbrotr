@@ -8,17 +8,20 @@ use bigbrotr_store::migrations::Target;
 
 use super::*;
 
-/// The answer of `bb.presence` for `id` on the relay of `url` now, read as `reader`. The relay map that the view
-/// reads loads as the user `canon_loader`, which reads the map of this test's database.
-pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> String {
-    let ch = db.clickhouse();
+/// Lets the relay map of this test's database load: the dictionary logs in as the user `canon_loader`.
+pub(super) async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
         format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
     ] {
-        ch.query_raw(&sql).execute().await.unwrap();
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
     }
+}
+
+/// The answer of `bb.presence` for `id` on the relay of `url` now, read as `reader`.
+pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> String {
+    canon_loader(db).await;
     let at = UNIX_EPOCH.elapsed().unwrap().as_millis();
     let sql = Target {
         database: db.name().to_owned(),

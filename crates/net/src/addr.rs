@@ -1379,6 +1379,13 @@ impl Table {
         })
     }
 
+    /// Whether a higher key gives the host of `relay` more pace: it has all of the configured one, so it showed no limit
+    /// below, and that is under `largest`, the most that the key takes.
+    pub fn held_by_key(&self, relay: &RelayUrl, largest: u32) -> bool {
+        let most = self.inner.state().part.requests_per_minute_max;
+        most < largest && self.pace_of(relay) >= most
+    }
+
     /// The paces that changed since the last call, by the name of the host, for the role to keep.
     pub fn paces(&self) -> Vec<(String, Pace)> {
         let mut state = self.inner.state();
@@ -1515,6 +1522,13 @@ impl Table {
     /// a reader of the bottleneck rule reads `Status::host_wait` (`Handle::status`), which is this without such relays.
     pub fn holding(&self, relay: &RelayUrl) -> bool {
         self.inner.state().holding.contains_key(relay.as_str())
+    }
+
+    /// Whether that wait is one of the dial: the relay or its host has no new connection left.
+    pub fn dial_waits(&self, relay: &RelayUrl) -> bool {
+        let state = self.inner.state();
+        let name = relay.as_str();
+        state.holding.contains_key(name) && state.undialled.contains_key(name)
     }
 
     /// When the live dial of `relay` that waits for a new connection of the budget of the relay or of its host can go,
