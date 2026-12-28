@@ -898,6 +898,10 @@ impl<'a> EventPage<'a> {
         }
     }
 
+    fn has_relays(&self) -> bool {
+        with_relays(self.doc).is_some()
+    }
+
     fn at(&self) -> Html {
         let at = self.doc.presence.as_ref().map_or(0, |p| p.at_ms);
         fmt::instant(at, To::Second)
@@ -1009,10 +1013,6 @@ impl<'a> EventPage<'a> {
 
     fn is_gone_cut(&self) -> bool {
         u64::try_from(self.gone_shown().len()).is_ok_and(|shown| shown < self.gone_count)
-    }
-
-    fn has_relays(&self) -> bool {
-        with_relays(self.doc).is_some()
     }
 
     fn tags_left(&self) -> usize {
