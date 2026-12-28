@@ -305,6 +305,7 @@ impl Loc {
 /// A sighting of the relay of a filter: the key of its body.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 struct Seen {
+    kind: u16,
     created_at: u64,
     idp: String,
 }
@@ -446,6 +447,10 @@ const SET: u64 = 1_000_000;
 /// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
 /// operator, 50 million, would be 10 GB.
 const SORTED: u64 = 2_000_000;
+/// The time that the number of the matches of a search gets beside its page, where the page took less (start value).
+const MATCHING: Duration = Duration::from_secs(3);
+/// The rows of one granule of `by_time`: what the place of one body costs in each part of the table.
+const OF_TIME: u64 = 1_024;
 
 /// What one request read for its page.
 pub(crate) struct Read {
@@ -770,7 +775,7 @@ impl Source {
             Some(pk) => {
                 format!("kind, created_at, lower(hex({pk})) AS pk, lower(hex({id})) AS idp")
             }
-            None => format!("created_at, lower(hex({id})) AS idp"),
+            None => format!("kind, created_at, lower(hex({id})) AS idp"),
         };
         let settings = if self.main.in_order { settings } else { "" };
         // Rows with whole ids have no ties, and with the word the engine reads far behind the last row of the page.
@@ -896,6 +901,7 @@ pub(crate) struct Reads<'q> {
     unfound: Option<Unfound>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
+    began: Instant,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -1004,6 +1010,7 @@ impl<'q> Reads<'q> {
             share: Share::Open,
             unfound: None,
             page_bytes: PAGE_BYTES,
+            began: Instant::now(),
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -1050,12 +1057,17 @@ impl<'q> Reads<'q> {
         let items = items.map(|(body, beside)| body.item(beside, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
+        let not_found = self.not_found(absent, &items).await?;
+        // It asks the index of every part, which can take a slow disk the rest of the time: the page is worth more.
+        let most = self.began.elapsed().max(MATCHING);
+        self.deadline = self.deadline.min(Instant::now() + most);
+        let matching_at_most = self.matching_at_most(f).await?;
         Ok(Read {
-            not_found: self.not_found(absent, &items).await?,
+            not_found,
             items,
             next,
             end: None,
-            matching_at_most: self.matching_at_most(f).await?,
+            matching_at_most,
             marked: self.marked,
             plan,
         })
@@ -1200,7 +1212,7 @@ impl<'q> Reads<'q> {
     /// Those of `paths` that read `f` now, and a look at each locator. A read of an incomplete locator lacks events and
     /// does not show it, so a path with one is left out, and with no other it is `503 index-incomplete`: here, before the
     /// first read, and in `missed`, after the last one, when a rebuild began meanwhile. The sightings of a relay show an
-    /// event that `id_index` lacks, so there only the miss of an event is (`decide`).
+    /// event that `by_time` lacks, so there only the miss of an event is (`decide`).
     async fn ways(
         &self,
         f: &Filter,
@@ -1284,10 +1296,10 @@ impl<'q> Reads<'q> {
     ) -> Result<(), ReadError> {
         let f = w.f;
         let by_words = w.ways.iter().any(|way| way.path.main == Table::Text);
-        let slicer = if by_words {
-            Slicer::of_months
-        } else {
-            Slicer::new
+        let slicer = match w.ways.as_slice() {
+            _ if by_words => Slicer::of_months,
+            [way] if way.path.main == Table::Sightings => Slicer::of_cut,
+            _ => Slicer::new,
         };
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
@@ -1304,7 +1316,7 @@ impl<'q> Reads<'q> {
             self.plan = way.path.main.plan();
             self.first.get_or_insert(self.plan);
             if way.path.main == Table::Sightings && index.is_none() {
-                index = Some(self.q.look(Locator::IdIndex).await?);
+                index = Some(self.q.look(Locator::ByTime).await?);
             }
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
@@ -1408,7 +1420,7 @@ impl<'q> Reads<'q> {
         let whole = slicer.whole(start.at);
         let mut slice = slicer.next(start.at);
         let is_long = whole.from < slice.from;
-        if slicer.is_new() && is_long {
+        if slicer.is_new() && is_long && slicer.sees_whole() {
             if w.ways.len() > 1 && w.ways.iter().any(|way| !way.path.holds_all()) {
                 w.kin = self.kin(w.f, &whole).await?;
             }
@@ -1460,7 +1472,7 @@ impl<'q> Reads<'q> {
                 way.ends = way.ends.min(cost.rows.unwrap_or(u64::MAX));
             }
             let least = costs[0];
-            let is_large = w.ways[least.way].is_large(least);
+            let is_large = slicer.is_long(&slice) && w.ways[least.way].is_large(least);
             let half = slicer.halved(&slice);
             let half = half.filter(|_| is_large || !fits(&&least));
             // The second that the best way does not read: any other one that does.
@@ -1511,7 +1523,7 @@ impl<'q> Reads<'q> {
         (cost.way, slice, rows)
     }
 
-    /// Makes every read that follows the rows of `batch` (their `id_index` rows, their bodies, the sightings of the
+    /// Makes every read that follows the rows of `batch` (their `by_time` rows, their bodies, the sightings of the
     /// bodies for a `relay` condition), for as many of the rows as fit: the bodies that `f` holds.
     async fn decide<T: Item>(
         &mut self,
@@ -1548,18 +1560,18 @@ impl<'q> Reads<'q> {
                 decided.rows = self.standing(f, decided.rows).await?;
                 Ok(decided)
             }
-            Batch::Seen(_) => {
-                let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
+            Batch::Seen(seen) => {
+                let ids: Vec<String> = seen.iter().map(|s| s.idp.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
                 let (n, _) = self
                     .fitting(
                         f,
                         groups,
-                        (TERMS.into(), of_keys(groups.len(), OF_BODY)),
-                        |n, _| vec![id_index(&prefixes[..n])],
+                        (TERMS.into(), of_keys(groups.len(), OF_TIME)),
+                        |n, _| vec![by_time(&seen[..n])],
                     )
                     .await?;
-                let locs: Vec<Loc> = self.read(&id_index(&prefixes[..n]), f).await?;
+                let locs: Vec<Loc> = self.read(&by_time(&seen[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
                 if let Some(before) = index
                     && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
@@ -2126,6 +2138,24 @@ fn id_index(prefixes: &[String]) -> String {
         "SELECT DISTINCT kind, created_at, lower(hex(pk4)) AS pk, lower(hex(id8)) AS idp \
          FROM bigbrotr.id_index WHERE id8 IN ({})",
         join(list)
+    )
+}
+
+/// The read of the `by_time` rows of these sightings: the newest events of a relay are neighbours there, and anywhere in
+/// `id_index`.
+fn by_time(seen: &[Seen]) -> String {
+    let key = |s: &Seen| {
+        format!(
+            "({}, {}, unhex('{}'))",
+            s.kind,
+            s.created_at,
+            prefix(&s.idp)
+        )
+    };
+    format!(
+        "SELECT DISTINCT kind, created_at, lower(hex(pk4)) AS pk, lower(hex(id8)) AS idp \
+         FROM bigbrotr.by_time WHERE (kind, created_at, id8) IN ({})",
+        join(seen.iter().map(key))
     )
 }
 

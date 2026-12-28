@@ -728,6 +728,40 @@ async fn short_page_says_how_far() {
     assert!(short.iter().all(|p| p.read_to.is_some()));
 }
 
+// Property: a page of a search that the month of the newest events fills estimates and reads no older month, but for the
+// number of its matches, which comes after it. Source of truth: the 60 events of the month of `T0` and their copies of 19
+// months before, and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_search_opens_the_months_that_its_page_reaches() {
+    let (db, q) = searching("arrayMap(n -> 'gm all', range(60))").await;
+    run(
+        &db,
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT kind, pubkey, created_at - 50000000, SHA256(id), sig, tags, content, content_len, level, ins FROM events",
+    )
+    .await;
+    let reads = common::Reads::from_now(&db).await;
+    let f = filter(&format!(
+        r#"{{"search": "gm", "limit": 10, "until": {}}}"#,
+        T0 + 59
+    ));
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(numbers(&page), (50..60).rev().collect::<Vec<_>>());
+    let sent = reads.all_so_far(&db).await;
+    let of_words = |sql: &str| sql.contains("hasAllTokens") && !sql.contains("count()");
+    let of_page: Vec<_> = sent.iter().filter(|r| of_words(&r.sql)).collect();
+    assert!(of_page.len() >= 2, "{sent:?}");
+    for read in of_page {
+        let from = read.sql.split("created_at >= ").nth(1).unwrap();
+        let from: String = from.chars().take_while(char::is_ascii_digit).collect();
+        assert!(
+            from.parse::<u64>().unwrap() > T0 - 31 * 86_400,
+            "{}",
+            read.sql
+        );
+    }
+}
+
 // Property: where the marks of a page of a search do not fit its budget, the page ends after the first items whose marks
 // do, and the pages together are the whole search, each item once with its marks. Source of truth: the same search under
 // a budget that fits it.

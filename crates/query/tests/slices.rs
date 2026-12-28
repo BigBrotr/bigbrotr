@@ -198,6 +198,105 @@ async fn newest_of_a_record_that_ended() {
     }
 }
 
+// Property: a sorted read whose range has to be cut several times gives each event once, in order: 12 events of one author,
+// 87 days apart among 5,000,000 rows of others, are one page, and the slices meet with no gap. Each reads at most 2,000,000
+// rows more than its ends. Source of truth: a direct query over `events`, and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_sorted_range_in_several_cuts() {
+    let db = database().await;
+    let end = now() - 86_400;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{end} - number * 7500000");
+    let row = ["if(number % 2 = 0, 1, 7)", &author, &at, "[]"];
+    bodies(&db, "few", 12, row).await;
+    rebuild(&db, &ALL).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_time SELECT if(number % 2 = 0, 1, 7), {end} - number * 18, \
+             substring(SHA256(toString(number)), 1, 8), unhex('{}') FROM numbers(5000000)",
+            &A2[..8]
+        ),
+    )
+    .await;
+    merge(&db, &["by_time"]).await;
+    let q = query(&db).await;
+    let f = filter(&format!(r#"{{"authors": ["{A1}"], "kinds": [1, 7]}}"#));
+    let path = path_of(&f, Table::ByTime);
+    let reads = Reads::from_now(&db).await;
+    let page = q.events_by(&f, Newest::OfAnyDate, None, path, ANSWER);
+    let page = page.await.unwrap();
+    assert_eq!(ids_of(&page), direct(&db, "1").await);
+    assert!(page.page.next.is_none());
+    let reads = reads.of(&db, "by_time").await;
+    let cuts = reads.iter().filter(|read| read.rows > 100_000).count();
+    assert!(cuts >= 3, "{reads:?}");
+    let most = reads.iter().map(|read| read.rows).max().unwrap();
+    assert!(most <= 2_010_000, "{most}");
+}
+
+// Property: the page of a relay reads and estimates no month that it has not reached, and finds the places of its events
+// among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. Source of truth: the first second of
+// the month before the newest event, `system.query_log`, as admin, with the granule of 1,024 rows of the DDL of `by_time`,
+// and a direct query over `events`.
+#[tokio::test]
+async fn a_relay_opens_the_months_that_its_page_reaches() {
+    let db = database().await;
+    let end = now() - 60;
+    // 100 events in the last hour, and 100 a month before them
+    let at = format!(
+        "if(number < 100, {end} - number * 30, {end} - intDiv(number, 100) * 2630000 - number)"
+    );
+    bodies(&db, "m", 2_400, ["1", &format!("unhex('{A1}')"), &at, "[]"]).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) SELECT created_at, id, 1, \
+             'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["by_time", "events"]).await;
+    let q = query(&db).await;
+    let reads = Reads::from_now(&db).await;
+    let f = filter(r#"{"relay": "wss://r1.example.com", "limit": 99}"#);
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&page), direct(&db, "1").await[..99]);
+    let sent = reads.all_so_far(&db).await;
+    let of_sightings: Vec<&Read> = sent
+        .iter()
+        .filter(|r| r.sql.contains("sightings"))
+        .collect();
+    assert!(of_sightings.len() >= 2, "{sent:?}");
+    for read in of_sightings {
+        let from = read.sql.split("created_at >= ").nth(1).unwrap();
+        let from: String = from.chars().take_while(char::is_ascii_digit).collect();
+        assert!(
+            from.parse::<u64>().unwrap() > end - 31 * 86_400,
+            "{}",
+            read.sql
+        );
+    }
+    let places = reads.of(&db, "by_time").await;
+    assert!((1..=3 * 1_024).contains(&rows(&places)), "{places:?}");
+    // and a page that needs all months has them all
+    let mut got = ids_of(&page);
+    let mut after = next_of(&page);
+    while let Some(at) = after {
+        let page = q
+            .events(&f, Newest::OfAnyDate, Some(&at), ANSWER)
+            .await
+            .unwrap();
+        got.extend(ids_of(&page));
+        after = next_of(&page);
+    }
+    assert_eq!(got, direct(&db, "1").await);
+}
+
 // Property: a path whose key holds one value stops at its `LIMIT`: the newest page of a kind reads a few granules of
 // `by_time`, whatever the kind holds, and a quiet author gets its page in one read of the locator, not one for each
 // slice; a match that only the oldest event has takes statements that grow, not one for each two rows. Source of truth:
