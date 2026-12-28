@@ -765,6 +765,8 @@ async fn the_catalogue_says_why_there_is_no_number() {
         assert_eq!(now.contains(wanted), !of_census, "{question}: {now}");
     }
     let lean = a_year().await;
+    let no_census = "DELETE FROM role_status WHERE role = 'census'";
+    lean.postgres().batch_execute(no_census).await.unwrap();
     let found = numbers(&lean, Level::Meta).await;
     let (_, now) = found
         .iter()
