@@ -484,8 +484,8 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'derived'",
-            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'record'",
+            "ORDER BY (relay, host, type, port)\nSETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived'",
+            "ORDER BY (relay, host, type, port)\nSETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record'",
             &[
                 "relay_latest: setting storage_policy: 'derived' in the migrated table, 'record' in data.md",
             ],

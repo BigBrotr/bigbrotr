@@ -920,7 +920,7 @@ pub(crate) const RULES: &[Rule] = &[
         read: in_rows,
         says: "the disk of ClickHouse does not finish a sync, or it loses writes; no event is lost, as PostgreSQL \
                keeps those of live, but history waits now, and live waits at 512 MB",
-        fix: "`sudo dmesg --level err,warn` names an error of the disk; `bigbrotr status disk`",
+        fix: "`bigbrotr status disk`; the kernel log of the host names an error of the disk",
     },
     Rule {
         name: "TextIndexStopped",

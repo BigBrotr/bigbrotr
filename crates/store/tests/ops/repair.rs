@@ -160,6 +160,7 @@ async fn only_a_new_boot_marks_the_last_day() {
 async fn a_stop_of_clickhouse_alone_loses_nothing() {
     let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
     let db = TempDb::on_clickhouse(&own.url()).await;
+    canon_loader(&db).await;
     for table in SYNCED {
         let sql = format!(
             "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
@@ -752,7 +753,9 @@ async fn repair_as_the_sql_users() {
         .unwrap()
         .get(0);
     assert_eq!((checks, marks(&db).await), (0, Vec::new()));
-    repair::run(db.store(), "boot-a", None, now).await.unwrap();
+    let first = repair::run(db.store(), "boot-a", None, now).await.unwrap();
+    assert_eq!(first.marked, 8);
+    clear_marks(&db).await;
     remove(&db, Locator::IdIndex, D).await;
     mark(&db, Locator::IdIndex, D).await;
     let refused = repair::rebuild_marked_with(&census, None, Hooks::default())
@@ -852,10 +855,7 @@ async fn marks_wait_for_the_queued_rebuild() {
     commit(&db, 2, &synthetic_at(5, BASE + 40 * 86_400), D).await;
     let now = at(noon(D));
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    // As an epoch leaves them that the start finished (docs/spec/data.md#locators).
-    for (tbl, ins) in LOCATORS.into_iter().flat_map(|l| [(l, D - 1), (l, D)]) {
-        mark(&db, tbl, ins).await;
-    }
+    clear_marks(&db).await;
     let answer = async || {
         let input = Input::Event(lost[0].id);
         match lookup::event(db.store(), &input, None, noon(D)).await {
@@ -873,6 +873,10 @@ async fn marks_wait_for_the_queued_rebuild() {
         start_back(&db, 3).await;
         let check = repair::run(db.store(), "boot-a", None, now).await.unwrap();
         assert_eq!(check.queued, ["rebuild:id_index"]);
+        // As collect leaves them that ends a cut epoch at its start (docs/spec/data.md#unclean-stop).
+        for (tbl, ins) in LOCATORS.into_iter().flat_map(|l| [(l, D - 1), (l, D)]) {
+            mark(&db, tbl, ins).await;
+        }
     };
     let mut progress = |_: &whole::MonthDone| ();
     let hooks = Hooks::awaiting(whole::Step::Month(1), breaks);
