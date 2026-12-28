@@ -128,9 +128,6 @@ problem_types! {
     Config = "config", 400,
         "The command cannot run with this `bigbrotr.toml`.",
         "Run `bigbrotr config check`.";
-    Unbuilt = "unbuilt", 501,
-        "This build reads the command or the flag but does not run it yet.",
-        "Leave it out.";
     RelayUrl = "relay-url", 400,
         "The text is not a relay URL that the URL rules accept.",
         "Write it as `wss://host`.";

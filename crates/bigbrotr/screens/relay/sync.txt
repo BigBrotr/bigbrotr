@@ -1,0 +1,5 @@
+$ bigbrotr relay sync wss://nos.lol --month 2026-11
+✓ wss://nos.lol is asked for its events of 2026-11-01 → 2026-11-30
+relay     relay 17 · nip77
+next      job 412 · collect asks it before the other history of the relay
+progress  bigbrotr relay show wss://nos.lol --sessions

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::PresentLeft;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Class, RelayId};
+use bigbrotr_core::{Class, RelayId, Window};
 
 use super::Runner;
 use crate::collect::flow::read_actors;
@@ -99,7 +99,9 @@ impl Runner {
                 Some(ends::Relay {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
                     months: far.months,
-                    events: coverage.map_or(0, |c| c.events(r.id)),
+                    events: coverage.map_or(0, |c| {
+                        c.events(r.id, plan::range(r, inputs).unwrap_or(Window::EMPTY))
+                    }),
                     pace: paced.get(&r.id).copied().unwrap_or_default(),
                 })
             })
@@ -146,8 +148,6 @@ fn present(relays: &[Far], since: u64) -> Option<PresentLeft> {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::Window;
-
     use super::*;
     use crate::collect::scheduler::range::Range;
     use crate::collect::scheduler::ways::Ways;
@@ -180,6 +180,7 @@ mod tests {
             recovered: Vec::new(),
             range: Range::default(),
             walks_history: true,
+            sync: None,
         }
     }
 

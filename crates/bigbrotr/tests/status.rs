@@ -90,9 +90,11 @@ fn part(at_ms: i64) -> Value {
                      "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
                                 "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0, "own_fault_clock": 0 },
                      "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
+        "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000,
+                   "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
-                         "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
+                         "history": 19, "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
             "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 17, "holding": 0 },
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
@@ -1861,12 +1863,50 @@ async fn delayed_inserts_not_read_without_key() {
     assert_eq!(json(), (json!("engine"), json!(3)));
 }
 
+// Property (#2955): `status collect` says how many connections of live and of history are open, and how many there may be
+// for the relays of now, as text, under `-v` and in the document: a history pool that is full is told from one with room.
+// Source of truth: docs/spec/flow.md#sizes-follow and the numbers written here.
+#[tokio::test]
+async fn connections_open_and_most() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let sql = "UPDATE governor SET stages = jsonb_set(jsonb_set(jsonb_set(stages, \
+               '{collect,sizes,live_connections}', '1560'), '{collect,sizes,history_connections}', '400'), \
+               '{collect,stages,sockets,history}', '397')";
+    assert_eq!(db.postgres().execute(sql, &[]).await.unwrap(), 1);
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let text = stdout(&bigbrotr(&["status", "collect"], &env));
+    let line = text.lines().find(|l| l.starts_with("open"));
+    assert_eq!(
+        line,
+        Some("open\t18 of 1560 connections for live\t397 of 400 for history"),
+        "{text}"
+    );
+    let text = stdout(&bigbrotr(&["status", "collect", "-v"], &env));
+    for part in ["at most 1560", "397 history", "at most 400"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let doc = stdout(&bigbrotr(&["status", "collect", "--json"], &env));
+    let doc: Value = serde_json::from_str(&doc).unwrap();
+    assert_eq!(
+        (
+            &doc["sizes"]["live_connections"],
+            &doc["sizes"]["history_connections"],
+            &doc["stages"]["sockets"]["live"],
+            &doc["stages"]["sockets"]["history"],
+        ),
+        (&json!(1_560), &json!(400), &json!(18), &json!(397))
+    );
+}
+
 // Property: `status collect -v` shows the global pace of new connections of the file (20 by default, 7 when the
-// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/16 of
-// the cold total, at least 2 MiB; a file whose pace breaks its rule is a problem of exit 2 for `status`, and `relay show`
-// answers and names it. Source of truth: docs/spec/flow.md#permits (row "cold per relay"),
-// docs/spec/config.md#resources (the key and its default), docs/spec/cli.md#file-with-an-error, the
-// `config check --json` of the same file.
+// file says 7), and `relay show` the cold quota of one relay that collect had at its last tick, whatever the file says;
+// `config check` derives it: 1/16 of the cold total, at least 2 MiB. A file whose pace breaks its rule is a problem of
+// exit 2 for `status`, and `relay show` answers and names it. Source of truth: docs/spec/flow.md#permits (row "cold per
+// relay") and #sizes-follow, docs/spec/config.md#resources (the key and its default), docs/spec/cli.md#file-with-an-error,
+// the row written here.
 #[tokio::test]
 async fn shows_pace_and_relay_quota() {
     let db = record::database().await;
@@ -1926,8 +1966,8 @@ async fn shows_pace_and_relay_quota() {
         )))
         .unwrap();
         assert_eq!(
-            relay["now"]["cold_per_relay_bytes"].as_u64(),
-            Some(per_relay)
+            relay["now"]["cold_per_relay_bytes"],
+            part(0)["sizes"]["cold_per_relay_bytes"]
         );
     }
     // `relay show` reads the databases alone, so there the error is a line of its log.

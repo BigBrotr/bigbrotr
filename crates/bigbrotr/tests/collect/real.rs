@@ -136,9 +136,10 @@ fn ok(relay: u32, method: &str, set: usize, skipped: u64) -> (u32, String, Strin
 // real::strfry_history. Property: the NIP-77 history and the paged history of the same events end `ok`, each past a
 // limit of strfry: it refuses a reconciliation above 300 events (`maxSyncEvents`) and ends an answer at 500. The record
 // holds for each of the two exactly what strfry keeps, so no replaced version and no deleted event. `relay check` finds
-// the class `nip77`. collect keeps a list of kinds, so its filter names them: strfry holds the reconciliation of its
-// whole database ready and refuses no size of it, so a filter with no kind never meets the limit. Source of truth:
-// `strfry scan`, which equals the list of this test by NIP-01 and NIP-09, and the line of its log on the refusal.
+// the class `nip77`, and the plan of `relay sync` compares the same events in parts and finds none new and none gone.
+// collect keeps a list of kinds, so its filter names them: strfry holds the reconciliation of its whole database ready
+// and refuses no size of it, so a filter with no kind never meets the limit. Source of truth: `strfry scan`, which
+// equals the list of this test by NIP-01 and NIP-09, and the line of its log on the refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_history() {
     let db = TempDb::new().await;
@@ -195,14 +196,34 @@ async fn strfry_history() {
 
     // the command line logs in as the reader, not as the user of the role
     let reader = clickhouse_url(&db, &db.reader().await);
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["relay", "check", &urls[0], "--json"])
-        .envs(env)
-        .env("BIGBROTR_CLICKHOUSE_URL", reader)
-        .output()
-        .unwrap();
-    let probe: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    // and it reads the file of that collect (`with_kinds`)
+    let (_, file) = env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap();
+    let file = file.replace(".toml", "-kept.toml");
+    let document = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(args)
+            .envs(env.clone())
+            .env("BIGBROTR_CLICKHOUSE_URL", &reader)
+            .env("BIGBROTR_CONFIG", &file)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let probe = document(&["relay", "check", &urls[0], "--json"]);
     assert_eq!(probe["class"], "nip77", "{probe}");
+    let [first, last] = [oldest, top - 1].map(|t| {
+        let days = i64::try_from(t / 86_400).unwrap();
+        bigbrotr_core::time::Date::from_days(days).to_string()
+    });
+    let window = [
+        "relay", "sync", &urls[0], "--since", &first, "--until", &last,
+    ];
+    let doc = document(&[&window[..], &["--dry-run", "--json"]].concat());
+    let plan = &doc["plan"];
+    let sizes = ["remote", "local", "need", "have"].map(|k| plan[k].as_u64().unwrap());
+    let all = u64::try_from(want.len()).unwrap();
+    assert_eq!(sizes, [all, all, 0, 0], "{doc}");
+    assert!(plan["windows"].as_array().unwrap().len() > 1, "{doc}");
 }
 
 // real::strfry_ephemeral_in_the_window. Property: ephemeral events that strfry lists and serves are no fault of it. The

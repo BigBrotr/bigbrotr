@@ -143,6 +143,7 @@ pub(crate) fn all() -> Vec<Reference> {
     all.extend(crate::probe::tests::references());
     all.extend(crate::relay::alias::tests::references());
     all.extend(crate::relay::discover::tests::references());
+    all.extend(crate::relay::sync::tests::references());
     all.extend(crate::upgrade::tests::references());
     all
 }
@@ -969,6 +970,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.key.import/1",
         "only the NIP-85 secret has a view, and it is made here",
         "/view",
+    ),
+    (
+        "bigbrotr.relay.sync/1",
+        "the text of a plan says that it is one",
+        "/dry_run",
     ),
     (
         "bigbrotr.prune/1",

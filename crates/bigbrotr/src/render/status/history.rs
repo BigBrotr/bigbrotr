@@ -180,11 +180,12 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
 
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
 /// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
-/// the chain of history as a share of its epoch.
+/// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most.
 pub(super) fn why_no_faster(
     c: &CollectStatus,
     bandwidth: Option<u64>,
     chain: Option<f64>,
+    connections: Option<(u32, u32)>,
     style: &Style,
 ) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
@@ -226,11 +227,17 @@ pub(super) fn why_no_faster(
             let limit = bandwidth.map_or_else(String::new, |b| format!(", {}/s", size::text(b)));
             format!("History is as fast as your limit allows: bandwidth{limit}.")
         }
-        Some("sockets") => format!(
-            "History is as fast as its places allow: {} for one. More bandwidth or memory in bigbrotr.toml gives it \
-             more places, or a higher connections where the file sets it.",
-            wait(w.sockets)
-        ),
+        Some("sockets") => {
+            let open = connections.map_or_else(String::new, |(open, most)| {
+                let (open, most) = (count(style, open.into()), count(style, most.into()));
+                format!("{open} of {most} are open, and ")
+            });
+            format!(
+                "History is as fast as its connections allow: {open}{} for one. More bandwidth or memory in \
+                 bigbrotr.toml gives it more, or a higher connections where the file sets it.",
+                wait(w.sockets)
+            )
+        }
         Some("host_pace") => {
             let key = if w.host_pace_at_key > w.host_pace / 2 {
                 "A higher requests_per_minute in bigbrotr.toml can make it faster."
@@ -407,9 +414,9 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             "old months",
             doc.cold_bytes
                 .map(|b| format!("{} not yet written", bytes(b))),
-            format!(
-                "history waits when its half of {} is full",
-                bytes(doc.cold_quota_bytes)
+            doc.cold_quota_bytes.map_or_else(
+                || "history waits when its half is full".to_owned(),
+                |quota| format!("history waits when its half of {} is full", bytes(quota)),
             ),
         ),
         (
@@ -597,6 +604,12 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
-    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, doc.chain_share, style);
+    let speed = why_no_faster(
+        c,
+        doc.bandwidth_bytes_per_s,
+        doc.chain_share,
+        doc.connections.zip(doc.connections_max),
+        style,
+    );
     (format!("{speed}{wanted}"), way_on(c))
 }

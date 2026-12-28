@@ -144,6 +144,9 @@ pub enum Hostile {
     /// `AuthRead` for a `NEG-OPEN` too, which gets `NEG-ERR`; after the `AUTH` the restricted kinds go as with
     /// `AuthorOnly`.
     AuthReadOwn,
+    /// Answers each `NEG-OPEN` with `NEG-ERR` `auth-required:` and serves every other request as a normal relay of its class,
+    /// as a relay that keeps NIP-77 for its members.
+    AuthNeg,
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
@@ -356,6 +359,7 @@ pub(crate) fn refused_neg(
 ) -> Option<&'static str> {
     match mode {
         Some(Hostile::AuthReadOwn) if !authed => Some(AUTH_READ),
+        Some(Hostile::AuthNeg) => Some(AUTH_READ),
         _ => refuses_open(mode, filter).then_some(BLOCKED_OPEN),
     }
 }

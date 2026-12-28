@@ -5,7 +5,7 @@ The web interface is a set of pages that the `serve` role renders on the same po
 
 Every page arrives at v0.6, together with the HTTP API and `public` mode. Before v0.6 an installation is read with the CLI and SQL ([api.md#surfaces](api.md#surfaces)).
 
-Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
+Release: v0.6; analytics pages v0.8; graph pages v0.10.
 
 <a id="technology"></a>
 ## Technology
@@ -174,10 +174,10 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 | `kind 1`, `kind:1`, a whole number from 0 to 65535, or the name of a kind as the pages print it (`follow list`) | the kind page `/kinds/1`: a bare number is never useful as search text |
 | `#nostr` | the event list with the tag filter, `/events?%23t=nostr` |
 | `name@example.org` (a NIP-05 name) | never resolved: a lookup would be a request to a host that a stranger chose ([security.md#output](security.md#output)). The page says "A NIP-05 name is not resolved: BigBrotr never asks another host. Paste the npub.", with a link to the search of the stored events for that text |
-| `nsec1…` or `ncryptsec1…` anywhere in the input and in any case, 64 hex characters typed after "nsec", or the `secret=` of a remote signer or a wallet | refused with `400 invalid-filter` and "this looks like a secret key: never paste it anywhere"; the input is not stored, not logged and not echoed. The form of the event list refuses the same in each of its fields |
+| `nsec1…` or `ncryptsec1…` anywhere in the input and in any case, a whole `nsec1…` with spaces inside it, 64 hex characters typed after "nsec", "private", "secret", "seckey" or "privkey", or the `secret=` of a remote signer or a wallet | refused with `400 invalid-filter` and "this looks like a secret key: never paste it anywhere"; the input is not stored, not logged and not echoed. The form of the event list refuses the same in each of its fields |
 | anything else | the event list with these words, `/events?search=…`; while the search is off, or no month of its index is built, a page that says so and lists the accepted forms |
 
-The request log holds the route template, never the query string, so nothing typed into the box is logged.
+The request log holds the route template, never the query string, so nothing typed into the box is in it. ClickHouse writes each statement into `query_log`, with the words of a search in it, and keeps it for 14 days ([deploy.md](deploy.md)): the page of the box says so.
 
 Release: v0.6.
 
@@ -439,7 +439,7 @@ Release: v0.6.
 
 A form with the filter fields (words, ids, coordinates, authors, kinds, tags, since, until, relay) and the order (newest first, or as they arrived here), a table of events, a "next page" link with the cursor, and the number of matches. The URL carries the filter in the API's encoding. The form is a `POST` that answers `303` to that URL, so a secret key in a field gets into no address ([#access](#access)). With the order of arrival each row shows its arrival time (`arrived_ms`), and the last page keeps a "check for new events" link with the cursor ([api.md#arrival](api.md#arrival)).
 
-- **The list is the search page.** The field "With the words" is always in the form, with the grammar of [api.md](api.md#search). While the search is off or its index is being built, the state stands beside the field: "search off on this installation", "text index building, the newest months first: a search reads the months that are ready". The page then says from which time on it read the events ([api.md#search](api.md#search-building)). The results are newest first. A page that its budget ended before it was full says to which time it read, with the link to go on.
+- **The list is the search page.** The field "With the words" is always in the form, with the grammar of [api.md](api.md#search). While the search is off or its index is being built, the state stands beside the field: "search off on this installation", "text index building (41 %), the newest months first: a search reads the months that are ready". The page then says from which time on it read the events ([api.md#search](api.md#search-building)). The results are newest first. A page that its budget ended before it was full says to which time it read, with the link to go on.
 - <a id="newest"></a>**The newest events end now**, at the second of the request, in the list and in a search: an event of the year 2100 would stand on top of the list for ever, and one dated 14 minutes ahead over every event of the last 14 minutes. The other lists give the clocks of authors 15 minutes ([api.md#newest](api.md#newest)). A line gives the number of the events that are dated later, with a link that shows them. A filter with an `until` of its own, with ids or coordinates, or that starts later has no such end. The next page goes on where the page stopped: its cursor holds the end. A count has no end of its own, so the link to it carries that of the list.
 - <a id="total"></a>**The total.** The rows come first. On the first page the number stands over them: with no filter the events that the record has got, from relays and from imports, as `stored` of the status document has them ("2,431,118 events stored so far"); with a filter the exact number up to 10,000, then "More than 10,000 events match", with a link to `/v1/events/count`; for words "At most M events match", M being `matching_at_most`. With `untagged_kinds` the number is "At least 12 events match". The count has a budget of its own, 10 M rows and a tenth of the time of the request (start values): over it the line says "More than" the rows of the page. After the number stands how complete it is, in the words of every other door ([api.md#counts](api.md#counts)): "5 events match, stored here so far; 1 of 3 relays read for this time". The number of all events stands alone: it asks for no time.
 - **A filter that is refused keeps its form**, open, with every value as it was written and a sentence for each wrong one: "`note` is not a kind: a number from 0 to 65535". A filter over the budget shows the `422` text with the fields to add, as a list of links that add them. A query with no word, or a search that does not run, shows its text in the same way.
@@ -448,7 +448,7 @@ A form with the filter fields (words, ids, coordinates, authors, kinds, tags, si
 - A kind of the filter at level `skip` gets the line "kind 20001 is not collected by this installation (level `skip`)", from `skipped_kinds`; when every kind of the filter is at `skip` the list is not drawn (`items` is `null` and `missing` says "not collected"), never an empty list ([api.md#res-events](api.md#res-events)). A kind of `untagged_kinds` gets a line too. The list stands under "There can be more events with this tag: stored events of kind 7 can be without their tags, so a filter by a tag can miss them"; with nothing found it is not drawn, and the line begins "Not measured by this installation" ([statistics.md#untagged](statistics.md#untagged)).
 - For a reader without a token a line under the list names the kinds that it leaves out, from `restricted_kinds`: "The kinds 4, 78, 1059, 30078 (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token." A line "Shown only with a token" has the asked coordinates of `restricted`. Where there is no list, because every kind of the filter is such a kind or the others can have lost its tag, a notice names them. The author page says under its kinds that these are in none of its numbers ([api.md#without-a-token](api.md#without-a-token)).
 
-Release: v0.6; the matches of a search and the progress of its index v0.9.
+Release: v0.6.
 
 <a id="author"></a>
 ### Author page
@@ -473,10 +473,10 @@ The answer is `events`, `found_on`, `relay_list` and `relays_per_event`; the lin
 | Title and facts | the npub in full; the generated avatar, the name, the NIP-05 name "as written, not checked", the events seen, the first and last `created_at` | `profile` (`events`), `events`; before the first closed day the sum of `months` | v0.4 |
 | Events per month | one column for each month of `created_at`, from the first one on | `months` (`by_author`) | v0.4 |
 | Latest events | ten of the author's events, the newest first, by the same rule ([#newest](#newest)); a link to all of them | `/v1/events?authors=` (`by_author`) | v0.4 |
-| Declared relays (outbox check, 90 days) | each relay of the current kind 10002 with its marker, the day since which the author declares it, and `seen` of `expected` as a meter: the author's events of the last 90 days that the relay was expected to hold (the current version, neither deleted nor expired, [api.md#outbox-counted](api.md#outbox-counted); declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon) and was seen holding; when nothing was expected, the reason in words (not yet: after the next count, not collected, not recorded, removed, not covered, below retention, no event of the 90 days that this relay has to hold, a read relay), never "0 of 0" | `relay_list` (`relay_list`, `events`, `deletion`, `write_relay_span`, `prune_log`, `sessions`, `retention`) | v0.4 |
+| Declared relays (outbox check, 90 days) | each relay of the current kind 10002, those to write to first, with its marker, the day since which the author declares it, and `seen` of `expected` as a meter: the author's events of the last 90 days that the relay was expected to hold (the current version, neither deleted nor expired, [api.md#outbox-counted](api.md#outbox-counted); declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon) and was seen holding; when nothing was expected, the reason in words (not yet: after the next count, not collected, not recorded, removed, not covered, below retention, no event of the 90 days that this relay has to hold, a read relay), never "0 of 0" | `relay_list` (`relay_list`, `events`, `deletion`, `write_relay_span`, `prune_log`, `sessions`, `retention`) | v0.4 |
 | Where the events are | the ten relays with the most events of this author: relay, events, declared or not, the share of the events of the relay whose authors declare it (`declared_share`), the first insert day of an event of this author from it (`first_insert_day`) | `found_on` (`author_relay`, `relay_declared`) | v0.4 |
 | Relays per event, 90 days | the author's events of 90 days by the number of relays seen holding them, as a distribution; two numbers: on one relay only, on no declared relay; how many of the events are counted, and how many have no relay in the record | `relays_per_event` | v0.4 |
-| Deletion requests and what followed | the latest requests of the author: the request, its targets, and per target the relays that did not return it when asked after the request, those that still served it, those that still announced its id, and the unknown ones; each target links to its event page; a request that is stored without its tags says so; at most 30 targets, the rest in the JSON | `deletions` | v0.8 |
+| Deletion requests and what followed | the latest requests of the author: the request, its targets, and per target the relays that did not return it when asked after the request, those that still served it, those that still announced its id, and the unknown ones; each target links to its event page; a request that is stored without its tags says so | `deletions` | v0.8 |
 | Events by kind | a ranked list: kind, name, events, their share; the storage level of the kind and what is kept, where it is not all | `kinds` (`author_kind`) | v0.4 |
 | What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect` and `[identity]` of `/v1/meta` | v0.4 |
 | Profile | the "about" text, the date of the profile version and the number of stored versions | `profile` (`events`) | v0.4 |
@@ -667,12 +667,14 @@ Release: v0.10.
 <a id="search"></a>
 ### Search
 
-There is no search page: the event list with words is it, [#events](#events). What a search adds to the list arrives in v0.9:
+There is no search page: the event list with words is it, [#events](#events), and the box leads words there. The rows are those of `/v1/events?search=` in their order. What a search adds to the list:
 
-- with the index `building` the list has the months that are ready, and a sentence under it says from which time on it read; before the first month is ready the page says "text index building (41 %)" from `search_progress`; with `disabled` it says "search off" and lists the accepted forms of the box. The words are the ones of [#states](#states);
-- the text of a query that gives no token, `422 search-unavailable`, stands over the form.
+- with the index `building` the list has the months that are ready, and a sentence under it says from which time on it read; the field of the words says "text index building (41 %)" from `search_progress`, and before the first month is ready that and the text of `503 search-building` are the page; with `disabled` it says "search off on this installation" and lists the accepted forms of the box. The words are the ones of [#states](#states), and no page says that nothing matches where no search ran;
+- the text of a query that gives no token, `422 search-unavailable`, stands over the form;
+- a page that the budget ends says to which time it read ([#events](#events)); only where the budget ends before the first step of the read is there no list, and the page shows the `422` text of a filter over the budget;
+- a search reads the kinds of `[search] kinds` alone ([config.md#search-kinds](config.md#search-kinds)). A line under the list says so, with a link to these kinds on `/about`, and with nothing found the page says "No event that the search reads matches this filter".
 
-Release: v0.9.
+Test: `web::search_page`, `web::search_over_budget`, `web::box_routes_free_text`.
 
 <a id="states"></a>
 ## When data is missing
@@ -877,6 +879,8 @@ A chart has a wide and a narrow form, and the stylesheet shows the one that fits
 
 The budget holds for every address of a question page, with six kinds beside each other, `compare=` and the whole record too. The whole columns of a chart are one path. A chart of more than 31 periods with several kinds or with `compare=` has the numbers of its newest 24 periods, and so has a table with a row for each month when they are more than 24 (19 with 5 kinds, 16 with 6): a line under the table says so and leads to the CSV, which has them all. A list of relays has 75 rows (20 of pairs) at most, whatever `limit` says. No page gives a sum or a mean over periods that its document does not have.
 
+<a id="first-rows"></a>A list that a stranger can make as long as they want has its first rows on the page of a key or of an event: 20 declared relays, 10 relays that had the events, 10 targets of deletion requests, 20 seeds of the rank, 20 tags; the ten kinds with the most events, and 20 kinds in a sentence. A text of an event in a list has 200 bytes of the event and 400 of the page. The rows of a list together have 800 bytes times this number, so relays with long names have fewer rows, and a row that alone needs more than is left does not stand. A line under the list says how many more there are, with a link to the JSON that has them all; so does one under the table of the months of a key, which has the newest 24 when they are more than 60. Of a deletion request the JSON has the first ten targets ([api.md#res-author](api.md#res-author)): a second line says how many more the requests name.
+
 The stylesheet of the design system gives the two faces fallback faces with matched metrics (`size-adjust`, `ascent-override`), so that a line keeps its width and height when the font arrives.
 
 | Response | Headers |
@@ -910,9 +914,8 @@ Release: v0.6.
 
 | Release | Pages |
 |---|---|
-| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages |
+| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list with its search, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages |
 | v0.8 | the analytics pages (arrival spread, spot checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
-| v0.9 | on the event list: the progress of the text index and the forms of the box while the search is off |
 | v0.10 | reach on the relay list, the relay page and the comparison, the relay reach page, the zaps page, the rank and counts block and follows gained and lost of the author page, the ranking page with the estimate from one key |
 
 | Part | Lines (estimate) |
@@ -925,7 +928,7 @@ Release: v0.6.
 | Author, event list, kind pages, statistics index, question template, headline numbers over time, map | 1,100 |
 | Share text, crawlers, sitemap, cache headers | 150 |
 | Login with token, signed cookie | 150 |
-| Search on the event list (v0.9) | 100 |
+| Search on the event list | 100 |
 | Analytics pages and relay blocks (v0.8) | 350 |
 | Reach, zaps, rank and counts block, followers gained and lost, ranking page (v0.10) | 300 |
 

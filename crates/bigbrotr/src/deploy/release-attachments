@@ -2,7 +2,8 @@
 # release-attachments STORE REPOSITORY TAG VERSION DIR
 # After release-index, the other files of a release into DIR (docs/spec/deploy.md#signed-releases): the binary of each
 # machine as an archive, out of the image of that machine, so its bytes are those that the services run; the digest of
-# the image of the tag; an SBOM of each binary and one of the images; and SHA256SUMS over all of them.
+# the image of the tag; an SBOM of each binary and one of the images; install.sh, which the site serves as /install; and
+# SHA256SUMS over all of them.
 set -eu
 [ $# -eq 5 ] || { echo "usage: release-attachments STORE REPOSITORY TAG VERSION DIR" >&2; exit 2; }
 store=$1 repository=$2 tag=$3 version=$4 dir=$(cd "$5" && pwd)
@@ -31,4 +32,5 @@ image=$repository@$(digest "$tag")
 echo "$image" > "$dir/image-digest.txt"
 "$here/release-sbom" "$dir/bigbrotr-$version-image.spdx.json" "$version" \
   --image "$repository:$tag@${image#*@}" --image "$repository:$tag-runtime@$(digest "$tag-runtime")" "$@"
+cp "$here/../../../../deploy/install.sh" "$dir/install.sh"
 "$here/release-sums" "$dir"

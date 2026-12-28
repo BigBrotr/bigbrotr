@@ -8,6 +8,7 @@ mod add;
 pub(crate) mod alias;
 pub(crate) mod discover;
 mod normalize;
+pub(crate) mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -17,7 +18,7 @@ use bigbrotr_core::doc::{self as d, RelayState};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::BEING_CHECKED;
 use bigbrotr_core::shell_word;
-use bigbrotr_core::time::{Axis, DayOrMonth};
+use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::{Budget, Query, ReadError};
@@ -35,13 +36,14 @@ pub(crate) use add::{AddDoc, command as add};
 pub(crate) use alias::{AliasDoc, command as alias};
 pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
+pub(crate) use sync::{SyncDoc, command as sync};
 
 use crate::cli::args::{
     CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State, Written,
 };
 use crate::cli::{
-    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
-    RelaySyncArgs, Style, relay_reference,
+    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs, Style,
+    relay_reference,
 };
 use crate::config;
 use crate::read::{from_core, with_core};
@@ -251,13 +253,12 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Ok(url) => url,
         Err(code) => return code,
     };
-    // The file says which relays collect reads and the quota of one: only the relay document has them.
+    // The file says which relays collect reads: only the relay document has it.
     let (config, of_file) = if args.sessions || args.checks || args.nip11 {
         (config::Config::default(), None)
     } else {
-        let (config, derived) = crate::file_to_read(global);
+        let (config, _) = crate::file_to_read(global);
         let of_file = OfFile {
-            cold_per_relay: derived.collect.cold_per_relay,
             auth: config.auth,
             own_hosts: config.own_hosts.clone(),
             postgres_url: match crate::postgres_url() {
@@ -312,7 +313,6 @@ impl Shown {
 
 /// What the relay document takes from the file of `-c`, and the address of its status row.
 pub(crate) struct OfFile {
-    cold_per_relay: u64,
     auth: bool,
     own_hosts: OwnHosts,
     postgres_url: String,
@@ -334,8 +334,8 @@ pub(crate) async fn shown(
             .map_err(|e| Failure::read(&e))?;
         let (collect, now) = if relay.live.is_some() {
             let now_ms = crate::date::now_ms();
-            let of_file = (file.cold_per_relay, file.own_hosts.hold(url));
-            status::relay_now(&file.postgres_url, url, of_file, now_ms)
+            let own = file.own_hosts.hold(url);
+            status::relay_now(&file.postgres_url, url, own, now_ms)
                 .await
                 .map_err(|e| Failure::store(&e))?
         } else {
@@ -494,19 +494,6 @@ impl NextAsk {
 pub(crate) enum UnblockFormat {
     #[serde(rename = "bigbrotr.relay.unblock/1")]
     V1,
-}
-
-/// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.
-pub(crate) fn sync(args: &RelaySyncArgs, out: &Out) -> u8 {
-    let (since, until) = args.window().unzip();
-    let ends = (since.map(DayOrMonth::first), until.map(DayOrMonth::last));
-    if let Err(failure) = crate::read::in_order(ends.0, ends.1, ["since", "until"]) {
-        return failure.print(out);
-    }
-    match relay_reference(&args.relay, out) {
-        Ok(_) => Failure::unbuilt("relay sync").print(out),
-        Err(code) => code,
-    }
 }
 
 /// `relay block <relay>`: after the host is typed on a terminal, or the host or the URL given by `--confirm`, the relay

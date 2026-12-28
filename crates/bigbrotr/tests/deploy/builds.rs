@@ -268,7 +268,7 @@ fn program(target: &str, rest: &str) -> Vec<u8> {
 /// Property: `release-verify` passes for the files that the scripts of a release write, and names what does not hold in
 /// each wrong release: a file that is missing or that SHA256SUMS does not name, one byte of a binary changed, also when
 /// SHA256SUMS was written again after it, a program of the other machine, a crate that an SBOM lacks or has at another
-/// version, an SBOM without the toolchain, another image; and, with a commit, a file and an image that release.yml did
+/// version, an SBOM without the toolchain, another install.sh, another image; and, with a commit, a file and an image that release.yml did
 /// not sign for it. Sources of truth: docs/spec/deploy.md#signed-releases and the Cargo.lock and the Dockerfile of this
 /// checkout, which release-verify reads by itself. GitHub is a program of the test, `gh` on the PATH of the script.
 #[test]
@@ -323,6 +323,7 @@ fn release_verify_names_each_fault() {
         format!("ghcr.io/bigbrotr/bigbrotr@{digest}\n"),
     )
     .unwrap();
+    fs::copy(root().join("deploy/install.sh"), whole.join("install.sh")).unwrap();
     text(&release_files(&whole, PINNED, VERSION), "release-files");
 
     let bin = at.join("bin");
@@ -420,6 +421,12 @@ fn release_verify_names_each_fault() {
             false,
             Box::new(|dir| fs::write(dir.join("notes.txt"), "x").unwrap()),
             "SHA256SUMS does not name notes.txt".to_owned(),
+        ),
+        (
+            "another script of the short line",
+            true,
+            Box::new(change("install.sh", "main \"$@\"", "main")),
+            "install.sh is not that of this checkout".to_owned(),
         ),
         (
             "another image",
