@@ -1333,6 +1333,58 @@ async fn the_first_month_has_its_answer() {
     }
 }
 
+// Property (`web::a_month_that_waits_is_no_failure`): while the last closed month waits for its count and an older one was
+// counted again on a later day, a kind with no number gets the sentence of the counted months and of the one that waits,
+// never "not read this time" and never "none" for that month. Source of truth: the rows written here,
+// docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn a_month_that_waits_is_no_failure() {
+    let db = world_with(&[]).await;
+    for table in ["author_volume_month", "replication", "replication_month"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    for sql in [
+        format!(
+            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+             VALUES ('2026-10-01', 'kind', 1, '', 0, 4, 10, 2, [4, 3, 2, 1], {D})"
+        ),
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES ('2026-11-03', 1, {D}, 50, 100, 0)"
+        ),
+        format!(
+            "INSERT INTO replication_month (month, kind, count_by, k, n, as_of) \
+             VALUES (202610, 1, 'content_groups', 1, 7, {D})"
+        ),
+        format!(
+            "INSERT INTO replication (month, kind, k, ins, delta) VALUES (202610, 1, 1, {D}, 7), (202611, 1, 1, {D}, 9)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    for target in [
+        "/stats/author-volume?kinds=9",
+        "/stats/replication?count_by=content_groups&kinds=9",
+    ] {
+        let page = page(addr, target).await;
+        let text = words(&page);
+        for part in [
+            "to 31 October 2026.",
+            "November 2026 is counted after its end.",
+        ] {
+            assert!(text.contains(part), "{target}: {part}: {text}");
+        }
+        assert!(!text.contains("not read this time"), "{target}: {text}");
+        let rows = rows(&page, "nums-over-time");
+        let november = rows.iter().find(|row| row[0] == "2026-11");
+        assert_eq!(
+            november.unwrap()[1],
+            "not yet: after the next count",
+            "{target}"
+        );
+    }
+}
+
 // Property (`web::a_period_says_its_state`): only a counted 0 reads as "none seen": a kind that the question leaves out, one
 // that is not collected and a month that is counted after its end each say so on the chart, in the table and in the place
 // of the answer; and a running month is a ring beside a line, with "so far". Source of truth: docs/spec/web.md

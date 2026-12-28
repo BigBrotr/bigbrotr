@@ -13,7 +13,7 @@ use super::count::{
 use super::kinds::{Kinds, NOTE, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, Point, State, ended_by};
+use super::periods::{Periods, Point, State, ended_by, waits};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -46,6 +46,8 @@ pub(super) struct Volume {
 pub(super) struct Read {
     over_time: AuthorVolumeDoc,
     month: Option<OfMonth>,
+    /// The last insert day of the months that are counted.
+    counted_to: String,
 }
 
 /// The month of the answer.
@@ -125,11 +127,13 @@ impl Asks for Volume {
         let counted = counted.filter(|item| item.group.kind == kind);
         let counted = counted.map(|item| &*item.month);
         let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let as_of = ended_by(&over_time.complete.complete_to, true);
+        let counted_to = over_time.complete.complete_to.clone();
+        let as_of = ended_by(&counted_to, true);
         let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
                 month: None,
+                counted_to,
             });
         };
         let total = AuthorVolumeAsk {
@@ -145,13 +149,15 @@ impl Asks for Volume {
         let total = stats::author_volume(q, &total, all(), budget);
         let parts = stats::author_volume(q, &parts, all(), budget);
         let (total, parts) = visit.both(total, parts).await;
+        let waits = waits(&month, [&total, &parts]);
         Ok(Read {
             over_time,
-            month: Some(OfMonth {
+            month: waits.is_none().then_some(OfMonth {
                 month,
                 total,
                 parts,
             }),
+            counted_to: waits.unwrap_or(counted_to),
         })
     }
 
@@ -184,7 +190,7 @@ impl Asks for Volume {
             answer: self.answer(doc, read.month.as_ref()),
             nothing: Some((
                 format!("No {} seen", self.what(0)),
-                Self::periods(doc).why_none(&self.own, Some(kind), span),
+                Self::periods(doc, &read.counted_to).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
             how: HOW
@@ -194,7 +200,7 @@ impl Asks for Volume {
             ..self.question()
         };
         if question.silent.is_none() {
-            let (over_time, next) = self.over_time(doc);
+            let (over_time, next) = self.over_time(doc, &read.counted_to);
             question.draw(over_time, &counted, next);
         }
         if let Some(of) = &read.month {
@@ -208,10 +214,10 @@ impl Asks for Volume {
 }
 
 impl Volume {
-    fn periods(doc: &AuthorVolumeDoc) -> Periods<'_> {
+    fn periods<'a>(doc: &'a AuthorVolumeDoc, as_of: &'a str) -> Periods<'a> {
         Periods {
             period: Period::Month,
-            as_of: &doc.complete.complete_to,
+            as_of,
             coverage: &doc.coverage,
             is_after_end: true,
             skipped: &doc.skipped_kinds,
@@ -229,8 +235,12 @@ impl Volume {
         }
     }
 
-    fn over_time<'a>(&self, doc: &'a AuthorVolumeDoc) -> (OverTime<'a>, Option<String>) {
-        let periods = Self::periods(doc);
+    fn over_time<'a>(
+        &self,
+        doc: &'a AuthorVolumeDoc,
+        counted_to: &'a str,
+    ) -> (OverTime<'a>, Option<String>) {
+        let periods = Self::periods(doc, counted_to);
         let items = || doc.items.iter().flatten();
         let starts = items().map(|item| &*item.month);
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts);
@@ -273,7 +283,7 @@ impl Volume {
         let own = own.filter(|item| item.group.kind == Some(kind));
         let points: Vec<Point> = own
             .filter_map(|item| {
-                let periods = Self::periods(doc);
+                let periods = Self::periods(doc, &doc.complete.complete_to);
                 periods.point(&format!("{}-01", item.month), item.numbers.authors)
             })
             .collect();
@@ -281,7 +291,7 @@ impl Volume {
             month: &of.month,
             now: of.total.as_ref().map(|total| self.now(total)),
             state: of.total.as_ref().map_or(State::Whole, |total| {
-                Self::periods(total).state_of_month(&of.month)
+                Self::periods(total, &total.complete.complete_to).state_of_month(&of.month)
             }),
         });
         let item = of.and_then(|of| self.item(of.total.as_ref().ok()?));
