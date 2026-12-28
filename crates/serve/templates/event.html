@@ -56,11 +56,11 @@
   <p class="content-meta">{{ self.created() }}
   {%- if let Some(size) = self.size() %}&nbsp;· {{ size }}{% endif %}
   {%- if doc.event.tags.is_none() %}&nbsp;· tags not kept{% else if tag_names.is_empty() %}&nbsp;· no tags{% else %}&nbsp;· tags: {% for (name, count) in tag_names %}{% if loop.index0 < 20 %}{% if !loop.first %}, {% endif %}<code>{{ name }}</code>{% if *count > 1 %} ×{{ fmt::number(count) }}{% endif %}{% endif %}{% endfor %}{% if tag_names.len() > 20 %}, …{% endif %}{% endif %}</p>
-  {%- if !tags.rows.is_empty() %}
+  {%- if !tags.is_empty() %}
   <table class="tbl dense tags" lang=""><thead><tr><th class="idx">#</th><th class="tn">Name</th><th>Values</th></tr></thead><tbody>
   {%- for tag in tags.rows %}<tr><td class="idx">{{ tag.at }}</td><td>{{ tag.name }}</td><td class="wrap vals">{% for value in tag.values %}<span>{{ value }}</span>{% endfor %}{% if tag.more > 0 %}<span class="muted">and {{ fmt::number(tag.more) }} more</span>{% endif %}</td></tr>{% endfor -%}
   </tbody></table>
-  {{ tags.line("tags", json.as_deref()) }}
+  {{ tags.line(["tag", "tags"], json.as_deref()) }}
   {%- endif %}
 </section>
 <section class="block c-5" id="facts" aria-labelledby="h-facts">

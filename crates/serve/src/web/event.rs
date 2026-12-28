@@ -1552,28 +1552,32 @@ mod tests {
     }
 
     // Property: the page of an event with the most and the longest tags, of characters that take the most bytes in the
-    // HTML, is under 100 KB. Source of truth: docs/spec/web.md#speed.
+    // HTML, is under 100 KB: with one that leaves no room to a second, and with some that have no room at all, which are
+    // counted. Source of truth: docs/spec/web.md#speed.
     #[test]
     fn the_largest_tags_have_their_budget() {
         let doc = include_str!("../../../core/tests/golden/event-1.json");
         let mut doc: EventDoc = serde_json::from_str(doc).unwrap();
-        doc.event.tags = Some(vec![vec!["<".repeat(256); 40]; 1_000]);
-        let known = Beside {
-            seen: &[],
-            is_all: true,
-            declared: &Declared::default(),
-            person: &Person::of(&doc.event.pubkey, None).unwrap(),
-            unrecorded: None,
-            as_of_ms: 1,
-        };
-        let view = View {
-            address: Input::Hex(event_id(&doc.event.id).unwrap()),
-            is_whole: false,
-            tables: Tables::Closed,
-        };
-        let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
-        let page = page.as_str();
-        assert!(page.contains("999</span> more tags in the JSON."), "{page}");
-        assert!(page.len() < 100_000, "{}", page.len());
+        for (characters, values, left) in [(90, 20, "999"), (256, 40, "1,000")] {
+            doc.event.tags = Some(vec![vec!["\u{1}".repeat(characters); values]; 1_000]);
+            let known = Beside {
+                seen: &[],
+                is_all: true,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Closed,
+            };
+            let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+            let page = page.as_str();
+            let line = format!("{left}</span> more tags in the JSON.");
+            assert!(page.contains(&line), "{line}: {page}");
+            assert!(page.len() < 100_000, "{}", page.len());
+        }
     }
 }

@@ -564,8 +564,8 @@ pub(super) fn content(event: &EventBody, marks: Option<&Marks>, most: usize) -> 
             let text = text.join(" · ");
             match cut(&text, most) {
                 _ if text.is_empty() => Content::Not("empty"),
-                Some(head) => Content::Text(format!("{}…", fmt::visible(head))),
-                None => Content::Text(fmt::visible(&text)),
+                Some(head) => Content::Text(fmt::first_bytes(&format!("{head}…"), 2 * most)),
+                None => Content::Text(fmt::first_bytes(&text, 2 * most)),
             }
         }
     }
