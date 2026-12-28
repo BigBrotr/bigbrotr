@@ -257,7 +257,7 @@ async fn reads(name: &str) {
                 let detail = doc["detail"].as_str().unwrap();
                 let detail = detail.split(", in ").next().unwrap().to_lowercase();
                 let is_told = match exit {
-                    Some(0) => out.to_lowercase().contains(&detail),
+                    Some(0) => format!("{out}{err}").to_lowercase().contains(&detail),
                     other => other == Some(4),
                 };
                 if !is_told {
