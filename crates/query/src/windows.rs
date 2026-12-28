@@ -2,6 +2,7 @@
 //! coverage and for the `history` of a relay, so that both give the same numbers for the same sessions.
 
 use bigbrotr_core::doc::share;
+use bigbrotr_store::coverage::SYNC;
 
 /// `[from, to)` on the `created_at` axis.
 pub(crate) type Range = (u64, u64);
@@ -16,7 +17,7 @@ pub(crate) fn covered(of: impl IntoIterator<Item = (Vec<Range>, Vec<u64>)>) -> V
 }
 
 /// The share of `range` that `covered`, a union, holds. The time starts at `since` of `[collect]`; with `"all"`, 0, at
-/// `oldest`, the first second that a session of the relay asked or covered. `None`: there is no such time.
+/// `oldest`, the first second that the history of the relay asked or covered. `None`: there is no such time.
 pub(crate) fn covered_share(
     covered: &[Range],
     since: u64,
@@ -28,6 +29,24 @@ pub(crate) fn covered_share(
     let covered = cut(covered, (from, to));
     let covered = covered.iter().map(|(a, b)| b - a).sum();
     share(covered, to.saturating_sub(from))
+}
+
+/// The two columns of a group of sessions that say where their history starts: `first`, the oldest second that one of
+/// them covered, and `failed`, the oldest that one asked and did not cover, each `u64::MAX` for none. A window that the
+/// operator asked (docs/spec/collect.md#relay-sync) can lie anywhere, so it says neither. `f` is the `since` and the
+/// `until` of the filter.
+pub(crate) fn starts() -> String {
+    format!(
+        "min(if(t_from < t_to AND NOT {SYNC}, t_from, {none})) AS first, \
+         min(if((f.since < t_from OR t_to <= f.until) AND NOT {SYNC}, f.since, {none})) AS failed",
+        none = u64::MAX
+    )
+}
+
+/// How far back `covered`, a union, goes with no gap from `first` (`starts`). `None`: history covered nothing.
+pub(crate) fn bottom(covered: &[Range], first: u64) -> Option<u64> {
+    let run = covered.iter().find(|(_, to)| *to > first);
+    run.map(|(from, _)| *from)
 }
 
 /// The window of the second `s`.

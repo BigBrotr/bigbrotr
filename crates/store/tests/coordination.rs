@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::{RateWord, Refusal};
+use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, Window, unix_ms};
 use bigbrotr_store::Error;
@@ -1353,10 +1354,11 @@ async fn windows_of_the_operator() {
     let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     job::sync_runs(&collect, id, at).await.unwrap();
     job::sync_runs(&collect, other.0, at).await.unwrap();
-    job::sync_ends(&collect, other.0, true, at + Duration::from_secs(5))
+    let (done, failed) = ((true, Some(Status::Ok)), (false, Some(Status::Refused)));
+    job::sync_ends(&collect, other.0, done, at + Duration::from_secs(5))
         .await
         .unwrap();
-    job::sync_ends(&collect, of_another.0, false, at)
+    job::sync_ends(&collect, of_another.0, failed, at)
         .await
         .unwrap();
     want.truncate(1);
@@ -1365,8 +1367,8 @@ async fn windows_of_the_operator() {
     let rows = db
         .postgres()
         .query(
-            "SELECT name, state, extract(epoch FROM started)::bigint, extract(epoch FROM ended)::bigint \
-             FROM job ORDER BY id",
+            "SELECT name, state || coalesce(' ' || checkpoint::text, ''), extract(epoch FROM started)::bigint, \
+               extract(epoch FROM ended)::bigint FROM job ORDER BY id",
             &[],
         )
         .await
@@ -1383,7 +1385,12 @@ async fn windows_of_the_operator() {
     let want = [
         said(&format!("sync:{max}:1000-1100"), "running", start, None),
         said(&format!("sync:{max}:0-100"), "done", start, end),
-        said("sync:3:1000-1100", "failed", start, start),
+        said(
+            "sync:3:1000-1100",
+            r#"failed {"status": "refused"}"#,
+            start,
+            start,
+        ),
     ];
     assert_eq!(rows, want);
     let again = c.queue_sync(RelayId(3), month(1_000)).await.unwrap();

@@ -23,7 +23,7 @@ use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::kept::Rests;
-use crate::windows::{Range, covered, covered_share, cut, second, union, without};
+use crate::windows::{Range, bottom, covered, covered_share, cut, second, starts, union, without};
 use crate::{Budget, Query, ReadError};
 
 pub(crate) const DAY_S: u64 = 86_400;
@@ -170,6 +170,15 @@ struct Spans {
     spans: Vec<(u64, u64)>,
     holes: Vec<u64>,
     failed: Vec<(u64, u64, String)>,
+}
+
+/// A canonical relay and a method, with the columns of `windows::starts`.
+#[derive(Debug, Row, Deserialize)]
+struct Starts {
+    relay: u32,
+    method: String,
+    first: u64,
+    failed: u64,
 }
 
 impl Spans {
@@ -349,38 +358,71 @@ impl Query {
         let end = f.until.map_or(end, |until| end.min(until + 1));
         let range = (f.since.unwrap_or(0), end);
 
-        let (mut items, mut ids, mut next) = (Vec::new(), BTreeMap::new(), None);
-        let mut last = None;
+        let (mut page, mut next, mut last) = (Vec::new(), None, None);
         for (place, rows) in found {
-            let Some(Spans { relay, url, .. }) = rows.first() else {
-                continue;
-            };
             let windows = Windows::of(rows, range)?;
             if f.status
                 .is_some_and(|s| windows.list.iter().all(|w| w.status != s))
             {
                 continue;
             }
-            if items.len() == limit {
+            if page.len() == limit {
                 next = last;
                 break;
             }
+            last = Some(place);
+            page.push((rows, windows));
+        }
+        // Only an open start asks where the history of each relay itself starts.
+        let starts = match since {
+            0 => {
+                let relays = page
+                    .iter()
+                    .filter_map(|(rows, _)| Some(rows.first()?.relay));
+                self.starts(relays, day, rest).await?
+            }
+            _ => Vec::new(),
+        };
+        let oldest = |windows: &Windows, relay: u32, method: Option<Method>| {
+            let of = starts.iter().filter(|s| {
+                s.relay == relay && method.is_none_or(|method| s.method == method.as_str())
+            });
+            let (first, failed) = of.fold((u64::MAX, u64::MAX), |(first, failed), s| {
+                (first.min(s.first), failed.min(s.failed))
+            });
+            failed.min(bottom(&windows.ok, first).unwrap_or(u64::MAX))
+        };
+
+        let (mut items, mut ids) = (Vec::new(), BTreeMap::new());
+        for (rows, windows) in page {
+            let Some(Spans { relay, url, .. }) = rows.first() else {
+                continue;
+            };
             let methods = rows.chunk_by(|a, b| a.method == b.method);
             let methods = methods.filter_map(|of| Some((of.first()?.method(), of)));
             let methods = methods.map(|(method, of)| {
                 let windows = Windows::of(of, range)?;
                 Ok(MethodCoverage {
                     method,
-                    covered_share: covered_share(&windows.ok, since, oldest(of), range),
+                    covered_share: covered_share(
+                        &windows.ok,
+                        since,
+                        oldest(&windows, *relay, Some(method)),
+                        range,
+                    ),
                     windows: windows.list,
                     refused: 0,
                 })
             });
-            last = Some(place);
             ids.insert(*relay, items.len());
             items.push(RelayCoverage {
                 relay: url.clone(),
-                covered_share: covered_share(&windows.ok, since, oldest(rows), range),
+                covered_share: covered_share(
+                    &windows.ok,
+                    since,
+                    oldest(&windows, *relay, None),
+                    range,
+                ),
                 windows: windows.list,
                 refused: 0,
                 methods: methods.collect::<Result<_, LookupError>>()?,
@@ -424,6 +466,34 @@ impl Query {
             ids.join(", ")
         );
         self.read(&sql, "refusals of the relays", rest).await
+    }
+
+    /// Where the history of each of `relays` starts by each method, up to the insert day `day` (`windows::starts`).
+    async fn starts(
+        &self,
+        relays: impl Iterator<Item = u32>,
+        day: u16,
+        rest: Rest,
+    ) -> Result<Vec<Starts>, LookupError> {
+        let ids: Vec<String> = relays.map(|id| id.to_string()).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "WITH addresses AS ( \
+               SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical \
+               FROM bigbrotr.relays FINAL WHERE canonical IN ({})), \
+               JSONExtract(filter, 'Tuple(since UInt64, until UInt64)') AS f \
+             SELECT a.canonical AS relay, toString(s.method) AS method, {} \
+             FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
+             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') AND s.status != 'open' \
+               AND JSONHas(filter, 'until') AND NOT JSONExtractBool(filter, 'present') \
+               AND s.ins <= {day} GROUP BY a.canonical, method",
+            ids.join(", "),
+            starts()
+        );
+        self.read(&sql, "starts of the history of the relays", rest)
+            .await
     }
 
     /// The months that history asks for at the end of the insert day `day` and `f` allows, the newest first. With
@@ -588,11 +658,4 @@ impl Windows {
         list.sort_by_key(|w| (std::cmp::Reverse((w.t_from, w.t_to)), w.status.as_str()));
         Ok(Windows { ok, list })
     }
-}
-
-/// The oldest `created_at` that a session of `rows` asked or covered.
-fn oldest(rows: &[Spans]) -> u64 {
-    let spans = rows.iter().flat_map(|row| row.spans.iter().map(|w| w.0));
-    let failed = rows.iter().flat_map(|row| row.failed.iter().map(|w| w.0));
-    spans.chain(failed).min().unwrap_or(u64::MAX)
 }

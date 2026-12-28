@@ -9,6 +9,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window};
 use bigbrotr_store::pg::rows::job::SyncRow;
 
+/// A row whose relay refused its window at first this long ago, and of which nothing was covered since, ends `failed` at the
+/// next refusal (docs/spec/collect.md#relay-sync; start value): twice the time in which a relay that asked for a login is
+/// probed again.
+const REFUSED_S: u64 = 2 * 86_400;
+
 #[derive(Debug, Default)]
 pub(super) struct Syncs(BTreeMap<i64, Asked>);
 
@@ -19,6 +24,10 @@ struct Asked {
     left: Window,
     /// The row says `running`.
     runs: bool,
+    /// The first refusal since a session covered a part of the window, Unix seconds.
+    refused: Option<u64>,
+    /// How its last session ended.
+    last: Option<Status>,
     /// How it ended, `done` or not, until the row says so.
     end: Option<bool>,
 }
@@ -28,9 +37,18 @@ struct Asked {
 pub(super) struct Came {
     pub(super) status: Status,
     pub(super) covered: Window,
-    /// The relay did not end it for good: a fault, a stop or a brake of this installation cut it, or the window goes on by
-    /// pages.
+    /// The relay did not end it for good: a fault, a stop or a brake of this installation cut it, the window goes on by
+    /// pages, or the next probe of the relay says how to ask it.
     pub(super) again: bool,
+    /// When it ended, Unix seconds.
+    pub(super) at: u64,
+}
+
+impl Asked {
+    /// The relay refused it at `at`: whether it is asked again after that.
+    fn refused_at(&mut self, at: u64) -> bool {
+        at < self.refused.get_or_insert(at).saturating_add(REFUSED_S)
+    }
 }
 
 impl Syncs {
@@ -42,6 +60,8 @@ impl Syncs {
                 relay: row.relay,
                 left: row.window,
                 runs: row.running,
+                refused: None,
+                last: None,
                 end: None,
             };
             let asked = before.remove(&row.id).unwrap_or_else(new);
@@ -63,6 +83,12 @@ impl Syncs {
         turns
     }
 
+    /// The relay refused the window of the row `id`, and at `now` that is no reason to end the row yet.
+    pub(super) fn is_refused(&self, id: i64, now: u64) -> bool {
+        let refused = self.0.get(&id).and_then(|a| a.refused);
+        refused.is_some_and(|at| now < at.saturating_add(REFUSED_S))
+    }
+
     /// Each row of a relay for which `gives_none` is true ends `failed`.
     pub(super) fn fail(&mut self, gives_none: impl Fn(RelayId) -> bool) {
         for a in self.0.values_mut().filter(|a| a.end.is_none()) {
@@ -82,15 +108,25 @@ impl Syncs {
         let Some(a) = self.0.get_mut(&id).filter(|a| a.end.is_none()) else {
             return;
         };
-        let Came { covered, .. } = came;
+        let Came {
+            status,
+            covered,
+            again,
+            at,
+        } = came;
+        a.last = Some(status);
         if covered.t_from < a.left.t_to && a.left.t_to <= covered.t_to {
             a.left.t_to = covered.t_from.max(a.left.t_from);
+            a.refused = None;
         }
-        let goes_on = match came.status {
+        let goes_on = match status {
             Status::Ok | Status::Saturated => !covered.is_empty(),
-            // Credit 0, the end of a visit, or a pause of the host: what is left is asked after it.
-            Status::NoCredit | Status::Refused => true,
-            _ => came.again,
+            // Credit 0 or the end of a visit: what is left is asked after it.
+            Status::NoCredit => true,
+            // The host pauses.
+            Status::Refused => a.refused_at(at),
+            Status::RefusedAuth => again && a.refused_at(at),
+            _ => again,
         };
         a.end = match goes_on {
             true => a.left.is_empty().then_some(true),
@@ -98,10 +134,21 @@ impl Syncs {
         };
     }
 
-    /// The rows that ended, `done` or not, and do not say so yet.
-    pub(super) fn ends(&self) -> Vec<(i64, bool)> {
-        let ends = self.0.iter().filter_map(|(id, a)| Some((*id, a.end?)));
-        ends.collect()
+    /// `relay`, or its host, refused at `at` a session that is of no row: its oldest row would get the same answer.
+    pub(super) fn refuses(&mut self, relay: RelayId, at: u64) {
+        let mut rows = self.0.values_mut();
+        if let Some(a) = rows.find(|a| a.relay == relay && a.end.is_none())
+            && !a.refused_at(at)
+        {
+            (a.last, a.end) = (Some(Status::Refused), Some(false));
+        }
+    }
+
+    /// The rows that ended, `done` or not, and do not say so yet, each with the end of its last session.
+    pub(super) fn ends(&self) -> Vec<(i64, (bool, Option<Status>))> {
+        let ends = self.0.iter();
+        ends.filter_map(|(id, a)| Some((*id, (a.end?, a.last))))
+            .collect()
     }
 
     /// The row `id` says how it ended.
@@ -137,6 +184,7 @@ mod tests {
             status,
             covered,
             again: false,
+            at: 0,
         }
     }
 
@@ -169,9 +217,10 @@ mod tests {
             assert_eq!(s.ends(), []);
         }
         s.came(4, came(Status::Saturated, w(5, 40)));
-        assert_eq!(s.ends(), [(4, true)]);
+        let done = [(4, (true, Some(Status::Saturated)))];
+        assert_eq!(s.ends(), done);
         s.read(rows());
-        assert_eq!(s.ends(), [(4, true)]);
+        assert_eq!(s.ends(), done);
         assert_eq!(s.turns()[&A], (7, w(200, 300)));
         s.ended(4);
         s.read(vec![row(9, B, w(0, 50))]);
@@ -206,9 +255,11 @@ mod tests {
                         status,
                         covered,
                         again,
+                        at: 0,
                     },
                 );
-                let want = if again { vec![] } else { vec![(4, false)] };
+                let failed = (4, (false, Some(status)));
+                let want = if again { vec![] } else { vec![failed] };
                 assert_eq!(s.ends(), want, "{status:?} {covered:?}");
             }
         }
@@ -224,7 +275,56 @@ mod tests {
                 ..came(Status::Interrupted, Window::EMPTY)
             },
         );
-        assert_eq!(s.ends(), [(4, false)]);
+        assert_eq!(s.ends(), [(4, (false, None))]);
         assert!(s.is_empty());
+    }
+
+    // Property: a relay that refuses the window each time, with `rate-limited:` or, on NIP-77, for a login, ends the row at
+    // the first refusal two days after the first one; each part that a session covers starts the two days again, and what
+    // this installation cut or credit 0 does not. Source of truth: docs/spec/collect.md#relay-sync, the times by hand.
+    #[test]
+    fn refusals_of_two_days_fail_the_row() {
+        const DAY: u64 = 86_400;
+        for status in [Status::Refused, Status::RefusedAuth] {
+            let mut s = Syncs::default();
+            s.read(vec![row(4, A, w(10, 100))]);
+            let mut end = |status, covered, at| {
+                let again = true;
+                let came = Came {
+                    status,
+                    covered,
+                    again,
+                    at,
+                };
+                s.came(4, came);
+                (s.is_refused(4, at), s.ends())
+            };
+            let none = Window::EMPTY;
+            assert_eq!(end(Status::NoCredit, none, 0), (false, vec![]));
+            assert_eq!(end(status, none, DAY), (true, vec![]));
+            assert_eq!(end(status, none, 3 * DAY - 1), (true, vec![]));
+            assert_eq!(end(status, w(60, 100), 3 * DAY), (true, vec![]));
+            assert_eq!(end(Status::NoCredit, none, 4 * DAY), (true, vec![]));
+            assert_eq!(end(status, none, 5 * DAY - 1), (true, vec![]));
+            // No refusal, so no end, but the relay is asked again.
+            assert_eq!(end(Status::NoCredit, none, 5 * DAY), (false, vec![]));
+            let failed = (4, (false, Some(status)));
+            assert_eq!(end(status, none, 6 * DAY), (false, vec![failed]));
+        }
+
+        let mut s = Syncs::default();
+        s.read(vec![row(4, A, w(10, 100)), row(7, A, w(10, 100))]);
+        for at in [0, 2 * DAY - 1] {
+            s.refuses(B, at);
+            s.refuses(A, at);
+            assert_eq!(s.ends(), []);
+        }
+        s.refuses(B, 3 * DAY);
+        assert_eq!(s.ends(), []);
+        s.refuses(A, 2 * DAY);
+        assert_eq!(s.ends(), [(4, (false, Some(Status::Refused)))]);
+        // The next row has two days of its own.
+        s.refuses(A, 2 * DAY);
+        assert_eq!(s.ends().len(), 1);
     }
 }

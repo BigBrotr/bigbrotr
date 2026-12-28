@@ -148,8 +148,9 @@ async fn ends_of_history(db: &TempDb, relay: RelayId) -> Vec<String> {
 }
 
 // Property: a relay of class `nip77` that takes a NIP-77 session only behind a login from now on, and still serves every
-// `REQ`, gives its history by pages before the week of its last probe is over: one session ends `refused_auth`, and a new probe finds the class
-// `paged`. Source of truth: `AuthNeg` of the replay relay; the windows of `sessions FINAL`; docs/spec/collect.md#auth.
+// `REQ`, gives its history by pages before the week of its last probe is over: one session ends `refused_auth`, and a new
+// probe finds the class `paged`. Source of truth: `AuthNeg` of the replay relay; the windows of `sessions FINAL`;
+// docs/spec/collect.md#auth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_that_closes_nip77_alone_is_probed() {
     let db = TempDb::new().await;
@@ -184,6 +185,50 @@ async fn a_relay_that_closes_nip77_alone_is_probed() {
     let ends = ends_of_history(&db, relay).await;
     let refused = ends.iter().filter(|s| *s == "refused_auth").count();
     assert_eq!((ends[0].as_str(), refused), ("refused_auth", 1), "{ends:?}");
+}
+
+// Property: a relay of class `nip77` whose history is done, so that revisits and audits alone ask it, and that takes a
+// NIP-77 session only behind a login from now on, is probed a day after its last probe too, and then its recent window is
+// walked by pages, not a week later. Source of truth: `AuthNeg` of the replay relay, which serves every `REQ`; the sessions
+// of the record; docs/spec/collect.md#class.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_closes_nip77_to_revisits_is_probed() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: one_a_month(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AuthNeg],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let done = (START_S, SessionMethod::Req);
+    super::asks::covered_by(&db, 1, relay, &[(OCT_1, START_S)], done).await;
+    let mut role = Role::start_with(&db, &relays, OCT_1, super::audit::on_the_plan()).await;
+    role.until("the session that asks for a login", || async {
+        let rows = super::asks::rows(&db, relay).await;
+        rows.iter().any(|r| r.1 == "refused_auth")
+    })
+    .await;
+    // A day of the plan.
+    role.skip(DAY);
+    role.until("the recent window by pages", || async {
+        let rows = super::asks::rows(&db, relay).await;
+        rows[1..].iter().any(|r| (&*r.0, &*r.1) == ("req", "ok"))
+    })
+    .await;
+    assert!(role.steps() < 6 * DAY, "{}", role.steps());
+    role.stop().await;
+    let rows = super::asks::rows(&db, relay).await;
+    let by_neg = rows.iter().filter(|r| r.0 == "neg");
+    assert!(by_neg.clone().count() > 0 && by_neg.clone().all(|r| r.1 == "refused_auth"));
+    // The row written by hand: history itself asked nothing.
+    assert_eq!(ends_of_history(&db, relay).await, ["ok"]);
 }
 
 /// The one relay of `net` and the runner of `runner_alone` as in the role, on a plan clock of the test at `START_S`, with

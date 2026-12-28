@@ -32,12 +32,17 @@ async fn sessions(db: &TempDb) -> Vec<Row> {
 }
 
 async fn net(classes: Vec<ReplayClass>) -> bigbrotr_replay::Handle {
+    hostile_net(Vec::new(), classes).await
+}
+
+/// The first relays of `classes` are `hostile`, in their order.
+async fn hostile_net(hostile: Vec<Hostile>, classes: Vec<ReplayClass>) -> bigbrotr_replay::Handle {
     let corpus = synthetic_at(5, OCT_15).into_iter().chain(synthetic(5));
     bigbrotr_replay::Server::spawn(Config {
         corpus: corpus.collect(),
-        relays: classes.len(),
+        relays: classes.len() - hostile.len(),
         rate: Rate::off(),
-        hostile: Vec::new(),
+        hostile,
         classes,
         served_log: None,
     })
@@ -392,4 +397,79 @@ async fn the_recent_window_comes_first() {
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }
+}
+
+/// The steps of the plan of a day, and one more.
+const DAY: u64 = 86_400 / STEP_S + 1;
+
+// Property: a relay that answers `rate-limited:` to every request ends the row of its window `failed` once two days are
+// over, and not before; the row says so with our word, and nothing of the text of the relay. Source of truth:
+// docs/spec/collect.md#relay-sync; `RateLimited` of the replay relay with no request allowed; the steps of the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_always_refuses_ends_the_row() {
+    let db = TempDb::new().await;
+    let refuses = Hostile::Refuse(bigbrotr_replay::Refusal::RateLimited { per_minute: 0 });
+    let net = hostile_net(vec![refuses], vec![ReplayClass::Paged]).await;
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Paged).await;
+    let id = queue(&db, relay, (OCT_1, NOV_1)).await;
+    let mut role = Role::start_with(&db, &relays, NO_HISTORY, super::audit::on_the_plan()).await;
+    role.until("a refusal", || async { !sessions(&db).await.is_empty() })
+        .await;
+    let first = role.steps();
+    role.skip(DAY);
+    let refused = sessions(&db).await.len();
+    role.until("two refusals more", || async {
+        sessions(&db).await.len() > refused + 1
+    })
+    .await;
+    let early = state(&db, id).await;
+    assert!(early != "failed" || role.steps() >= first + 2 * (DAY - 1));
+    role.skip(DAY);
+    assert_eq!(all_end(&mut role, &db, &[id]).await, ["failed"]);
+    role.stop().await;
+    let sql = "SELECT checkpoint::text FROM job WHERE id = $1";
+    let said: String = db.postgres().query_one(sql, &[&id]).await.unwrap().get(0);
+    assert_eq!(said, r#"{"status": "refused"}"#);
+    let all = sessions(&db).await;
+    assert!(
+        all.iter().all(|s| s.2 == "refused" && s.4 == s.5),
+        "{all:?}"
+    );
+}
+
+// Property: the row of a relay of class `nip77` that takes NIP-77 only behind a login from now on, and serves every `REQ`,
+// waits for the next probe of the relay with no session more; then its window is walked by pages, and the row is `done`.
+// Source of truth: docs/spec/collect.md#relay-sync; `AuthNeg` of the replay relay; the five events of October.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_waits_for_the_probe() {
+    let db = TempDb::new().await;
+    let net = hostile_net(vec![Hostile::AuthNeg], vec![nip77()]).await;
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let id = queue(&db, relay, (OCT_1, NOV_1)).await;
+    let mut role = Role::start_with(&db, &relays, NO_HISTORY, super::audit::on_the_plan()).await;
+    let of_row = async || -> Vec<(String, String, u64, u64)> {
+        let all = sessions(&db).await.into_iter().filter(|s| s.6);
+        all.map(|s| (s.1, s.2, s.4, s.5)).collect()
+    };
+    role.until("the session that asks for a login", || async {
+        !of_row().await.is_empty()
+    })
+    .await;
+    steps_on(&mut role, 5).await;
+    assert_eq!(state(&db, id).await, "running");
+    role.skip(DAY);
+    assert_eq!(all_end(&mut role, &db, &[id]).await, ["done"]);
+    role.stop().await;
+    let said =
+        |method: &str, status: &str, from, to| (method.to_owned(), status.to_owned(), from, to);
+    let want = [
+        said("neg", "refused_auth", NOV_1, NOV_1),
+        said("req", "ok", OCT_1, NOV_1),
+    ];
+    assert_eq!(of_row().await, want);
+    assert_eq!(sighted(&db, relay).await, hex_ids(&synthetic_at(5, OCT_15)));
 }

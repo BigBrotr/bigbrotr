@@ -476,6 +476,69 @@ async fn history_window() {
     assert_eq!((c.covered_share, c.t_from), (None, Some(SINCE)));
 }
 
+// Property: a window that the operator asked (`"sync":true`) apart from the history of its relay moves neither how far back
+// that goes nor the start of its share with `since = "all"`, and its end is no status of the history; a relay with nothing
+// else has none. What it covered stays covered, as history asks it no more, and one that touches the history makes it
+// longer. Source of truth: docs/spec/api.md#res-relays, the sessions of `installation` and the windows by hand.
+#[tokio::test]
+async fn a_window_of_the_operator_is_no_history() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let history = async |of| collection(&q, of).await.history;
+    let sync =
+        async |(id, relay): (u32, u32), asked_from: u64, window: (u64, u64), status: &str| {
+            let mut filter = asked(asked_from, window.1);
+            filter["sync"] = json!(true);
+            let at = NOVEMBER + 25 * DAY + u64::from(id);
+            session(
+                &db,
+                (id, relay, "req"),
+                &filter,
+                window,
+                (at, at + 1),
+                status,
+            )
+            .await;
+        };
+    let was = history(C).await.unwrap();
+    assert_eq!(
+        (was.t_from, was.last_status),
+        (Some(SINCE), Status::Interrupted)
+    );
+    for (id, relay) in [(20, 3), (21, 2)] {
+        let day = (SINCE - 100 * DAY, SINCE - 99 * DAY);
+        sync((id, relay), day.0, day, "ok").await;
+        let nothing = (SINCE - 200 * DAY, SINCE - 200 * DAY);
+        sync((id + 10, relay), nothing.0 - DAY, nothing, "violation").await;
+    }
+    assert_eq!(history(B).await, None);
+    for (day, since) in [(D - 20, SINCE), (D - 19, 0)] {
+        configure(&db, day, since, "all").await;
+        let before = now();
+        let c = history(C).await.unwrap();
+        covers(&c, COVERED_C, SINCE, before);
+        assert_eq!(
+            (c.t_from, c.last_status),
+            (Some(SINCE), Status::Interrupted)
+        );
+    }
+
+    let inside = (SINCE + 22 * DAY, SINCE + 23 * DAY);
+    sync((40, 3), inside.0, inside, "ok").await;
+    let before = now();
+    let c = history(C).await.unwrap();
+    covers(&c, COVERED_C + DAY, SINCE, before);
+    let below = (SINCE - DAY, SINCE);
+    sync((41, 3), below.0, below, "ok").await;
+    let before = now();
+    let c = history(C).await.unwrap();
+    covers(&c, COVERED_C + 2 * DAY, SINCE - DAY, before);
+    assert_eq!(
+        (c.t_from, c.last_status),
+        (Some(SINCE - DAY), Status::Interrupted)
+    );
+}
+
 // Property: a month whose covered relays have 0.7 of the events of the months before has low coverage on the object of
 // every relay, and each number is still there. Source of truth: the counts by hand, 9 of 10 relays and 70 of 100
 // events, and the limit 0.8 of docs/spec/api.md#denominators.

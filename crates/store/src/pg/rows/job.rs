@@ -11,6 +11,7 @@ use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::every_key_required;
+use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, Window, unix_ms};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -146,14 +147,22 @@ pub async fn sync_runs(store: &Store, id: i64, at: SystemTime) -> Result<(), Err
     store.postgres_run(Again::Always, write).await
 }
 
-/// The window of the row `id`, which waits or runs, ended at `at`: `done`, or `failed`.
-pub async fn sync_ends(store: &Store, id: i64, done: bool, at: SystemTime) -> Result<(), Error> {
+/// The window of the row `id`, which waits or runs, ended at `at`: `done`, or `failed` with the status of its last
+/// session in the checkpoint, when it had one.
+pub async fn sync_ends(
+    store: &Store,
+    id: i64,
+    (done, last): (bool, Option<Status>),
+    at: SystemTime,
+) -> Result<(), Error> {
     let state = if done { State::Done } else { State::Failed };
+    let last = last.filter(|_| !done).map(Status::as_str);
     let write = async |pg: &tokio_postgres::Client| {
         pg.execute(
-            "UPDATE job SET state = $2, started = coalesce(started, $3), ended = $3 \
+            "UPDATE job SET state = $2, started = coalesce(started, $3), ended = $3, \
+               checkpoint = CASE WHEN $4::text IS NOT NULL THEN jsonb_build_object('status', $4::text) END \
              WHERE id = $1 AND state IN ('queued', 'running')",
-            &[&id, &state.as_str(), &at],
+            &[&id, &state.as_str(), &at, &last],
         )
         .await
         .map_err(pg_error("end a window of a relay"))

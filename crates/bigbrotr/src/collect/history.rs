@@ -394,7 +394,7 @@ pub(super) struct Runner {
     ladder: Ladder,
     ranges: Ranges,
     neg_errors: HashMap<RelayId, u32>,
-    /// The relays of class `nip77` that asked for a login since their last probe, at the last plan.
+    /// The relays that refused a NIP-77 session of any kind for a login since their last probe.
     logins: HashSet<RelayId>,
     /// The relays whose class holds for this run (`probes`).
     classed: HashSet<RelayId>,
@@ -670,11 +670,12 @@ impl Runner {
 
     /// The rows of the windows that ended say so. One that is not written stays, for the next step.
     async fn end_syncs(&mut self) {
-        for (id, done) in self.syncs.ends() {
-            match job::sync_ends(&self.parts.store, id, done, self.now).await {
+        for (id, end) in self.syncs.ends() {
+            match job::sync_ends(&self.parts.store, id, end, self.now).await {
                 Ok(()) => {
                     self.syncs.ended(id);
-                    tracing::info!(job = id, done, "a window of relay sync ended");
+                    let (done, last) = (end.0, end.1.map(Status::as_str));
+                    tracing::info!(job = id, done, last, "a window of relay sync ended");
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, job = id, "the end of a window of relay sync is not written; written at the next step");
@@ -1340,9 +1341,10 @@ impl Runner {
             let probed_at = p.and_then(|p| p.probe.probed_at);
             let since = |d| probed_at.is_none_or(|at| now.duration_since(at).is_ok_and(|s| s >= d));
             let old = since(probe::AGAIN);
-            // It can still serve pages, or have closed all of its history: the probe finds which.
-            let closed = self.logins.contains(&relay) && since(LOGIN_AGAIN);
             let class = p.and_then(|p| p.probe.class);
+            // It can still serve pages, or have closed all of its history: the probe finds which.
+            let closed =
+                class == Some(Class::Nip77) && self.logins.contains(&relay) && since(LOGIN_AGAIN);
             // A class that says that the relay gives no history can come from a run with no key, or from before the
             // relay let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
             let unasked =
@@ -1493,6 +1495,7 @@ impl Runner {
                 self.classed.insert(relay);
                 self.failed.remove(&relay);
                 self.neg_errors.remove(&relay);
+                self.logins.remove(&relay);
                 self.ranges.probed(relay);
                 tracing::debug!(relay_id = relay.0, class = ?p.probe.class, "relay probed");
                 // Its new class holds from the next plan on, and that plan comes soon.
@@ -1543,7 +1546,6 @@ impl Runner {
         // connection, in the wait of the ladder, or probed.
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
-        let mut logins = HashSet::new();
         if let Some(coverage) = &mut self.coverage {
             self.served = coverage.served(now);
         }
@@ -1576,13 +1578,18 @@ impl Runner {
                 .map(|c| c.of(relay, sent))
                 .unwrap_or_default();
             let probed_at = p.probe.probed_at.map(unix_ms);
+            // The record alone knows of a session before the start of collect.
             if class == Class::Nip77
-                && (of.refused.iter()).any(|r| {
+                && of.refused.iter().any(|r| {
                     r.status == Status::RefusedAuth && probed_at.is_none_or(|at| r.started_ms >= at)
                 })
             {
-                logins.insert(relay);
+                self.logins.insert(relay);
             }
+            // A window that it refused so waits for the probe, which says how to ask it.
+            let closed = class == Class::Nip77 && self.logins.contains(&relay);
+            let sync = syncs.get(&relay).copied();
+            let sync = sync.filter(|(id, _)| !(closed && self.syncs.is_refused(*id, clock)));
             relays.push(plan::Relay {
                 id: relay,
                 class,
@@ -1598,10 +1605,9 @@ impl Runner {
                 recovered: of.recovered,
                 range: self.ranges.of(relay),
                 walks_history: !self.walked.contains(&relay),
-                sync: syncs.get(&relay).copied(),
+                sync,
             });
         }
-        self.logins = logins;
         let (relays, live): (Vec<_>, Vec<_>) =
             relays.into_iter().partition(|r| r.class != Class::Live);
         let mut inputs = Inputs {
@@ -2385,6 +2391,11 @@ impl Runner {
             && status != Status::Violation
             && retry.is_none()
             && in_the_end.spans_months();
+        // It can close NIP-77 alone: the next probe says so.
+        let login = status == Status::RefusedAuth && e.method == Method::Neg;
+        if login {
+            self.logins.insert(run.relay);
+        }
         if let Part::Sync(id) = run.part
             && !matches!(retry, Some(Retry::Auth(_)))
         {
@@ -2394,14 +2405,17 @@ impl Runner {
                 && run.class == Class::Nip77
                 && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
             let ours = run.stopped || by_us || unproved || !asked;
-            let again = ours || of_length || by_pages;
-            let covered = written;
             let came = Came {
                 status,
-                covered,
-                again,
+                covered: written,
+                again: ours || of_length || by_pages || login,
+                at: unix_s((self.setup.clock)()),
             };
             self.syncs.came(id, came);
+            self.end_syncs().await;
+        } else if status == Status::Refused {
+            let at = unix_s((self.setup.clock)());
+            self.syncs.refuses(run.relay, at);
             self.end_syncs().await;
         }
         // A window of the operator is no pass: only an audit writes what the relay lost, and history asks no month twice.

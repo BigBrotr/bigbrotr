@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
-use bigbrotr_store::coverage::{HISTORY, REVISIT};
+use bigbrotr_store::coverage::{HISTORY, REVISIT, SYNC};
 use bigbrotr_store::lookup::{Collections, Part};
 use bigbrotr_store::periods::{Of, Periods};
 use clickhouse::Row;
@@ -23,7 +23,7 @@ use super::relay::{NoOther, and_relay, no_other};
 use super::relay_reach::reach;
 use crate::denominator::{Denominator, month_kindless, month_name, month_of};
 use crate::error::date;
-use crate::windows::{Range, covered, covered_share, union, without};
+use crate::windows::{Range, bottom, covered, covered_share, starts, union, without};
 use crate::{Query, ReadError, Rest};
 
 /// The days of `events_30d`, `days` and `dm_without_auth`.
@@ -466,7 +466,8 @@ struct Sessions {
     windows: Vec<Range>,
     /// The seconds in them that a session could not read whole.
     saturated: Vec<u64>,
-    /// The first second of the windows that a session asked and did not cover whole, `u64::MAX` with none.
+    /// The two of `windows::starts`.
+    first: u64,
     failed: u64,
     /// The end, the id and the status of the last session of history; with none, zeros, as no closed session has them.
     last: (i64, u64, u8),
@@ -477,8 +478,8 @@ struct Sessions {
 /// The history of each relay, of every address of it: its sessions up to now, by the rule that `coverage_span` and the
 /// coverage document have for those up to the last closed day (docs/spec/statistics.md#coverage). What a session
 /// covered counts whatever its status and its reason, as history never asks a covered window again. But a revisit of the
-/// recent window and a live recovery are no history: neither has a say in the status, and a relay with nothing else has
-/// no history. Beside it, when an audit that ended ok last compared each relay with the record.
+/// recent window, a live recovery and a window of the operator are no history: none has a say in the status, and a relay
+/// with nothing else has no history. Beside it, when an audit that ended ok last compared each relay with the record.
 async fn history(
     r: Reads<'_>,
     relay: Option<u32>,
@@ -505,14 +506,15 @@ async fn history(
                 arrayZip(arrayConcat(arraySlice(starts, 1, 1), arrayMap(n -> starts[n + 1], apart)), \
                          arrayConcat(arrayMap(n -> ends[n], apart), arraySlice(ends, -1))) AS windows, \
                 groupUniqArrayArray(arrayFilter(x -> t_from <= x AND x < t_to, f.saturated.second)) AS saturated, \
-                min(if(f.since < t_from OR t_to <= f.until, f.since, {none})) AS failed, \
-                maxIf((toUnixTimestamp64Milli(ended), id, toUInt8(status)), {HISTORY} AND NOT {REVISIT}) AS last, \
+                {starts}, \
+                maxIf((toUnixTimestamp64Milli(ended), id, toUInt8(status)), \
+                      {HISTORY} AND NOT {REVISIT} AND NOT {SYNC}) AS last, \
                 maxIf(toUnixTimestamp64Milli(ended), method = 'neg' AND status = 'ok' AND compared > 0) AS audited \
          FROM bigbrotr.sessions FINAL \
          WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until') \
            AND NOT JSONExtractBool(filter, 'present'){one} \
          GROUP BY canonical, access, method",
-        none = u64::MAX
+        starts = starts()
     );
     let rows: Vec<Sessions> = r.rows("sessions of the relays", &sql, &[]).await?;
     let sql = "SELECT DISTINCT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM bigbrotr.prune_log FINAL \
@@ -539,17 +541,17 @@ async fn history(
             view: "sessions",
             detail: e.to_string(),
         })?;
-        let mut oldest = u64::MAX;
+        let (mut first, mut failed) = (u64::MAX, u64::MAX);
         let mut held = Vec::new();
         for row in rows {
-            let windows = without(&row.windows, &removed);
-            let first = windows.first().map_or(u64::MAX, |window| window.0);
-            oldest = oldest.min(first).min(row.failed);
-            held.push((windows, row.saturated));
+            (first, failed) = (first.min(row.first), failed.min(row.failed));
+            held.push((without(&row.windows, &removed), row.saturated));
         }
         let covered = covered(held);
+        let t_from = bottom(&covered, first);
+        let oldest = failed.min(t_from.unwrap_or(u64::MAX));
         let history = History {
-            t_from: covered.first().map(|window| window.0),
+            t_from,
             covered_share: covered_share(&covered, since, oldest, (0, now)),
             last_status,
         };
