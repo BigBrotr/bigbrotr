@@ -59,12 +59,12 @@ pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<Held>, Error> {
         .collect()
 }
 
-/// The value that `pack` made of `epoch`. A row that is not there, or bytes that are no such value, is an error that
-/// names the epoch.
+/// The value that `pack` made of `epoch`; `None` when it has no row: a call covered it. One statement deletes all rows of
+/// an epoch, so one that lacks only some of them, or whose bytes are no such value, is an error that names it.
 pub(crate) async fn read<T: DeserializeOwned>(
     c: &impl GenericClient,
     epoch: u64,
-) -> Result<T, Error> {
+) -> Result<Option<T>, Error> {
     let at = format!("read epoch {epoch} of the journal of live");
     // Put together here: joined by PostgreSQL, an epoch of 50 MB is over its part of the memory.
     let sql = "SELECT parts, whole FROM live_journal WHERE epoch = $1 ORDER BY part";
@@ -79,10 +79,11 @@ pub(crate) async fn read<T: DeserializeOwned>(
     let unread = |why: String| Error::DiskSync {
         reason: format!("{at}: {why}"),
     };
-    if missing != Some(0) {
-        return Err(unread("a row is missing".to_owned()));
+    match missing {
+        None => Ok(None),
+        Some(0) => unpack(&whole).map(Some).map_err(|e| unread(e.to_string())),
+        Some(_) => Err(unread("a row is missing".to_owned())),
     }
-    unpack(&whole).map_err(|e| unread(e.to_string()))
 }
 
 /// Whether `epoch` has a row.

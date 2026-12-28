@@ -1479,8 +1479,9 @@ mod one_sync {
     }
 
     // Property: `migrate` refuses while the journal of live holds an epoch that this build cannot read, by its number and
-    // the way back; not one that it can read, nor an empty database. Source of truth: an epoch that the writer of this
-    // build left there, and a row of other bytes.
+    // the way back; not one that it can read, nor one that a running collect frees between the list and its read, nor an
+    // empty database. Source of truth: an epoch that the writer of this build left there, a view that shows one more epoch
+    // to the first question alone, and a row of other bytes.
     #[tokio::test]
     async fn an_epoch_of_another_version_stops_migrate() {
         let empty = TempDb::unmigrated().await;
@@ -1492,7 +1493,13 @@ mod one_sync {
             .unwrap();
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
         whole_journal(db.store()).await.unwrap();
-        let other = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
+        let freed = "ALTER TABLE live_journal RENAME TO kept; CREATE SEQUENCE asked; CREATE VIEW live_journal AS \
+                     SELECT epoch, part, parts, ins, acked, whole FROM kept UNION ALL \
+                     SELECT 6, 0, 1, 20796, true, 'x'::bytea WHERE nextval('asked') = 1";
+        db.postgres().batch_execute(freed).await.unwrap();
+        whole_journal(db.store()).await.unwrap();
+        assert!(pg_count(&db, "SELECT last_value FROM asked").await > 1);
+        let other = "INSERT INTO kept (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
         db.postgres().batch_execute(other).await.unwrap();
         match whole_journal(db.store()).await.unwrap_err() {
             Error::MigrateRefused { reason, fix } => {

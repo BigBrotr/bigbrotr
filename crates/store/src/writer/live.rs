@@ -95,15 +95,17 @@ impl Epoch {
     }
 }
 
-/// The epochs of `live_journal` as `epoch_journal` holds those of history: what the next start of collect writes.
+/// The epochs of `live_journal` as `epoch_journal` holds those of history: what the next start of collect writes. One
+/// that a running collect frees meanwhile is on the disk, and is left out.
 pub(crate) async fn journals(
     pg: &tokio_postgres::Client,
     mut see: impl FnMut(Journal),
 ) -> Result<(), Error> {
     for held in live_journal::list(pg).await? {
-        let read: Read = live_journal::read(pg, held.epoch).await?;
-        let (epoch, found) = read.under(held.epoch);
-        epoch.journal(&found).map(&mut see);
+        if let Some(read) = live_journal::read::<Read>(pg, held.epoch).await? {
+            let (epoch, found) = read.under(held.epoch);
+            epoch.journal(&found).map(&mut see);
+        }
     }
     Ok(())
 }
@@ -120,23 +122,18 @@ pub async fn whole_journal(store: &Store) -> Result<(), Error> {
     {
         return Ok(());
     }
-    for held in live_journal::list(pg).await? {
-        match live_journal::read::<Read>(pg, held.epoch).await {
-            Err(e @ Error::DiskSync { .. }) => {
-                return Err(Error::MigrateRefused {
-                    reason: format!(
-                        "PostgreSQL holds events that ClickHouse may lack, written by another version, which alone can \
-                         read them: {e}"
-                    ),
-                    fix: "put the compose.yaml of that version back (upgrade kept it as compose.yaml.<version>), then \
-                          bigbrotr config env && docker compose up -d; docker compose stop collect; then upgrade again"
-                        .to_owned(),
-                });
-            }
-            read => drop(read?),
-        }
-    }
-    Ok(())
+    journals(pg, drop).await.map_err(|e| match e {
+        Error::DiskSync { .. } => Error::MigrateRefused {
+            reason: format!(
+                "PostgreSQL holds events that ClickHouse may lack, written by another version, which alone can read \
+                 them: {e}"
+            ),
+            fix: "put the compose.yaml of that version back (upgrade kept it as compose.yaml.<version>), then \
+                  bigbrotr config env && docker compose up -d; docker compose stop collect; then upgrade again"
+                .to_owned(),
+        },
+        e => e,
+    })
 }
 
 impl Writer {
@@ -239,7 +236,9 @@ impl Writer {
     /// of failed steps.
     async fn read(&mut self, kept: Kept, number: u64) -> Result<(Epoch, Written), Error> {
         let mut connection = self.pg.lock().await;
-        let read: Read = live_journal::read(connection.client().await?, kept.epoch).await?;
+        // Only the holder of the collect lock frees an epoch.
+        let read = live_journal::read::<Read>(connection.client().await?, kept.epoch).await?;
+        let read = read.ok_or(Error::CollectLocked)?;
         let (epoch, found) = read.under(number);
         let w = Written {
             kept: Some(kept),
