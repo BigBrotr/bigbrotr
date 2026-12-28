@@ -1233,7 +1233,9 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
+    use bigbrotr_core::policy::KindRuns;
 
+    use super::super::Reader;
     use super::super::html::read;
     use super::*;
 

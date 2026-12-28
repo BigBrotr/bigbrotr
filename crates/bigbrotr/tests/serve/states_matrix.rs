@@ -64,7 +64,6 @@ struct Case {
     answers: Option<u16>,
     refused: Option<String>,
     missing: Vec<MissingWord>,
-    unprinted: Vec<MissingWord>,
     says: Vec<String>,
 }
 
@@ -156,7 +155,8 @@ async fn passes(db: &TempDb) {
     }
     loop {
         let report = day::run(job, SystemTime::now(), ROWS).await.unwrap();
-        let report = report.expect("no other run holds the working tables");
+        // no other run holds the working tables here
+        let report = report.unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         if !report.waits {
             break;
@@ -205,7 +205,7 @@ async fn reads(name: &str) {
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
             }
-            let labels = (case.missing.iter().chain(&case.unprinted)).map(|word| word.label());
+            let labels = case.missing.iter().map(|word| word.label());
             for says in case.says.iter().map(String::as_str).chain(labels) {
                 if !text.contains(says) {
                     fails(&ask, format!("does not say {says:?}"));
@@ -260,16 +260,18 @@ async fn reads(name: &str) {
             .flatten()
             .filter_map(|(_, word)| word.as_str())
             .collect();
-        for word in case.missing.iter().chain(&case.unprinted) {
+        for word in &case.missing {
             let token = serde_json::to_value(word).unwrap();
             if !missing.contains(token.as_str().unwrap()) {
                 fails(&of, format!("missing has no {token}: {missing:?}"));
             }
         }
+        // a pipe has the notes of an answer on the error output
+        let told = format!("{out}{err}");
         for word in case
             .missing
             .iter()
-            .filter(|word| !out.contains(word.label()))
+            .filter(|word| !told.contains(word.label()))
         {
             fails(
                 &of,

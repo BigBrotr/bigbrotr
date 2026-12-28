@@ -11,7 +11,7 @@
 # document; it answers 200, or `answers`. `document` is the schema of the document, which the resource and the command
 # give; `refused` is the type of the problem that both have in its place. `on."<shape>"` is what is not as usual on a
 # shape: `missing` are the words of docs/spec/api.md#conventions that the page, the document and the text of the
-# command all have, `unprinted` those of a value that the text of the command leaves out; `says` are texts of the page.
+# command all have; `says` are texts of the page.
 # A route that is neither a page nor a document says in `elsewhere` what reads it.
 
 [[shape]]
@@ -214,7 +214,7 @@ document = "stats.relay_census"
 [page.on]
 "monitor only" = { says = ["3 known relays"] }
 "census off" = { missing = ["not_measured"] }
-"empty" = { refused = "statistics-unavailable" }
+"empty" = { missing = ["not_measured"] }
 "imported" = { missing = ["not_measured"], says = ["3 known relays"] }
 
 [[page]]
@@ -250,7 +250,7 @@ document = "event"
 "provenance off" = { missing = ["not_recorded"], says = ["Which relays had it: not recorded"] }
 "every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
 "every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)"] }
-"one kind skip" = { unprinted = ["not_collected"] }
+"one kind skip" = { missing = ["not_collected"] }
 "monitor only" = { answers = 404, refused = "not-found" }
 "empty" = { answers = 404, refused = "not-found" }
 
@@ -289,8 +289,8 @@ routes = ["/stats", "/v1/stats"]
 ask = "/stats"
 document = "stats"
 [page.on]
-"provenance off" = { unprinted = ["not_recorded"] }
-"monitor only" = { unprinted = ["not_collected"] }
+"provenance off" = { missing = ["not_recorded"] }
+"monitor only" = { missing = ["not_collected"] }
 
 [[page]]
 routes = ["/stats/summary", "/v1/stats/summary"]
