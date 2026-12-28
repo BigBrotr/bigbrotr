@@ -18,11 +18,13 @@ mod kind_page;
 mod kinds;
 mod no_holder_left;
 pub(super) mod of_relay;
+mod one_group;
 mod one_month;
 mod over_time;
 mod overlap;
 mod own;
 mod periods;
+mod relay_census;
 mod relay_reach;
 mod replication;
 mod selective_absence;
@@ -91,6 +93,8 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<deletion_compliance::Targets>(pages);
     let pages = of::<no_holder_left::NoneLeft>(pages);
     let pages = of::<selective_absence::Expected>(pages);
+    let pages = of::<one_group::Alone>(pages);
+    let pages = of::<relay_census::Census>(pages);
     of::<relay_reach::Reached>(pages)
 }
 
@@ -717,7 +721,17 @@ fn related(name: &str) -> &'static [Go] {
         "relay_reach" => &[
             Go::Page("/relays", "Which relays are there?"),
             Go::Page("/map", "Where do the relays answer from?"),
+            Go::Question("relay_census"),
+        ],
+        "relay_census" => &[
+            Go::Page("/relays", "Which relays are there?"),
+            Go::Page("/map", "Where do the relays answer from?"),
+            Go::Question("relay_reach"),
+        ],
+        "one_group" => &[
+            Go::Question("replication"),
             Go::Question("overlap"),
+            Go::Question("relay_census"),
         ],
         "deletions" => &[
             Go::Question("deletion_compliance"),

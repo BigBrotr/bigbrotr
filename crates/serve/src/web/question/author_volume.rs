@@ -491,15 +491,21 @@ fn by_word(by: By) -> &'static str {
     }
 }
 
-/// Under a table that has a part of the rows of its document.
+/// Under a table that has a part of the rows of its document, those with the most events.
 pub(super) fn rest(json: Option<String>) -> Html {
+    rest_of("events", json)
+}
+
+/// The same with the most of `what`.
+pub(super) fn rest_of(what: &'static str, json: Option<String>) -> Html {
     #[derive(askama::Template)]
     #[template(
-        source = r#"<p class="more">The rows with the most events. {% if let Some(json) = json %}<a href="{{ json }}">Every row, as JSON</a>{% else %}The document of the API has every row.{% endif %}</p>"#,
+        source = r#"<p class="more">The rows with the most {{ what }}. {% if let Some(json) = json %}<a href="{{ json }}">Every row, as JSON</a>{% else %}The document of the API has every row.{% endif %}</p>"#,
         ext = "html"
     )]
     struct Rest {
+        what: &'static str,
         json: Option<String>,
     }
-    Html::of(&Rest { json })
+    Html::of(&Rest { what, json })
 }
