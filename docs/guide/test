@@ -323,6 +323,22 @@ class Session(unittest.TestCase):
                 error = session.play(list(blocks.items()), folder / "run", {"PATH": os.environ["PATH"]}, None, "none:", document)
                 self.assertEqual(error, reason)
 
+    def test_a_line_with_a_pipe_runs_as_it_is_typed_unless_it_asks_the_api(self):
+        # The source of truth: the two lines, one that a shell runs and one whose answer nothing would look at.
+        for line, reason in (
+                ("curl -s file://$PWD/typed | sh", None),
+                ("curl -s http://127.0.0.1:9/v1/meta | cat",
+                 "page.md:4: the answer goes into a pipe, where nothing holds it against openapi.json: "
+                 "curl -s http://127.0.0.1:9/v1/meta | cat")):
+            with self.subTest(line):
+                folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
+                folder.mkdir()
+                self.addCleanup(shutil.rmtree, folder.parent)
+                (folder / "typed").write_text("echo ran > made\n")
+                error = session.play([("page.md:4", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                self.assertEqual(error, reason)
+                self.assertEqual((folder / "made").exists(), reason is None)
+
     def test_an_address_of_the_api_has_the_operation_that_answers_it(self):
         # The source of truth: the routes of docs/spec/api.md, where a relay is its URL with a `/` in the place of `://`.
         paths = ["/v1/events", "/v1/events/count", "/v1/events/{id}", "/v1/relays/{relay}", "/v1/relays/{relay}/checks"]

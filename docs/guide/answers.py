@@ -8,7 +8,8 @@ import re
 
 # An example names an address of the API. Its answer has the status 200, or one of those that its comment names: `# 401`.
 EXAMPLE = re.compile(r"""^curl\s[^#]*?https?://[^/\s"']+(?P<path>/v1(?:[/?][^\s"']*)?)["']?(?P<rest>[^#]*)(?P<comment>#.*)?$""")
-CURL = re.compile(r"^curl\s")
+# A line whose answer the session keeps. One with a pipe gives it to another program.
+CURL = re.compile(r"^curl\s[^|]*$")
 # The words of a schema that say nothing of a value.
 SILENT = {"title", "description", "default", "examples", "example", "format", "$defs"}
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}

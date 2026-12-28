@@ -207,6 +207,8 @@ def play(blocks, folder, env, receiver, own, document=None):
                 file = kept / str(len(examples))
                 examples.append((where, line, file))
                 script.append("ask %s '%s' %s" % (shlex.quote(str(file)), " ".join(answers.statuses(line)), line))
+            elif answers.asked(line):
+                return "%s: the answer goes into a pipe, where nothing holds it against openapi.json: %s" % (where, line)
             else:
                 script += guarded(line, own)
     file = folder.with_suffix(".sh")
