@@ -60,6 +60,8 @@ async fn no_chart_reads_raw_events() {
         // number: the levels of the periods, the first start of collect, and which of these questions have an item
         ("/stats", 12),
         ("/stats/summary", 4),
+        ("/kinds", 26),
+        ("/kinds/1", 30),
         ("/stats/authors", 17),
         ("/stats/authors?period=month&compare=year", 18),
         ("/stats/author-volume?compare=previous", 26),
