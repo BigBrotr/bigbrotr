@@ -13,17 +13,20 @@
   "items": [
     {
       "pubkey": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+      "name": "mara",
       "position": 1,
       "rank": 100,
       "score": 0.1783
     },
     {
       "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+      "name": null,
       "position": 2,
       "rank": 78,
       "score": 0.0094
     }
   ],
+  "missing": {},
   "links": {
     "self": "/v1/rank?from=3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
   }
