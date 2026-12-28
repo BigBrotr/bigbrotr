@@ -9,17 +9,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Page, RankDoc,
-    RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun, RankStatus, RankSurface,
-    RankedKey, Sought,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing, Page,
+    RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankRun, RankStatus,
+    RankSurface, RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::periods::Of;
 use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use serde::Deserialize;
 
+use crate::author::FOLLOWS;
 use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
@@ -49,7 +51,7 @@ pub struct RankAsk {
 pub(crate) struct Run {
     pub(crate) run: u32,
     pub(crate) as_of: u16,
-    started_ms: i64,
+    pub(crate) started_ms: i64,
     ended_ms: i64,
     seeds: Vec<[u8; 32]>,
     pub(crate) seeds_hash: [u8; 32],
@@ -188,14 +190,15 @@ struct Node {
     pubkey: [u8; 32],
 }
 
-impl From<Key> for RankedKey {
-    fn from(key: Key) -> RankedKey {
+impl Key {
+    /// The item of this key; without its followers where the lists that make them are not known.
+    fn item(self, knows_lists: bool) -> RankedKey {
         RankedKey {
-            pubkey: hex::encode(key.pubkey),
-            position: key.position,
-            rank: key.rank,
-            score: key.score,
-            followers: key.followers,
+            pubkey: hex::encode(self.pubkey),
+            position: self.position,
+            rank: self.rank,
+            score: self.score,
+            followers: knows_lists.then_some(self.followers),
         }
     }
 }
@@ -260,6 +263,17 @@ impl Query {
                     self.keys(&run, least, from, limit, rest).await?
                 }
             };
+            let periods = rest.within(self.periods(rest)).await;
+            let periods = periods.map_err(|e| refused(e, Sought::Ranking, None, Vec::new()))?;
+            let lists = periods.known(
+                &self.kinds,
+                FOLLOWS,
+                Of::TableAt("list_span", run.started_ms),
+            );
+            let mut missing = Missing::default();
+            missing
+                .0
+                .extend(lists.err().map(|word| ("items.followers".to_owned(), word)));
             Ok(RankDoc {
                 format: RankFormat::V1,
                 run: run.run,
@@ -280,7 +294,11 @@ impl Query {
                 floor: run.floor,
                 max_score: run.max_score,
                 service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
-                items: keys.into_iter().map(RankedKey::from).collect(),
+                items: keys
+                    .into_iter()
+                    .map(|key| key.item(lists.is_ok()))
+                    .collect(),
+                missing,
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),
                     plan: "rank".to_owned(),

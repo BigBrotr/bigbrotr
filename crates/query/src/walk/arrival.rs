@@ -20,7 +20,7 @@ use super::{
     Reads, body_reads, one_of, prefix, sightings, unhex, whole_groups, window,
 };
 use crate::cursor::Key;
-use crate::doors::USE_SQL;
+use crate::doors::{AGAIN, USE_SQL};
 use crate::filter::Filter;
 use crate::slice::{At, Epochs, Span};
 use crate::{ReadError, TooBroad};
@@ -61,7 +61,7 @@ fn is_one(a: &Arrival, b: &Arrival) -> bool {
 fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
     let mut fix = Vec::new();
     if matches!(cause, TooBroad::Time(_)) {
-        fix.push("send the same request again".to_owned());
+        fix.push(AGAIN.to_owned());
     }
     let start = if has_cursor {
         ", without the cursor"
