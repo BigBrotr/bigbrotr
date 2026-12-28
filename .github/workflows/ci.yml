@@ -159,9 +159,10 @@ jobs:
       failed_6: ${{ steps.failed.outputs.failed_6 }}
     steps:
       - uses: actions/checkout@v7
-      # The deploy tests start images that are not on the runner (Caddy, SeaweedFS, Prometheus, Tor). Docker asks the
-      # mirror first and Docker Hub when the mirror does not answer or does not have the image. Each image is pinned by
-      # its digest, so both give the same bytes. Docker Hub alone answered 403 (2026-12-24) and 502 (2026-12-28).
+      # The tests start images that are not on the runner (the two engines, Caddy, SeaweedFS, Prometheus, Tor). Docker asks
+      # the mirror first, and Docker Hub when the mirror does not answer or does not have the image. The engines come by
+      # tag, so there the mirror says which build of the tag it is; the others are pinned by digest. Docker Hub alone
+      # answered 403 (2026-12-24) and 502 (2026-12-28).
       - name: A mirror of Docker Hub
         timeout-minutes: 3
         run: |
