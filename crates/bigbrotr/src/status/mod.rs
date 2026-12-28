@@ -233,9 +233,7 @@ impl Engines {
     fn of_env() -> Result<Engines, Failure> {
         Ok(Engines {
             postgres: crate::postgres_url()?,
-            clickhouse: crate::login::clickhouse(User::Reader, &crate::env)
-                .ok()
-                .flatten(),
+            clickhouse: crate::login::clickhouse_that_counts(&crate::env),
         })
     }
 }
@@ -283,7 +281,10 @@ async fn open_prune(clickhouse: Option<&str>) -> Option<OpenPrune> {
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
 pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
-    match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
+    let Some(url) = clickhouse else {
+        return Sightings::none(MissingWord::NoLogin);
+    };
+    match bigbrotr_store::clickhouse_at(url) {
         Some(ch) => bigbrotr_query::sightings(&ch).await,
         None => Sightings::none(MissingWord::NotRead),
     }
@@ -448,14 +449,17 @@ enum Reading {
 impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
-        let engines = Engines::of_env().map_err(|failure| failure.print(out))?;
+        let mut engines = Engines::of_env().map_err(|failure| failure.print(out))?;
         let applied = crate::deploy::applied_file(&global.config).and_then(|file| file.valid);
         let file = match applied {
             Some(file) => file,
             None => crate::estimated_file(global, out, "status has no limits to compare with")?,
         };
-        if part == Some(StatusPart::Census) && engines.clickhouse.is_none() {
-            crate::engines(User::Reader, out)?;
+        if part == Some(StatusPart::Census) {
+            engines.clickhouse = crate::login::clickhouse_of_census(&crate::env);
+            if engines.clickhouse.is_none() {
+                crate::engines(User::Reader, out)?;
+            }
         }
         Ok(Source {
             part,

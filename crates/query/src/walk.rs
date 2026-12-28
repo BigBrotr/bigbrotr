@@ -443,6 +443,10 @@ const HALVES: usize = 5;
 /// The most rows of a set of a page: the engine holds each in memory, about 270 bytes (measured on 26.8.73), and an
 /// anonymous query has 1 GB at most.
 const SET: u64 = 1_000_000;
+/// The most rows that a slice out of key order has beside the granules of its ends (start value). Its statement sorts them,
+/// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
+/// operator, 50 million, would be 10 GB.
+const SORTED: u64 = 2_000_000;
 
 /// What one request read for its page.
 pub(crate) struct Read {
@@ -482,6 +486,18 @@ struct Way {
     /// The most events that it leads to: each costs the reads of the open conditions.
     events: u64,
     is_read: bool,
+    /// The fewest rows that one of its slices was estimated at: about those of the granules at the ends of each key value,
+    /// which any slice has.
+    ends: u64,
+}
+
+impl Way {
+    /// Whether a statement of `cost` would hold too many rows (`SORTED`).
+    fn is_large(&self, cost: Cost) -> bool {
+        let main = &self.source.main;
+        let has_many = |rows: u64| rows.saturating_sub(self.ends) > SORTED;
+        !main.in_order && main.is_distinct() && cost.rows.is_none_or(has_many)
+    }
 }
 
 /// Where a walk goes on: after the id `after` in the second `at`, or at the end of that second (`None`: no end).
@@ -628,6 +644,13 @@ impl Rows {
         rest.is_some_and(|rest| rest.iter().any(|b| *b != 0xff))
     }
 
+    /// Whether a statement leaves out the rows that a merge has not joined yet. For `DISTINCT` the engine holds each key of
+    /// the range in memory, 1 GB for about 5 million (measured on 26.8.73), and a word can be in more events of one month,
+    /// so those of a search come twice up to a merge: `Batch::once`.
+    fn is_distinct(&self) -> bool {
+        self.bytes < 32 || self.pk.is_none()
+    }
+
     /// The conditions of the range from `start` down to `from`.
     fn range(&self, from: u64, start: &Start) -> String {
         let mut sql = between(from, start.at);
@@ -757,10 +780,11 @@ impl Source {
         } else {
             ""
         };
-        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
-        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
-        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
-        let distinct = if is_of_events { "" } else { "DISTINCT" };
+        let distinct = if self.main.is_distinct() {
+            "DISTINCT"
+        } else {
+            ""
+        };
         format!(
             "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
@@ -1197,6 +1221,7 @@ impl<'q> Reads<'q> {
                 source,
                 events: u64::MAX,
                 is_read: false,
+                ends: u64::MAX,
             });
         }
         let look = |locator: &Locator| looks.iter().find(|(of, _)| of == locator);
@@ -1431,8 +1456,14 @@ impl<'q> Reads<'q> {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
                 c.rows.is_some_and(fits)
             };
+            for cost in &costs {
+                let way = &mut w.ways[cost.way];
+                way.ends = way.ends.min(cost.rows.unwrap_or(u64::MAX));
+            }
             let least = costs[0];
-            let half = slicer.halved(&slice).filter(|_| !fits(&&least));
+            let is_large = w.ways[least.way].is_large(least);
+            let half = slicer.halved(&slice);
+            let half = half.filter(|_| is_large || !fits(&&least));
             // The second that the best way does not read: any other one that does.
             let fitting = costs.iter().find(fits).copied();
             match (half, fitting) {
@@ -1458,7 +1489,8 @@ impl<'q> Reads<'q> {
                     .await?;
             }
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if left.is_near(cost) && left.rows.is_some_and(fits) {
+            let is_large = w.ways[left.way].is_large(left);
+            if left.is_near(cost) && left.rows.is_some_and(fits) && !is_large {
                 (slice, cost) = (whole, left);
             }
         }
