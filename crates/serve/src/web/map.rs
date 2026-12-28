@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::{RawQuery, State};
-use bigbrotr_core::doc::{Network, RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts};
+use bigbrotr_core::doc::{
+    CollectionRole, Network, RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
+};
 use bigbrotr_query::{ReadError, RelayFilter};
 
 use super::address::Address;
@@ -43,11 +45,24 @@ pub(super) async fn map(
     tables: Tables,
     mut p: Params,
 ) -> Result<Html, Problem> {
-    let scope: RelayScope = p.one("scope", params::word).unwrap_or_default();
+    let scope: Option<RelayScope> = p.one("scope", params::word);
     p.one("tables", params::word::<String>);
     p.done()?;
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let (q, budget) = (visit.query(), visit.budget());
+    let scope = match scope {
+        Some(scope) => scope,
+        None if q
+            .collection()
+            .await?
+            .roles
+            .contains(&CollectionRole::Collect) =>
+        {
+            RelayScope::Collected
+        }
+        // the scope of what is collected holds no relay here, as in the list
+        None => RelayScope::Known,
+    };
     let all = RelayFilter {
         scope,
         ..RelayFilter::default()
