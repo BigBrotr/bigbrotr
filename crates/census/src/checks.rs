@@ -66,6 +66,7 @@ use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
+use tokio::task::unconstrained;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -1157,15 +1158,21 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         finished: i64,
     ) -> Vec<(CensusRelay, Done)> {
         let starts: BTreeSet<i64> = by_host.values().flatten().map(|d| d.at).collect();
-        // One wait on the clock for the whole round, which every host follows.
-        let (reached, time) = watch::channel(i64::MIN);
+        // One wait on the clock for the whole round, which every host follows. What is due now waits for nothing: the
+        // hosts take their places in their order.
+        let (reached, time) = watch::channel(clock.now_ms());
         let places = [PARALLEL, GETS].map(Semaphore::new);
-        let mut running: FuturesUnordered<_> = by_host
-            .into_values()
-            .map(|mut relays| {
-                // Of those due at once the oldest check goes first. By id, a host with more `dormant` relays than
-                // its rest takes in a day would never ask the last ones.
-                relays.sort_by_key(|d| (d.at, d.last));
+        // Of those due at once the oldest check goes first, on a host and between the hosts. By id, a host with more
+        // `dormant` relays than its rest takes in a day would never ask the last ones, and at a pace that is lower than
+        // the checks need the last hosts would never have a turn.
+        let mut hosts: Vec<Vec<Due>> = by_host.into_values().collect();
+        for relays in &mut hosts {
+            relays.sort_by_key(|d| (d.at, d.last));
+        }
+        hosts.sort_by_key(|relays| relays.first().map(|d| (d.at, d.last)));
+        let mut running: FuturesUnordered<_> = hosts
+            .into_iter()
+            .map(|relays| {
                 let (mut time, places) = (time.clone(), &places);
                 async move {
                     let mut done = Vec::with_capacity(relays.len());
@@ -1195,10 +1202,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         let mut starts = starts.into_iter();
         let mut next = starts.next();
         loop {
+            // The budget of tokio for one poll ends after some 60 hosts, and it wakes the others in the reverse order.
+            let ended = unconstrained(running.next());
             tokio::select! {
                 // The checks of a start go on before the clock is asked for the next one.
                 biased;
-                done = running.next() => match done {
+                done = ended => match done {
                     Some(done) => out.extend(done),
                     None => return out,
                 },
@@ -1870,6 +1879,7 @@ mod tests {
     use bigbrotr_core::pace::OPEN_READ_MS;
     use bigbrotr_net::addr::TokioClock;
     use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_store::testkit::{Manual, TempDb};
 
     use super::*;
 
@@ -1910,6 +1920,73 @@ mod tests {
         assert!(!table.in_line(&url));
         assert_eq!(turn().open(dial()).await, Ok(()));
         assert_eq!(clock.now(), HOUR + Duration::from_secs(20));
+    }
+
+    /// A resolver that nobody asks.
+    struct Unasked;
+
+    impl Resolve for Unasked {
+        async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, dial::Dns> {
+            panic!("asked for {host}");
+        }
+    }
+
+    // Property: of the relays that are due at once, each on a host of its own, the ones whose last check is the oldest take
+    // their places first, and one with no check before them all, whatever the ids of their hosts; one that is due later
+    // comes after them. So at a pace that carries fewer checks than are due no host is left out for good. Source of
+    // truth: docs/spec/census.md#pace, rule 6, the times written here; relays on Tor, which this guard does not dial, so
+    // each check ends in its turn.
+    #[tokio::test]
+    async fn the_oldest_checks_go_first() {
+        const RELAYS: u32 = 300;
+        const T0: i64 = 1_796_853_600_000;
+        let db = TempDb::postgres_only().await;
+        let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+        let net = Net::new(
+            Guard::default(),
+            Unasked,
+            Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            clock,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::ZERO,
+        );
+        let checks = Checks::new(&net, Installation::new(1), None);
+        // 7 and 300 have no common factor: each relay has another last check, in no order of the ids.
+        let last = |id: u32| (id != 41).then(|| T0 - i64::from(id * 7 % RELAYS) * 1_000 - 1);
+        let due = |id: u32| {
+            let name = format!("{id:0>56}").replace(['0', '1', '8', '9'], "a");
+            let url = bigbrotr_core::url::canonical(&format!("ws://{name}.onion")).unwrap();
+            let relay = CensusRelay {
+                id: RelayId(id),
+                network: url.network(),
+                url,
+                host: id,
+                state: RelayState::Active,
+                health: Health::Up,
+                state_at: UNIX_EPOCH,
+                recheck_at: None,
+                refused_since: None,
+            };
+            Due {
+                at: if id == 7 { T0 + 1 } else { T0 },
+                relay,
+                last: last(id),
+                host_only: false,
+                get_ms: 0,
+            }
+        };
+        let by_host = (1..=RELAYS).map(|id| (id, vec![due(id)])).collect();
+        let time = Manual::new(T0);
+        let rows = HashMap::new();
+        let (done, ()) = tokio::join!(checks.hosts(by_host, &rows, &time, T0 + SLICE_MS), async {
+            tokio::task::yield_now().await;
+            time.set(T0 + 1);
+        });
+        let ids: Vec<u32> = done.iter().map(|(r, _)| r.id.0).collect();
+        let mut want: Vec<u32> = (1..=RELAYS).filter(|id| *id != 7).collect();
+        want.sort_by_key(|id| last(*id));
+        want.push(7);
+        assert_eq!(ids, want);
     }
 
     // Property: the step of a `down` relay is the largest wait of the stage of the failure ladder at its age: 15 min in

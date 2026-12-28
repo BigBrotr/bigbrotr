@@ -152,7 +152,7 @@ impl<R> Net<R> {
         }
     }
 
-    /// The row has the time of its write: collect takes no row that is older than the one before.
+    /// The row has the time of its write, by which collect knows it from the one before.
     async fn keep(&self, kept: Kept, clock: &dyn Clock) {
         let at = system_time(clock.now_ms());
         if let Err(e) = self.coordination.keep_path(kept, at).await {

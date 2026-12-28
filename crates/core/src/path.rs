@@ -14,6 +14,8 @@ const TICKS: usize = 30;
 const BEFORE: usize = 6;
 /// So long no pace is above half of one that broke, and a row that no probe renewed counts for so long.
 pub const KEEP_MS: i64 = 86_400_000;
+/// So long what the last probe said counts for the path of now: three rounds, each of which renews it.
+pub const SAID_MS: i64 = 900_000;
 /// This many dials tell whether the path still takes them.
 const FRESH_MIN: u64 = 20;
 /// After so many rounds in a row that fail at the lowest pace the path is full.
@@ -146,11 +148,21 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// What the row that a probe left at `renewed_ms` says at `now_ms`: no longer renewed for `KEEP_MS`, nothing.
+    /// What the row that a probe left at `renewed_ms` says at `now_ms`. Not renewed for `SAID_MS`, as the census does not
+    /// run: nothing of the path of now; for `KEEP_MS`: nothing. A clock that was set back by more counts the same.
     pub fn at(row: Option<(i64, Kept)>, now_ms: i64) -> Kept {
-        row.filter(|(renewed_ms, _)| now_ms.saturating_sub(*renewed_ms) < KEEP_MS)
-            .map(|(_, kept)| kept)
-            .unwrap_or_default()
+        let Some((renewed_ms, kept)) = row else {
+            return Kept::default();
+        };
+        let is_old = |ms: i64| now_ms.abs_diff(renewed_ms) >= ms.unsigned_abs();
+        Kept {
+            learned: kept.learned.filter(|_| !is_old(KEEP_MS)),
+            ..if is_old(SAID_MS) {
+                Kept::default()
+            } else {
+                kept
+            }
+        }
     }
 
     /// The pace of the host under the key.
@@ -216,10 +228,28 @@ impl Learner {
         !std::mem::take(&mut self.fresh).passes(2) && self.kept.path == Path::Works
     }
 
+    /// Whether 3/4 of the last `FRESH_MIN` dials passed: a canary that fails beside them has relays that are down, and
+    /// the path is not. At the lowest paces a path that takes too few still lets half of them through.
+    fn dials_pass(&self, path: Path) -> bool {
+        let of = |of: fn(&Opens) -> Tried| {
+            let last = self.ticks.iter().rev().map(of);
+            let last = last.fold(Tried::default(), |last, t| match last.asked < FRESH_MIN {
+                true => last.plus(t),
+                false => last,
+            });
+            last.asked >= FRESH_MIN && last.passed * 4 >= last.asked * 3
+        };
+        match path {
+            Path::BrokenV4 => of(|t| t.v4),
+            // Of the dials to relays that are down again and again none passes on a path that works.
+            Path::Broken | Path::Works => of(|t| t.fresh) || of(|t| t.v4.plus(t.v6)),
+        }
+    }
+
     /// The probe at the end of a round at `at_ms`.
     pub fn round(&mut self, path: Path, at_ms: i64) {
         self.kept.path = path;
-        if path == Path::Works {
+        if path == Path::Works || self.dials_pass(path) {
             (self.full, self.kept.holds) = (0, None);
             self.raise(at_ms);
         } else if self.pace() > 1 {
@@ -244,8 +274,8 @@ impl Learner {
     }
 
     /// A probe at `at_ms` that found the path broken: down to one connection a second at once, for half the pace can
-    /// break it again before it is whole. Only opens at the pace break a path: with fewer of them before the failure
-    /// the line is down, or the relays of the canary are.
+    /// break it again before it is whole. Only opens at the pace break a path, and then the dials fail: with fewer of them
+    /// before the failure the line is down, and with dials that pass the relays of the canary are.
     pub fn broke(&mut self, path: Path, at_ms: i64) {
         let of = |t: &Opens| match path {
             Path::BrokenV4 => t.v4,
@@ -253,7 +283,7 @@ impl Learner {
         };
         self.kept.path = path;
         let broke = self.pace();
-        if path == Path::Works || broke == 1 {
+        if path == Path::Works || broke == 1 || self.dials_pass(path) {
             return;
         }
         // The break is after the last tick in which a quarter passed: a broken path still lets some through. A pace
@@ -289,7 +319,9 @@ impl Learner {
     /// last break it is the key again, used or not: with few relays no round uses half of it, and a line that was bad
     /// for one evening is not slow for good.
     fn raise(&mut self, at_ms: i64) {
-        if (self.kept.learned).is_some_and(|l| at_ms.saturating_sub(l.broke_at_ms) >= KEEP_MS) {
+        // As many ms ahead: the clock was set back.
+        let ends = |l: Learned| at_ms.abs_diff(l.broke_at_ms) >= KEEP_MS.unsigned_abs();
+        if self.kept.learned.is_some_and(ends) {
             self.kept.learned = None;
             self.ticks.clear();
             return;
@@ -408,6 +440,14 @@ mod tests {
         assert_eq!(l.pace(), 1);
         l.round(Path::Works, 2 * DAY - 1);
         assert_eq!(l.pace(), 20);
+        // The break has the time of a clock that was a year ahead, and is right now.
+        let mut l = evening(400 * DAY);
+        l.round(Path::Works, 35 * DAY);
+        assert_eq!(l.pace(), 20);
+        // One hour ahead: the 24 h are 25.
+        let mut l = evening(3_600_000);
+        l.round(Path::Works, 0);
+        assert_eq!(l.pace(), 1);
     }
 
     // Property: what the last probe said is kept beside the pace, whatever caused it: a line that is down breaks no pace,
@@ -434,6 +474,7 @@ mod tests {
     fn dials_that_pass_end_a_break() {
         let mut l = Learner::new(20, true, Kept::default());
         feed(&mut l, 2, 200, 190);
+        feed(&mut l, 1, 200, 12);
         l.broke(Path::Broken, 1);
         feed(&mut l, 1, 0, 0);
         feed(&mut l, 1, 10, 4);
@@ -483,6 +524,7 @@ mod tests {
         l.round(Path::Works, 1);
         assert_eq!(l.pace(), 8, "no open since the change");
         feed(&mut l, 3, 80, 80);
+        feed(&mut l, 1, 80, 5);
         l.broke(Path::Broken, 5);
         assert_eq!(
             l.kept(),
@@ -567,6 +609,53 @@ mod tests {
         assert_eq!(l.pace(), 1);
     }
 
+    // Property: a canary that fails while the dials of both roles pass, as its own relays are down, breaks no pace, at the
+    // end of a round and inside one, however many opens went out; a pace that broke before goes up beside it. The dials to
+    // relays that are down again and again count for nothing where those of collect to the others pass. A path that lets
+    // 12 of 20 through at 2 a second is broken. Source of truth: docs/spec/collect.md#learned-pace, "Down in one step",
+    // by hand.
+    #[test]
+    fn a_canary_that_fails_alone_breaks_no_pace() {
+        let mut l = Learner::new(20, true, Kept::default());
+        for round in 1..=3 {
+            feed(&mut l, TICKS, 200, 190);
+            l.round(Path::Broken, round * 300_000);
+            assert_eq!(l.pace(), 20, "round {round}");
+        }
+        feed(&mut l, 5, 200, 190);
+        l.broke(Path::Broken, 1_000_000);
+        assert_eq!(l.pace(), 20);
+        let dead = |fresh| Opens {
+            fresh: Tried {
+                asked: 40,
+                passed: fresh,
+            },
+            ..tick(200, 110)
+        };
+        for (fresh, pace) in [(38, 20), (20, 1)] {
+            let mut l = Learner::new(20, true, Kept::default());
+            (0..5).for_each(|_| _ = l.tick(dead(fresh)));
+            l.broke(Path::Broken, 1);
+            assert_eq!(l.pace(), pace, "{fresh} of 40");
+        }
+        let learned = Learned {
+            pace: 1,
+            broke: 20,
+            broke_at_ms: 0,
+        };
+        let kept = Kept {
+            learned: Some(learned),
+            ..Kept::default()
+        };
+        let mut l = Learner::new(20, true, kept);
+        feed(&mut l, TICKS, 10, 9);
+        l.round(Path::Broken, 1);
+        assert_eq!(l.pace(), 2);
+        feed(&mut l, TICKS, 20, 12);
+        l.round(Path::Broken, 2);
+        assert_eq!(l.pace(), 1);
+    }
+
     // Property: the count of open connections is the reason after two failed rounds in a row at the lowest pace while
     // they stay open and most new ones fail; not with the line down, not where only the canary fails, and not after a
     // round that passed.
@@ -617,6 +706,16 @@ mod tests {
         assert_eq!(Kept::at(None, 5), Kept::default());
         assert_eq!(Kept::at(Some((5, kept(8))), 5 + DAY - 1), kept(8));
         assert_eq!(Kept::at(Some((5, kept(8))), 5 + DAY), Kept::default());
+        // A census that renewed nothing for 15 min says nothing of the path of now; the pace that it learned stays.
+        let said = Kept {
+            path: Path::Broken,
+            holds: Some(320),
+            ..kept(8)
+        };
+        assert_eq!(Kept::at(Some((5, said)), 5 + 899_999), said);
+        assert_eq!(Kept::at(Some((5, said)), 5 + 900_000), kept(8));
+        // The row has the time of a clock that was ahead.
+        assert_eq!(Kept::at(Some((5 + 2 * DAY, said)), 5), Kept::default());
         // A lower key than what was learned holds, and goes: the path took more than it.
         let mut l = Learner::new(5, true, kept(8));
         feed(&mut l, TICKS, 50, 50);

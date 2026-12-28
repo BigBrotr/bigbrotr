@@ -73,12 +73,15 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<(i64, Kept)>, Error> 
     Ok(Some((unix_ms(get(&r, 0, at)?), kept)))
 }
 
-/// The counts that collect writes into its part of the `governor` row at each tick; `None` before the first.
+/// The counts that collect writes into its part of the `governor` row at each tick; `None` before the first. The row of
+/// one that its operator stopped holds no open socket.
 pub async fn collect_opens(c: &impl GenericClient) -> Result<Option<Opens>, Error> {
     let at = "read the opens of collect";
     let row = c
         .query_opt(
-            "SELECT stages #> '{collect,opens}' FROM governor WHERE id = 1",
+            "SELECT CASE WHEN stages #> '{collect,stopped}' = 'true' \
+                    THEN jsonb_set(stages #> '{collect,opens}', '{live}', '0') ELSE stages #> '{collect,opens}' END \
+             FROM governor WHERE id = 1",
             &[],
         )
         .await

@@ -19,7 +19,7 @@
 //! (`Table::new_connections`). With neither, the table is the budget of its process alone.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
@@ -569,6 +569,8 @@ struct State {
     done: Opens,
     /// The last probe of the path that the table was told, with its time.
     probed: (i64, Path),
+    /// The relays that their last direct dial reached over IPv6: a break of IPv4 alone is none for them.
+    over_v6: HashSet<String>,
 }
 
 /// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
@@ -581,6 +583,10 @@ fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize
 }
 
 impl State {
+    fn has_way(&self, relay: &RelayUrl) -> bool {
+        self.probed.1 == Path::BrokenV4 && self.over_v6.contains(relay.as_str())
+    }
+
     /// A new connection of `relay` goes at `unix_ms`, or with `back` one that never reached it comes back.
     fn changed(&mut self, relay: &RelayUrl, unix_ms: i64, back: bool) {
         let of_relay = self.relays.entry(relay.as_str().to_owned()).or_default();
@@ -868,7 +874,7 @@ impl Table {
         let mut state = self.inner.state();
         let known = state.probed;
         let probed = probed.unwrap_or((known.0, Path::Works));
-        if probed == known || probed.0 < known.0 {
+        if probed == known {
             return;
         }
         state.probed = probed;
@@ -880,8 +886,22 @@ impl Table {
 
     /// The path of the network to `relay`; `None` behind a proxy, and at a host of the user, whose machines need none.
     pub(crate) fn path_to(&self, relay: &RelayUrl) -> Option<Way> {
-        let direct = relay.network() == Network::Clearnet && !self.is_own_host(relay);
-        direct.then(|| self.inner.path.clone())
+        self.on_path(relay).then(|| self.inner.path.clone())
+    }
+
+    /// Whether the new connections to `relay` take the path of the network (`path_to`).
+    pub fn on_path(&self, relay: &RelayUrl) -> bool {
+        relay.network() == Network::Clearnet && !self.is_own_host(relay)
+    }
+
+    /// The gap of the pace now; zero with none.
+    pub fn gap(&self) -> Duration {
+        self.inner.state().pace.unwrap_or_default()
+    }
+
+    /// Whether the path that is down is up for `relay`: IPv4 alone broke, and its last dial reached it over IPv6.
+    pub(crate) fn has_way(&self, relay: &RelayUrl) -> bool {
+        self.inner.state().has_way(relay)
     }
 
     /// The race of a dial to the addresses of `relay` ended with `outcomes`; of a race that was won, that of the winner
@@ -893,11 +913,17 @@ impl Table {
         let passed = |tcp| matches!(tcp, Tcp::Ok | Tcp::PortClosed);
         let mut state = self.inner.state();
         if self.inner.path.is_down() {
-            let v6 = outcomes.v6.is_some_and(passed) && state.probed.1 != Path::BrokenV4;
-            match outcomes.v4.is_some_and(passed) || v6 {
-                true => self.inner.path.works(),
-                false => self.inner.path.failed(),
+            let [v4, v6] = [outcomes.v4, outcomes.v6].map(|tcp| tcp.is_some_and(passed));
+            match (v4, v6) {
+                // It says nothing of IPv4.
+                (false, true) if state.probed.1 == Path::BrokenV4 => {}
+                (false, false) => self.inner.path.failed(),
+                _ => self.inner.path.works(),
             }
+        }
+        match outcomes.v6 {
+            Some(Tcp::Ok) => _ = state.over_v6.insert(relay.as_str().to_owned()),
+            _ => _ = state.over_v6.remove(relay.as_str()),
         }
         let done = &mut state.done;
         if let Some(tcp) = outcomes.v4.filter(|tcp| *tcp != Tcp::NotTried) {
@@ -987,7 +1013,8 @@ impl Table {
         }
         let own = state.own.hold(relay);
         let direct = relay.network() == Network::Clearnet && !own;
-        let waits = state.undialled.contains_key(name) || (direct && self.inner.path.waits());
+        let is_cut = direct && self.inner.path.waits() && !state.has_way(relay);
+        let waits = state.undialled.contains_key(name) || is_cut;
         let kind = Kind::Other;
         let (of_relay, part) = state.pool.leaves(kind);
         let full_ms = state.relays.get(name).map_or(0, |b| b.full_ms);
@@ -1894,11 +1921,19 @@ mod tests {
         table.path(Some((10, Path::Broken)));
         assert!(!way.is_down(), "the probe of before");
 
+        // IPv4 alone broke: a relay that answered over IPv6 is asked, until it answers there no more; the others wait.
+        let b = &url("wss://b.example.com");
         table.path(Some((11, Path::BrokenV4)));
+        assert!(!waits(a) && waits(b));
         race(None, Some(Tcp::Ok));
+        assert!(!waits(a) && waits(b) && way.is_down());
+        race(None, Some(Tcp::Timeout));
         assert!(waits(a));
         race(Some(Tcp::PortClosed), None);
-        assert!(!waits(a));
+        assert!(!waits(a) && !waits(b));
+        // The clock of the census was set back meanwhile.
+        table.path(Some((9, Path::Broken)));
+        assert!(waits(a));
         table.path(Some((12, Path::Broken)));
         table.path(Some((13, Path::Works)));
         assert!(!waits(a));

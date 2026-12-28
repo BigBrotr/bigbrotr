@@ -48,7 +48,14 @@ async fn path_rows() {
     ] {
         c.keep_path(kept, t(DAY_START)).await.unwrap();
         assert_eq!(path_pace::read(pg).await.unwrap(), Some((at_ms, kept)));
-        assert_eq!(c.path(at_ms + DAY_MS - 1).await.unwrap(), kept);
+        assert_eq!(c.path(at_ms + 899_999).await.unwrap(), kept);
+        // What the probe said of the path counts for three rounds, the pace for a day.
+        let pace = Kept {
+            learned: kept.learned,
+            ..Kept::default()
+        };
+        assert_eq!(c.path(at_ms + 900_000).await.unwrap(), pace);
+        assert_eq!(c.path(at_ms + DAY_MS - 1).await.unwrap(), pace);
         assert_eq!(c.path(at_ms + DAY_MS).await.unwrap(), Kept::default());
         assert_eq!(dump(pg, "path_pace").await.len(), 1);
     }
@@ -87,6 +94,14 @@ async fn opens_of_collect() {
         (
             serde_json::json!({"collect": {"opens": opens}}),
             Some(opens),
+        ),
+        (
+            serde_json::json!({"collect": {"stopped": false, "opens": opens}}),
+            Some(opens),
+        ),
+        (
+            serde_json::json!({"collect": {"stopped": true, "opens": opens}}),
+            Some(Opens { live: 0, ..opens }),
         ),
         (
             serde_json::json!({"collect": {"opens": {"turns": 1}}}),

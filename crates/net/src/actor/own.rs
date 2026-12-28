@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_core::url::RelayUrl;
 
 use super::Shared;
+use crate::addr::Table;
 use crate::auth::Identity;
 use crate::way::Way;
 
@@ -28,6 +29,8 @@ pub(super) struct Own {
     proxy: Option<Way>,
     /// `None`: the way to the relay is not that of the new connections of the network.
     path: Option<Way>,
+    table: Table,
+    url: RelayUrl,
     identity: Option<Identity>,
     /// The relay refused a read whose `AUTH` the clock kept from going out.
     unsigned: Arc<AtomicBool>,
@@ -38,6 +41,8 @@ impl Own {
         Self {
             proxy: shared.guard.route(url).map(|route| route.way().clone()),
             path: shared.table.path_to(url),
+            table: shared.table.clone(),
+            url: url.clone(),
             identity: shared.auth.clone(),
             unsigned: Arc::default(),
         }
@@ -58,7 +63,7 @@ impl Own {
         if down(&self.proxy) {
             return Some(OwnFault::Proxy);
         }
-        if down(&self.path) {
+        if down(&self.path) && !self.table.has_way(&self.url) {
             return Some(OwnFault::Path);
         }
         let clock = !self.may_sign() && self.unsigned.load(Ordering::Relaxed);

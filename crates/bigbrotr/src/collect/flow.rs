@@ -1015,6 +1015,7 @@ impl Flow {
             map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
             opens: self.summary.table.opens(),
+            gap: self.summary.table.gap(),
         }
     }
 }

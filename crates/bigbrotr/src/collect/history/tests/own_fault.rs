@@ -112,8 +112,9 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
 }
 
 // Property: while the network of the host takes no new connection, a relay that no dial reaches waits for nothing of its
-// own, after a session and after a probe; once a probe of the census passes, the same failure is its own. Source of
-// truth: a name that has no address, for both; docs/spec/collect.md#broken-path.
+// own, after a session and after a probe; once a probe of the census passes, the same failure is its own. The 2 h of a
+// break after it are no time of its run: the next failure waits seconds, not an hour. Source of truth: a name that has no
+// address, for both; docs/spec/collect.md#broken-path and #backoff.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_broken_path_moves_no_ladder() {
     let db = TempDb::new().await;
@@ -126,6 +127,14 @@ async fn a_broken_path_moves_no_ladder() {
         let got = fails(&mut runner, &mut reports, id).await;
         assert_eq!(got, (Status::Interrupted, waits), "{path:?}");
     }
+    let later = START_S + 7_200;
+    runner.parts.table.path(Some((2, Path::Broken)));
+    runner.setup.clock = Arc::new(move || UNIX_EPOCH + Duration::from_secs(later));
+    runner.time_goes_on();
+    runner.parts.table.path(None);
+    runner.probed(id, None).await;
+    assert_eq!(runner.unreached.failures(id), 2);
+    assert!(!runner.unreached.waits(id, (later + 5) * 1_000));
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }

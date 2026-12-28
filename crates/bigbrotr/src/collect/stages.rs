@@ -133,8 +133,9 @@ pub(super) struct Reading {
     pub(super) map_entries: Option<u64>,
     /// The verify pool of the actors.
     pub(super) verify: Option<Worked>,
-    /// The counts of the dials (`Table::opens`).
+    /// The counts of the dials (`Table::opens`), and the gap of the pace now, which the census can have made longer.
     pub(super) opens: Opens,
+    pub(super) gap: Duration,
 }
 
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
@@ -268,8 +269,8 @@ impl Run {
     }
 
     /// The seconds until each of the `waiting` relays has had its first dial: at the rate since the first tick that saw
-    /// them wait, as a relay can take two turns of the pace and history takes some too; before one of them went, at one
-    /// relay each `gap`.
+    /// them wait, as a relay can take two turns of the pace and history takes some too; before one of them went, and since
+    /// the pace got slower than that rate, at one relay each `gap`.
     fn first_dial_s(&mut self, at_ms: i64, waiting: u32, gap: Duration) -> Option<u32> {
         if waiting == 0 {
             self.first_dials = None;
@@ -278,10 +279,11 @@ impl Run {
         // More than at the first tick: collect started more relays since.
         let begun = self.first_dials.filter(|(_, most)| waiting <= *most);
         let (from_ms, most) = *self.first_dials.insert(begun.unwrap_or((at_ms, waiting)));
-        let each_ms = match (at_ms - from_ms, most - waiting) {
+        let measured_ms = match (at_ms - from_ms, most - waiting) {
             (ms, gone) if ms > 0 && gone > 0 => float(lag(from_ms, at_ms)) / f64::from(gone),
-            _ => gap.as_secs_f64() * 1000.0,
+            _ => 0.0,
         };
+        let each_ms = measured_ms.max(gap.as_secs_f64() * 1000.0);
         let left = Duration::try_from_secs_f64(f64::from(waiting) * each_ms / 1000.0);
         Some(left.map_or(u32::MAX, |left| {
             u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1)
@@ -637,7 +639,7 @@ impl Tally {
         // Copies and bodies of the minute, over its part since the start.
         let per_s = window_s(MINUTE_MS);
         let s = reading.seen.states;
-        let gap = t.gap;
+        let gap = t.gap.max(reading.gap);
         let first_dial_s = t.run.first_dial_s(at_ms, s.first_dial, gap);
         // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
         let mut holding: BTreeSet<&str> = t.run.holding.iter().map(String::as_str).collect();
@@ -668,7 +670,7 @@ impl Tally {
             no_other: reading.seen.no_other,
             auth_clock_off_s: t.clock_off_s,
             opens: Opens {
-                live: s.connected,
+                live: reading.seen.on_path,
                 ..reading.opens
             },
             relays: CollectRelays {
@@ -1018,6 +1020,11 @@ mod tests {
                 "{at_ms} {waiting}"
             );
         }
+        // The network broke after 40 s at one each 67 ms, and carries one each 1,334 ms now.
+        let mut run = Run::default();
+        assert_eq!(run.first_dial_s(0, 1_812, gap), Some(121));
+        let slower = Duration::from_millis(1_334);
+        assert_eq!(run.first_dial_s(40_000, 1_212, slower), Some(1_616));
         let slow = Duration::from_secs(3_600);
         assert_eq!(
             Run::default().first_dial_s(0, u32::MAX, slow),

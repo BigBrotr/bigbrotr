@@ -468,10 +468,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     self.socket(SocketState::Backoff, None);
                     let failures = self.failures;
                     self.ctx.note(|s| s.attempts = failures);
+                    let from = self.ctx.shared.clock.now();
                     tokio::select! {
-                        () = self.ctx.own.over(fault) => continue,
+                        () = self.ctx.own.over(fault) => {}
                         () = stop_signal(&mut self.stopped) => return,
                     }
+                    // The relay did not fail in that time: a run of failures goes on where it stood.
+                    let lost = self.ctx.shared.clock.now().saturating_sub(from);
+                    self.first_failure = self.first_failure.map(|first| first + lost);
+                    continue;
                 }
                 After::Violation => {
                     self.violations = self.violations.saturating_add(1);

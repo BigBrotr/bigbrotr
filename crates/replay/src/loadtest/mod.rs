@@ -2390,6 +2390,7 @@ mod tests {
                     collection: Some((1_797_588_160_000, 3_990_000_000)),
                     credit_zero_tick: Some(1_797_588_105_000),
                     credit_zero_ticks: Some(1),
+                    live_lost_at_history: Some(0),
                     live_held_at_guard: Some(0),
                     live_before: 1984,
                 },
@@ -2466,7 +2467,7 @@ mod tests {
             "history guard at 1797588100000 ms, free 4.99 GB",
             "collection guard at 1797588160000 ms, free 3.99 GB",
             "credit 0 at tick 1797588105000 ms (1 ticks)",
-            "live subscriptions 1984 before, 0 held at a guard",
+            "live subscriptions 1984 before, 0 lost at the history guard, 0 held at the collection guard",
             "0 inserts rejected",
             "freed 2.50 GB",
             "resume 12.5 s",
@@ -2475,6 +2476,16 @@ mod tests {
             assert!(md.contains(part), "{part:?} not in {md}");
         }
 
+        // The history guard closes no live subscription.
+        seven.facts.judged.live_lost_at_history = Some(1);
+        seven.measures = Ok(row7::measures(&seven.facts));
+        let (_, md, passed) = rendered_rows(&[], None, None, Some(&seven), &[7]);
+        assert_eq!(passed, 0, "{md}");
+        assert!(
+            md.contains("FAIL   live_lost_at_history 1 against 0"),
+            "{md}"
+        );
+        seven.facts.judged.live_lost_at_history = Some(0);
         seven.facts.inserts_rejected = 1;
         seven.measures = Ok(row7::measures(&seven.facts));
         let failed = Some(row6::Row6 {

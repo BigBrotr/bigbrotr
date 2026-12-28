@@ -534,7 +534,7 @@ impl Runner {
                 _ = tick.tick(), if stop.is_empty() => self.step().await,
                 Ok(()) = self.parts.wake.changed(), if history && stop.is_empty() => self.step().await,
                 () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
-                    self.now = (self.setup.clock)();
+                    self.time_goes_on();
                     self.plan_again().await;
                 }
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
@@ -579,8 +579,8 @@ impl Runner {
         while let Ok(acked) = self.parts.acked.try_recv() {
             self.acknowledged(acked);
         }
-        let now = (self.setup.clock)();
-        self.now = now;
+        self.time_goes_on();
+        let now = self.now;
         let at = now_ms();
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
@@ -594,6 +594,17 @@ impl Runner {
         };
         self.plan_again().await;
         self.refetch().await;
+    }
+
+    /// It is now. What passed is no time of the failures of a relay that a fault of this installation holds.
+    fn time_goes_on(&mut self) {
+        let now = (self.setup.clock)();
+        let passed = now.duration_since(self.now).unwrap_or_default();
+        self.now = now;
+        let actors = read_actors(&self.parts.actors);
+        let held = |r| actors.get(&r).is_some_and(|a| a.own_fault().is_some());
+        self.ladder.lost(passed, held);
+        self.unreached.lost(passed, held);
     }
 
     /// One plan at `now`, on the probe fields of the last step: a relay whose session ended goes on with no wait for the

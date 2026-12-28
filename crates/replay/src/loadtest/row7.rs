@@ -110,8 +110,12 @@ pub struct Judged {
     /// and with no such tick: a count of the ticks read would be a lower bound, which passes "at most 2" when the
     /// governor wrote fewer than 2 ticks after the guard started, so the row gets no measure and does not pass.
     pub credit_zero_ticks: Option<u64>,
+    /// The relays of `live_before` that had no live subscription from `GRACE_MS` after the history guard started to the
+    /// collection guard, by the reading with the most: a relay that opens again after a stall is no loss. `None` with no
+    /// such reading.
+    pub live_lost_at_history: Option<u64>,
     /// The most relays that held a live subscription at one reading from `GRACE_MS` after the collection guard started
-    /// to its end; the history guard closes none. `None` with no such reading.
+    /// to its end. `None` with no such reading.
     pub live_held_at_guard: Option<u64>,
     /// The relays with a live subscription at the last reading before the history guard.
     pub live_before: u64,
@@ -198,6 +202,10 @@ pub fn judge(readings: &[Reading], g: &Guards) -> Judged {
             last = Some(tick);
         }
         judged.credit_zero_ticks = judged.credit_zero_tick.map(|_| ticks);
+        let to = judged.collection.map_or(u64::MAX, |(to, _)| to);
+        let past = |r: &&Reading| (at + GRACE_MS..to).contains(&r.ms);
+        let open = readings.iter().filter(past).map(|r| r.open).max();
+        judged.live_lost_at_history = open.map(|open| judged.live_before.saturating_sub(open));
     }
     let inside = |ms: u64| {
         collection
@@ -269,6 +277,9 @@ pub fn measures(f: &Facts) -> Vec<(&'static str, f64)> {
     ];
     if let Some(n) = j.credit_zero_ticks {
         out.push(("credit_zero_ticks", float(n)));
+    }
+    if let Some(n) = j.live_lost_at_history {
+        out.push(("live_lost_at_history", float(n)));
     }
     if let Some(n) = j.live_held_at_guard {
         out.push(("live_held_at_guard", float(n)));
@@ -813,12 +824,14 @@ pub fn report_line(ran: &Ran) -> String {
     );
     let _ = write!(
         s,
-        " · credit 0 {} · live subscriptions {} before, {} held at a guard · {} inserts rejected · {} · freed {:.2} GB · resume {}",
+        " · credit 0 {} · live subscriptions {} before, {} lost at the history guard, {} held at the collection guard · {} inserts rejected · {} · freed {:.2} GB · resume {}",
         j.credit_zero_tick.map_or("never".to_owned(), |t| format!(
             "at tick {t} ms ({} ticks)",
             j.credit_zero_ticks.unwrap_or(0)
         )),
         j.live_before,
+        j.live_lost_at_history
+            .map_or("—".to_owned(), |n| n.to_string()),
         j.live_held_at_guard
             .map_or("—".to_owned(), |n| n.to_string()),
         f.inserts_rejected,
@@ -912,6 +925,8 @@ mod tests {
                 collection: Some((24_000, 3_900_000_000)),
                 credit_zero_tick: Some(14_000),
                 credit_zero_ticks: Some(2),
+                // 9 of 10 at 22 s and 23 s, past the grace of the history guard.
+                live_lost_at_history: Some(1),
                 live_held_at_guard: Some(2),
                 live_before: 10,
             }
@@ -934,6 +949,7 @@ mod tests {
                 volume_bytes: VOLUME_BYTES,
                 judged: Judged {
                     collection: Some((2_000, 3_900_000_000)),
+                    live_lost_at_history: Some(0),
                     live_held_at_guard: Some(0),
                     ..j
                 },
@@ -1023,6 +1039,7 @@ mod tests {
             volume_bytes: VOLUME_BYTES,
             judged: Judged {
                 collection: Some((2_000, 3_900_000_000)),
+                live_lost_at_history: Some(0),
                 live_held_at_guard: Some(0),
                 ..judge(&unseen, &g)
             },

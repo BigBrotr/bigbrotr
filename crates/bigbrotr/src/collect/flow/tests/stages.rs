@@ -5,6 +5,7 @@
 use std::io::BufRead;
 
 use bigbrotr_core::doc::CollectRelays;
+use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_net::addr::LIVE_SOCKETS;
 use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
@@ -213,6 +214,14 @@ async fn relay_counts_from_rows() {
     assert_eq!(c.stages.sockets.live, c.relays.live);
     // The gauge of the tick: the one relay beyond the live sockets of the shared address.
     assert_eq!(role.gauges.relays_without_live.get(), 1);
+    // What a full network holds are the live sockets on its path: none at a host of the user.
+    let rows = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let on_path = async || rows.collect_opens().await.unwrap().unwrap().live;
+    assert_eq!(on_path().await, c.relays.live);
+    let own = OwnHosts::new((0..n).map(|i| format!("h{i}.replay.test")));
+    role.shared.table.own_hosts(own);
+    role.tick(at + Duration::from_secs(10)).await;
+    assert_eq!(on_path().await, 0);
     role.stop().await;
     drop(silent);
 }

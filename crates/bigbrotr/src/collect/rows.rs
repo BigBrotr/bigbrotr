@@ -469,6 +469,8 @@ impl Board {
 pub(super) struct Seen {
     /// The relays by socket state, as the rows of the tick hold them.
     pub(super) states: States,
+    /// Of the live sockets those on the path of the network (`Table::on_path`), which a full network counts.
+    pub(super) on_path: u32,
     /// The hosts of the relays, and those of them whose refusal pause runs.
     pub(super) hosts: BTreeSet<String>,
     pub(super) paused: BTreeSet<String>,
@@ -718,6 +720,9 @@ impl Rows {
                 seen.requests += 1;
             }
             if let Some(url) = self.board.url(*relay) {
+                if socket == Socket::Connected.as_str() && self.table.on_path(&url) {
+                    seen.on_path += 1;
+                }
                 if self.table.paused(&url).is_some() {
                     seen.paused.insert(url.host().to_owned());
                 }

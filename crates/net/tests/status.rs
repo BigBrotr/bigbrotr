@@ -112,6 +112,29 @@ mod status {
         assert_eq!(s.last_error, Some(CheckReason::NoName.into()));
     }
 
+    /// Property: the time in which the network takes no new connection is no time of the run of failures: a relay that failed
+    /// once before the probe said so, and once after 2 h of that, waits 4 s, not the hour of a relay that fails for 2 h.
+    /// Source of truth: the ladder of docs/spec/collect.md#backoff (2 s, doubling in the first hour), with its spread of
+    /// 20%, and #own-fault ("it moves no wait of the relay"); the lookups that the resolver saw.
+    #[tokio::test(start_paused = true)]
+    async fn the_time_of_a_broken_path_is_not_that_of_the_relay() {
+        let mut run = spawn(None, None);
+        run.lookups.recv().await.unwrap();
+        settle().await;
+        assert_eq!(run.actor.status().failed_run, 1);
+        run.table.path(Some((1, Path::Broken)));
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(7_200) {
+            run.lookups.recv().await.unwrap();
+        }
+        run.table.path(None);
+        let last = run.lookups.recv().await.unwrap();
+        settle().await;
+        assert_eq!(run.actor.status().failed_run, 2);
+        let wait = run.lookups.recv().await.unwrap() - last;
+        assert!(wait <= Duration::from_millis(4_801), "{wait:?}");
+    }
+
     /// A relay that answers: the socket is `connected`, the outcome `answered`, the bucket full before the first
     /// event, and the live time is the time of its last pushed event (the push log of the replay relay).
     async fn answers() {
