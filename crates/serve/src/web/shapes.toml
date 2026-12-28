@@ -216,7 +216,7 @@ routes = ["/coverage", "/v1/coverage"]
 ask = "/coverage"
 document = "coverage"
 [page.on]
-"monitor only" = { says = ["not collected"] }
+"monitor only" = { says = ["This installation reads no relay"] }
 "imported" = { says = ["This installation reads no relay"] }
 
 [[page]]
@@ -261,6 +261,7 @@ routes = ["/authors/{pubkey}", "/v1/authors/{pubkey}"]
 ask = "/authors/{author}"
 document = "author"
 [page.on]
+"monitor only" = { answers = 404, refused = "not-found" }
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
@@ -278,8 +279,8 @@ routes = ["/stats", "/v1/stats"]
 ask = "/stats"
 document = "stats"
 [page.on]
-"provenance off" = { missing = ["not_recorded"] }
-"monitor only" = { missing = ["not_collected"] }
+"provenance off" = { unprinted = ["not_recorded"] }
+"monitor only" = { unprinted = ["not_collected"] }
 
 [[page]]
 routes = ["/stats/summary", "/v1/stats/summary"]

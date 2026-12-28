@@ -112,14 +112,19 @@ pub(super) async fn coverage(
         (months, relays) => (months?, relays?, None),
     };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
-    let (so_far, collects) = if months.iter().chain(&relays).any(is_counted) {
-        (None, true)
-    } else {
-        // the months are counted once a day: before the first time the status says how far history is
-        let status = app.installation.status().await.ok();
-        let roles = q.collection().await?.roles;
-        (status, roles.contains(&CollectionRole::Collect))
+    let has_rows = |doc: &CoverageDoc| match &doc.items {
+        CoverageItems::Relays(relays) => !relays.is_empty(),
+        CoverageItems::Months(months) => !months.is_empty(),
     };
+    // the months are counted once a day: before the first time the status says how far history is
+    let so_far = if months.iter().chain(&relays).any(is_counted) {
+        None
+    } else {
+        app.installation.status().await.ok()
+    };
+    // what an earlier collect asked stays here
+    let collects = months.iter().chain(&relays).any(has_rows)
+        || (q.collection().await?.roles).contains(&CollectionRole::Collect);
     let base = visit.page("Coverage");
     let lists = Lists {
         of_page,

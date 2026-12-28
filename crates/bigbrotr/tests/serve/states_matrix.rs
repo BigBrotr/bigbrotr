@@ -252,14 +252,16 @@ async fn reads(name: &str) {
                     .as_str()
                     .is_some_and(|t| t.ends_with(refused.as_str())) =>
             {
-                // the time that is left goes on between the two
+                // the command says of a number that is not counted yet when it comes, and of a thing that is not here
+                // that it is not found; the time that is left goes on between the two answers
                 let detail = doc["detail"].as_str().unwrap();
-                let detail = detail.split(", in ").next().unwrap();
-                if !format!("{out}{err}").contains(detail) {
-                    fails(
-                        &of,
-                        format!("the command does not say {detail:?}: {out}{err}"),
-                    );
+                let detail = detail.split(", in ").next().unwrap().to_lowercase();
+                let is_told = match exit {
+                    Some(0) => out.to_lowercase().contains(&detail),
+                    other => other == Some(4),
+                };
+                if !is_told {
+                    fails(&of, format!("the command ends with {exit:?}: {out}{err}"));
                 }
             }
             _ => fails(
