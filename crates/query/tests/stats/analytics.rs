@@ -1,6 +1,10 @@
 //! The five questions on what relays give and keep (docs/spec/statistics.md#v08), on tables written by hand. The tests
 //! of the jobs fill the same tables from a record.
 
+use bigbrotr_core::PubKey;
+use bigbrotr_store::ops::prune::Month;
+
+use super::common::bodies;
 use super::*;
 
 /// Events of `arrival_spread`: month, kind, band, bucket, insert day, events.
@@ -463,6 +467,52 @@ async fn analytics_read_parameters() {
         (&item["stated_limit"], &item["missing"]),
         (&Value::Null, &json!({"stated_limit": "not_measured"}))
     );
+}
+
+// Property: an author with no stored event, because `keep` took the months, is removed by name all the same: the dry run
+// and the removal say that no event is stored, `prune_log` has the row, and from then on the answer does not name the
+// author. The same removal again has its own row and says when the first was. Source of truth:
+// docs/spec/data.md#stays-removed; the cell of the author that `fill` writes.
+#[tokio::test]
+async fn an_author_whose_months_went_is_removed() {
+    let db = world().await;
+    let q = query(&db).await;
+    let gone = "aa".repeat(32);
+    let of = |byte: &str| format!("unhex(repeat('{byte}', 32))");
+    // `keep` leaves the 3 newest months that the record holds
+    for (month, author) in [("08", "aa"), ("09", "dd"), ("10", "dd"), ("11", "dd")] {
+        let at = format!("toUnixTimestamp('2026-{month}-10 12:00:00', 'UTC') + number");
+        bodies(&db, month, 2, ["1", &of(author), &at, "[]"]).await;
+    }
+    let named = async || {
+        let doc = whole(&db, &q, "selective-absence --month 2026-11").await;
+        let told = item(&doc, "2026-11", B, 1)["authors_standing_out"].clone();
+        (rows(&doc["authors"], &["author"]), told)
+    };
+    let kept = prune::keep(db.store(), Month::parse("2026-08").unwrap()).await;
+    assert_eq!(kept.unwrap().rows, 2);
+    let before = (json!([[gone]]), json!(1));
+    assert_eq!(named().await, before);
+
+    let action = Action::Author(PubKey([0xaa; 32]));
+    let name = action.name();
+    let removal = async |dry_run: bool| {
+        let doc = prune::apply(db.store(), action.clone(), Some(&name), dry_run).await;
+        doc.unwrap()
+    };
+    let plan = removal(true).await;
+    assert_eq!((plan.events, plan.id), (Some(0), None));
+    assert_eq!(named().await, before);
+    let done = removal(false).await;
+    assert_eq!((done.events, done.rows, done.id), (Some(0), 0, Some(2)));
+    assert_eq!(named().await, (json!([]), json!(0)));
+    let again = removal(false).await;
+    let at =
+        "SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL WHERE what = 'author' ORDER BY id";
+    let at: Vec<i64> = db.clickhouse().query(at).fetch_all().await.unwrap();
+    assert_eq!((again.id, again.removed_at_ms), (Some(3), Some(at[0])));
+    assert_eq!(at.len(), 2);
+    assert_eq!(named().await, (json!([]), json!(0)));
 }
 
 // Property: a page of selective absence holds 1,000 cells of authors at most: it ends before the item whose cells do not

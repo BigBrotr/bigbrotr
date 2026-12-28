@@ -14,7 +14,7 @@ tags     40 tags: d
          1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…, d
          2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx… … 37
          more
-marks    no request of its author to delete it
+marks    no stored request of its author to delete it
 
 on 100 of the author's 120 write relays · 5 unknown
   their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at

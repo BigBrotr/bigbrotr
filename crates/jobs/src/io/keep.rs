@@ -14,7 +14,7 @@ use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::LOCATORS;
-use bigbrotr_store::ops::prune::{self, History, Kept, Month, statistics};
+use bigbrotr_store::ops::prune::{self, Goes, Kept, Month, statistics};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
@@ -328,6 +328,8 @@ struct Record {
     end: u32,
     /// The bytes on disk of all tables.
     bytes: u64,
+    /// The bytes on disk of the months that never go.
+    newest_bytes: u64,
 }
 
 impl Record {
@@ -355,20 +357,18 @@ impl Record {
             newest,
             end,
             bytes: partitions.iter().map(|p| p.bytes).sum(),
+            newest_bytes: (prune::month_bytes(store).await?.into_iter())
+                .filter(|(m, _)| number(m.value()) >= newest)
+                .map(|(_, bytes)| bytes)
+                .sum(),
         })
-    }
-
-    /// The bytes of the months that never go.
-    async fn newest_bytes(&self, store: &Store) -> Result<u64, Error> {
-        let before = bytes_before(store, self.newest.max(FIRST)).await?;
-        Ok(bytes_before(store, END).await?.saturating_sub(before))
     }
 }
 
-/// The months that go by a duration, the first one in front, and the plan without them. A month goes when all of it is
-/// older than the duration, whatever it holds, the oldest first. A month that came back goes only when none of these is
-/// left, the largest first, and not while it is small: events of a removed month arrive again, live, at any time, so the
-/// removals would never end.
+/// The months that go by a duration, the first one in front, and the plan without them. A month of the history goes when
+/// all of it is older than the duration, however little it holds, the oldest first. One that came back, or that holds
+/// only what history asks below its bottom (docs/spec/collect.md#present-state), goes only when none of these is left,
+/// the largest first, and not while it is small: such events arrive at any time, so the removals would never end.
 async fn by_duration(
     job: Job<'_>,
     record: &Record,
@@ -383,15 +383,16 @@ async fn by_duration(
     };
     if !old.is_empty() {
         let removed = run::removed(job, FROM_EVENTS).await?;
-        let (back, due): (Vec<u32>, Vec<u32>) = old
-            .iter()
-            .partition(|&&m| removed.iter().any(|&(value, _)| number(value) == m));
+        let goes = goes(job.store, &old).await?;
+        let is_back = |m| removed.iter().any(|&(value, _)| number(value) == m);
+        let due = goes.iter().filter(|&(&m, of)| of.is_history && !is_back(m));
+        let due: Vec<u32> = due.map(|(&m, _)| m).collect();
         if !due.is_empty() {
             return Ok((due, plan));
         }
-        let mut large = large(job.store, &back, record.newest_bytes(job.store).await?).await?;
+        let mut large = large(&goes, record.newest_bytes);
         if !large.is_empty() {
-            large.sort_unstable_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+            large.sort_unstable_by_key(|(_, of)| std::cmp::Reverse(of.bytes));
             return Ok((large.into_iter().map(|(m, _)| m).collect(), plan));
         }
     }
@@ -407,7 +408,7 @@ async fn by_duration(
 /// round removed it before or not: with these months first, one a day, the disk fills before a month goes that frees
 /// space. A month takes its rows out of the locators too, with the rebuild that its removal queues.
 async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, Plan), Error> {
-    let newest = record.newest_bytes(job.store).await?;
+    let newest = record.newest_bytes;
     let locators = Locators::read(job).await?;
     // Under a disk guard no rebuild starts (docs/spec/flow.md#disk): with these bytes as gone no month would go, and the
     // guard would stay.
@@ -421,12 +422,13 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
     let mut go = Vec::new();
     if left > size && newest <= size {
         let old = record.held.iter().copied().filter(|&m| m < record.newest);
-        for (m, bytes) in large(job.store, &old.collect::<Vec<_>>(), newest).await? {
+        let goes = goes(job.store, &old.collect::<Vec<_>>()).await?;
+        for (m, of) in large(&goes, newest) {
             if left <= size {
                 break;
             }
             go.push(m);
-            left = left.saturating_sub(bytes).saturating_sub(locators.of(m));
+            left = (left.saturating_sub(of.bytes)).saturating_sub(locators.of(of.events));
         }
     }
     let first_kept = record.held.iter().find(|&m| go.last() < Some(m));
@@ -443,8 +445,8 @@ async fn by_size(job: Job<'_>, record: &Record, size: u64) -> Result<(Vec<u32>, 
 /// The locators that a removal queues for a rebuild, beside the events of the record (docs/spec/data.md#locators).
 /// `by_arrival` is none of them: it keeps the rows of a removed month.
 struct Locators {
-    /// The rows of `events` by month; those of the overflow partitions under 0.
-    events: BTreeMap<u32, u64>,
+    /// The rows of `events`.
+    events: u64,
     /// The bytes for the events of the record.
     live: u64,
     /// The bytes for events that it no longer holds: a removed month stays in a locator until its rebuild.
@@ -453,29 +455,26 @@ struct Locators {
 
 impl Locators {
     async fn read(job: Job<'_>) -> Result<Locators, Error> {
-        const SQL: &str = "SELECT table, partition_id, rows, bytes_on_disk FROM system.parts \
+        const SQL: &str = "SELECT table, rows, bytes_on_disk FROM system.parts \
                            WHERE active AND database = currentDatabase() AND has({tables:Array(String)}, table)";
         let names = LOCATORS.map(Locator::as_str);
         let tables = [&names[..], &["events"]].concat();
-        let parts: Vec<(String, String, u64, u64)> =
+        let parts: Vec<(String, u64, u64)> =
             run::read(job, SQL, &[("tables", tables.into())], "keep").await?;
-        let mut events = BTreeMap::new();
+        let mut events = 0;
         let mut held = names.map(|name| (name, 0, 0));
-        for (table, partition, rows, bytes) in parts {
+        for (table, rows, bytes) in parts {
             if let Some(locator) = held.iter_mut().find(|l| l.0 == table) {
                 locator.1 += rows;
                 locator.2 += bytes;
             } else {
-                *events
-                    .entry(number(partition.parse().unwrap_or(0)))
-                    .or_default() += rows;
+                events += rows;
             }
         }
         // Each locator but `tags` has one row per event, so its rows above those of `events` are dead. `tags` has any
         // number of rows per event, so it counts as the one of the others with the most dead rows.
         let tags = Locator::Tags.as_str();
         let most = held.iter().filter(|l| l.0 != tags).map(|l| l.1).max();
-        let stored = events.values().sum();
         let (mut live, mut dead) = (0, 0);
         for (name, rows, bytes) in held {
             let rows = if name == tags {
@@ -483,17 +482,16 @@ impl Locators {
             } else {
                 rows
             };
-            let of_events = part(bytes, stored, rows.max(stored));
+            let of_events = part(bytes, events, rows.max(events));
             live += of_events;
             dead += bytes - of_events;
         }
         Ok(Locators { events, live, dead })
     }
 
-    /// The bytes that the rebuild frees after the removal of `month`: its part of the events.
-    fn of(&self, month: u32) -> u64 {
-        let rows = self.events.get(&month).copied().unwrap_or(0);
-        part(self.live, rows, self.events.values().sum())
+    /// The bytes that the rebuild frees after a removal of `rows` events: their part of all.
+    fn of(&self, rows: u64) -> u64 {
+        part(self.live, rows, self.events)
     }
 }
 
@@ -503,17 +501,23 @@ fn part(bytes: u64, n: u64, of: u64) -> u64 {
     u64::try_from(part).unwrap_or(bytes)
 }
 
-/// The months of `months` that are not small beside the bytes of the newest ones, each with its bytes.
-async fn large(store: &Store, months: &[u32], newest: u64) -> Result<Vec<(u32, u64)>, Error> {
-    let mut large = Vec::new();
-    for &m in months {
-        let before = bytes_before(store, m).await?;
-        let bytes = bytes_before(store, m + 1).await?.saturating_sub(before);
-        if bytes >= newest / SMALL {
-            large.push((m, bytes));
-        }
-    }
-    Ok(large)
+/// What a removal takes of each of `months`, by number. A month of which nothing goes is not there.
+async fn goes(store: &Store, months: &[u32]) -> Result<BTreeMap<u32, Goes>, Error> {
+    let months: Vec<Month> = (months.iter())
+        .map(|&m| month(m))
+        .collect::<Result<_, _>>()?;
+    let goes = prune::goes(store, &months).await?;
+    Ok((goes.into_iter())
+        .map(|(m, of)| (number(m.value()), of))
+        .collect())
+}
+
+/// The months of `goes` whose bytes are not small beside those of the newest ones, oldest first.
+fn large(goes: &BTreeMap<u32, Goes>, newest: u64) -> Vec<(u32, Goes)> {
+    let large = |(_, of): &(&u32, &Goes)| of.bytes >= newest / SMALL;
+    (goes.iter().filter(large))
+        .map(|(&m, &of)| (m, of))
+        .collect()
 }
 
 /// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
@@ -538,13 +542,6 @@ async fn reached(store: &Store, held: &[u32]) -> Result<Vec<u32>, bigbrotr_store
         }
     }
     Ok(reached)
-}
-
-/// The bytes on disk that go with every month before `m` and with the partition before 2020: the plan of `prune
-/// --before`, so the tables of a month have one list, that of the prune.
-async fn bytes_before(store: &Store, m: u32) -> Result<u64, Error> {
-    let plan = prune::before(store, month(m)?, History::LiveOnly, None, true).await?;
-    Ok(plan.bytes)
 }
 
 /// The end of the 24 h that `oldest` is announced for from the day on which all of it is older than `n` months; `None`

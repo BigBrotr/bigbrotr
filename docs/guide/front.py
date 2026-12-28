@@ -15,12 +15,10 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 import guide
 
-# The address of the site that every text of the project names. GitHub Pages serves the site there after #784.
-HOME = "https://bigbrotr.com/"
 POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
-PART = re.compile(r"^<!-- (example|picture|screen|posts)(?:: (.+?))? -->$", re.M)
+PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
 DEMO = re.compile(r"<!-- with a demo -->\n(.*?)<!-- with no demo -->\n(.*?)<!-- end of the demo -->\n", re.S)
 BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
 # The list of a landing page has this many posts.
@@ -88,16 +86,16 @@ def post_list(found, up):
 
 
 def feed(found, url):
-    """The Atom feed of the posts. The id of an entry is its address at the domain of the project, so that a reader gets
-    no post again when the site moves there."""
+    """The Atom feed of the posts. The id of an entry is its address at the domain of the project, so that a build for
+    another address gives a reader no post again."""
     e = html.escape
     out = ['<?xml version="1.0" encoding="utf-8"?>', '<feed xmlns="http://www.w3.org/2005/Atom">',
-           "<title>BigBrotr blog</title>", "<id>%sblog/</id>" % HOME, '<link href="%sblog/"/>' % url,
+           "<title>BigBrotr blog</title>", "<id>%sblog/</id>" % guide.URL, '<link href="%sblog/"/>' % url,
            '<link rel="self" href="%sblog/atom.xml"/>' % url, "<author><name>BigBrotr</name></author>",
            "<updated>%sT00:00:00Z</updated>" % found[0].day]
     for p in found:
         at = "%sT00:00:00Z" % p.day
-        out += ["<entry>", "<title>%s</title>" % e(p.title), "<id>%sblog/%s/</id>" % (HOME, p.name),
+        out += ["<entry>", "<title>%s</title>" % e(p.title), "<id>%sblog/%s/</id>" % (guide.URL, p.name),
                 '<link href="%sblog/%s/"/>' % (url, p.name), "<published>%s</published>" % at, "<updated>%s</updated>" % at,
                 "<summary>%s</summary>" % e(p.summary), "</entry>"]
     return "\n".join(out + ["</feed>", ""])
@@ -171,7 +169,7 @@ def picture(guide_dir, said):
 
 def landing(root, text, found, demo):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
-    the example, a picture, a reference screen of the terminal (its own test), the posts."""
+    the example, a picture, the posts."""
     guide_dir = root / "docs/guide"
     text = DEMO.sub(lambda m: m.group(1 if demo else 2), text)
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
@@ -182,10 +180,7 @@ def landing(root, text, found, demo):
             return example(guide_dir)
         if what == "picture":
             return picture(guide_dir, said or "")
-        if what == "posts":
-            return post_list(found[:NEWEST], "blog/")
-        screen = root / "crates/bigbrotr/screens" / (said + ".txt")
-        return '<pre class="term">%s</pre>' % html.escape(screen.read_text(encoding="utf-8").rstrip("\n"))
+        return post_list(found[:NEWEST], "blog/")
 
     return PART.sub(part, text)
 
@@ -287,17 +282,17 @@ class Links(HTMLParser):
 
 def dead_links(site, url):
     """Every link of a page of the site to a page, a file or a place that the site does not have, as "page: link". A
-    link to the domain of the project is one to this site. The demo and the design are built and checked elsewhere."""
+    link to the domain of the project is one to this site. The demo is built and checked elsewhere."""
     pages = {}
     for file in site.rglob("*.html"):
-        if file.relative_to(site).parts[0] not in ("demo", "design"):
+        if file.relative_to(site).parts[0] != "demo":
             pages[file] = Links(file.read_text(encoding="utf-8"))
     out = []
     for file, page in sorted(pages.items()):
         rel = file.relative_to(site).as_posix()
         for link in sorted(page.links):
             full = urljoin(url + rel, link)
-            base = next((b for b in (url, HOME) if full.startswith(b)), None)
+            base = next((b for b in (url, guide.URL) if full.startswith(b)), None)
             if base is None:
                 if urlsplit(full).netloc == urlsplit(url).netloc:
                     out.append("%s: %s" % (rel, link))

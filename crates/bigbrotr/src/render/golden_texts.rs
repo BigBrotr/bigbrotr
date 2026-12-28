@@ -1397,7 +1397,7 @@ fn provenance_off_not_recorded() {
     let (_, after) = text.split_once("client nostrudel").unwrap();
     let (marks, after) = after.split_once("\n\n").unwrap();
     assert!(
-        marks.contains("no request of its author to delete it"),
+        marks.contains("no stored request of its author to delete it"),
         "{marks}"
     );
     assert_eq!(after.trim(), "provenance not recorded in this period");
@@ -1880,6 +1880,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         marked: None,
         import: None,
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         samples_months: Vec::new(),
@@ -1948,6 +1949,7 @@ fn pruned_import() -> PruneDoc {
             start_over: Vec::new(),
         }),
         author: None,
+        removed_at_ms: None,
         event: None,
         dry_run: false,
         months: [202_311, 202_312]

@@ -688,8 +688,8 @@ impl Maintain<'_> {
             .ok()
     }
 
-    /// The `migration`, the `text_index` and the due time of the ranking of the last status row, once: until ClickHouse
-    /// answers, the row of this maintain keeps the first two (docs/spec/cli.md#migrate).
+    /// The `migration`, the `text_index` and the `rank` of the last status row, once: until ClickHouse answers, the row of
+    /// this maintain keeps them (docs/spec/cli.md#migrate).
     async fn last_row(&mut self) {
         if self.jobs.migration().is_some() {
             return;

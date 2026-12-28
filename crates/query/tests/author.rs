@@ -367,6 +367,16 @@ async fn outbox_record() -> TempDb {
         ),
     )
     .await;
+    // Nor does the row of a month that a restore lost.
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES (50, 5, 'anon', 'req', '{{\"since\":0,\"lost\":true}}', 0, 0, {at}, {at}, 'ok')",
+            at = ago(3)
+        ),
+    )
+    .await;
     // the events up to 12 days ago are below the horizon of r4, all are below the one of r10, and below one of r4 whose
     // audit asked none of their kinds
     for (relay, t_min, skipped) in [
@@ -2020,10 +2030,10 @@ async fn rank_and_counts() {
     assert_eq!(doc.rank_state, Some(RankState::OverTheMemoryBound));
     assert_eq!(numbers(&doc).1, of_today[0].1);
 
-    // the last run has no key any more, as after a restore
-    let last = json!({"run": 40, "as_of": "2026-12-09", "passes": 80, "converged": true});
-    let lost = json!({"state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": null});
-    maintain_says(&db, &lost).await;
+    // the last run has no key any more, as after a restore, and maintain has not read the runs yet
+    let lost = "INSERT INTO rank_runs (run, as_of, passes, converged) VALUES (40, toUInt16(toDate('2026-12-09')), 80, 1)";
+    run(&db, lost).await;
+    maintain_says(&db, &json!(null)).await;
     let doc = author(&q, A).await;
     assert_eq!(doc.rank_state, Some(RankState::ComputedAnew));
     assert_eq!(numbers(&doc).1, of_today[0].1);

@@ -162,7 +162,7 @@ impl Query {
                     (true, true, true) => Nip85Surface::ServedAndPushed,
                 },
                 rank: if self.ranks {
-                    rank.map_or(RankSurface::NoConvergedRun, |r| r.state)
+                    rank.map_or(RankSurface::Unknown, |r| r.state)
                 } else {
                     RankSurface::NoSeeds
                 },

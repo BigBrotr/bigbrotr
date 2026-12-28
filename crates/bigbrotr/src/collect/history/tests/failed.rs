@@ -278,7 +278,7 @@ async fn ok_revisit_ends_no_wait() {
     };
     for (window, revisit) in [(november, None), (recent, Some(revisit))] {
         let failed = revisit.is_none();
-        let class = (Class::Nip77, Class::Nip77);
+        let class = (Class::Nip77, Class::Nip77, false);
         let asks = read_actors(&runner.parts.actors)[&r].asks();
         let local = Some((Vec::new(), asks));
         let charge = Charge::default();

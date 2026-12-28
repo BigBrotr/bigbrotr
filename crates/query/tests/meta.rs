@@ -273,8 +273,8 @@ async fn fields_per_installation() {
     assert_eq!(doc.imports.unwrap().len(), 2);
 }
 
-// Property (`meta::rank_and_nip85_values`): `surfaces.rank` has the word of the row of maintain, `no_converged_run`
-// before maintain wrote one, and `no_seeds` without `[rank] seeds` whatever maintain wrote before; `surfaces.nip85` says
+// Property (`meta::rank_and_nip85_values`): `surfaces.rank` has the word of the row of maintain, `unknown` as long as no
+// row says one, and `no_seeds` without `[rank] seeds` whatever maintain wrote before; `surfaces.nip85` says
 // where the assertions go, and is `off` when none is signed. Source of truth: docs/spec/api.md#res-meta.
 #[tokio::test]
 async fn rank_and_nip85_values() {
@@ -288,8 +288,9 @@ async fn rank_and_nip85_values() {
         (doc["rank"].clone(), doc["nip85"].clone())
     };
     assert_eq!(surfaces(&none, &about()).await.0, "no_seeds");
-    assert_eq!(surfaces(&seeded, &about()).await.0, "no_converged_run");
+    assert_eq!(surfaces(&seeded, &about()).await.0, "unknown");
     for (row, word) in [
+        (Value::Null, "unknown"),
         (
             json!({"state": "no_converged_run", "in_force": null, "last": null, "over": null}),
             "no_converged_run",

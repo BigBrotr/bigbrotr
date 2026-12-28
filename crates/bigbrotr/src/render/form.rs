@@ -154,7 +154,7 @@ pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String
     }
 }
 
-/// `a backup target needs about 182 GB, then about 25 GB a month`; `None` where nothing is stored or known.
+/// `a backup target needs about 216 GB, then about 25 GB a month`; `None` where nothing is stored or known.
 pub(crate) fn backup_need(e: &EstimateDoc) -> Option<String> {
     let word = if e.at_most || e.events_at_most {
         "at most"
