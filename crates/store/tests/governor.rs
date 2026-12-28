@@ -64,7 +64,7 @@ fn state(credit: u64, bulk: Bulk) -> State {
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
 // a halving below 1% of the cap is 0 and pauses bulk. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
-// 150/300/600 parts, 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
+// 150/300/600 parts, 0.9 merges from 150 parts, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
     let calm = sig(100, 0.5, 0.1);
@@ -91,8 +91,14 @@ fn decide() {
             at(400 * MB),
         ),
         (
+            "a full merge pool with few parts is calm",
+            with(|s| (s.parts, s.merge_pool) = (149, 1.0)),
+            at(400 * MB),
+            at(450 * MB),
+        ),
+        (
             "dead band by merges",
-            with(|s| s.merge_pool = 0.8),
+            with(|s| (s.parts, s.merge_pool) = (299, 0.9)),
             at(400 * MB),
             at(400 * MB),
         ),
@@ -116,7 +122,7 @@ fn decide() {
         ),
         (
             "hot by merges",
-            with(|s| s.merge_pool = 0.91),
+            with(|s| (s.parts, s.merge_pool) = (150, 0.91)),
             at(400 * MB),
             at(200 * MB),
         ),

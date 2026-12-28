@@ -327,12 +327,11 @@ impl Collect {
 /// At most this many ids wait for the known read (docs/spec/flow.md#path).
 pub const DEDUPE_WAITING: u64 = 50_000;
 /// The governor's thresholds of docs/spec/flow.md#governor: P halves above 300 and stops above 600, M halves above
-/// 0.9, L above 0.5; calm below 150 parts, 0.7 of merges and 0.25 of the epoch.
+/// 0.9 from 150 parts (`merges_behind`), L above 0.5; calm below 150 parts and 0.25 of the epoch.
 pub const PARTS_HOT: f64 = 300.0;
 pub const PARTS_STOP: f64 = 600.0;
 pub const PARTS_CALM: f64 = 150.0;
 pub const MERGES_HOT: f64 = 0.9;
-pub const MERGES_CALM: f64 = 0.7;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
 pub use bigbrotr_store::governor::LIVE_LAG_S;
@@ -423,6 +422,11 @@ pub fn above(input: Option<f64>, limit: f64) -> bool {
     input.is_some_and(|v| v > limit)
 }
 
+/// The merges fall behind: their pool is full while parts pile up. A full pool alone is one that waits for the disk.
+pub fn merges_behind(parts: Option<f64>, merges: Option<f64>) -> bool {
+    above(merges, MERGES_HOT) && parts.is_some_and(|p| p >= PARTS_CALM)
+}
+
 /// Step 1 of the rule: the history bytes of the last minute are at `bandwidth`, bytes a second. With no limit they
 /// never are.
 pub fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
@@ -434,7 +438,7 @@ pub fn at_bandwidth(history_bytes_60s: u64, bandwidth: Option<u64>) -> bool {
 impl Inputs {
     pub fn engine_hot(&self) -> bool {
         above(self.parts, PARTS_HOT)
-            || above(self.merges, MERGES_HOT)
+            || merges_behind(self.parts, self.merges)
             || self.delayed.is_some_and(|d| d > 0)
     }
 
@@ -575,8 +579,9 @@ mod tests {
                 false,
             ),
             (
-                "merges 0.94",
+                "merges 0.94 with 150 parts",
                 Inputs {
+                    parts: Some(150.0),
                     merges: Some(0.94),
                     ..calm()
                 },

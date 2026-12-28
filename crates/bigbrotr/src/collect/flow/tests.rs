@@ -1272,9 +1272,8 @@ impl Role {
     }
 
     /// One try of a tick at `at` that no other test on the shared engine moved: the credit before it and the
-    /// `governor` row after it, or `None`. Delayed inserts and the merge pool are read on the whole server, so a try
-    /// that saw delayed inserts, a merge pool at or above the calm bound 0.7 of docs/spec/flow.md#governor, or no
-    /// reading of the engine is `None`; it may have halved the credit.
+    /// `governor` row after it, or `None`. Delayed inserts are read on the whole server, so a try that saw some, or no
+    /// reading of the engine, is `None`; it may have halved the credit.
     async fn try_alone(
         &mut self,
         db: &TempDb,
@@ -1289,8 +1288,7 @@ impl Role {
             .and_then(serde_json::Value::as_u64);
         let counted = delayed == Some(0) || (before.is_none() && delayed.is_none());
         // No row before: the credit of a start.
-        (counted && after.m.is_some_and(|m| m < 0.7))
-            .then(|| (before.map_or(0, |b| b.credit), after))
+        (counted && after.m.is_some()).then(|| (before.map_or(0, |b| b.credit), after))
     }
 
     /// `try_alone` at `at` until a try sees no other test. Only for a tick whose chain signal comes again (no epoch
@@ -2395,8 +2393,7 @@ async fn status_rows_pinned_and_invalid() {
         role.live(*relay, Status::Open).await;
     }
     // Calm ticks raise the governor's credit by 1/20 of the cap each, rounded down, up to the cap: 21 calm ticks reach
-    // it. The parts, the merge pool and the delayed inserts are read on the whole server, and the chain time follows the
-    // load of the host, so a tick beside another test can keep the credit (the dead band) or halve it
+    // it. The delayed inserts are read on the whole server, and the chain time follows the load of the host, so a tick beside another test can keep the credit (the dead band) or halve it
     // (docs/spec/flow.md#governor; 20 raises give 1048560, #1927): the ticks go on until the credit is at the cap.
     let start_ms = now_ms();
     let first = tokio::time::Instant::now();

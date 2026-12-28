@@ -457,7 +457,7 @@ fn history_part_names_what_holds() {
         out.starts_with(
             "answer\tHistory waits: the database cannot keep up with the writes, mostly because of a slow disk or too \
              little memory. It goes on by itself; a higher memory under [resources] in bigbrotr.toml gives it more, \
-             once the file is applied. Full speed comes back below 150 parts, 70 % of the merge threads and 25 % of \
+             once the file is applied. Full speed comes back below 150 parts and 25 % of \
              the time of a write.\nfix\tbigbrotr config env && docker compose up -d\n"
         ),
         "{out}"

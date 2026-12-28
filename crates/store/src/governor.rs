@@ -30,8 +30,9 @@ pub const TICK: Duration = Duration::from_secs(10);
 const PARTS_STOP: u64 = 600;
 const PARTS_HOT: u64 = 300;
 const PARTS_CALM: u64 = 150;
+/// Only from `PARTS_CALM` parts: a merge holds its place while it waits for the disk (docs/spec/flow.md#one-sync), so a full
+/// pool says that merges fall behind only when parts pile up too.
 const MERGE_HOT: f64 = 0.9;
-const MERGE_CALM: f64 = 0.7;
 const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
 /// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
@@ -142,7 +143,7 @@ fn hot(s: &Signals) -> Vec<String> {
     if s.parts > PARTS_HOT {
         why.push(format!("parts {} > {PARTS_HOT}", s.parts));
     }
-    if s.merge_pool > MERGE_HOT {
+    if s.merge_pool > MERGE_HOT && s.parts >= PARTS_CALM {
         why.push(format!("merges {:.2} > {MERGE_HOT}", s.merge_pool));
     }
     if s.chain_ratio > CHAIN_HOT {
@@ -155,7 +156,7 @@ fn hot(s: &Signals) -> Vec<String> {
 }
 
 fn calm(s: &Signals) -> bool {
-    s.parts < PARTS_CALM && s.merge_pool < MERGE_CALM && s.chain_ratio < CHAIN_CALM
+    s.parts < PARTS_CALM && s.chain_ratio < CHAIN_CALM
 }
 
 /// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took.

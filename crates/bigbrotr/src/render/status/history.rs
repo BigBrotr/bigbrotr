@@ -13,9 +13,7 @@ use super::{LABEL, NO_COLLECT, Next, history_done, late, runs};
 use crate::cli::Style;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
-use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
-};
+use crate::status::stages::{CHAIN_CALM, CHAIN_HOT, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP};
 
 /// The command of the screen.
 const OWN: &str = "bigbrotr status history";
@@ -122,7 +120,10 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             "merges",
             doc.merge_pool_share
                 .map(|m| format!("{} of their threads busy", share(m))),
-            format!("half speed above {}", share(MERGES_HOT)),
+            format!(
+                "half speed above {} from {PARTS_CALM:.0} parts",
+                share(MERGES_HOT)
+            ),
         ),
         (
             Input::Chain,
@@ -324,9 +325,7 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         {
             let _ = write!(
                 more,
-                " Full speed comes back below {PARTS_CALM:.0} parts, {:.0} % of the merge threads and {:.0} % of \
-                 the time of a write.",
-                MERGES_CALM * 100.0,
+                " Full speed comes back below {PARTS_CALM:.0} parts and {:.0} % of the time of a write.",
                 CHAIN_CALM * 100.0
             );
         }
