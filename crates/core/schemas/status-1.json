@@ -1207,7 +1207,7 @@
         },
         "own_fault": {
           "title": "Own fault",
-          "description": "The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.",
+          "description": "The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none open, or the clock of its host is off while the relay asks for AUTH.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
