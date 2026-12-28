@@ -37,6 +37,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::dial::{Outcomes, Tcp};
 use crate::metrics::{AnswerLabel, NetMetrics};
+use crate::way::Way;
 
 mod cdn;
 pub use cdn::{CdnError, CdnRanges};

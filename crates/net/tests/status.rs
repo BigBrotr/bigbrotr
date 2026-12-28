@@ -17,7 +17,7 @@ mod status {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use bigbrotr_core::path::{Opens, Tried};
+    use bigbrotr_core::path::{Opens, Path, Tried};
     use bigbrotr_core::permit::PoolKind;
     use bigbrotr_core::refusal::Refusal;
     use bigbrotr_core::relay_state::CheckReason;
@@ -76,6 +76,40 @@ mod status {
         no_name().await;
         rate_limited().await;
         silent_history().await;
+    }
+
+    /// Property: while the census says that the network takes no new connection, a relay that no dial reaches has no
+    /// failure of its own: no attempt, no outcome and no run, and its tries are those of the path, 2 s doubling. Once a
+    /// probe passes it is tried at once, and what fails then is its own. Source of truth: the lookups that the resolver
+    /// saw at the paused clock; docs/spec/collect.md#broken-path.
+    #[tokio::test(start_paused = true)]
+    async fn a_broken_path_is_no_failure_of_the_relay() {
+        let mut run = spawn(None, None);
+        run.table.path(Some((1, Path::Broken)));
+        let mut last = run.lookups.recv().await.unwrap();
+        for wait in [2, 4, 8, 16, 32, 60, 60] {
+            let at = run.lookups.recv().await.unwrap();
+            assert_eq!((at - last).as_secs(), wait);
+            last = at;
+        }
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(run.actor.own_fault(), Some(OwnFault::Path));
+        assert!(!run.actor.is_held(), "what is open goes on");
+        assert_eq!(
+            (s.last_error, s.socket),
+            (Some(Fault::Path), Socket::Backoff)
+        );
+        assert_eq!((s.outcome, s.failed_run, s.attempts), (None, 0, 0));
+
+        run.table.path(None);
+        let over = Instant::now();
+        assert!(run.lookups.recv().await.unwrap() - over < Duration::from_secs(1));
+        settle().await;
+        let s = run.actor.status();
+        assert_eq!(run.actor.own_fault(), None);
+        assert_eq!((s.failed_run, s.attempts), (1, 1));
+        assert_eq!(s.last_error, Some(CheckReason::NoName.into()));
     }
 
     /// A relay that answers: the socket is `connected`, the outcome `answered`, the bucket full before the first

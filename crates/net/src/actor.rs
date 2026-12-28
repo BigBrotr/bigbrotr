@@ -1753,16 +1753,15 @@ impl<R> Ctx<R> {
             return self.note(|s| s.last_error = Some(Fault::Path));
         }
         let at = self.shared.clock.unix_ms();
-        // A relay whose name has no address was not dialled.
-        let unsent = [
-            CheckReason::NoName,
-            CheckReason::Dns,
-            CheckReason::BlockedAddress,
-        ];
-        if self.status.borrow().failed_run == 0 && !failed.is_some_and(|r| unsent.contains(&r)) {
-            use CheckReason::{Monitor, Timeout, Unreachable};
-            let lost = matches!(failed, Some(Timeout | Unreachable | Monitor));
-            self.shared.table.fresh(!lost);
+        if self.status.borrow().failed_run == 0 {
+            match failed {
+                // A relay whose name has no address was not dialled.
+                Some(DialError::Dns(_) | DialError::Blocked { .. }) => {}
+                Some(DialError::Timeout | DialError::Unreachable | DialError::Monitor) => {
+                    self.shared.table.fresh(false);
+                }
+                _ => self.shared.table.fresh(true),
+            }
         }
         self.note(|s| {
             s.outcome_at_ms = Some(at);

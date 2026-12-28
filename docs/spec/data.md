@@ -100,7 +100,7 @@ Release: v0.1
 | `invariant_day`, `repeats` | PostgreSQL | coordination | the invariant checks of one closed insert day ([#write-chain](#write-chain)); the harm counters of one record partition: rows known to repeat a stored key, the last prune since its last compaction, and the end of that one ([#compaction](#compaction)) | — | — | v0.3 |
 | `migration_announce`, `part_snapshot`, `backup_proof` | PostgreSQL | coordination | a migration that waits for the schema lock; one active part of a record table, as maintain saw it at its last daily snapshot; the last proof of one backed-up table partition ([#postgresql](#postgresql)) | — | — | v0.3 |
 | `own_events`, `own_event_send` | PostgreSQL | coordination | an event that this installation signed, pushed and served ([nip66.md#own-events](nip66.md#own-events)); its delivery to one listed relay | 1 per signing key and address | — | v0.5 |
-| `path_pace` | PostgreSQL | coordination | the pace of new connections that the network carries, while it is lower than the key ([collect.md#learned-pace](collect.md#learned-pace)) | 1 row at most | — | v0.6 |
+| `path_pace` | PostgreSQL | coordination | what the last probe said of the network, and the pace of new connections that it carries, while it is broken or the pace is lower than the key ([collect.md#learned-pace](collect.md#learned-pace)) | 1 row at most | — | v0.6 |
 | `governor`, `relay_status` | PostgreSQL | coordination | the flow state of collect; the socket, flow, connection and refusal state of one relay, with its day counters (the connection and refusal counters written from v0.3) | 1 row; 1 per relay | — | v0.2 |
 | `statement_wait` | PostgreSQL | coordination | since when ClickHouse refuses the statements of one role ([deploy.md#places](deploy.md#places)) | 1 per role | — | v1.0 |
 | `alert_state`, `status_hour` | PostgreSQL | coordination | the state of each alert rule and the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)); what the installation received and used in one UTC hour ([flow.md#hours](flow.md#hours)) | 1 per rule; 1 per hour, 9,601 at most | — | v0.3 |
@@ -1566,6 +1566,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
 CREATE TABLE path_pace (                 -- at most one row, written by the census after each round; no row: the pace of the new connections is the key (collect.md#learned-pace)
   id       smallint PRIMARY KEY CHECK (id = 1),
   at       timestamptz NOT NULL,         -- the last probe that judged it: 24 h later the row counts for nothing
+  broken   text CHECK (broken IN ('all', 'v4')), -- that probe reached nothing: over both families, or over IPv4 alone; NULL: it passed
   pace     integer CHECK (pace > 0),     -- new connections a second of the whole host, under the key; NULL: the key
   broke    integer CHECK (broke > 0),    -- the pace that broke the path last: for 24 h pace stays at half of it or less
   broke_at timestamptz,

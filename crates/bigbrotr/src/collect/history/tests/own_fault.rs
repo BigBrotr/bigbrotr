@@ -1,6 +1,7 @@
 //! A fault of this installation between it and a relay (docs/spec/collect.md#own-fault): it moves no wait of the relay,
 //! which is asked again once the fault is over. The waits are read from the runner itself.
 
+use bigbrotr_core::path::Path;
 use bigbrotr_net::socks::Proxy;
 
 use super::asks::{next_report, runner_over, write_class};
@@ -104,6 +105,26 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
         let plan = runner.audits.take().unwrap();
         assert_eq!(plan.of_relay.contains_key(&relay), waits, "{relay:?}");
         assert!(runner.closing.is_empty());
+    }
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: while the network of the host takes no new connection, a relay that no dial reaches waits for nothing of its
+// own, after a session and after a probe; once a probe of the census passes, the same failure is its own. Source of
+// truth: a name that has no address, for both; docs/spec/collect.md#broken-path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_broken_path_moves_no_ladder() {
+    let db = TempDb::new().await;
+    let url = canonical("wss://nowhere.example.com").unwrap();
+    let id = db.store().relay_id(&url, "operator").await.unwrap();
+    let relays = [(id, url)];
+    let (mut runner, mut reports) = runner_over(&db, &relays, None, Guard::default(), None).await;
+    for (path, waits) in [(Some((1, Path::Broken)), false), (None, true)] {
+        runner.parts.table.path(path);
+        let got = fails(&mut runner, &mut reports, id).await;
+        assert_eq!(got, (Status::Interrupted, waits), "{path:?}");
     }
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);

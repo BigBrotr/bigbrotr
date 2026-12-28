@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::path::{Kept, Learned, Path};
+use bigbrotr_core::path::{self, Kept, Learned};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
 use bigbrotr_store::coordination::Ledger;
@@ -720,7 +720,7 @@ fn network_names_its_pace_and_its_connections() {
         said.extend(lines.skip(1).take_while(|l| l.starts_with(' ')));
         (v.doc.network, said.join("\n"))
     };
-    let (doc, text) = of(Path::Works, Some((2, 20)), None, 20);
+    let (doc, text) = of(path::Path::Works, Some((2, 20)), None, 20);
     let want = NetworkPace {
         broken: false,
         connections_per_s: 2,
@@ -735,16 +735,16 @@ fn network_names_its_pace_and_its_connections() {
         "network   opens 2 connections/s, set to 20 · 20/s broke it 3 h ago\n          \
          it rises by itself, to 20/s in 21 h"
     );
-    let (doc, text) = of(Path::Broken, None, None, 20);
+    let (doc, text) = of(path::Path::Broken, None, None, 20);
     assert!(doc.unwrap().broken);
     assert_eq!(
         text,
         "network   takes no new connection now ! · one relay at a time tries it"
     );
-    let (_, text) = of(Path::BrokenV4, Some((1, 20)), None, 20);
+    let (_, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
     assert!(text.starts_with("network   takes no new connection now !"));
     assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
-    let (doc, text) = of(Path::Broken, Some((1, 2)), Some(320), 20);
+    let (doc, text) = of(path::Path::Broken, Some((1, 2)), Some(320), 20);
     assert_eq!(doc.unwrap().holds, Some(320));
     assert_eq!(
         text,
@@ -753,11 +753,14 @@ fn network_names_its_pace_and_its_connections() {
          opens 1 connection/s, set to 20 · 2/s broke it 3 h ago\n          \
          it rises by itself, to 20/s in 21 h"
     );
-    let (doc, text) = of(Path::Broken, None, Some(1), 1);
+    let (doc, text) = of(path::Path::Broken, None, Some(1), 1);
     assert_eq!(doc.unwrap().connections_per_s, 1);
     assert!(text.contains("connections = 1 ·"), "{text}");
     for (learned, key) in [(None, 20), (Some((2, 20)), 2)] {
-        assert_eq!(of(Path::Works, learned, None, key), (None, String::new()));
+        assert_eq!(
+            of(path::Path::Works, learned, None, key),
+            (None, String::new())
+        );
     }
 }
 

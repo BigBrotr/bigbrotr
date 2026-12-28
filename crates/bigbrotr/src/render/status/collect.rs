@@ -86,6 +86,20 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
     if let Some(waits) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
         return waits;
     }
+    if let Some(n) = &doc.network {
+        if let Some(holds) = n.holds {
+            let why = format!(
+                "The network of this host holds about {holds} connections, fewer than collect needs: the other relays \
+                 are not read."
+            );
+            return (why, Next::Said);
+        }
+        if n.broken {
+            let why = "The network of this host takes no new connection now. What is open goes on, and collect opens \
+                       the rest as soon as it can.";
+            return (why.to_owned(), Next::Nothing);
+        }
+    }
     if c.relays.live == 0 && collected(&c.relays) > 0 {
         let why = "No relay is read live now, so no new event comes in.";
         return (

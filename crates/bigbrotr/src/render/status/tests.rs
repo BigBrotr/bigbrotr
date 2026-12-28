@@ -371,6 +371,32 @@ fn slow_network() -> CollectDoc {
     doc
 }
 
+// Property: with a network that takes no new connection the first sentence of the screen of collect says so, whatever the
+// lag of live is: with one that is full it leaves the way out to the row `network`, and says no "Nothing to do". Source
+// of truth: docs/spec/collect.md#learned-pace, docs/spec/cli.md#first-screen (rule 5).
+#[test]
+fn a_network_that_takes_nothing_is_the_answer() {
+    let first = |holds: Option<u32>, broken| {
+        let mut doc = slow_network();
+        let n = doc.network.as_mut().unwrap();
+        (n.holds, n.broken) = (holds, broken);
+        let text = super::collect(&doc, &TTY);
+        let answer = text.split("collect ").next().unwrap().to_owned();
+        (
+            answer.split_whitespace().collect::<Vec<_>>().join(" "),
+            text,
+        )
+    };
+    let (answer, text) = first(Some(320), true);
+    assert!(answer.contains("holds about 320 connections"), "{answer}");
+    assert!(!answer.contains("Nothing to do"), "{answer}");
+    assert!(text.contains("set [resources] connections = 288"), "{text}");
+    let (answer, _) = first(None, true);
+    assert!(answer.contains("takes no new connection now"), "{answer}");
+    let (answer, _) = first(None, false);
+    assert!(answer.starts_with("Collect keeps up"), "{answer}");
+}
+
 /// `collect` as `late_collect` has it.
 fn late(collect: &mut Option<CollectStatus>) {
     let c = collect.as_mut().unwrap();
