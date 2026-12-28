@@ -302,21 +302,23 @@ Release: —
 | The OpenAPI document, generated from the code and published in the documentation ([api.md#openapi](api.md#openapi)) | v0.6 |
 | Image and static binary for arm64 (aarch64) | v0.6 |
 | SBOM and signed build attestations ([deploy.md#signed-releases](deploy.md#signed-releases)) | v0.7 |
+| `install.sh`, the script of the short line; the site serves the one of the newest release as `/install` ([deploy.md#one-line](deploy.md#one-line)) | v0.10 |
 
 Release notes have four sections: what you can do now, upgrade, measured, known limits ([deploy.md#upgrade](deploy.md#upgrade)). A release that changes the list of encrypted kinds names it under upgrade ([config.md#encrypted](config.md#encrypted)).
 
-Release: v0.3, v0.6, v0.7
+Release: v0.3, v0.6, v0.7, v0.10
 
 <a id="smaller-outputs"></a>
 ## Smaller outputs
 
-**Documentation site.** Markdown in `docs/guide/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary, and one page shows every reference screen of the terminal ([cli.md#reference-screens](cli.md#reference-screens)). Every command shown in the documentation runs in a test: the docs job of `pages.yml` types the blocks of the pages, in the order of the site, on installations of the image of the commit, from the first command to the removal, with no relay in reach (`docs/guide/check` holds the rules of a block). `README.md` shows only commands that these pages have. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. Until the release `0.1.0` one page builds its image from the source (`deploy/build-image`), so that every command of the pages works as written.
+**Documentation site.** Markdown in `docs/guide/` of this repository, built to a static site in the project style on GitHub Pages. The command and configuration references are generated from the binary, and one page shows every reference screen of the terminal ([cli.md#reference-screens](cli.md#reference-screens)). Every command shown in the documentation runs in a test: the docs job of `pages.yml` types the blocks of the pages, in the order of the site, on installations of the image of the commit, from the first command to the removal, with no relay in reach, and compares the folder of the short line with that of the long one (`docs/guide/check` holds the rules of a block). `README.md` shows only commands that these pages have. First version at v0.3: install, configure, operate, alerts, upgrade, and the operators page `https://bigbrotr.com/operators` that the `User-Agent` names. At v0.4: the SQL reference, one page "question → view" first, and the recipes. Until the release `0.1.0` one page builds its image from the source (`deploy/build-image`), so that every command of the pages works as written, but the short line, for which the page of the installation says what to type.
 
 <a id="site"></a>**One site, and one home for each fact.** `docs/guide/build` makes the whole site from this repository, and a page never holds a second copy of what another thing states:
 
 | Address | Home | What holds it true |
 |---|---|---|
 | `/` | `docs/guide/landing.md` | it opens with what the product is, and beside it one real event: which relays had it, when, which did not, and for how many nobody knows, from the document that an installation printed (`docs/guide/example/`). Its commands are those of the guide, each command that it names parses, and a picture of a page names its day |
+| `/install`, `/install.txt`, from the first public release on | `deploy/install.sh` of the tag of the newest one | the script of the short line, byte for byte the signed file of that release ([deploy.md#one-line](deploy.md#one-line)). While there is no release, the landing page shows the long line and how to build the image, and no address of the two is there |
 | `/how/`, `/operators/` | `docs/guide/how.md`, `docs/guide/operators.md` | short pages with links to the specification |
 | `/nip66/`, `/nip66/bigbrotr-1/`, `/nip85/1/`, `/brand/mark.png` | `docs/guide/nip66.md`, `nip66-bigbrotr-1.md` and `nip85-1.md`; `design/brand/` | an installation signs these addresses into its events ([nip66.md#monitor-identity](nip66.md#monitor-identity), [nip85.md#kind-0](nip85.md#kind-0)), so they never move. A test looks for every address of the site that a file of `crates/` names, and another one compares the tags of these pages with this specification |
 | `/docs/<version>/` | `docs/guide/` and the binary of that version | above. The page of the HTTP API is drawn from the OpenAPI document, which lies beside it as a file. Until a version is released, the documents of `dev` answer at its address too, because the binary names it. A search finds one copy: each page names its copy in the newest release as its address (`canonical`), and a page that this release lacks its copy in the version that brings it |

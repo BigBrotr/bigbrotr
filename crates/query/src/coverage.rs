@@ -23,7 +23,7 @@ use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::kept::Rests;
-use crate::windows::{Range, covered, covered_share, cut, second, union, without};
+use crate::windows::{self, Range, bottom, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
 pub(crate) const DAY_S: u64 = 86_400;
@@ -170,6 +170,16 @@ struct Spans {
     spans: Vec<(u64, u64)>,
     holes: Vec<u64>,
     failed: Vec<(u64, u64, String)>,
+}
+
+/// A canonical relay and a method, with the sessions that a refusal ended and the columns of `windows::starts`.
+#[derive(Debug, Row, Deserialize)]
+struct Asked {
+    relay: u32,
+    method: String,
+    refused: u64,
+    first: u64,
+    failed: u64,
 }
 
 impl Spans {
@@ -349,81 +359,110 @@ impl Query {
         let end = f.until.map_or(end, |until| end.min(until + 1));
         let range = (f.since.unwrap_or(0), end);
 
-        let (mut items, mut ids, mut next) = (Vec::new(), BTreeMap::new(), None);
-        let mut last = None;
+        let (mut page, mut next, mut last) = (Vec::new(), None, None);
         for (place, rows) in found {
-            let Some(Spans { relay, url, .. }) = rows.first() else {
-                continue;
-            };
             let windows = Windows::of(rows, range)?;
             if f.status
                 .is_some_and(|s| windows.list.iter().all(|w| w.status != s))
             {
                 continue;
             }
-            if items.len() == limit {
+            if page.len() == limit {
                 next = last;
                 break;
             }
-            let methods = rows.chunk_by(|a, b| a.method == b.method);
-            let methods = methods.filter_map(|of| Some((of.first()?.method(), of)));
-            let methods = methods.map(|(method, of)| {
-                let windows = Windows::of(of, range)?;
-                Ok(MethodCoverage {
-                    method,
-                    covered_share: covered_share(&windows.ok, since, oldest(of), range),
-                    windows: windows.list,
-                    refused: 0,
-                })
-            });
             last = Some(place);
-            ids.insert(*relay, items.len());
-            items.push(RelayCoverage {
-                relay: url.clone(),
-                covered_share: covered_share(&windows.ok, since, oldest(rows), range),
-                windows: windows.list,
-                refused: 0,
-                methods: methods.collect::<Result<_, LookupError>>()?,
-            });
+            page.push((rows, windows));
         }
-        for (relay, method, n) in self.refusals(ids.keys().copied(), day, rest).await? {
-            let Some(item) = ids.get(&relay).and_then(|i| items.get_mut(*i)) else {
+        let relays = page
+            .iter()
+            .filter_map(|(rows, _)| Some(rows.first()?.relay));
+        // Only an open start asks where the history of each relay itself starts.
+        let asked = self.asked(relays, day, since == 0, rest).await?;
+        let of = |relay: u32, method: Option<Method>| {
+            asked.iter().filter(move |s| {
+                s.relay == relay && method.is_none_or(|method| s.method == method.as_str())
+            })
+        };
+        let oldest = |windows: &Windows, relay: u32, method: Option<Method>| {
+            let of = of(relay, method);
+            let (first, failed) = of.fold((u64::MAX, u64::MAX), |(first, failed), s| {
+                (first.min(s.first), failed.min(s.failed))
+            });
+            failed.min(bottom(&windows.ok, first).unwrap_or(u64::MAX))
+        };
+
+        let mut items = Vec::new();
+        for (rows, windows) in page {
+            let Some(Spans { relay, url, .. }) = rows.first() else {
                 continue;
             };
-            let mut methods = item.methods.iter_mut();
-            if let Some(of) = methods.find(|of| of.method.as_str() == method) {
-                of.refused = n;
-                item.refused += n;
-            }
+            let methods = rows.chunk_by(|a, b| a.method == b.method);
+            let methods = methods.filter_map(|of| Some((of.first()?.method(), of)));
+            let methods = methods.map(|(method, rows)| {
+                let windows = Windows::of(rows, range)?;
+                Ok(MethodCoverage {
+                    method,
+                    covered_share: covered_share(
+                        &windows.ok,
+                        since,
+                        oldest(&windows, *relay, Some(method)),
+                        range,
+                    ),
+                    windows: windows.list,
+                    refused: of(*relay, Some(method)).map(|s| s.refused).sum(),
+                })
+            });
+            let methods: Vec<MethodCoverage> = methods.collect::<Result<_, LookupError>>()?;
+            items.push(RelayCoverage {
+                relay: url.clone(),
+                covered_share: covered_share(
+                    &windows.ok,
+                    since,
+                    oldest(&windows, *relay, f.method),
+                    range,
+                ),
+                windows: windows.list,
+                refused: methods.iter().map(|of| of.refused).sum(),
+                methods,
+            });
         }
         Ok((items, next))
     }
 
-    /// The sessions of each of `relays` and each method that ended with a refusal of the document, up to the insert day
-    /// `day`, but for those of the present state, which no coverage takes (docs/spec/statistics.md#coverage).
-    async fn refusals(
+    /// What the sessions of each of `relays` by each method say up to the insert day `day`, but for those of the present
+    /// state, which no coverage takes (docs/spec/statistics.md#coverage): how many ended with a refusal of the document,
+    /// and with `starts` where the history of the relay starts, which reads every session of it.
+    async fn asked(
         &self,
         relays: impl Iterator<Item = u32>,
         day: u16,
+        starts: bool,
         rest: Rest,
-    ) -> Result<Vec<(u32, String, u64)>, LookupError> {
+    ) -> Result<Vec<Asked>, LookupError> {
         let ids: Vec<String> = relays.map(|id| id.to_string()).collect();
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let refused = "s.status IN ('refused_auth', 'refused_size', 'refused_age')";
         let sql = format!(
             "WITH addresses AS ( \
                SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical \
-               FROM bigbrotr.relays FINAL WHERE canonical IN ({})) \
-             SELECT a.canonical, toString(s.method) AS method, uniqExact(s.id) \
+               FROM bigbrotr.relays FINAL WHERE canonical IN ({})), \
+               JSONExtract(filter, 'Tuple(since UInt64, until UInt64)') AS f \
+             SELECT a.canonical AS relay, toString(s.method) AS method, uniqExactIf(s.id, {refused}) AS refused, {} \
              FROM bigbrotr.sessions AS s FINAL INNER JOIN addresses AS a ON a.id = s.relay \
-             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') \
-               AND s.status IN ('refused_auth', 'refused_size', 'refused_age') \
-               AND NOT JSONExtractBool(s.filter, 'present') \
-               AND s.ins <= {day} GROUP BY a.canonical, method",
-            ids.join(", ")
+             WHERE s.relay IN (SELECT id FROM addresses) AND s.method IN ('req', 'neg') AND {} \
+               AND NOT JSONExtractBool(filter, 'present') AND s.ins <= {day} GROUP BY a.canonical, method",
+            ids.join(", "),
+            windows::starts(),
+            if starts {
+                "s.status != 'open'"
+            } else {
+                refused
+            }
         );
-        self.read(&sql, "refusals of the relays", rest).await
+        self.read(&sql, "sessions of the relays", rest).await
     }
 
     /// The months that history asks for at the end of the insert day `day` and `f` allows, the newest first. With
@@ -588,11 +627,4 @@ impl Windows {
         list.sort_by_key(|w| (std::cmp::Reverse((w.t_from, w.t_to)), w.status.as_str()));
         Ok(Windows { ok, list })
     }
-}
-
-/// The oldest `created_at` that a session of `rows` asked or covered.
-fn oldest(rows: &[Spans]) -> u64 {
-    let spans = rows.iter().flat_map(|row| row.spans.iter().map(|w| w.0));
-    let failed = rows.iter().flat_map(|row| row.failed.iter().map(|w| w.0));
-    spans.chain(failed).min().unwrap_or(u64::MAX)
 }

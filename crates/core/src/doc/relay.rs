@@ -347,12 +347,13 @@ impl TryFrom<RemovalFields> for Removals {
 /// The relay's `req` and `neg` sessions in short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
-    /// The oldest `created_at` that a closed session covered; null with none.
+    /// How far back the covered time goes with no gap from the oldest `created_at` that history covered; null with none. A
+    /// window that the operator asked apart from it does not count.
     pub t_from: Option<u64>,
     /// The part of the window from `[collect] since` to now that closed sessions covered; null when `since` asks for no
     /// history.
     pub covered_share: Option<f64>,
-    /// The status of the latest closed history session.
+    /// The status of the latest closed history session, which no window that the operator asked is.
     pub last_status: Status,
 }
 

@@ -275,3 +275,81 @@ macro_rules! as_html {
 as_html!(
     Title, Notice, Source, Info, Answer, Choices, Field, Pager, Tiles
 );
+
+/// The bytes of a row with names of ordinary length, and those of a row beside its names and links.
+const ORDINARY: usize = 800;
+const ROW: usize = 350;
+
+/// The first rows of a list, on a page that has a budget (docs/spec/web.md#first-rows): fewer where their names are long.
+pub struct First<T> {
+    pub rows: Vec<T>,
+    /// How many the list has beside them.
+    pub more: usize,
+}
+
+impl<T> First<T> {
+    /// Of the first `most` rows, those that fit in the bytes of so many ordinary ones. A row that alone takes more than
+    /// is left does not stand: a URL can take 40 KB. `bytes`: what the names and links of a row need.
+    pub fn of(
+        all: impl ExactSizeIterator<Item = T>,
+        most: usize,
+        bytes: impl Fn(&T) -> usize,
+    ) -> First<T> {
+        let count = all.len();
+        let mut used = 0;
+        let has_room = |row: &T| {
+            let with = used + ROW + bytes(row);
+            let fits = with <= most * ORDINARY;
+            used = if fits { with } else { used };
+            fits
+        };
+        let rows: Vec<T> = all.take(most).filter(has_room).collect();
+        let more = count - rows.len();
+        First { rows, more }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty() && self.more == 0
+    }
+
+    /// The line under the rows (`more_in`).
+    pub fn line(&self, words: &[&str; 2], json: Option<&str>) -> Html {
+        more_in(self.more, words, json)
+    }
+}
+
+/// "1,080 more relays in the JSON.", with a link to the document that has them all; nothing where the page has them all.
+pub(super) fn more_in(more: usize, [one, many]: &[&str; 2], json: Option<&str>) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<p class="cap">{{ fmt::number(more) }} more {{ things }} in {% if let Some(json) = json %}<a href="{{ json }}">the JSON</a>{% else %}the JSON{% endif %}.</p>"#,
+        ext = "html"
+    )]
+    struct More<'a> {
+        more: usize,
+        things: &'a str,
+        json: Option<&'a str>,
+    }
+    let things = if more == 1 { one } else { many };
+    let line = (more > 0).then(|| Html::of(&More { more, things, json }));
+    line.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a row that alone takes more than the room that is left does not stand, the later ones that fit do, and the
+    // number of the rest counts it; with no room for any row the number alone is there. Source of truth: the rows here.
+    #[test]
+    fn a_row_without_room_is_counted() {
+        let of = |rows: &[usize]| {
+            let of = First::of(rows.iter().copied(), 3, |bytes| *bytes);
+            (of.rows, of.more)
+        };
+        assert_eq!(of(&[100, 40_000, 200]), (vec![100, 200], 1));
+        assert_eq!(of(&[40_000, 40_000]), (vec![], 2));
+        assert_eq!(of(&[1, 2, 3, 4]), (vec![1, 2, 3], 1));
+        assert!(First::of([0; 0].into_iter(), 3, |_| 0).is_empty());
+    }
+}
