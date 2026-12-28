@@ -1807,6 +1807,14 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     assert!(events > 0 && tables > events, "{events} {tables}");
+    let of_each: Vec<(String, u64, u64)> = ch
+        .query(
+            "SELECT table, sum(rows), sum(bytes_on_disk) AS bytes FROM system.parts \
+             WHERE database = currentDatabase() AND active GROUP BY table ORDER BY bytes DESC, table",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
     let volume: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
@@ -1828,7 +1836,7 @@ async fn row_carries_collect_part() {
     assert_eq!(
         s["store"],
         serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
-            "most_parts": {"table": "tags", "partition": "0"},
+            "most_parts": {"table": "tags", "partition": "0"}, "tables": of_each,
             "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})
     );

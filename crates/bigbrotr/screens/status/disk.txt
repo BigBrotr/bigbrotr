@@ -9,7 +9,7 @@ guard     disk_free_min = auto: 1.2 × the largest record partition
           (events/202705, 26 GB), 10 GB at least = 31 GB
 
   when free space is   what stops                           now
-    below 62 GB        alert DiskLow                        firing
+    below 62 GB        nothing yet: the alert fires         firing
     below 52 GB        history, audit, imports, rebuilds,   stopped
                        compaction, ranking, monthly
                        statistics

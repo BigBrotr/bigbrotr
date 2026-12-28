@@ -1686,7 +1686,7 @@ async fn thresholds_a_governor_wrote() {
         );
         let disk = stdout(&bigbrotr(&["status", "disk"], &env));
         assert!(
-            disk.contains(&format!("\nbelow\t{alert}\talert DiskLow\t")),
+            disk.contains(&format!("\nbelow\t{alert}\tnothing yet: the alert fires\t")),
             "{min:?}: {disk}"
         );
     }

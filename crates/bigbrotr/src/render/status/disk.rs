@@ -168,6 +168,7 @@ fn tables(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     let columns = Columns {
         header: &["TABLE", "ROWS", "SIZE", "EACH ROW"],
         right: &[1, 2, 3],
+        cut: Some(0),
         ..Columns::default()
     };
     let mut text = String::new();
@@ -314,7 +315,7 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     let rows = [
         (
             doc.alert_bytes,
-            "alert DiskLow",
+            "nothing yet: the alert fires",
             room(
                 doc.alert_bytes,
                 doc.free_bytes < doc.alert_bytes || is_low(doc),

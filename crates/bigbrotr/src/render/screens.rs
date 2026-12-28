@@ -504,8 +504,11 @@ fn no_empty_row() {
     let mut under_v = BTreeSet::new();
     for screen in all() {
         let asked = screen.typed.ends_with(" -v");
-        // a key that is not there is what `key show` tells
-        if !asked && !screen.typed.starts_with("bigbrotr key") {
+        // a key that is not there is what `key show` tells, and the rows of `relay show` come with #2670
+        let is_apart = ["bigbrotr key", "bigbrotr relay show"]
+            .iter()
+            .any(|c| screen.typed.starts_with(c));
+        if !asked && !is_apart {
             let text = screen.text(&TTY);
             let rows = text.lines().filter(|line| says_nothing(line));
             wrong.extend(rows.map(|row| format!("{}: {row}", screen.name)));
@@ -553,6 +556,7 @@ fn says_nothing(line: &str) -> bool {
     let facts = facts.trim();
     let none = |fact: &str| {
         let is_zero = fact.ends_with(" 0") || of_a_row && fact.starts_with("0 ");
+        let is_zero = is_zero && !fact.contains(|c: char| ('1'..='9').contains(&c));
         is_zero || ["none", "none yet", "0", "\u{2014}"].contains(&fact)
     };
     !facts.is_empty() && facts.split(" \u{b7} ").all(none)

@@ -1,5 +1,5 @@
 $ bigbrotr status disk
-verdict   warn · DiskLow: 3190 GB free, full in 10 days
+verdict   warn · DiskLow: history guard in 10 days at 300 GB/day
 The disk fills up: at this growth history stops in about 10 days. Make room: the
 ways are below.
 disk      3.19 TB free of 3.64 TB
@@ -9,7 +9,7 @@ guard     disk_free_min = auto: 1.2 × the largest record partition
           (events/202705, 26 GB), 10 GB at least = 31 GB
 
   when free space is   what stops                           now
-    below 62 GB        alert DiskLow                        3.13 TB above it
+    below 62 GB        nothing yet: the alert fires         firing
     below 52 GB        history, audit, imports, rebuilds,   3.14 TB above it
                        compaction, ranking, monthly
                        statistics
