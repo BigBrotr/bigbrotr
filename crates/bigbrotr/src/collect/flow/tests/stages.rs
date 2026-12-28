@@ -642,10 +642,11 @@ async fn rule_values_from_state() {
     .await;
     assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
 
-    // Checks of 5 ms from four callers for each thread: a copy always waits for one.
+    // Checks of 5 ms from 64 callers for each thread: those that wait last 0.3 s, longer than a loaded host takes to wake
+    // the callers, so a copy always waits for a thread.
     let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let verify = role.shared.verify.clone();
-    let callers: Vec<_> = (0..4 * verify.threads())
+    let callers: Vec<_> = (0..64 * verify.threads())
         .map(|_| {
             let (busy, verify) = (Arc::clone(&busy), verify.clone());
             tokio::spawn(async move {

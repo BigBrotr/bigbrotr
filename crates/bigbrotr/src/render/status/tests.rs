@@ -70,7 +70,7 @@ fn first_start() -> StatusDoc {
         "events": 7_204, "relays": 398, "since_ms": since, "events_today": 7_204, "events_yesterday": 0
     });
     doc["sightings"] = json!({
-        "count": 31_880, "relays": 398, "first_seen_ms": since + 1_000, "last_seen_ms": since + 119_000,
+        "count": 31_880, "count_at_most": null, "relays": 398, "first_seen_ms": since + 1_000, "last_seen_ms": since + 119_000,
         "span_s": 118, "as_of": null, "so_far_ms": now, "missing": {}
     });
     doc["lag"]["live_p95_s"] = json!(1.4);
@@ -306,6 +306,24 @@ fn no_answer_yet() -> StatusDoc {
         since_ms: now - 40_000,
         fires_ms: now + 560_000,
     }]);
+    doc
+}
+
+/// Half an hour after the first start: more rows of sightings than a first read counts.
+fn first_hours() -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
+    let since = now - 30 * 60_000;
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.relays.connecting, c.relays.first_dial, c.relays.backoff) = (0, 0, 1380);
+    c.relays.first_dial_s = None;
+    c.since_ms = since;
+    doc.roles.census.as_mut().unwrap().since_ms = since;
+    doc.roles.maintain.as_mut().unwrap().since_ms = since;
+    doc.stored = Some(431_220);
+    let seen = doc.seen.as_mut().unwrap();
+    (seen.events, seen.events_today, seen.since_ms) = (431_220, 431_220, since);
+    doc.sightings = Sightings::at_most(15_204_118, now);
     doc
 }
 
@@ -978,6 +996,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/warning", &warned()),
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
+        first("status/first-hours", &first_hours()),
         first("status/largest", &largest_first_screen()),
         first("status/slow-network", &on_a_slow_network(None, None)),
         first(
