@@ -221,6 +221,48 @@ pub struct Pager {
     pub next: Option<String>,
 }
 
+/// One of the numbers that a page opens with: what was observed and in which period, the number as large as a title, its
+/// change, then short lines and a small series.
+#[derive(Clone, Debug)]
+pub struct Tile {
+    pub label: Html,
+    /// The page of the number, where this serve has it.
+    pub href: Option<String>,
+    pub value: Html,
+    pub change: Option<Html>,
+    pub lines: Vec<Html>,
+    pub chart: Option<Html>,
+}
+
+impl Tile {
+    pub fn of(label: Html, value: Html) -> Tile {
+        Tile {
+            label,
+            href: None,
+            value,
+            change: None,
+            lines: Vec::new(),
+            chart: None,
+        }
+    }
+}
+
+/// The tiles of a page beside each other.
+#[derive(Clone, Debug, Template)]
+#[template(
+    source = r#"<div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="{{ what }}">
+{%- for tile in tiles -%}
+<div><p class="fig-label">{% if let Some(href) = tile.href %}<a href="{{ href }}">{{ tile.label }}</a>{% else %}{{ tile.label }}{% endif %}</p><p class="fig-num">{{ tile.value }}</p>{% if let Some(change) = tile.change %}<p class="fig-sub">{{ change }}</p>{% endif %}{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}{% if let Some(chart) = tile.chart %}{{ chart }}{% endif %}</div>
+{%- endfor -%}
+</div>"#,
+    ext = "html"
+)]
+pub struct Tiles {
+    /// What they are together, for a reader who does not see them.
+    pub what: &'static str,
+    pub tiles: Vec<Tile>,
+}
+
 macro_rules! as_html {
     ($($block:ty),+) => {$(
         impl From<$block> for Html {
@@ -230,4 +272,6 @@ macro_rules! as_html {
         }
     )+};
 }
-as_html!(Title, Notice, Source, Info, Answer, Choices, Field, Pager);
+as_html!(
+    Title, Notice, Source, Info, Answer, Choices, Field, Pager, Tiles
+);

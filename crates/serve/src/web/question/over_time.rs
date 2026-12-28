@@ -183,7 +183,18 @@ impl OverTime<'_> {
     /// none, which is known; after it a period is there only with a value. `goes_on`: the document has a next page, so
     /// nothing is known of the periods after its last one. `csv`: the file of the document.
     pub(super) fn draw(
+        self,
+        cut: i64,
+        goes_on: bool,
+        csv: Option<&str>,
+    ) -> (Chart, Option<Earlier>) {
+        self.draw_as("over-time", cut, goes_on, csv)
+    }
+
+    /// The same with an `id` of its own, for a page with more than one.
+    pub(super) fn draw_as(
         mut self,
+        id: &str,
         cut: i64,
         goes_on: bool,
         csv: Option<&str>,
@@ -241,7 +252,7 @@ impl OverTime<'_> {
         };
         let plot = self.plot(first);
         let frame = Frame {
-            id: "over-time",
+            id,
             what: &format!("{} by {}", self.what, own::word(self.periods.period)),
             is_narrow: n > TWO_FORMS || self.most_days < MOST_DAYS,
         };

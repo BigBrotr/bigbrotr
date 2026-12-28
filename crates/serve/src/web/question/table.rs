@@ -2,7 +2,9 @@
 
 use askama::Template;
 
+use super::count::kind_said;
 use super::over_time::{NEWEST, newest};
+use crate::web::head::Context;
 use crate::web::html::Html;
 
 /// The head of a column.
@@ -24,6 +26,19 @@ impl From<Html> for Cell {
 }
 
 impl Cell {
+    /// A number, and the page of what it counts.
+    pub(super) fn counted(of: Html, href: String) -> Cell {
+        Cell {
+            of,
+            href: Some(href),
+        }
+    }
+
+    /// The name of a kind, and its page.
+    pub(super) fn kind(context: &Context, kind: u16) -> Cell {
+        Cell::name(&kind_said(kind), context.kind(kind))
+    }
+
     /// A name of a stranger or of this program, and its page.
     pub(super) fn name(name: &str, href: Option<String>) -> Cell {
         Cell {

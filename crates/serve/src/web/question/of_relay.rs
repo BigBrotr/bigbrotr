@@ -253,7 +253,7 @@ fn of_deletions(
                 None => {
                     let items = doc.items.iter().flat_map(|items| items.iter());
                     let to = |month: &str| request.month::<Page>(month);
-                    let table = deletion_compliance::months(items, false, to, None);
+                    let table = deletion_compliance::months(items, None, to, None);
                     let foot = Foot {
                         none: table.is_none().then_some(
                             "No deletion request from this relay named a note of the last 12 months that it held.",
@@ -304,7 +304,7 @@ fn of_absence(
                         let kind = kind.to_string();
                         request.page::<Page>(&[("month", &**month), ("kinds", &*kind)])
                     };
-                    let table = selective_absence::by_kind(doc, of_kind);
+                    let table = selective_absence::by_kind(request.context, doc, of_kind);
                     let is_off = doc
                         .items
                         .iter()

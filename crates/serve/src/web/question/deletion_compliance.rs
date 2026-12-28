@@ -7,7 +7,6 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionComplianceAsk, Sort};
 
-use super::count::kind_said;
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
@@ -138,7 +137,7 @@ impl Asks for Targets {
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
             let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds, to, csv.as_deref());
+            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -158,7 +157,7 @@ impl Asks for Targets {
                 .chain(WHAT)
                 .collect();
             let row = |item: &DeletionCompliance| {
-                let kind = has_kinds.then(|| Cell::name(&kind_said(item.kind), None));
+                let kind = has_kinds.then(|| Cell::kind(context, item.kind));
                 let name = [self.own.relay_cell(&item.relay)];
                 name.into_iter().chain(kind).chain(what(item)).collect()
             };
@@ -220,15 +219,15 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
     ]
 }
 
-/// The months of one relay, the oldest first, with the kinds of each where `has_kinds`: on this page and on the page of the
-/// relay.
+/// The months of one relay, the oldest first, with the kinds of each where there is a context for their links: on this page and
+/// on the page of the relay.
 pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a DeletionComplianceItem>,
-    has_kinds: bool,
+    kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
     csv: Option<&str>,
 ) -> Option<Html> {
-    let kind = has_kinds.then_some(Head::Words("Kind"));
+    let kind = kinds.map(|_| Head::Words("Kind"));
     let heads: Vec<Head> = [Head::Words("Month")]
         .into_iter()
         .chain(kind)
@@ -236,7 +235,7 @@ pub(super) fn months<'a>(
         .collect();
     let row = |item: &DeletionComplianceItem| match item {
         DeletionComplianceItem::Counted(item) => {
-            let kind = has_kinds.then(|| Cell::name(&kind_said(item.kind), None));
+            let kind = kinds.map(|context| Cell::kind(context, item.kind));
             let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
             (item.month.clone(), cells.collect())
         }

@@ -402,6 +402,7 @@ impl Pairs {
             .map(|(pair, link)| Rank {
                 name: short(&pair.relay_b),
                 link: link.as_deref(),
+                counted: None,
                 value: pair.shared,
                 before: None,
             })

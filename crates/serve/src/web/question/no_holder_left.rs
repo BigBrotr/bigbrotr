@@ -339,8 +339,8 @@ impl NoneLeft {
                 false => state::unknown(not_audited()),
             };
             vec![
-                Cell::name(&kind_said(item.kind), Some(href)),
-                fmt::number(item.events).into(),
+                Cell::kind(context, item.kind),
+                Cell::counted(fmt::number(item.events), href),
                 known(item.none_left).into(),
                 known(item.caused).into(),
                 fmt::number(item.not_audited).into(),

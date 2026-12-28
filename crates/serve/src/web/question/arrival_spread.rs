@@ -12,7 +12,6 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, ArrivalSpreadAsk, Sort, insert_day};
 
 use super::author_volume::rest;
-use super::count::kind_said;
 use super::delay::from_to;
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, not_recorded};
@@ -476,9 +475,9 @@ impl Spread {
             let kind = item.kind.to_string();
             let href = self.own.to(&["cursor"], &[("kinds", &kind)]);
             vec![
-                Cell::name(&kind_said(item.kind), Some(href)),
+                Cell::kind(context, item.kind),
                 Cell::name(&relays(item.k_band), None),
-                fmt::number(item.events).into(),
+                Cell::counted(fmt::number(item.events), href),
                 under(item.p50_ms).into(),
                 under(item.p95_ms).into(),
             ]

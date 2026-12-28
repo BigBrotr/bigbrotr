@@ -510,8 +510,8 @@ impl OnRelays {
                 ))
             });
             vec![
-                Cell::name(&kind_said(item.kind), Some(href)),
-                fmt::number(n.events).into(),
+                Cell::kind(context, item.kind),
+                Cell::counted(fmt::number(n.events), href),
                 fmt::share(n.one_relay_share).into(),
                 fmt::number(n.relays_p50).into(),
                 fmt::number(n.relays_p90).into(),

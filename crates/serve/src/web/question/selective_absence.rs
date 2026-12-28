@@ -9,7 +9,6 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SelectiveAbsenceAsk, Sort};
 
-use super::count::kind_said;
 use super::kinds::Kinds;
 use super::one_month::{ByMonth, Found, RELAYS, found, months_of, not_recorded};
 use super::over_time::csv_of;
@@ -149,7 +148,7 @@ impl Asks for Expected {
             let csv = csv_of(&question.sources).map(str::to_owned);
             let to = |month: &str| self.own.month_cell(month, periods(doc).state_of(month));
             let every = doc.items.iter().flat_map(|items| items.iter());
-            let table = months(every, has_kinds, to, csv.as_deref());
+            let table = months(every, has_kinds.then_some(context), to, csv.as_deref());
             question.parts.extend(table.map(|table| Block {
                 id: "months",
                 head: "Month by month".to_owned(),
@@ -166,9 +165,13 @@ impl Asks for Expected {
                 let (apart, others): (Vec<_>, Vec<_>) =
                     items(doc).partition(|item| item.stated_limit.is_some());
                 let head = format!("Each relay, {}", month_said(month));
-                question.parts.extend(self.relays("relays", head, &others));
+                question
+                    .parts
+                    .extend(self.relays(context, "relays", head, &others));
                 let head = "Relays that state a limit".to_owned();
-                question.parts.extend(self.relays("limits", head, &apart));
+                question
+                    .parts
+                    .extend(self.relays(context, "limits", head, &apart));
             }
         }
         let authors = authors(context, doc, Some(&self.own));
@@ -265,15 +268,15 @@ fn what(item: &SelectiveAbsence) -> [Cell; 5] {
     ]
 }
 
-/// The months of one relay, the oldest first, with the kinds of each where `has_kinds`: on this page and on the page of the
-/// relay.
+/// The months of one relay, the oldest first, with the kinds of each where there is a context for their links: on this page and
+/// on the page of the relay.
 pub(super) fn months<'a>(
     items: impl Iterator<Item = &'a SelectiveAbsenceItem>,
-    has_kinds: bool,
+    kinds: Option<&Context>,
     to: impl Fn(&str) -> Cell,
     csv: Option<&str>,
 ) -> Option<Html> {
-    let kind = has_kinds.then_some(Head::Words("Kind"));
+    let kind = kinds.map(|_| Head::Words("Kind"));
     let heads: Vec<Head> = [Head::Words("Month")]
         .into_iter()
         .chain(kind)
@@ -281,7 +284,7 @@ pub(super) fn months<'a>(
         .collect();
     let row = |item: &SelectiveAbsenceItem| match item {
         SelectiveAbsenceItem::Counted(item) => {
-            let kind = has_kinds.then(|| Cell::name(&kind_said(item.kind), None));
+            let kind = kinds.map(|context| Cell::kind(context, item.kind));
             let cells = [to(&item.month)].into_iter().chain(kind).chain(what(item));
             (item.month.clone(), cells.collect())
         }
@@ -294,12 +297,18 @@ pub(super) fn months<'a>(
     (!rows.is_empty()).then(|| by_month(name, &heads, rows, csv))
 }
 
-/// The kinds of the month of the document of one relay; `href` leads to those of one kind.
-pub(super) fn by_kind(doc: &SelectiveAbsenceDoc, href: impl Fn(u16) -> String) -> Option<Html> {
+/// The kinds of the month of the document of one relay; `href` leads to the events of one kind.
+pub(super) fn by_kind(
+    context: &Context,
+    doc: &SelectiveAbsenceDoc,
+    href: impl Fn(u16) -> String,
+) -> Option<Html> {
     let heads: Vec<Head> = [Head::Words("Kind")].into_iter().chain(WHAT).collect();
     let row = |item: &SelectiveAbsence| {
-        let kind = Cell::name(&kind_said(item.kind), Some(href(item.kind)));
-        [kind].into_iter().chain(what(item)).collect()
+        let expected = Cell::counted(fmt::number(item.expected), href(item.kind));
+        let [_, others @ ..] = what(item);
+        let first = [Cell::kind(context, item.kind), expected].into_iter();
+        first.chain(others).collect()
     };
     let table = Table {
         what: "The events expected on the relay, by kind",
@@ -362,7 +371,7 @@ pub(super) fn authors(
             .into_iter()
             .chain(place.into_iter().flatten())
             .chain([
-                Cell::name(&kind_said(cell.kind), None),
+                Cell::kind(context, cell.kind),
                 missing.into(),
                 removed(cell.removed, cell.audited).into(),
                 fmt::number(cell.days).into(),
@@ -403,7 +412,13 @@ impl Expected {
         }
     }
 
-    fn relays(&self, id: &'static str, head: String, items: &[&SelectiveAbsence]) -> Option<Block> {
+    fn relays(
+        &self,
+        context: &Context,
+        id: &'static str,
+        head: String,
+        items: &[&SelectiveAbsence],
+    ) -> Option<Block> {
         let first = items.first()?;
         let has_kinds = self.ask.kinds.len() > 1;
         let has_limit = first.stated_limit.is_some();
@@ -416,7 +431,7 @@ impl Expected {
             .chain(limit)
             .collect();
         let row = |item: &&SelectiveAbsence| {
-            let kind = has_kinds.then(|| Cell::name(&kind_said(item.kind), None));
+            let kind = has_kinds.then(|| Cell::kind(context, item.kind));
             let limit = item.stated_limit.as_ref();
             let limit = limit.map(|limit| Cell::name(&stated(limit), None));
             let name = [self.own.relay_cell(&item.relay)].into_iter();
