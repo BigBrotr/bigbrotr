@@ -15,14 +15,14 @@ use bigbrotr_core::time::End;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::stats::Range;
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use super::address::Address;
-use super::blocks::{Pager, Source};
+use super::blocks::{First, Pager, Source};
 use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
-use super::html::Html;
+use super::html::{self, Html};
 use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
@@ -52,11 +52,11 @@ const SINCE: [(&str, &str); 3] = [("24h", "24 h"), ("7d", "7 d"), ("30d", "30 d"
 const METHODS: [Method; 3] = [Method::Live, Method::Req, Method::Neg];
 /// The months of the removals and of the arrival delay; the document has them all.
 const MONTHS: usize = 12;
-/// The characters of a NIP-11 document, of one of its values, and the fields of a difference that a page writes: the
-/// text is that of a stranger.
-const DOCUMENT: usize = 16_000;
+/// The bytes of a NIP-11 document in the HTML, the characters of one of its values, and the fields of a difference that a
+/// page writes: the text is that of a stranger.
+const DOCUMENT: usize = 24_000;
 const VALUE: usize = 240;
-const FIELDS: usize = 40;
+const FIELDS: usize = 20;
 
 /// The parameters of the list of a tab: those of its document.
 pub(super) struct List {
@@ -807,7 +807,7 @@ struct Documents {
     is_cut: bool,
     /// The fields that changed with the current version, and the last day of the one before: a document that comes
     /// back has its first day before that.
-    changed: Option<(String, Vec<Change>)>,
+    changed: Option<(String, First<Change>)>,
     versions: Vec<Version>,
     is_first: bool,
     pager: Html,
@@ -833,24 +833,30 @@ fn text(version: &Nip11VersionDoc) -> Option<String> {
 }
 
 /// The fields of two documents that differ, by name.
-fn changed(now: &Json, before: &Json) -> Vec<Change> {
-    let (Json::Object(now), Json::Object(before)) = (now, before) else {
-        return Vec::new();
+fn changed(now: &Json, before: &Json) -> First<Change> {
+    let none = Map::new();
+    let (now, before) = match (now, before) {
+        (Json::Object(now), Json::Object(before)) => (now, before),
+        _ => (&none, &none),
     };
     let names: BTreeSet<&String> = now.keys().chain(before.keys()).collect();
     let said = |value: Option<&Json>| value.map(|value| stranger(&value.to_string()));
-    let of = names
-        .into_iter()
-        .filter(|name| now.get(*name) != before.get(*name));
-    of.take(FIELDS)
-        .map(|name| Change {
-            name: cells::cut(&fmt::visible(name), 48),
-            values: [
-                ("before", said(before.get(name))),
-                ("now", said(now.get(name))),
-            ],
-        })
-        .collect()
+    let mut of: Vec<&String> = names.into_iter().collect();
+    of.retain(|name| now.get(*name) != before.get(*name));
+    let changes = of.into_iter().map(|name| Change {
+        name: cells::cut(&fmt::visible(name), 48),
+        values: [
+            ("before", said(before.get(name))),
+            ("now", said(now.get(name))),
+        ],
+    });
+    First::of(changes, FIELDS, |change| {
+        let values = change
+            .values
+            .iter()
+            .filter_map(|(_, value)| value.as_deref());
+        html::bytes(&change.name) + values.map(html::bytes).sum::<usize>()
+    })
 }
 
 fn of_documents(
@@ -876,15 +882,12 @@ fn of_documents(
         declared.push((facts::code("retention"), fmt::said(&said)));
     }
     let current = newest.first();
-    let whole = current.and_then(text);
-    let is_cut = whole
-        .as_ref()
-        .is_some_and(|text| text.chars().count() > DOCUMENT);
-    let lines = |text: &str| -> String {
-        let text = cells::cut(text, DOCUMENT);
+    let whole = current.and_then(text).map(|text| -> String {
         let lines: Vec<String> = text.lines().map(fmt::visible).collect();
         lines.join("\n")
-    };
+    });
+    let shown = whole.as_deref().map(|text| html::first(text, DOCUMENT));
+    let is_cut = shown.map(str::len) < whole.as_ref().map(String::len);
     let changed = match newest {
         [now, before] => now
             .document
@@ -927,7 +930,7 @@ fn of_documents(
         none,
         fetched: current.map(|version| fmt::instant(version.fetched_ms, To::Second)),
         declared,
-        text: whole.as_deref().map(lines),
+        text: shown.map(ToOwned::to_owned),
         is_cut,
         changed: since.zip(changed).filter(|(_, fields)| !fields.is_empty()),
         versions: versions
@@ -1084,5 +1087,50 @@ mod tests {
         assert_eq!(found[0], "2026-11|50.0 %|25.0 %|20.0 %|5.0 %|100|");
         assert_eq!(found[1], "2026-10|100.0 %|0 %|0 %|0 %|8|");
         assert!(!collection(&[], &[]).to_string().contains("Arrival delay"));
+    }
+
+    // Property: the tab of the documents leaves room for the rest of its page under 100 KB with a document of the characters
+    // that take the most bytes in the HTML, which declares every NIP number and has no field of the one before; what is
+    // left out is counted. Source of truth: docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_document_has_its_budget() {
+        const REST: usize = 20_000;
+        let document = |start: &str| -> Json {
+            let field = |n: usize| {
+                (
+                    format!("{start}{n:03}{}", "<".repeat(45)),
+                    Json::from("<".repeat(1_000)),
+                )
+            };
+            Json::Object((0..1_000).map(field).collect())
+        };
+        let (now, before) = (document("a"), document("b"));
+        let every: Vec<u16> = (0..=u16::MAX).collect();
+        let nips = cells::nips(Some(&every), &[]).unwrap();
+        let text = serde_json::to_string_pretty(&now).unwrap();
+        let changed = changed(&now, &before);
+        let left = 2_000 - changed.rows.len();
+        let version = |n: i64| Version {
+            sha256: "ab".repeat(32),
+            first: fmt::moment(n, To::Second),
+            last: fmt::moment(n, To::Second),
+        };
+        let page = Html::of(&Documents {
+            none: None,
+            fetched: None,
+            declared: vec![(Html::text("declares NIPs"), nips)],
+            text: Some(html::first(&text, DOCUMENT).to_owned()),
+            is_cut: true,
+            changed: Some(("2026-12-09".to_owned(), changed)),
+            versions: (0..i64::from(DEFAULT_LIMIT)).map(version).collect(),
+            is_first: true,
+            pager: Html::default(),
+        });
+        let page = page.as_str();
+        assert!(page.len() < 100_000 - REST, "{}", page.len());
+        for more in [65_476, left] {
+            let more = format!("{} more", fmt::number(more));
+            assert!(page.contains(&more), "{more}: {page}");
+        }
     }
 }

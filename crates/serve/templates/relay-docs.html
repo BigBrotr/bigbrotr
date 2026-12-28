@@ -20,10 +20,11 @@
 <section class="block c-5" id="diff" aria-labelledby="h-diff">
   <div class="head"><h2 id="h-diff">What changed after <span class="d nowrap">{{ since }}</span></h2></div>
   <table class="tbl own rows dense"><thead><tr><th>Field</th><th>Before</th><th>Now</th></tr></thead><tbody>
-  {%- for f in fields -%}
+  {%- for f in fields.rows -%}
   <tr><td class="lead"><code class="any">{{ f.name }}</code></td>{% for (key, value) in f.values %}<td class="w" data-k="{{ key }}"><span class="say">{% if let Some(value) = value %}<code class="any" lang="">{{ value }}</code>{% else %}<span class="muted">not in the document</span>{% endif %}</span></td>{% endfor %}</tr>
   {%- endfor -%}
   </tbody></table>
+  {{ fields.line(["field", "fields"], None) }}
 </section>
 {%- endif %}
 </div>

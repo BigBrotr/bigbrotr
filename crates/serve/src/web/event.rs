@@ -24,7 +24,7 @@ use super::blocks::{Answer, First, Notice, Source, Title};
 use super::chart::{self, Arrival, Frame, Part, Share as Of, Tables};
 use super::fmt::{self, To};
 use super::head::{Context, Share, Visit};
-use super::html::Html;
+use super::html::{self, Html};
 use super::page::{Page, Place};
 use super::person::Person;
 use super::relay;
@@ -44,8 +44,8 @@ const ROWS: usize = 10;
 const TAGS: usize = 20;
 /// The values of one tag on the page: a tag can have as many as the event has bytes.
 const VALUES: usize = 20;
-/// The longest signed event that stands on the page without `content=all`.
-const SIGNED: usize = 16_384;
+/// The longest signed event that stands on the page without `content=all`, in the bytes of the HTML.
+const SIGNED: usize = 12_288;
 /// The bytes of the content in the HTML, where a character can take five.
 const WRITTEN: usize = 8_192;
 /// The items of one page of relays, the most that a page has.
@@ -636,9 +636,7 @@ enum Content {
 /// The bytes of the parts of a content in the HTML.
 fn written(parts: &[(String, bool)]) -> usize {
     const LINK: usize = r#"<span class="ln"></span>"#.len();
-    let of = |(text, is_link): &(String, bool)| {
-        Html::text(text).as_str().len() + if *is_link { LINK } else { 0 }
-    };
+    let of = |(text, is_link): &(String, bool)| html::bytes(text) + if *is_link { LINK } else { 0 };
     parts.iter().map(of).sum()
 }
 
@@ -843,7 +841,7 @@ impl<'a> EventPage<'a> {
         let content = content(doc, view.is_whole);
         let is_cut = matches!(content, Content::Text { is_cut: true, .. });
         let signed = Some(signed(doc))
-            .filter(|text| !is_cut && (view.is_whole || Html::text(text).as_str().len() <= SIGNED));
+            .filter(|text| !is_cut && (view.is_whole || html::bytes(text) <= SIGNED));
         let gone = gone(&context, seen);
         let counted = doc.presence.as_ref().map_or(0, |p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
@@ -1638,13 +1636,13 @@ mod tests {
         // many tags that are long, and as many short ones as leave the signed event on the page
         let [many, some] = [
             vec![vec![worst(90); 20]; 1_000],
-            vec![vec!["abcd".to_owned(); 20]; 40],
+            vec![vec!["abcd".to_owned(); 20]; 20],
         ];
         let contents = [
             ("a text".to_owned(), &many),
             (worst(20_000), &many),
             ("http://a ".repeat(500), &many),
-            (worst(900), &some),
+            (worst(800), &some),
         ];
         let mut sizes = Vec::new();
         for (name, (content, tags)) in ["", &long]

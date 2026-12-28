@@ -72,6 +72,33 @@ impl IntoResponse for Html {
 /// The start of the context line (`templates/context.html`).
 const CONTEXT: &str = r#"<section class="ctx""#;
 
+/// The bytes of `text` in the HTML, where five characters are written by their number.
+pub(super) fn bytes(text: &str) -> usize {
+    text.chars().map(written).sum()
+}
+
+fn written(c: char) -> usize {
+    match c {
+        '<' | '>' | '&' | '"' | '\'' => "&#60;".len(),
+        c => c.len_utf8(),
+    }
+}
+
+/// The start of `text` that takes at most so many bytes in the HTML.
+pub(super) fn first(text: &str, most: usize) -> &str {
+    let mut left = most;
+    let end = text
+        .char_indices()
+        .find(|(_, c)| match left.checked_sub(written(*c)) {
+            Some(rest) => {
+                left = rest;
+                false
+            }
+            None => true,
+        });
+    end.and_then(|(at, _)| text.get(..at)).unwrap_or(text)
+}
+
 /// The `etag` of an answer with `body`. The context line, whose time moves with each batch of collect, is no part of the
 /// tag (docs/spec/web.md#speed). No text of a stranger can open that section: a template escapes it.
 pub(super) fn etag(body: &str) -> HeaderValue {
