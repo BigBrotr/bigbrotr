@@ -1656,7 +1656,12 @@ async fn signed_by_its_file(db: &TempDb, home: &Path, out: &str) {
 /// the same id in every installation, also where B is an alias.
 const URLS: [&str; 3] = ["wss://0.example", A, B];
 
-/// A database with collect stopped, the relays of `URLS`, and six signed events of two authors in three months, each on
+/// The first event of the undo test, and the end of its walks, in the month of `DECEMBER`. One month: a table is built per
+/// month, and how a new map moves several months is proved over drawn events (`moved`, docs/spec/statistics.md#moved).
+const FIRST: u64 = DECEMBER - 4 * 86_400;
+const LAST: u64 = DECEMBER + 20 * 86_400;
+
+/// A database with collect stopped, the relays of `URLS`, and six signed events of two authors in one month, each on
 /// some of them: an import verifies each event. The insert day is closed, so an export takes it; no import reads the
 /// statistics of a folder, so none are built here. Returns the ids of the events too, the same each time.
 async fn signed() -> (TempDb, Vec<String>) {
@@ -1669,9 +1674,9 @@ async fn signed() -> (TempDb, Vec<String>) {
     record::pg(&db, "UPDATE collect_stop SET clean = true").await;
     let mut ids = Vec::new();
     for (n, created_at, on) in [
-        (1, NOVEMBER, &[2, 3][..]),
-        (2, NOVEMBER + 60, &[2]),
-        (3, NOVEMBER + 86_400, &[1]),
+        (1, FIRST, &[2, 3][..]),
+        (2, FIRST + 60, &[2]),
+        (3, FIRST + 86_400, &[1]),
         (4, DECEMBER, &[3]),
         (5, DECEMBER + 2 * 86_400, &[1, 2, 3]),
         (6, DECEMBER + 2 * 86_400 + 60, &[1, 3]),
@@ -1722,7 +1727,7 @@ async fn signed() -> (TempDb, Vec<String>) {
 /// is not closed, so its rows get a closed insert day here.
 async fn import(db: &TempDb, dir: &str, ids: &[String], now: i64) {
     record::pg(db, "UPDATE collect_stop SET clean = true").await;
-    record::rounds(db, now - 2 * record::DAY, now).await;
+    record::rounds(db, now - record::DAY, now).await;
     exits_0(db, &["import", dir]).await;
     for table in ["events", "sightings"] {
         for sql in [
@@ -1739,10 +1744,10 @@ async fn import(db: &TempDb, dir: &str, ids: &[String], now: i64) {
     }
     let at = |day: u64| format!("toDateTime64({day} * 86400, 3, 'UTC')");
     let sessions = [
-        (1, 2, "req", (NOVEMBER, DECEMBER), INS),
-        (2, 3, "req", (DECEMBER, JANUARY + 3600), INS),
-        (3, 2, "neg", (NOVEMBER, JANUARY), INS),
-        (4, 3, "neg", (NOVEMBER, JANUARY), INS + 2),
+        (1, 2, "req", (FIRST, DECEMBER), INS),
+        (2, 3, "req", (DECEMBER, LAST + 3600), INS),
+        (3, 2, "neg", (FIRST, LAST), INS),
+        (4, 3, "neg", (FIRST, LAST), INS + 2),
     ]
     .map(|(id, relay, method, (from, to), day)| {
         let asked = format!(r#"{{"since":{from},"until":{}}}"#, to - 1);
@@ -1759,12 +1764,12 @@ async fn import(db: &TempDb, dir: &str, ids: &[String], now: i64) {
         format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
              VALUES ({}, unhex('{}'), 3, 'live', 0, {}, {INS}, 1)",
-            NOVEMBER + 60,
+            FIRST + 60,
             ids[1],
             at(INS)
         ),
         format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES ({NOVEMBER}, unhex('{}'), 3, {}, 'gone', 4)",
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES ({FIRST}, unhex('{}'), 3, {}, 'gone', 4)",
             ids[0],
             at(INS + 2)
         ),

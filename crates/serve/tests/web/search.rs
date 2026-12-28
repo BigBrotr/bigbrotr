@@ -74,6 +74,10 @@ fn rows(page: &str) -> Vec<String> {
     ids.map(str::to_owned).collect()
 }
 
+fn has_list(page: &[Tag]) -> bool {
+    page.iter().any(|tag| tag.get("id") == Some("list"))
+}
+
 fn ids(doc: &Value) -> Vec<String> {
     let items = doc["items"].as_array().unwrap().iter();
     items
@@ -132,8 +136,9 @@ async fn search_page() {
     let search = "/events?search=zebra";
     index_says(&db, "building", 41, None).await;
     let building = get(addr, search).await;
-    let text = said(&tags(building.text()));
-    assert_eq!((building.status, rows(building.text()).len()), (503, 0));
+    let page = tags(building.text());
+    let text = said(&page);
+    assert_eq!((building.status, has_list(&page)), (503, false), "{text}");
     assert!(text.contains("text index building (41 %)"), "{text}");
     assert!(!text.contains(nothing), "{text}");
     let boxed = get(addr, "/go?q=zebra").await;
@@ -144,7 +149,7 @@ async fn search_page() {
     let off = get(addr, search).await;
     let page = tags(off.text());
     let text = said(&page);
-    assert_eq!((off.status, rows(off.text()).len()), (422, 0));
+    assert_eq!((off.status, has_list(&page)), (422, false), "{text}");
     assert!(text.contains("search off on this installation"), "{text}");
     assert!(!text.contains(nothing), "{text}");
     let forms = said(within(&page, "forms"));

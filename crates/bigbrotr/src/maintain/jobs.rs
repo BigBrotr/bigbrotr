@@ -32,7 +32,7 @@ use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
-    Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index, view_tables,
+    Checked, Facts, Hooks, OpsCmd, bulk, compact, prune, repair, scrub, text_index, view_tables,
 };
 use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
@@ -93,6 +93,7 @@ pub(crate) struct Job {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Work {
     RelayMap,
+    Prune,
     Keep,
     Statistics,
     Rank,
@@ -154,17 +155,24 @@ impl Job {
 /// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
 /// the backup, before the jobs that can run for hours, and its verify after it. A backup that is due while a job with
 /// `turns` runs waits for its end, so that one heavy job works on the disk; an hour after its own, and beside a job that
-/// stands still, it goes between two steps of the job. The marked days, seconds each, go between two steps of such a job
+/// stands still, it goes between two steps of the job. A `prune` that stopped in the middle ends at once: until then an
+/// answer can hold what a person took out of the record. The marked days, seconds each, go between two steps of such a job
 /// at once, for it can wait for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself,
 /// but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 16] = [
+pub(crate) const TABLE: [Job; 17] = [
     Job {
         heavy: false,
         go_ahead: false,
         ..daily("relay_map", Work::RelayMap)
+    },
+    Job {
+        every: Every::Needed,
+        heavy: false,
+        go_ahead: false,
+        ..daily("prune", Work::Prune)
     },
     Job {
         heavy: false,
@@ -454,6 +462,8 @@ pub(crate) struct Jobs {
     rewrites: Option<rewrite::Open>,
     /// The refetches at the last `start` that read them.
     refetch: Option<Refetches>,
+    /// A removal, of a person or of `keep`, had stopped in the middle at the last `start`.
+    stopped_prune: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
     /// What the status row says of the ranking until a `start` has read it: what it said before.
@@ -507,6 +517,7 @@ impl Jobs {
             lacking: Lacking::default(),
             rewrites: None,
             refetch: None,
+            stopped_prune: false,
             ranking: None,
             said_ranking: None,
             rank_due_ms: None,
@@ -626,9 +637,9 @@ impl Jobs {
     }
 
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
-    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued, the
-    /// build of the text index only while a partition lacks it, `refetch` only while a kind waits for it, and the
-    /// ranking only with seeds.
+    /// two of the locators only while these lack rows, `prune` only while a removal has stopped in the middle, the rewrite
+    /// of a heavy migration only while one is queued, the build of the text index only while a partition lacks it,
+    /// `refetch` only while a kind waits for it, and the ranking only with seeds.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
@@ -636,6 +647,7 @@ impl Jobs {
             Work::BackupVerify => target && self.backed_up,
             Work::Locators => !self.lacking.whole.is_empty(),
             Work::MarkedDays => self.lacking.days,
+            Work::Prune => self.stopped_prune,
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
             Work::TextIndex => {
                 let index = self.index.as_ref().and_then(Option::as_ref);
@@ -761,6 +773,10 @@ impl Jobs {
                 }
             }
         }
+        self.stopped_prune = prune::stopped(store).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the actions of prune were not read; the next tick reads them");
+            false
+        });
         match refetch::standing(store).await {
             Ok(refetches) => self.refetch = refetches,
             Err(e) => {
@@ -1269,6 +1285,19 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 Built::NoRoom => End::Again(AGAIN_MS),
             },
         ),
+        // One that waits for room, or whose lock another process took since the look, comes back.
+        Work::Prune => match prune::finish_running(store).await {
+            Ok(ended) if ended.is_empty() => Ok(End::Again(AGAIN_MS)),
+            Ok(ended) => {
+                tracing::info!(
+                    ?ended,
+                    "the actions of prune that stopped in the middle ended"
+                );
+                Ok(End::Done)
+            }
+            Err(bigbrotr_store::Error::PruneRunning { .. }) => Ok(End::Again(TAKEN_MS)),
+            Err(e) => Err(e.into()),
+        },
         Work::Refetch => loop {
             match refetch::step(with.job(store), now).await? {
                 Step::Idle => return Ok(End::Done),
