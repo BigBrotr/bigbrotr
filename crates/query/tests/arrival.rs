@@ -539,6 +539,55 @@ async fn a_page_of_large_events_reads_them_once() {
     }
 }
 
+// Property: a walk goes on after a batch whose bodies fill the page while no row of it is an item: 1 MiB holds 499 events
+// of 2,100 bytes, none of the first 2,000 is on the relay, and the 100 after them are. No statement has the key ranges of
+// more bodies than `TERMS`, for its text is a form field of 131,072 bytes. Source of truth: a direct query over `events`,
+// `by_arrival` and `sightings`, and the statements of `system.query_log`, as admin.
+#[tokio::test]
+async fn a_batch_that_fills_a_page_with_no_item() {
+    let db = database().await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
+    )
+    .await;
+    let id = "unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('ab', 28)))";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, unhex('{A1}'), {T0} + number, {id}, unhex(repeat('00', 64)), [], repeat('x', 1584), 1584, \
+             'full', {INS} FROM numbers(2100)"
+        ),
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    )
+    .await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let q = query(&db).await;
+    let want = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    assert_eq!(want.len(), 100);
+    let f = by_arrival(
+        &format!(r#""relay": "wss://r1.example.com", "authors": ["{A1}"]"#),
+        500,
+    );
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = page(&q, &f, None).await;
+    assert_eq!(items, want);
+    for read in reads.of(&db, "events").await {
+        let ranges = read.sql.matches("e.created_at = ").count();
+        assert!((1..=502).contains(&ranges), "{ranges}");
+    }
+}
+
 /// The rows of `relay_month` that relay 1 has seen, too many pages for one test: 2,000 events of the whole month, 21
 /// minutes apart, in turn in one of 4 epochs. `relay_condition_moves` walks up to the end of the second epoch,
 /// `relay_condition_moves_from_middle` from there. Gives the filter and the rows of each.

@@ -85,7 +85,7 @@ fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
             fix.push(format!("fewer {field}{start}"));
         }
     }
-    // the first batch has the rows of a page
+    // the first batch has the rows of a page, but at most `FIRST`
     if matches!(cause, TooBroad::Memory(_)) && f.limit > 1 {
         fix.push("lower limit".to_owned());
     }
@@ -366,7 +366,7 @@ impl Reads<'_> {
                     rest = &rest[n..];
                     rows_decided += n;
                     batch = if n < now.len() {
-                        n * 2
+                        (n * 2).min(BATCH)
                     } else {
                         self.with_room(rows_decided)
                             .min((batch * 2).max(want))
