@@ -204,10 +204,12 @@ fn what(item: &DeletionCompliance) -> [Cell; 5] {
         true => state::unknown(MissingWord::NotAudited.label()),
         false => fmt::number(n),
     };
+    // no spot check asked the relay for one of them
     let served = item.still_served.map(fmt::number);
+    let served = served.unwrap_or_else(|| state::unknown("not measured"));
     [
         fmt::number(item.told).into(),
-        state::value(served, "still_served", &item.missing).into(),
+        served.into(),
         known(item.still_announced).into(),
         known(item.removed).into(),
         fmt::number(item.unknown).into(),

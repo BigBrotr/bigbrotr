@@ -435,7 +435,7 @@ impl Pairs {
             Head::Number("A also on B"),
             Head::Number("B also on A"),
             Head::Number("Of either, on both"),
-            Head::Words("So"),
+            Head::Words("In words"),
         ];
         if items(doc).is_empty() {
             return None;
@@ -663,7 +663,7 @@ fn so(doc: &OverlapDoc, pair: &OverlapPair) -> &'static str {
         (true, true) if pair.shared >= doc.params.group_min_shared => "one content",
         (true, _) => "the events of A are also on B",
         (_, true) => "the events of B are also on A",
-        _ => "neither",
+        _ => "neither is in the other",
     }
 }
 
