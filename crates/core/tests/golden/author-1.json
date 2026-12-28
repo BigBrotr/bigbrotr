@@ -95,6 +95,72 @@
       "first_insert_day": "2026-10-03"
     }
   ],
+  "relays_per_event": {
+    "events": 61,
+    "of_events": 61,
+    "not_recorded": 0,
+    "buckets": [
+      {
+        "relays_min": 1,
+        "relays_max": 1,
+        "events": 4
+      },
+      {
+        "relays_min": 2,
+        "relays_max": 2,
+        "events": 9
+      },
+      {
+        "relays_min": 3,
+        "relays_max": 3,
+        "events": 21
+      },
+      {
+        "relays_min": 5,
+        "relays_max": 5,
+        "events": 27
+      }
+    ],
+    "on_one_relay": 4,
+    "declared": 61,
+    "on_no_declared": 1
+  },
+  "deletions": {
+    "requests": 2,
+    "items": [
+      {
+        "id": "9b0c4d5e6f708192a3b4c5d6e7f80912233445566778899aabbccddeeff00112",
+        "created_at": 1796510400,
+        "named": 2,
+        "targets": [
+          {
+            "target": "5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f",
+            "event": "5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f",
+            "kind": 1,
+            "not_returned": 3,
+            "still_served": 1,
+            "still_announced": 1,
+            "not_known": 1
+          },
+          {
+            "target": "30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742:draft",
+            "event": null,
+            "kind": null,
+            "not_returned": null,
+            "still_served": null,
+            "still_announced": null,
+            "not_known": null
+          }
+        ]
+      },
+      {
+        "id": "000000000000000000000000000000000000000000000000000000000000005a",
+        "created_at": 1791000000,
+        "named": null,
+        "targets": []
+      }
+    ]
+  },
   "months": [
     {
       "month": "2026-11",

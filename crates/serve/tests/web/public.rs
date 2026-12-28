@@ -83,6 +83,8 @@ async fn every_read_without_a_token() {
         "/v1/stats/deletion-compliance",
         "/v1/stats/no-holder-left",
         "/v1/stats/relay-reach",
+        "/v1/stats/relay-census",
+        "/v1/stats/one-group",
         "/v1/stats/selective-absence",
         "/v1/stats/spot-checks",
         "/v1/stats/zaps",

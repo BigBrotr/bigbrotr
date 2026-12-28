@@ -157,6 +157,19 @@ pub async fn was_active(c: &impl GenericClient, relay: i32) -> Result<bool, Erro
     Ok(was.map_err(pg_error(at))?.unwrap_or(false))
 }
 
+/// The time of a change of the locked row of `relay`: `now`, or 1 ms after its newest log row when that is later. So two
+/// changes of one millisecond have two rows, and the last change has the newest one also after the clock went back.
+pub async fn after_newest(
+    c: &impl GenericClient,
+    relay: i32,
+    now: SystemTime,
+) -> Result<SystemTime, Error> {
+    let at = "read the newest log row of a relay";
+    let sql = "SELECT greatest($2::timestamptz, max(at) + interval '1 ms') FROM relay_state_log WHERE relay = $1";
+    let row = c.query_one(sql, &[&relay, &now]).await;
+    get(&row.map_err(pg_error(at))?, 0, at)
+}
+
 /// Inserts the log row of a user transition or of an entry (`validated`, `alias-test`, `relay-block`,
 /// `relay-unblock`): no round wrote it, and the health after it is `unknown` (docs/spec/data.md#relays). `alias_of`:
 /// the target of a relay that enters as an alias.
