@@ -4217,7 +4217,8 @@ WITH
                                  JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))'))) AS skipped,
                   has(JSONExtract(filter, 'saturated', 'Array(Tuple(second UInt64, kinds Array(UInt16)))').second, ca)
                     AS saturated,
-                  asked_from <= ca AND ca <= asked_to AS asked,
+                  -- the range below `since` asks for its kinds alone (docs/spec/collect.md#present-state)
+                  asked_from <= ca AND ca <= asked_to AND NOT (skipped AND JSONExtractBool(filter, 'present')) AS asked,
                   -- the relay announced the id and did not serve it: in unserved, or one of the ids past its 100.
                   -- has(unserved, eid) would drop the zero bytes at the end of an id
                   method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
