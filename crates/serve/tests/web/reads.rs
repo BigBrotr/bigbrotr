@@ -56,7 +56,8 @@ async fn no_chart_reads_raw_events() {
         ("/stats/events?period=month", 22),
         ("/stats/events?kinds=1", 22),
         ("/stats/events?kinds=1,7&compare=previous", 23),
-        ("/stats", 4),
+        // five of them are the runs of the questions that a job counts by the month
+        ("/stats", 9),
         ("/stats/summary", 4),
         ("/stats/authors", 17),
         ("/stats/authors?period=month&compare=year", 18),

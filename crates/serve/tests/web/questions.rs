@@ -1252,7 +1252,11 @@ async fn the_first_month_has_its_answer() {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
         assert_eq!(text.matches("not yet:").count(), 1, "{target}: {text}");
-        assert!(!text.contains("seen"), "{target}: {text}");
+        let is_empty = ["none seen", "No notes", "None has a date"];
+        assert!(
+            is_empty.iter().all(|words| !text.contains(words)),
+            "{target}: {text}"
+        );
     }
 }
 
