@@ -476,7 +476,7 @@ elsewhere = "the documents of /v1/events and /v1/events/count, asked for by POST
 
 [[page]]
 routes = ["/logout"]
-elsewhere = "a POST that ends a session: crates/serve/tests/web/links.rs"
+elsewhere = "a POST that ends a session: crates/serve/tests/http/access.rs"
 
 [[page]]
 routes = ["/static/{build}/{*file}"]
