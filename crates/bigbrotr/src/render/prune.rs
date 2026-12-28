@@ -12,6 +12,14 @@ use crate::cli::Style;
 use crate::date::Date;
 use crate::rebuild::month_runs;
 
+/// Where a removed author still stands (docs/spec/data.md#stays-removed).
+const NAMED_BY_OTHERS: [&str; 2] = [
+    "after this prune an answer names the author only where others do:",
+    "in a follow list, a reaction, a zap;",
+];
+/// The same once it is done.
+const LEFT_OUT: &str = "an answer names the author now only where others do";
+
 /// The column of the facts.
 const AT: usize = 9;
 
@@ -123,6 +131,7 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
             let first = "what the author dated up to this removal stays away";
             let out = moved(doc).unwrap_or_else(|| first.to_owned());
             s.done(true, &format!("no event was stored; {out}"));
+            s.done(true, LEFT_OUT);
         }
         _ => rewritten(&mut s, doc, style),
     }
@@ -410,9 +419,13 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         ],
         Some(_) => &["content goes; id, author, time, tags and signature stay"],
         None if doc.event.is_some() => &["the event goes, with its sightings and transitions"],
+        None if doc.author.is_some() => &["the events go, with their sightings and transitions;"],
         None => &["the events go, with their sightings and transitions"],
     };
     lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
+    if doc.author.is_some() {
+        lines.extend(NAMED_BY_OTHERS.map(|line| vec![line.to_owned()]));
+    }
     if doc.kinds.is_empty() {
         let away: &[&str] = match doc.event {
             Some(_) => &["no copy of a relay or of an import brings it back"],
@@ -426,9 +439,11 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     }
     s.row("plan", &lines);
     let mut frees = compacted(doc, style);
-    frees.push(vec![
-        "statistics keep these rows until bigbrotr rebuild <table>".to_owned(),
-    ]);
+    if doc.author.is_none() {
+        frees.push(vec![
+            "statistics keep these rows until bigbrotr rebuild <table>".to_owned(),
+        ]);
+    }
     s.row("frees", &frees);
     for group in kind_groups(doc) {
         let kinds: Vec<u16> = group.iter().map(|k| k.kind).collect();
@@ -452,15 +467,12 @@ fn keep_out_plan(s: &mut Screen<'_>, doc: &PruneDoc) {
         "no event of the author is stored;".to_owned(),
     ];
     lines.extend(moved(doc).map(|out| out + ";"));
-    lines.extend(
-        [
-            "what the author dated up to now stays away for good:",
-            "no relay and no import brings it in, and",
-            "stats selective-absence does not name the author;",
-            "what the author dates later is collected as before",
-        ]
-        .map(str::to_owned),
-    );
+    let away = [
+        "what the author dated up to now stays away for good:",
+        "no relay and no import brings it in;",
+        "what the author dates later is collected as before",
+    ];
+    lines.extend(NAMED_BY_OTHERS.into_iter().chain(away).map(str::to_owned));
     let lines: Vec<Vec<String>> = lines.into_iter().map(|line| vec![line]).collect();
     s.row("plan", &lines);
 }
@@ -627,19 +639,24 @@ fn rewritten(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             let out = moved(doc).map_or_else(String::new, |out| format!("; {out}"));
             let rows = counted(style, doc.rows, "row", "rows");
             s.done(true, &format!("removed {rows}{out}"));
+            if doc.author.is_some() {
+                s.done(true, LEFT_OUT);
+            }
         }
         _ => {}
     }
-    s.row(
-        "later",
-        &[
-            vec![format!(
-                "maintain compacts {}",
-                partitions(doc.months.len(), style)
-            )],
-            vec!["progress: bigbrotr status".to_owned()],
-        ],
-    );
+    let mut later = vec![vec![format!(
+        "maintain compacts {}",
+        partitions(doc.months.len(), style)
+    )]];
+    // Of these forms only that of an author who signed a zap receipt queues one of the statistics.
+    if doc.rebuilds.iter().any(|job| job == "rebuild:zap_month") {
+        later.push(vec![
+            "and counts the zaps again, without the receipts of the author".to_owned(),
+        ]);
+    }
+    later.push(vec!["progress: bigbrotr status".to_owned()]);
+    s.row("later", &later);
 }
 
 fn number(n: usize) -> u64 {
