@@ -500,7 +500,7 @@ pub(super) fn rest(json: Option<String>) -> Html {
 pub(super) fn rest_of(what: &'static str, json: Option<String>) -> Html {
     #[derive(askama::Template)]
     #[template(
-        source = r#"<p class="more">The rows with the most {{ what }}. {% if let Some(json) = json %}<a href="{{ json }}">Every row, as JSON</a>{% else %}The document of the API has every row.{% endif %}</p>"#,
+        source = r#"<p class="more">The rows with the most {{ what }}. {% if let Some(json) = json %}<a href="{{ json }}">Every row, page by page, as JSON</a>{% else %}The document of the API has every row.{% endif %}</p>"#,
         ext = "html"
     )]
     struct Rest {

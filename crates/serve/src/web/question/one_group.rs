@@ -435,9 +435,7 @@ impl Alone {
             (Some(Err(e)), _) => return block(failed(&head, e)),
             (Some(Ok(doc)), Some(by)) => {
                 // the answer says that the property is not known
-                if doc.items.is_none() {
-                    return None;
-                }
+                doc.items.as_ref()?;
                 let named = counted(doc).map(|item| (group(context, item), item));
                 let is_cut = counted(doc).nth(ROWS).is_some();
                 let more = is_cut.then(|| self.own.of_month(&of.month, &[("by", by.as_str())]));
