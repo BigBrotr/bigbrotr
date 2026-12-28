@@ -4,4 +4,8 @@
 {{ notice }}
 <p class="cap">HTTP <span class="d">{{ status }}</span> <code>{{ kind }}</code>{% if let Some((rows, plan)) = estimate %}&nbsp;· estimate <span class="d">{{ rows }}</span> rows&nbsp;· plan <span class="d">{{ plan }}</span>{% endif %}</p>
 {% include "events-form.html" %}
+{%- if has_forms %}
+<p class="say">The box at the top opens one thing by its identifier, with no search.</p>
+{% include "go-forms.html" %}
+{%- endif %}
 {% endblock %}

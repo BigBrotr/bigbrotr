@@ -19,10 +19,11 @@ fn no_live_socket() -> Wiring {
         plan_net: true,
         runner_starts: true,
         discovered: true,
-        sockets: Sockets {
+        follow: Sockets {
             live: 0,
             history: 20,
-        },
+        }
+        .follow(),
         ..Wiring::default()
     }
 }

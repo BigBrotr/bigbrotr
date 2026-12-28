@@ -1233,6 +1233,46 @@ fn skipped_id_is_present_and_not_known() {
     assert_eq!(need(&map, &events[0].id), (true, true));
 }
 
+// dedupe::a_smaller_map_keeps_what_waits. Property: a map that gets smaller loses no id at that moment: its young half is
+// full sooner, and the halves leave by the rule of any map, never before the rows of their ids are acknowledged. An empty
+// map has its new size at once; one with ids gets a larger half when it turns. Source of truth:
+// docs/spec/flow.md#sizes-follow and docs/spec/collect.md#dedupe-map; ten ids a half, then three, by hand.
+#[test]
+fn a_smaller_map_keeps_what_waits() {
+    let events = synthetic(30);
+    let mut map = Recent::new(1_000 * 2 * 64);
+    map.resize(10 * 2 * 64);
+    let enter = |map: &mut Recent, range: std::ops::Range<usize>, tag: u64| {
+        for e in &events[range] {
+            let a = admit_by(map, e, RelayId(1), NOW_MS).unwrap();
+            assert_eq!(map.enter(&a, tag), Seen::New);
+        }
+    };
+    let known = |map: &Recent| -> Vec<usize> {
+        let held = |i: &usize| matches!(map.lookup(&events[*i].id), Seen::Known { .. });
+        (0..events.len()).filter(held).collect()
+    };
+    enter(&mut map, 0..10, 1);
+    assert!(map.turn(None).is_some(), "the young half has its new size");
+    enter(&mut map, 10..15, 2);
+    map.resize(3 * 2 * 64);
+    assert_eq!(known(&map), (0..15).collect::<Vec<_>>());
+    assert!(map.turn(Some(1)).is_none(), "a row of tag 1 waits");
+    assert!(map.turn(Some(2)).is_some());
+    assert_eq!(known(&map), (10..15).collect::<Vec<_>>());
+    enter(&mut map, 15..18, 3);
+    assert!(map.turn(Some(2)).is_none(), "a row of tag 2 waits");
+    assert!(map.turn(None).is_some());
+    assert_eq!(map.len(), 3);
+    map.resize(5 * 2 * 64);
+    enter(&mut map, 18..21, 4);
+    assert!(map.turn(None).is_some(), "a larger half is the next one");
+    enter(&mut map, 21..25, 5);
+    assert!(map.turn(None).is_none(), "the larger half has room");
+    enter(&mut map, 25..26, 5);
+    assert!(map.turn(None).is_some());
+}
+
 // dedupe::open_epoch_id_stays. Property: a half of the map leaves only when the other one is full, and never before the
 // rows of its ids are acknowledged; an id that came again stays, with its fingerprint; what left is unsure, never new.
 // Source of truth: docs/spec/collect.md#dedupe-map ("The two halves"); a map of five ids a half.

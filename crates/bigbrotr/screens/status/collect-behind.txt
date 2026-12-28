@@ -7,6 +7,7 @@ fix: bigbrotr config env && docker compose up -d
 collect   ● running   up 6 d 3 h · last tick 3 s ago
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse
+open      1,744 of 1,812 connections for live · 397 of 400 for history
 events    34.7 stored/s · 336.0 received/s
 traffic   live 10.2 MB/s · history 59.8 MB/s
 memory    collect 2.1 of 2.48 GB

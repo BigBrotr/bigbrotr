@@ -928,8 +928,9 @@ def number(tag):
     return tuple(map(int, tag_version(tag).split(".")))
 
 
-def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL):
-    """The whole site in out: the pages of front.py, /docs/dev/ and /docs/X.Y/ for each tag."""
+def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, released=()):
+    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, and /install from the newest of
+    `released`, the tags whose release is public: before that its image is not there to download."""
     import front  # beside this file; the book of a tag needs none of it
     out = Path(out).resolve()
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
@@ -943,13 +944,14 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL):
         site = tmp / "out"
         versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
                           key=lambda v: [int(n) for n in v.split(".")], reverse=True)
-        front.build(root, site, commit, tmp / "site", mdbook_bin, url, versions)
-        released = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
+        newest = max(released, key=number, default=None)
+        front.build(root, site, commit, tmp / "site", mdbook_bin, url, versions, bool(newest))
+        built = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
         known = [number(tag) for tag in git(root, "tag", "-l", "v*.*.0").split() if TAG.fullmatch(tag)]
 
         def before(version):
             """The binary of the newest tag before the version; a path with no file where the build got none of them."""
-            earlier = [b for v, b in released if v < version]
+            earlier = [b for v, b in built if v < version]
             return earlier[-1] if earlier else tmp / "no-binary" if any(v < version for v in known) else None
 
         build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before((float("inf"),)))
@@ -962,6 +964,10 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL):
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
                      mdbook_bin, before(number(tag)))
+            if tag == newest:
+                # GitHub Pages names the type of a file by its suffix: a browser shows only the second one.
+                for name in ("install", "install.txt"):
+                    shutil.copyfile(tree / "deploy/install.sh", site / name)
         # The binary names the documents of its version (https://bigbrotr.com/docs/0.1/backup): until the release of
         # that version, those of dev answer there.
         coming = workspace_version(root).rpartition(".")[0]
@@ -991,6 +997,8 @@ def main_build(argv):
     p.add_argument("--bin", help="the bigbrotr binary of this tree (default: $BIGBROTR_BIN, else bigbrotr on PATH)")
     p.add_argument("--tag", action="append", default=[], metavar="vX.Y.0=BIN",
                    help="also build /docs/X.Y/ from the tag's tree and this binary of the tag (repeatable)")
+    p.add_argument("--released", action="append", default=[], metavar="vX.Y.0",
+                   help="a --tag whose release is public: the newest one gives /install (repeatable)")
     p.add_argument("--mdbook", help="the mdBook binary (default: $MDBOOK, else mdbook on PATH)")
     p.add_argument("--url", default=URL, help="the address where the site will be (default: %(default)s)")
     a = p.parse_args(argv)
@@ -1002,10 +1010,13 @@ def main_build(argv):
         if not path or not Path(path).is_file():
             raise SystemExit("--tag %s: give the binary of the tag, as vX.Y.0=BIN" % t)
         tags.append((tag, Path(path).resolve()))
+    for tag in a.released:
+        if tag not in dict(tags):
+            raise SystemExit("--released %s: no --tag has that name" % tag)
     m = re.fullmatch(r"https?://([a-z0-9.-]+(?:/[A-Za-z0-9._/-]*)?)", a.url)
     if not m:
         raise SystemExit("--url %s: give the address of the site, as %s" % (a.url, URL))
-    out = build(a.out, binary, tags, mdbook_bin, url="https://%s/" % m.group(1).rstrip("/"))
+    out = build(a.out, binary, tags, mdbook_bin, url="https://%s/" % m.group(1).rstrip("/"), released=a.released)
     print("site: %s" % out)
 
 

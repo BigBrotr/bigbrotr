@@ -65,12 +65,15 @@ starts it:
 
 ```sh
 docker version --format '{{.Server.Version}}'
-mkdir bigbrotr && cd bigbrotr
+mkdir bigbrotr && cd bigbrotr && \
 docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 docker compose up -d
 ./bigbrotr status
 ```
+
+From the first release on, `curl -fsSL https://bigbrotr.com/install | sh` does the first two: it checks Docker, makes the
+folder and asks the questions.
 
 Right after the start, for up to two minutes, `status` says `starting`: type it again.
 `./bigbrotr open` prints the link that opens the pages in a browser. To try it small, answer the first question with the

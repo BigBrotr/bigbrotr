@@ -229,6 +229,29 @@ class Check(unittest.TestCase):
 class Session(unittest.TestCase):
     """docs/guide/session.py runs the pages on a host that other projects use too."""
 
+    def test_two_folders_of_init_are_the_same_but_for_what_is_of_one_run(self):
+        # The source of truth: two folders that `init` made of the same answers on 28 December 2026.
+        root = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
+        self.addCleanup(shutil.rmtree, root)
+        toml = "# written on 2026-12-%s\n# this machine: 28 cores · 75.8 GB RAM (%s GB available) · %s TB free on ./data (SSD)\n"
+        env = "BIGBROTR_IDENTITY_NPUB=npub1%s\nBIGBROTR_GENERATED=0.1.0 toml:%s env:a0e6d46a secrets:%s\n"
+        for name, toml_of, env_of, made in (("one", ("28", "48.6", "3.71"), ("zwn5", "56c2d7c0", "9ab6ca3b"), "56" * 32),
+                                            ("two", ("29", "9.0", "3.70"), ("lgd9", "9aabeced", "4bc63c8d"), "9a" * 32)):
+            (root / name / "secrets").mkdir(parents=True)
+            for file, text in (("bigbrotr.toml", toml % toml_of), (".env", env % env_of), ("made", made + "  .env\n"),
+                               ("secrets/ch_admin", made), ("compose.yaml", "image: a@sha256:%s\n" % ("0" * 64))):
+                (root / name / file).write_text(text)
+        self.assertIsNone(session.same_folder(root / "one", root / "two"))
+        for name, change in (("made", lambda f: f.chmod(0o600)), ("secrets/ch_admin", lambda f: f.write_text("short")),
+                             ("compose.yaml", lambda f: f.write_text("image: a@sha256:%s\n" % ("1" * 64))),
+                             (".env", lambda f: f.write_text(f.read_text() + "MORE=1\n")), ("bigbrotr.toml", lambda f: f.unlink())):
+            with self.subTest(name):
+                shutil.copytree(root / "two", root / "other")
+                change(root / "other" / name)
+                self.assertEqual(session.same_folder(root / "one", root / "other"),
+                                 "the short line and the long one make different folders: " + name)
+                shutil.rmtree(root / "other")
+
     def test_a_removal_of_images_that_names_one_of_another_project_removes_nothing(self):
         # The source of truth: the calls that a docker of this test got. The names of the run hold its process id.
         folder = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
@@ -892,6 +915,40 @@ class Build(unittest.TestCase):
         self.assertEqual([menu(self.site / page) for page in ("index.html", "docs/dev/setup.html", "docs/dev/reference/api.html")],
                          ["docs/dev/index.html", "index.html", "../index.html"])
 
+    def test_the_short_line_comes_with_the_first_public_release(self):
+        repo, git = self.repository("short")
+        own, script = repo / "docs/guide/guide.py", repo / "deploy/install.sh"
+        script.parent.mkdir()
+        head = own.read_text()
+        for tag, text in (("v0.9.0", TAG_GUIDE), ("v0.10.0", TAG_GUIDE), ("", head)):
+            own.write_text(text)
+            script.write_text("# the script of %s\n" % (tag or "the head"))
+            subprocess.run(git + ["add", "-A"], check=True)
+            subprocess.run(git + ["commit", "-qm", tag or "head"], check=True)
+            if tag:
+                subprocess.run(git + ["tag", tag], check=True)
+        plain = self.fake()
+        tags = [("v0.9.0", plain), ("v0.10.0", plain)]
+        line = "curl -fsSL https://bigbrotr.com/install | sh"
+        # A tag has its documents at once. Its script comes when its release is public, and with it the line of the first page.
+        for released, holds in (([], None), (["v0.9.0"], "v0.9.0"), (["v0.10.0", "v0.9.0"], "v0.10.0")):
+            with self.subTest(released):
+                site = guide.build(self.tmp / "short-site", plain, tags, MDBOOK, root=repo, released=released)
+                self.assertTrue((site / "docs/0.10/index.html").is_file())
+                for name in ("install", "install.txt"):
+                    self.assertEqual((site / name).read_text() if (site / name).exists() else None,
+                                     holds and "# the script of %s\n" % holds)
+                page = html.unescape((site / "index.html").read_text())
+                for says, there in ((line, holds), ("docker run --rm", not holds), ("is in preparation", not holds),
+                                    ("Until the first release", not holds), ("first release", not holds)):
+                    self.assertEqual(says in page, bool(there), says)
+        # The site of a tree with no tag, as it is today.
+        self.assertFalse((self.site / "install").exists() or (self.site / "install.txt").exists())
+        self.assertNotIn(line, html.unescape((self.site / "index.html").read_text()))
+        r = subprocess.run([str(GUIDE / "build"), str(self.tmp / "none"), "--bin", str(BIN), "--mdbook", MDBOOK, "--released",
+                            "v0.9.0"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stderr), (1, "--released v0.9.0: no --tag has that name\n"))
+
     def test_the_build_needs_no_network_no_secret_and_no_root(self):
         self.assertNotEqual(os.getuid(), 0)
         env = dict(os.environ, BIGBROTR_CONFIG="/run/secrets/SECRET-MARKER", BIGBROTR_BIN=str(BIN), MDBOOK=MDBOOK)
@@ -1130,7 +1187,7 @@ class Front(unittest.TestCase):
         page = self.repo / "docs/guide/landing.md"
         was = page.read_text()
         self.assertEqual(guide.check(self.repo / "docs/guide", self.repo), [])
-        page.write_text(was.replace("docker compose up -d", "docker compose up"))
+        page.write_text(was.replace("\ndocker compose up -d", "\ndocker compose up", 1))
         errors = guide.check(self.repo / "docs/guide", self.repo)
         page.write_text(was)
         self.assertEqual(len(errors), 1)

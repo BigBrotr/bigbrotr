@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::{PRESENT, RETRY, REVISIT};
+use super::{PRESENT, RETRY, REVISIT, SYNC};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
@@ -29,6 +29,9 @@ pub struct Closed {
     pub revisit: bool,
     /// It asked the present state of people alone (docs/spec/collect.md#present-state): it covers these kinds and no other.
     pub present: bool,
+    /// The operator asked its window (docs/spec/collect.md#relay-sync), which can lie anywhere: the history of its relay
+    /// does not begin at its top.
+    pub sync: bool,
     /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
     pub retry: bool,
     /// `since` of its `filter`: the bottom of the window that it asked.
@@ -153,7 +156,8 @@ pub struct History {
     pub recovered: Vec<Window>,
     /// The highest top that a revisit covered.
     pub revisited: Option<u64>,
-    /// Its first history session with an answer (`Closed::tells`): the start, the id and the top of the window.
+    /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
+    /// the top of the window.
     first: Option<(i64, SessionId, u64)>,
 }
 
@@ -192,7 +196,8 @@ impl History {
                 let top = (!s.window.is_empty()).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
             } else {
-                let first = s.tells().then_some((s.started_ms, s.id, s.window.t_to));
+                let begins = s.tells() && !s.sync;
+                let first = begins.then_some((s.started_ms, s.id, s.window.t_to));
                 self.first = self.first.into_iter().chain(first).min();
                 self.refuse(s);
             }
@@ -270,10 +275,13 @@ pub struct Coverage {
     relays: HashMap<RelayId, History>,
     /// The sessions of every method that ended in the last 24 h, by their end (`served`, `pace_since`).
     ended: BTreeMap<(i64, SessionId), Ended>,
-    /// Per relay, the events that its history sessions of every kind received; those of its sessions of the present state
-    /// (`Closed::present`), of all relays together; and the bytes of all of them.
+    /// Per relay, the events that the sessions of its range received; those of its sessions of the present state and of the
+    /// operator (`Closed::present`, `Closed::sync`), which can lie below that range, of all relays together; and the bytes
+    /// of all of them.
     events: HashMap<RelayId, u64>,
-    present: u64,
+    apart: u64,
+    /// Per relay, what each session of the operator covered, with its events: those inside the range are of its months.
+    syncs: HashMap<RelayId, BTreeMap<SessionId, (Window, u64)>>,
     bytes: u64,
 }
 
@@ -283,7 +291,7 @@ struct Ended {
     relay: RelayId,
     started_ms: i64,
     bytes: u64,
-    /// The events of a history session of every kind; 0 of another one.
+    /// The events of a session of the range of history (`Coverage::events`); 0 of another one.
     events: u64,
 }
 
@@ -296,7 +304,7 @@ pub struct Received {
     pub bytes: u64,
 }
 
-/// What the history sessions of every kind of a relay, or of a host, received in a part of the last 24 h
+/// What the sessions of the range of a relay, or of a host, received in a part of the last 24 h
 /// (docs/spec/flow.md#history-days).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pace {
@@ -315,8 +323,8 @@ impl Coverage {
         if s.method != SessionMethod::Live {
             self.relays.entry(s.relay).or_default().add(s);
         }
-        let of_every = s.receives() && !s.present;
-        let events = if of_every { s.found } else { 0 };
+        let of_range = s.receives() && !s.present && !s.sync;
+        let events = if of_range { s.found } else { 0 };
         let ended = Ended {
             relay: s.relay,
             started_ms: s.started_ms,
@@ -327,26 +335,35 @@ impl Coverage {
         let twice =
             s.ended_ms >= oldest_ms && self.ended.insert((s.ended_ms, s.id), ended).is_some();
         if s.receives() && !twice {
-            let sum = match of_every {
+            let sum = match of_range {
                 true => self.events.entry(s.relay).or_default(),
-                false => &mut self.present,
+                false => &mut self.apart,
             };
             *sum = sum.saturating_add(s.found);
             self.bytes = self.bytes.saturating_add(s.bytes);
+            if s.sync {
+                let syncs = self.syncs.entry(s.relay).or_default();
+                syncs.insert(s.id, (s.window, s.found));
+            }
         }
     }
 
     pub fn received(&self) -> Received {
         let events = self.events.values();
         Received {
-            events: events.fold(self.present, |sum, n| sum.saturating_add(*n)),
+            events: events.fold(self.apart, |sum, n| sum.saturating_add(*n)),
             bytes: self.bytes,
         }
     }
 
-    /// The events that the history sessions of every kind of `relay` received.
-    pub fn events(&self, relay: RelayId) -> u64 {
-        self.events.get(&relay).copied().unwrap_or(0)
+    /// The events that the sessions of `range`, the range of `relay`, received, with those of the operator inside it.
+    pub fn events(&self, relay: RelayId, range: Window) -> u64 {
+        let events = self.events.get(&relay).copied().unwrap_or(0);
+        let syncs = self.syncs.get(&relay).into_iter();
+        syncs
+            .flat_map(BTreeMap::values)
+            .filter(|(w, _)| range.t_from <= w.t_from && w.t_to <= range.t_to)
+            .fold(events, |sum, (_, n)| sum.saturating_add(*n))
     }
 
     /// What history received from each relay since `from_ms`, an instant of the last 24 h, by the end of each session; a
@@ -408,6 +425,7 @@ pub(crate) struct Row {
     pub(crate) of_status: i8,
     pub(crate) revisit: bool,
     pub(crate) present: bool,
+    pub(crate) sync: bool,
     pub(crate) retry: bool,
     pub(crate) since: Option<u64>,
     pub(crate) t_from: u64,
@@ -427,6 +445,8 @@ pub(crate) struct Note {
     pub(crate) revisit: bool,
     #[serde(default)]
     pub(crate) present: bool,
+    #[serde(default)]
+    pub(crate) sync: bool,
     #[serde(default)]
     pub(crate) retry: bool,
 }
@@ -448,6 +468,7 @@ impl Row {
             status,
             revisit: self.revisit,
             present: self.present,
+            sync: self.sync,
             retry: self.retry,
             since: self.since,
             window: Window {
@@ -473,7 +494,7 @@ impl Store {
             .clickhouse()
             .query(&format!(
                 "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {PRESENT} AS present, \
-                   {RETRY} AS retry, \
+                   {SYNC} AS sync, {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
