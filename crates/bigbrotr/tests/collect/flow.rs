@@ -769,7 +769,7 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, line:
     // `since` is the start of a day, which can end while the test runs.
     let oldest = newest - 39 * 86_400;
     let c = Collect::spawn(&env, &[], Stdio::null());
-    wait_until(want, &c, || async {
+    wait_until(&format!("{want}: {line}"), &c, || async {
         let text = status(&env, &["collect", "-v"]);
         let doc: serde_json::Value = serde_json::from_str(&status(&env, &["--json"])).unwrap();
         let of = &doc["roles"]["collect"];
@@ -786,10 +786,10 @@ async fn limits_now(corpus: Vec<Event>, hostile: Vec<Hostile>, want: &str, line:
 }
 
 // flow::rule_values_from_state (#1874). Property: `status` names what limits history from the state of a collect that
-// runs: `bandwidth` while the pages of the one relay come at `bandwidth`; `sockets` while the only relay with
-// work left is inside a slow request; `hosts` while the pause of a host holds the only history that is due. Each relay
-// has events in two months. The screen names a bottleneck for the first alone: `sockets` and `hosts` are no stage at its
-// limit. The one beside a hostile relay ends its windows, and `relays.history_done` counts it alone.
+// runs: `sockets`, and `history bandwidth` on the screen, while the pages of the one relay come at `bandwidth`; `sockets`
+// while the only relay with work left is inside a slow request; `hosts` while the pause of a host holds the only history
+// that is due. These two are no stage at its limit, so the screen names no bottleneck. Each relay has events in two
+// months. The one beside a hostile relay ends its windows, and `relays.history_done` counts it alone.
 // Hostile: a relay that writes 4 bytes a second, and one that refuses each request with `rate-limited:`. Restricted: a
 // `bandwidth` of 20 kB a second, which the 3 MB of the relay fill for 150 s; the rule needs 54 s of them. Source of
 // truth: docs/spec/flow.md#status (the bottleneck rule); `sessions` by SQL (`covered`); the relays of this test.
@@ -804,7 +804,7 @@ async fn rule_values_from_state() {
         limits_now(
             large.into_iter().flatten().collect(),
             Vec::new(),
-            "bandwidth",
+            "sockets",
             "bottleneck now: history bandwidth (20KB/s).",
             0
         ),
