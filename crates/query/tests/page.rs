@@ -329,7 +329,7 @@ async fn by_a_tag(q: &Query, f: &str, found: Option<usize>, untagged: Value) {
     assert_eq!(of(&page.missing, "items"), word, "{f}");
     assert_eq!(valid("events", &page)["untagged_kinds"], untagged, "{f}");
     let count = q.count(&filter(f), None, ANSWER).await.unwrap();
-    assert_eq!(count.count, found.map(|n| n as u64), "{f}");
+    assert_eq!(count.count, found.map(|n| u64::try_from(n).unwrap()), "{f}");
     assert_eq!(of(&count.missing, "count"), word, "{f}");
     let is_least = count.cite.as_ref().is_some_and(|c| c.contains("at least"));
     assert_eq!(is_least, found.is_some() && untagged != json!([]), "{f}");

@@ -268,7 +268,7 @@ impl Periods {
         let mut spans: Vec<&Span> = Vec::new();
         for span in self.spans.iter().rev() {
             let is_new = spans.iter().all(|later| later.levels != span.levels);
-            spans.extend(Some(span).filter(|_| is_new && time.meets(span.from, span.to)));
+            spans.extend((is_new && time.meets(span.from, span.to)).then_some(span));
         }
         let of_time = |writer: &&Writer| match writer.end {
             End::Import(run) => time.meets(writer.from, self.end_of(run)),
