@@ -2,7 +2,7 @@
 //! `relay_census_day`.
 
 use bigbrotr_core::doc::{
-    CensusFact, CensusScope, Missing, Period, Question, RelayCensus, RelayCensusDoc,
+    CensusFact, CensusScope, Missing, MissingWord, Period, Question, RelayCensus, RelayCensusDoc,
     RelayCensusFormat, RelayCensusMeaning, RelayCensusParams, share,
 };
 use clickhouse::Row;
@@ -91,7 +91,16 @@ pub async fn relay_census(
             addresses_cdn: c.addresses_cdn.into(),
         });
         let mut missing = Missing::default();
-        let items = frame.known(q, items.collect(), ("items", &[]), &mut missing)?;
+        let mut items = frame.known(q, items.collect(), ("items", &[]), &mut missing)?;
+        let is_empty = frame.key.is_none() && items.as_ref().is_some_and(Vec::is_empty);
+        if is_empty && !is_known(r, ask, &frame).await? {
+            let word = match ask.by {
+                CensusFact::Write => MissingWord::NotTested,
+                _ => MissingWord::NotMeasured,
+            };
+            missing.0.push(("items".to_owned(), word));
+            items = None;
+        }
         let params = RelayCensusParams {
             by: ask.by,
             scope: ask.scope,
@@ -142,4 +151,35 @@ async fn counted(
         limit = frame.limit + 1,
     );
     r.rows("relays of the census by day", &sql, &[]).await
+}
+
+/// Whether no relay has a value of the fact of `ask` on the days of `frame`, which have no row of it: there was no relay to
+/// count, or the fact is known of some. The table has the relays that a fact counts beside its values alone, so other rows
+/// say it.
+async fn is_known(r: Reads<'_>, ask: &RelayCensusAsk, frame: &Frame<3>) -> Result<bool, ReadError> {
+    let shows = match ask.by {
+        // a document says each of these, or that it says nothing of it
+        CensusFact::Software
+        | CensusFact::Version
+        | CensusFact::NipDeclared
+        | CensusFact::Requires
+        | CensusFact::Operator => "dim = 'retention_declared'",
+        CensusFact::NipTested => "dim = 'read'",
+        // the address of a relay behind no CDN
+        CensusFact::Cdn => "dim = 'all' AND addresses > 0",
+        // the health is that of the active relays
+        CensusFact::Health => "dim = 'state'",
+        _ => "false",
+    };
+    let (from, to) = frame.days;
+    let sql = format!(
+        "SELECT countIf(dim = 'all' AND relays > 0), countIf({shows}) FROM bigbrotr.relay_census_day \
+         WHERE day BETWEEN toDate({from}) AND toDate({to}) AND scope = '{}' \
+           AND dim IN ('all', 'state', 'read', 'retention_declared')",
+        ask.scope.as_str()
+    );
+    let counts: Vec<(u64, u64)> = r.rows("facts of the census", &sql, &[]).await?;
+    Ok(counts
+        .iter()
+        .all(|(relays, known)| *relays == 0 || *known > 0))
 }

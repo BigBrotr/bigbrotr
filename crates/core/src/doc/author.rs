@@ -48,10 +48,13 @@ pub struct AuthorDoc {
     /// events was first written on a day without provenance, for a one-time key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
     /// On how many relays each event of the last 90 days was seen; null before the first closed day (`not_yet`), for a
-    /// one-time key (`not_measured`), and alone when it does not fit the budget of the request (`over_budget`).
+    /// one-time key (`not_measured`), when the record names a relay of none of them (`not_recorded`), when there is none
+    /// and collect does not run (`not_collected`), and alone when it does not fit the budget of the request
+    /// (`over_budget`).
     pub relays_per_event: Option<RelaysPerEvent>,
-    /// The newest requests of the author to delete, and what the relays did since; null, and it alone, when it does not
-    /// fit the budget of the request (`over_budget`) and while the locator is incomplete (`not_measured`).
+    /// The newest requests of the author to delete, and what the relays did since; null when none is stored and kind 5 is
+    /// not collected (`not_collected`), and it alone when it does not fit the budget of the request (`over_budget`) and
+    /// while the locator is incomplete (`not_measured`).
     pub deletions: Option<DeletionRequests>,
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
     /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
@@ -89,10 +92,11 @@ pub struct RelaysPerEvent {
     pub buckets: Vec<RelaysBucket>,
     /// The events seen on one relay only.
     pub on_one_relay: u64,
-    /// The events with a declared write relay at their `created_at`, by the lists that this installation stored.
-    pub declared: u64,
+    /// The events with a declared write relay at their `created_at`, by the lists that this installation stored; null, as
+    /// `on_no_declared`, with the word of `relay_list` when it has one and no list of that time is stored with its tags.
+    pub declared: Option<u64>,
     /// Those of `declared` seen on none of these relays.
-    pub on_no_declared: u64,
+    pub on_no_declared: Option<u64>,
 }
 
 /// The newest deletion requests of the author, 20 at most, and what the relays did since.
@@ -127,12 +131,12 @@ pub struct DeletionTarget {
     pub event: Option<String>,
     /// The kind number; null with `event`.
     pub kind: Option<u16>,
-    /// Relays that did not return the event when asked after the request.
-    pub not_returned: u64,
+    /// Relays that did not return the event when asked after the request; null with `event`, as the two below.
+    pub not_returned: Option<u64>,
     /// Relays that still gave it after the request. A relay may never have received the request.
-    pub still_served: u64,
+    pub still_served: Option<u64>,
     /// Relays that were not asked for it since, or whose answer says nothing.
-    pub not_known: u64,
+    pub not_known: Option<u64>,
 }
 
 /// The current kind 0; `content` is null at `lean` and `meta`.

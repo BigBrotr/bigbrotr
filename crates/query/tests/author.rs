@@ -492,8 +492,8 @@ async fn outbox_share_direct() {
             not_recorded: 2,
             buckets: vec![held(1, 7), held(2, 4), held(3, 1)],
             on_one_relay: 7,
-            declared: 12,
-            on_no_declared: 0,
+            declared: Some(12),
+            on_no_declared: Some(0),
         })
     );
 
@@ -631,23 +631,19 @@ async fn deletions_and_what_followed() {
     }
     close(&db, D).await;
     let doc = author(&query(&db).await, A).await;
-    let of = |target: &str,
-              found: Option<(u8, u16)>,
-              [not_returned, still_served, not_known]: [u64; 3]| {
-        DeletionTarget {
-            target: target.to_owned(),
-            event: found.map(|(n, _)| id(n)),
-            kind: found.map(|(_, kind)| kind),
-            not_returned,
-            still_served,
-            not_known,
-        }
+    let of = |target: &str, found: Option<(u8, u16)>, relays: Option<[u64; 3]>| DeletionTarget {
+        target: target.to_owned(),
+        event: found.map(|(n, _)| id(n)),
+        kind: found.map(|(_, kind)| kind),
+        not_returned: relays.map(|[gone, ..]| gone),
+        still_served: relays.map(|[_, served, _]| served),
+        not_known: relays.map(|[.., unknown]| unknown),
     };
     let targets = vec![
-        of(&id(1), Some((1, 1)), [1, 2, 2]),
-        of(&id(4), None, [0; 3]),
-        of(&id(9), None, [0; 3]),
-        of(&draft, Some((2, 30_023)), [0, 0, 1]),
+        of(&id(1), Some((1, 1)), Some([1, 2, 2])),
+        of(&id(4), None, None),
+        of(&id(9), None, None),
+        of(&draft, Some((2, 30_023)), Some([0, 0, 1])),
     ];
     let request = |n, days, named, targets| DeletionRequest {
         id: id(n),
@@ -1599,7 +1595,8 @@ async fn one_time_key() {
 // Property: the profile, the follows and the relay list are those of the newest version by the rule of the current
 // state, also before the first closed day and for an author, or a list, that came after the last one, whose relays wait
 // for their first check. Each part that is `null` for a known cause has its word: a kind at `skip`, a version at `meta`,
-// a count that comes with the next closed day: of a key with no event up to it, the counts of its own events. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
+// a count that comes with the next closed day: of a key with no event up to it, the counts of its own events; the relays
+// of events that no sighting names, and the declared ones while the list is at `meta`. A count that does not fit the budget is refused as a whole. Source of truth: the versions written here and docs/spec/api.md#res-author.
 #[tokio::test]
 async fn parts_and_their_words() {
     let db = database().await;
@@ -1629,6 +1626,7 @@ async fn parts_and_their_words() {
     for (n, kind) in [(0x21, 0), (0x22, 3), (0x23, 10_002)] {
         insert(&db, n, b, kind, ago(8), TAGS, "meta", D).await;
     }
+    seen(&db, 0x21, 1, D).await;
     event(&db, 0x31, c, 1, ago(8), TAGS).await;
     let list = "[['r', 'wss://r1.example'], ['r', 'wss://new.example', 'read']]";
     insert(&db, 0x32, c, 10_002, ago(8), list, "full", D + 1).await;
@@ -1676,7 +1674,10 @@ async fn parts_and_their_words() {
     assert_eq!(doc.follows, Some(2));
     // the list names no relay by the URL rules
     assert_eq!(doc.relay_list, Some(vec![]));
-    assert_eq!(missing(&doc), []);
+    // the record names no relay of its events, which is no 0
+    let not_recorded = [("relays_per_event", MissingWord::NotRecorded)];
+    assert_eq!(missing(&doc), not_recorded);
+    assert_eq!(doc.deletions.unwrap().requests, 0);
 
     let doc = author(&q, b).await;
     let profile = doc.profile.as_ref().unwrap();
@@ -1685,8 +1686,21 @@ async fn parts_and_their_words() {
         (None, Stored::Meta)
     );
     assert_eq!((doc.follows, doc.relay_list.clone()), (None, None));
-    let at_meta = ["follows", "relay_list"].map(|field| (field, MissingWord::NotMeasured));
+    // one of its three events was seen on a relay; which relays it declares is not known
+    let at_meta = [
+        "follows",
+        "relay_list",
+        "relays_per_event.declared",
+        "relays_per_event.on_no_declared",
+    ];
+    let at_meta = at_meta.map(|field| (field, MissingWord::NotMeasured));
     assert_eq!(missing(&doc), at_meta);
+    let held = doc.relays_per_event.unwrap();
+    assert_eq!(
+        (held.events, held.not_recorded, held.on_one_relay),
+        (3, 2, 1)
+    );
+    assert_eq!((held.declared, held.on_no_declared), (None, None));
 
     let doc = author(&q, c).await;
     assert_eq!((&doc.profile, doc.follows), (&None, None));
@@ -1698,7 +1712,7 @@ async fn parts_and_their_words() {
         ("wss://r1.example", Some(new)),
     ];
     assert_eq!(waits, list);
-    assert_eq!(missing(&doc), []);
+    assert_eq!(missing(&doc), not_recorded);
     let doc = author(&q, d).await;
     assert_eq!((doc.events, doc.found_on.clone()), (None, None));
     let of_its_own = [
@@ -1727,6 +1741,18 @@ async fn parts_and_their_words() {
             ("follows", MissingWord::NotCollected),
             ("counts.followers", MissingWord::NotCollected),
             ("follows_change", MissingWord::NotCollected),
+            ("relays_per_event", MissingWord::NotRecorded),
+        ]
+    );
+    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(5)), Level::Skip)], Level::Full).unwrap();
+    let doc = author(&query_storing(&db, skipped).await, c).await;
+    assert_eq!(doc.deletions, None);
+    assert_eq!(
+        missing(&doc),
+        [
+            ("marked.deletion_requested", MissingWord::NotCollected),
+            ("relays_per_event", MissingWord::NotRecorded),
+            ("deletions", MissingWord::NotCollected),
         ]
     );
 

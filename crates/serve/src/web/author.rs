@@ -136,9 +136,8 @@ struct Asked {
     kind: Option<u16>,
     /// `None`: the request is stored without its tags.
     target: Option<String>,
-    not_returned: u64,
-    still_served: u64,
-    not_known: u64,
+    /// Those that did not return it, that still served it, and of which that is not known.
+    relays: Option<[u64; 3]>,
 }
 
 #[derive(Template)]
@@ -284,6 +283,11 @@ impl<'a> AuthorPage<'a> {
     /// The events of 90 days with the relays that held them, for the lines beside the chart.
     fn per_event(&self) -> Option<&RelaysPerEvent> {
         self.doc.relays_per_event.as_ref()
+    }
+
+    /// Of them, those on no declared relay, and those with one.
+    fn elsewhere(&self) -> Option<(u64, u64)> {
+        self.per_event().and_then(on_no_declared)
     }
 
     /// The deletion requests that the document leaves out, when it does: "the newest 20 of 31 requests".
@@ -622,9 +626,9 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
         };
         (fmt::number(held.on_one_relay), words.to_owned())
     });
-    let elsewhere = held.filter(|held| held.declared > 0).map(|held| {
+    let elsewhere = held.and_then(on_no_declared).map(|(none, _)| {
         let words = "of them on no relay that it declared";
-        (fmt::number(held.on_no_declared), words.to_owned())
+        (fmt::number(none), words.to_owned())
     });
     let also = had.into_iter().chain(declared);
     let answer = Answer {
@@ -634,6 +638,12 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
         also: also.chain(alone).chain(elsewhere).collect(),
     };
     Some(answer.into())
+}
+
+/// The events that were seen on no declared relay, of those with one; none where no event has a declared relay.
+fn on_no_declared(held: &RelaysPerEvent) -> Option<(u64, u64)> {
+    let declared = held.declared.filter(|declared| *declared > 0)?;
+    Some((held.on_no_declared?, declared))
 }
 
 /// The events by the number of their relays; none with no event on a relay.
@@ -667,9 +677,7 @@ fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
             event: None,
             kind: None,
             target: None,
-            not_returned: 0,
-            still_served: 0,
-            not_known: 0,
+            relays: None,
         };
         let targets = request.targets.iter().map(|target| Asked {
             event: target.event.clone(),
@@ -678,9 +686,10 @@ fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
                 Some(head) => format!("{}…", fmt::visible(head)),
                 None => fmt::visible(&target.target),
             }),
-            not_returned: target.not_returned,
-            still_served: target.still_served,
-            not_known: target.not_known,
+            relays: match (target.not_returned, target.still_served, target.not_known) {
+                (Some(gone), Some(served), Some(unknown)) => Some([gone, served, unknown]),
+                _ => None,
+            },
             ..of.clone()
         });
         let unread = request.named.is_none().then(|| of.clone());
@@ -928,7 +937,7 @@ mod tests {
             ],
         );
         let held = doc.relays_per_event.as_mut().unwrap();
-        (held.of_events, held.not_recorded, held.declared) = (3_000, 7, 0);
+        (held.of_events, held.not_recorded, held.declared) = (3_000, 7, Some(0));
         says(
             &doc,
             "held",

@@ -21,7 +21,7 @@ pub struct OneGroupDoc {
     pub params: OneGroupParams,
     pub range: AnswerRange,
     /// The oldest month first; then by property, or the group with the most events first. Null with its word in `missing`
-    /// when none is known.
+    /// when none is known: `not_measured` with `by` when the census knew the property of no relay.
     pub items: Option<Items<OneGroupItem>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
@@ -113,11 +113,12 @@ pub struct OneGroup {
     /// key of the operator, the software; `cdn:<provider>` for an address of a CDN; the URL of a relay of which the property
     /// is not known, as it is a group of its own. Null for all groups together.
     pub name: Option<String>,
-    /// The events with every holder in one group.
-    pub events: u64,
+    /// The events with every holder in one group; null, as `notes` and `share`, with `not_measured` in `missing` when the
+    /// census knew the property of no relay: each relay is a group of its own then.
+    pub events: Option<u64>,
     /// Of them, the events of kind 1.
-    pub notes: u64,
-    /// Of them, the events on exactly one relay.
+    pub notes: Option<u64>,
+    /// Of them, the events on exactly one relay, which no property changes.
     pub on_one_relay: u64,
     /// Of them, those on one relay of which the property is not known.
     pub not_known: u64,
@@ -125,7 +126,7 @@ pub struct OneGroup {
     pub of_events: u64,
     /// `events / of_events`.
     pub share: Option<f64>,
-    /// Empty: each column has its number.
+    /// `not_measured` for `events`, `notes` and `share` when they are null; else empty.
     pub missing: Missing,
 }
 

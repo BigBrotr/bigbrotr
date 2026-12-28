@@ -19,7 +19,9 @@ pub struct RelayCensusDoc {
     pub meaning: RelayCensusMeaning,
     pub params: RelayCensusParams,
     pub range: AnswerRange,
-    /// The oldest day first, then the value of the most relays. Null with its word in `missing` when none is known.
+    /// The oldest day first, then the value of the most relays. Null with its word in `missing` when none is known: with the
+    /// census off, and when the fact is known of no relay of these days, which `[]` never says (`not_tested` for `write`,
+    /// else `not_measured`).
     pub items: Option<Vec<RelayCensus>>,
     pub missing: Missing,
     #[serde(flatten)]

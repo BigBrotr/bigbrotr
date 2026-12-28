@@ -32,6 +32,7 @@ A number that this installation cannot make is not given, and the reason is: a d
 | Collect does not run, or `[collect.kinds]` has the kind at `skip` | `not_collected` | each number of that kind; of several kinds, when none of them comes |
 | An event of the kind can be stored with no tags: the kind is at `meta`, a period of `config_log`, an import or a prune left it there, and no refetch brought the tags back since, or the table that has the number was not built again after it ([#level-raise](#level-raise)) | `not_measured` | each number over the tags of the kind |
 | Events arrived with provenance `off` (rule 7) | `not_recorded` | each number of relays and of arrivals |
+| The census does not run, or it knows the fact of none of the relays | `not_measured`; `not_tested` for the write probe | each number of relays by that fact, and of events by a fact of their relays |
 | No `ok` audit covers the events | `not_audited` | what an audit alone tells |
 | The time in which the events may still come is not over, or the job has not come to it | `not_yet` | the first rows of a statistic, with their day where it is more than the next one |
 

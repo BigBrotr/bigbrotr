@@ -192,8 +192,9 @@ fn per_event(held: &RelaysPerEvent, last: &str, style: &Style) -> Vec<Vec<String
         n(held.on_one_relay),
         counted(style, held.events, "event", "events")
     )];
-    if held.declared > 0 {
-        let none = n(held.on_no_declared);
+    let declared = held.declared.filter(|declared| *declared > 0);
+    if let Some(none) = declared.and(held.on_no_declared) {
+        let none = n(none);
         alone.push(format!("{none} on no relay that it declared"));
     }
     let shown = match style.tty {
@@ -241,17 +242,14 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
             let id = t.event.as_ref().unwrap_or(&t.target);
             let mut facts = vec![inert_field(style, id), at.clone()];
             facts.extend(t.kind.map(|kind| format!("kind {kind}")));
-            match t.event {
-                None => facts.push("not stored here".to_owned()),
-                Some(_) => facts.extend([
-                    format!(
-                        "{} did not return it when asked",
-                        count(style, t.not_returned)
-                    ),
-                    format!("{} still served it", count(style, t.still_served)),
-                    format!("{} not known", count(style, t.not_known)),
-                ]),
-            }
+            let relays = [
+                (t.not_returned, "did not return it when asked"),
+                (t.still_served, "still served it"),
+                (t.not_known, "not known"),
+            ];
+            facts.extend(t.event.is_none().then(|| "not stored here".to_owned()));
+            let relays = relays.into_iter().filter_map(|(n, what)| Some((n?, what)));
+            facts.extend(relays.map(|(n, what)| format!("{} {what}", count(style, n))));
             facts
         });
         of.collect()

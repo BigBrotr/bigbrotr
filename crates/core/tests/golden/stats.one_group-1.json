@@ -62,13 +62,17 @@
       "as_of": "2026-12-09",
       "by": "asn",
       "name": null,
-      "events": 600000,
-      "notes": 140772,
+      "events": null,
+      "notes": null,
       "on_one_relay": 340000,
-      "not_known": 12044,
+      "not_known": 340000,
       "of_events": 8000000,
-      "share": 0.075,
-      "missing": {}
+      "share": null,
+      "missing": {
+        "events": "not_measured",
+        "notes": "not_measured",
+        "share": "not_measured"
+      }
     },
     {
       "month": "2026-11",

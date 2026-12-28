@@ -27,6 +27,8 @@ pub(super) async fn fill(db: &TempDb) {
             "20796, 'known', 'software', 'strfry', 3, 5, 3, 0",
             "20796, 'answered', 'operator', '', 2, 4, 2, 0",
             &of_operator,
+            // each of the four documents says nothing of what the relay asks for
+            "20796, 'answered', 'retention_declared', 'no', 4, 4, 3, 1",
             // a day whose every dim but one has a relay
             "20796, 'known', 'cdn', 'cloudflare', 0, 0, 0, 0",
         ],
@@ -51,6 +53,8 @@ pub(super) async fn fill(db: &TempDb) {
             "'2026-11-01', 'no_other_country', 'cdn:cloudflare', 0, 2, 1, 0, 20796",
             "'2026-11-01', 'no_other_country', 'relay:3', 0, 2, 2, 2, 20796",
             "'2026-11-01', 'no_other_software', 'strfry', 0, 8, 5, 3, 20796",
+            // the census had no database of the networks
+            "'2026-11-01', 'no_other_asn', 'relay:3', 0, 2, 2, 2, 20796",
         ],
     )
     .await;
@@ -82,8 +86,9 @@ const COUNTED: [&str; 5] = ["day", "value", "relays", "counted", "share"];
 
 // Property: with no parameter an item is a day, the oldest of the last 30 first, with the relays that answered; `by` gives
 // one item for each value, the most relays first and equal ones by the value; `scope` counts every known relay. The keys
-// that one relay each states stand under no value; the share is null where the fact is known of no relay. Source of
-// truth: the rows by hand.
+// that one relay each states stand under no value; the share is null where the fact is known of no relay. A list is empty
+// only when a check or a document says that no relay has a value: a fact that is known of no relay of the days has its
+// word. Source of truth: the rows by hand and docs/spec/statistics.md#not-known.
 #[tokio::test]
 async fn relays_of_each_day() {
     let db = world().await;
@@ -137,12 +142,28 @@ async fn relays_of_each_day() {
     );
     let none = whole(&db, &q, "relay-census --by cdn --scope known").await;
     assert_eq!(items(&none, &["relays", "share"]), json!([[0, null]]));
-    // a fact with no row of the days: an empty list, and no word for it
-    let nothing = whole(&db, &q, "relay-census --by country").await;
-    assert_eq!(
-        (&nothing["items"], &nothing["missing"]),
-        (&json!([]), &json!({}))
-    );
+    // no relay is behind a CDN, and no document asks for a thing
+    for by in ["cdn", "requires"] {
+        let none = whole(&db, &q, &format!("relay-census --by {by}")).await;
+        assert_eq!(
+            (&none["items"], &none["missing"]),
+            (&json!([]), &json!({})),
+            "{by}"
+        );
+    }
+    // no database of the places, no check, no probe
+    for (by, word) in [
+        ("country", "not_measured"),
+        ("nip_tested", "not_measured"),
+        ("write", "not_tested"),
+    ] {
+        let unknown = whole(&db, &q, &format!("relay-census --by {by}")).await;
+        assert_eq!(
+            (&unknown["items"], &unknown["missing"]),
+            (&Value::Null, &json!({"items": word})),
+            "{by}"
+        );
+    }
 }
 
 const HELD: [&str; 8] = [
@@ -158,8 +179,9 @@ const HELD: [&str; 8] = [
 
 // Property: with no parameter an item is a month and a property, in the order of the list, also one with no such event;
 // the share is of the events of the month with a holder, each once. With `by` an item is one group, the most events
-// first: a host by its name, a relay of which the property is not known by its URL and among `not_known`. Source of
-// truth: the rows by hand.
+// first: a host by its name, a relay of which the property is not known by its URL and among `not_known`. A property
+// that the census knew of no relay has no number and no group, and says so; one that it knew has a 0. Source of truth:
+// the rows by hand and docs/spec/statistics.md#not-known.
 #[tokio::test]
 async fn events_in_one_group() {
     let db = world().await;
@@ -171,7 +193,7 @@ async fn events_in_one_group() {
         json!([
             ["2026-11", "host", null, 32, 20, 15, 0, 32],
             ["2026-11", "address", null, 0, 0, 0, 0, 32],
-            ["2026-11", "asn", null, 0, 0, 0, 0, 32],
+            ["2026-11", "asn", null, null, null, 2, 2, 32],
             ["2026-11", "country", null, 16, 13, 8, 2, 32],
             ["2026-11", "network", null, 32, 20, 15, 0, 32],
             ["2026-11", "operator", null, 0, 0, 0, 0, 32],
@@ -180,8 +202,14 @@ async fn events_in_one_group() {
     );
     assert_eq!(
         items(&doc, &["share"]),
-        json!([[1.0], [0.0], [0.0], [0.5], [1.0], [0.0], [0.25]])
+        json!([[1.0], [0.0], [null], [0.5], [1.0], [0.0], [0.25]])
     );
+    let not = "not_measured";
+    assert_eq!(
+        doc["items"][2]["missing"],
+        json!({"events": not, "notes": not, "share": not})
+    );
+    assert_eq!(doc["items"][1]["missing"], json!({}));
     assert_eq!(rows(&doc["coverage"], &["month"]), json!([["2026-11"]]));
 
     let countries = whole(&db, &q, "one-group --by country").await;
@@ -208,4 +236,10 @@ async fn events_in_one_group() {
         (&addresses["items"], &addresses["missing"]),
         (&json!([]), &json!({}))
     );
+    let networks = whole(&db, &q, "one-group --by asn").await;
+    assert_eq!(
+        (&networks["items"], &networks["missing"]),
+        (&Value::Null, &json!({"items": "not_measured"}))
+    );
+    assert_eq!(networks["next"], Value::Null);
 }

@@ -145,9 +145,9 @@
             "target": "30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742:draft",
             "event": null,
             "kind": null,
-            "not_returned": 0,
-            "still_served": 0,
-            "not_known": 0
+            "not_returned": null,
+            "still_served": null,
+            "not_known": null
           }
         ]
       },

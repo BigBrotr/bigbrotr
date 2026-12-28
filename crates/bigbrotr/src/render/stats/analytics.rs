@@ -643,14 +643,28 @@ impl Answer for OneGroupDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = self.items.iter().flat_map(|items| items.iter());
-        let without = months_without(items.filter_map(|i| match i {
+        let items = || self.items.iter().flat_map(|items| items.iter());
+        let without = months_without(items().filter_map(|i| match i {
             OneGroupItem::NotRecorded(i) => Some(&i.month),
             OneGroupItem::Counted(_) => None,
         }));
+        let unknown = Common::EVERY.into_iter().filter(|by| {
+            items()
+                .any(|i| matches!(i, OneGroupItem::Counted(i) if i.by == *by && i.events.is_none()))
+        });
+        let unknown: Vec<&str> = unknown.map(Common::as_str).collect();
+        let unknown = (!unknown.is_empty()).then(|| {
+            let word = MissingWord::NotMeasured.label();
+            let of = format!("{}: the census knew it of no relay", unknown.join(", "));
+            (word.to_owned(), vec![of])
+        });
         let holders = "the relays seen with it here: others may have it too";
         let holders = ("holders".to_owned(), vec![holders.to_owned()]);
-        [holders].into_iter().chain(without).collect()
+        [holders]
+            .into_iter()
+            .chain(without)
+            .chain(unknown)
+            .collect()
     }
 }
 
@@ -672,9 +686,9 @@ impl Paged for OneGroupDoc {
             let mut row = vec![inert_line(&i.month)];
             row.extend(names.map(|(name, _)| name));
             row.extend([
-                count(style, i.events),
+                or_dash(i.events, |n| count(style, n)),
                 or_dash(i.share, |part| share(style, part)),
-                count(style, i.notes),
+                or_dash(i.notes, |n| count(style, n)),
                 count(style, i.on_one_relay),
                 count(style, i.not_known),
             ]);

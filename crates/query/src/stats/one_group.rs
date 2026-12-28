@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Common, Missing, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupItem, OneGroupMeaning,
-    OneGroupParams, Period, Question, share,
+    Common, Missing, MissingWord, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupItem,
+    OneGroupMeaning, OneGroupParams, Period, Question, share,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -56,6 +56,13 @@ struct Held {
     place: u64,
 }
 
+impl Held {
+    /// No event counts by a known value of the property: each is on one relay of which it is not known, or there is none.
+    fn is_open(&self) -> bool {
+        self.events == self.not_known
+    }
+}
+
 /// The events of a month with a holder.
 #[derive(ChRow, Deserialize)]
 struct Total {
@@ -88,6 +95,15 @@ pub async fn one_group(
             Some(by) => groups(r, &frame, by).await?,
             None => properties(r, &frame, &totals).await?,
         };
+        let seen = seen(r, &frame, ask.by, &found).await?;
+        let is_known = |h: &Held| !h.is_open() || seen.contains(&(h.month, h.dim.clone()));
+        // with `by` a relay is a group by its URL when the property is not known; none of them says a thing of the others
+        let is_unknown = ask.by.is_some_and(|by| {
+            frame.key.is_none()
+                && found.iter().all(Held::is_open)
+                && !totals.is_empty()
+                && totals.keys().all(|m| !seen.contains(&(*m, dim(by))))
+        });
         let key = |h: &Held| match ask.by {
             Some(_) => [h.month.into(), h.events, h.place],
             None => [h.month.into(), h.place, 0],
@@ -108,26 +124,35 @@ pub async fn one_group(
                 let run = *frame.runs.get(&h.month)?;
                 runs.insert(h.month, run);
                 let of_events = totals.get(&h.month).copied().unwrap_or_default();
+                let is_known = ask.by.is_some() || is_known(&h);
+                let words = ["events", "notes", "share"]
+                    .map(|of| (of.to_owned(), MissingWord::NotMeasured));
                 Some(OneGroupItem::Counted(OneGroup {
                     month: month_name(h.month),
                     as_of: date(run.into()),
                     by: Common::EVERY.into_iter().find(|by| dim(*by) == h.dim)?,
                     name: Some(h.name).filter(|name| !name.is_empty()),
-                    events: h.events,
-                    notes: h.notes,
+                    events: is_known.then_some(h.events),
+                    notes: is_known.then_some(h.notes),
                     on_one_relay: h.on_one_relay,
                     not_known: h.not_known,
                     of_events,
-                    share: share(h.events, of_events),
-                    missing: Missing::default(),
+                    share: share(h.events, of_events).filter(|_| is_known),
+                    missing: Missing(words.into_iter().filter(|_| !is_known).collect()),
                 }))
             }
         });
         let items: Vec<OneGroupItem> = items.collect();
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
-        let items = frame.known(q, items, ("items", &[]), &mut missing)?;
-        let page = frame.page(next);
+        let mut items = frame.known(q, items, ("items", &[]), &mut missing)?;
+        if is_unknown && items.is_some() {
+            missing
+                .0
+                .push(("items".to_owned(), MissingWord::NotMeasured));
+            items = None;
+        }
+        let page = frame.page(next.filter(|_| items.is_some()));
         Ok(q.give(OneGroupDoc {
             format: OneGroupFormat::V1,
             meaning: OneGroupMeaning::Sentence,
@@ -170,6 +195,55 @@ async fn totals(r: Reads<'_>, frame: &Frame<3>) -> Result<BTreeMap<u32, u64>, Re
     );
     let totals: Vec<Total> = r.rows("events with a holder", &sql, &[]).await?;
     Ok(totals.into_iter().map(|t| (t.month, t.events)).collect())
+}
+
+/// The days before a run that say what the census knew of the relays then (start value).
+const KNEW: u16 = 30;
+
+/// The months and the dims of `frame` of which the census knew the property of some relay when the month was counted. It is
+/// asked only where the rows do not say it: the name and the network of a relay are in its URL, and each month of `found`
+/// has a group by a known value.
+async fn seen(
+    r: Reads<'_>,
+    frame: &Frame<3>,
+    by: Option<Common>,
+    found: &[Held],
+) -> Result<BTreeSet<(u32, String)>, ReadError> {
+    let in_the_url = [Common::Host, Common::Network];
+    let mut seen = BTreeSet::new();
+    for by in in_the_url {
+        seen.extend(frame.runs.keys().map(|month| (*month, dim(by))));
+    }
+    let is_said = |h: &Held| !h.is_open() || seen.contains(&(h.month, h.dim.clone()));
+    let is_asked = match by {
+        Some(by) => !in_the_url.contains(&by) && found.iter().all(Held::is_open),
+        None => !found.iter().all(is_said),
+    };
+    let runs: BTreeSet<u16> = frame.runs.values().copied().collect();
+    if !is_asked || runs.is_empty() {
+        return Ok(seen);
+    }
+    let days = |run: &u16| {
+        format!(
+            "day BETWEEN toDate({}) AND toDate({run})",
+            run.saturating_sub(KNEW)
+        )
+    };
+    let days: Vec<String> = runs.iter().map(days).collect();
+    let sql = format!(
+        "SELECT DISTINCT toUInt16(day), if(dim = 'all', 'address', toString(dim)) FROM bigbrotr.relay_census_day \
+         WHERE ({}) AND (dim IN ('asn', 'country', 'operator', 'software') AND relays > 0 \
+           OR dim = 'all' AND addresses + addresses_cdn > 0)",
+        days.join(" OR ")
+    );
+    let known: Vec<(u16, String)> = r.rows("facts of the census", &sql, &[]).await?;
+    for (month, run) in &frame.runs {
+        let then = known
+            .iter()
+            .filter(|(day, _)| (run.saturating_sub(KNEW)..=*run).contains(day));
+        seen.extend(then.map(|(_, by)| (*month, format!("no_other_{by}"))));
+    }
+    Ok(seen)
 }
 
 /// The columns of `Held` after its name; `key`: that of the row, which begins with `relay:` for a relay of which the

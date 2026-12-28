@@ -87,7 +87,16 @@ impl Author<'_> {
         };
         match self.rest.within(reads).await {
             Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
-            rows => Ok(Ok(per_event(&rows?))),
+            rows => {
+                let held = per_event(&rows?);
+                Ok(if held.events > 0 && held.not_recorded == held.events {
+                    Err(MissingWord::NotRecorded)
+                } else if held.events == 0 && self.q.never_collects(&[]) {
+                    Err(MissingWord::NotCollected)
+                } else {
+                    Ok(held)
+                })
+            }
         }
     }
 
@@ -124,6 +133,9 @@ impl Author<'_> {
             .q
             .read(&sql, "deletion requests of the author", self.rest)
             .await?;
+        if requests.is_empty() && self.q.never_collects(&[DELETION]) {
+            return Ok(Err(MissingWord::NotCollected));
+        }
         let Some(since) = self.since(&requests).await? else {
             return Ok(Err(MissingWord::NotMeasured));
         };
@@ -134,9 +146,9 @@ impl Author<'_> {
                 target: value.clone(),
                 event: of.map(|s| s.event.clone()),
                 kind: of.map(|s| s.kind),
-                not_returned: of.map_or(0, |s| s.not_returned),
-                still_served: of.map_or(0, |s| s.still_served),
-                not_known: of.map_or(0, |s| s.not_known),
+                not_returned: of.map(|s| s.not_returned),
+                still_served: of.map(|s| s.still_served),
+                not_known: of.map(|s| s.not_known),
             }
         };
         let item = |(n, r): (usize, &Request)| DeletionRequest {
@@ -220,7 +232,7 @@ fn per_event(rows: &[Held]) -> RelaysPerEvent {
             })
             .collect(),
         on_one_relay: recorded().filter(|r| r.relays == 1).map(|r| r.events).sum(),
-        declared: recorded().map(|r| r.declared).sum(),
-        on_no_declared: recorded().map(|r| r.on_no_declared).sum(),
+        declared: Some(recorded().map(|r| r.declared).sum()),
+        on_no_declared: Some(recorded().map(|r| r.on_no_declared).sum()),
     }
 }

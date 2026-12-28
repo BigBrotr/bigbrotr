@@ -117,12 +117,20 @@ impl Query {
         doc.marked = marked;
         let words = words.into_iter().map(|(field, w)| (field.to_owned(), w));
         doc.missing.0.extend(words);
+        let no_list = doc.missing.0.iter().find(|(of, _)| of == "relay_list");
+        let no_list = no_list.map(|(_, word)| *word);
         let mut absent = |field: &str, word| doc.missing.0.push((field.to_owned(), word));
         let held = author.relays_per_event(day, doc.one_time_key).await;
-        doc.relays_per_event = held
-            .map_err(refused)?
-            .map_err(|word| absent("relays_per_event", word))
-            .ok();
+        let held = held.map_err(refused)?;
+        doc.relays_per_event = held.map_err(|word| absent("relays_per_event", word)).ok();
+        // what an earlier list declares stands
+        let none = doc.relays_per_event.as_mut();
+        if let Some((held, word)) = none.filter(|held| held.declared == Some(0)).zip(no_list) {
+            (held.declared, held.on_no_declared) = (None, None);
+            for field in ["declared", "on_no_declared"] {
+                absent(&format!("relays_per_event.{field}"), word);
+            }
+        }
         let asked = author.deletions().await.map_err(refused)?;
         doc.deletions = asked.map_err(|word| absent("deletions", word)).ok();
         Ok(self.give(doc))
