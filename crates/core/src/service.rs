@@ -86,25 +86,26 @@ pub fn way(command: &str) -> &'static str {
 
 /// Starts those of `services` that do not run. `up -d` alone makes each container again whose definition changed after
 /// its start, the engines under a role too; `--no-recreate` leaves the ones that are there, and still makes one that
-/// was removed. With all the roles in `services` (collect is in none where no relay is to be read) it names none, so it
-/// starts what no row of a role names too, as the service `reader`: an `up` that is cut short leaves them all stopped
-/// (docs/spec/deploy.md#cut-short).
+/// was removed. With all the roles in `services` (collect is in none where no relay is to be read) an `up` was cut short
+/// (docs/spec/deploy.md#cut-short): `up -d` alone ends it. It starts what no row of a role names too, as the service
+/// `reader`, and where `--no-recreate` starts the containers of the release before, it makes them again.
 pub fn start(services: &[Service]) -> String {
-    const UP: &str = "docker compose up -d --no-recreate";
+    const UP: &str = "docker compose up -d";
     let each = [Service::Census, Service::Maintain, Service::Serve];
     if each.iter().all(|role| services.contains(role)) {
         return UP.to_owned();
     }
     let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
-    format!("{UP} {}", names.join(" "))
+    format!("{UP} --no-recreate {}", names.join(" "))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Property: a start names the services that do not run; with every role in the list it names none, with collect and
-    // without it, so that it also starts what has no row. Source of truth: docs/spec/cli.md#repairs, the texts by hand.
+    // Property: a start names the services that do not run and makes no container again; with every role in the list, with
+    // collect and without it, it is the `up` that was cut short. Source of truth: docs/spec/cli.md#repairs, the texts by
+    // hand.
     #[test]
     fn a_start_of_every_role_names_none() {
         use Service::{Census, Collect, Maintain, Postgres, Serve};
@@ -112,11 +113,14 @@ mod tests {
             (&[Collect, Census, Maintain, Serve][..], ""),
             (&[Census, Maintain, Serve], ""),
             (&Service::ALL, ""),
-            (&[Collect, Census, Serve], " collect census serve"),
-            (&[Collect, Maintain], " collect maintain"),
-            (&[Postgres], " postgres"),
+            (
+                &[Collect, Census, Serve],
+                " --no-recreate collect census serve",
+            ),
+            (&[Collect, Maintain], " --no-recreate collect maintain"),
+            (&[Postgres], " --no-recreate postgres"),
         ] {
-            let want = format!("docker compose up -d --no-recreate{names}");
+            let want = format!("docker compose up -d{names}");
             assert_eq!(start(services), want);
         }
     }

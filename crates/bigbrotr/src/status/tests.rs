@@ -2839,11 +2839,11 @@ fn a_stopped_collect() {
 
 // status::one_command_starts_every_stopped_role. Property: with maintain stopped the verdict names every role whose row
 // says `stopped`, and its one command starts them all; no line of a role repeats a part of it. With every role stopped,
-// as an `up` that is cut short leaves them, the command names none, for `reader` is stopped too and has no row. Source
-// of truth: docs/spec/deploy.md#cut-short and docs/spec/cli.md#repairs; the words by hand.
+// as an `up` that is cut short leaves them, the command is that `up`, for `reader` is stopped too and has no row, and a
+// change can be half done. Source of truth: docs/spec/deploy.md#cut-short and docs/spec/cli.md#repairs; the words by hand.
 #[test]
 fn one_command_starts_every_stopped_role() {
-    let up = "docker compose up -d --no-recreate";
+    let up = "docker compose up -d";
     for (stopped, value, fix) in [
         (
             &["collect", "census", "maintain", "serve"][..],
@@ -2858,12 +2858,12 @@ fn one_command_starts_every_stopped_role() {
         (
             &["collect", "maintain"],
             "collect and maintain do not run",
-            format!("{up} collect maintain"),
+            format!("{up} --no-recreate collect maintain"),
         ),
         (
             &["maintain"],
             "maintain does not run",
-            format!("{up} maintain"),
+            format!("{up} --no-recreate maintain"),
         ),
     ] {
         let mut part = part(NOW);

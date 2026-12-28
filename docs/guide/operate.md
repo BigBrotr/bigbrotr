@@ -91,7 +91,7 @@ their first sighting. After a power loss there is nothing to do: every role chec
 
 One case needs you. A `docker compose up -d` that ends too early (Ctrl-C, a closed terminal, the power) can leave every
 part stopped but the databases, also after a restart of the host. `./bigbrotr` then says that they do not run. Type
-`docker compose up -d` again.
+`docker compose up -d` again, and once more if `./bigbrotr` still says so.
 
 ## Logs
 

@@ -107,7 +107,6 @@ fn shows(command: &str) -> Option<&'static str> {
         "bigbrotr doctor" => Some("engines and users"),
         "bigbrotr status collect" => Some("the memory of ClickHouse against its limit"),
         "bigbrotr status disk" => Some("the free space, and what to do"),
-        "docker compose up -d --no-recreate" => Some("starts what does not run"),
         _ if command.starts_with("docker compose up -d --no-recreate ") => {
             Some("starts it when it does not run")
         }
