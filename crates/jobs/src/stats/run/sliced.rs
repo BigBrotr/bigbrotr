@@ -94,9 +94,10 @@ const SMALLEST: u64 = 64;
 /// (start value).
 const WANTED: Duration = Duration::from_secs(15);
 
-/// How many rows the next statement of a fill takes (docs/spec/statistics.md#slice-time). The memory gives the most: a statement that finds too little has read
-/// most of its rows before it fails, so after one the size of the largest part that fitted is the most. Time gives the
-/// rest: the next one takes so many rows as the last one says that it takes in `WANTED`.
+/// How many rows the next statement of a fill takes (docs/spec/statistics.md#slice-time). The memory gives the most: a
+/// statement that finds too little has read most of its rows before it fails, so after one the size of the largest part
+/// that fitted is the most. Time gives the rest: the next one takes as many rows as the last one says that it does in
+/// `WANTED`.
 #[derive(Clone, Copy, Debug)]
 struct Size {
     rows: u64,
