@@ -23,7 +23,7 @@ const DOCKER: &str = r#"#!/bin/sh
 at=${0%/*}/..
 echo "$1 $2" >> "$at/calls"
 case "$1 $2" in
-  'context inspect') echo "${T_HOST-unix:///var/run/docker.sock}" ;;
+  'context inspect') echo "${T_HOST-unix:///var/run/docker.sock}"; exit "${T_LOST-0}" ;;
   '--version ') echo "${T_IS-Docker version 29.10.1, build 1}" ;;
   'info --format')
     if [ "$T_SAYS" ]; then echo ' []'; echo "$T_SAYS" >&2; exit "${T_CODE-1}"; fi
@@ -73,7 +73,7 @@ impl Host {
         }
         // All that the script runs beside docker. The docker of this machine is in the same folder of the system.
         for tool in [
-            "date", "find", "head", "id", "mkdir", "rmdir", "sort", "tail", "uname",
+            "date", "find", "head", "id", "mkdir", "rmdir", "sort", "tail", "tr", "uname",
         ] {
             symlink(
                 Path::new("/usr/bin").join(tool),
@@ -291,6 +291,16 @@ fn each_refusal_names_its_repair() {
     let stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
     let podman = "Error: template: info:1:2: executing \"info\" at <.ServerVersion>: can't evaluate field ServerVersion in type system.infoReport";
     let no_answer = format!("Docker does not answer: {stopped}");
+    let gone = "failed to connect to the docker API at unix:///gone.sock; check if the path is correct and if the daemon is running: dial unix /gone.sock: connect: no such file or directory";
+    let lost = "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open /home/me/.docker/contexts/meta/ca37/meta.json: no such file or directory";
+    let (no_socket, no_context) = (
+        format!("Docker does not answer: {gone}"),
+        format!("Docker does not answer: {lost}"),
+    );
+    let either = format!("start the Docker of that address, or take the one of this host: {local}");
+    let hint = "The command 'docker' could not be found in this WSL 2 distro.\r\nWe recommend to activate the WSL integration.\r";
+    let only_a_hint = "docker is not Docker on this host, and says: The command 'docker' could not be found in this WSL 2 distro. We recommend to activate the WSL integration.";
+    let itself = format!("what it says, or Docker itself: {PAGE}");
     let maps = "init cannot write your files in a rootless Docker, or in one with userns-remap";
     let ordinary = format!("an ordinary Docker: {PAGE}");
     refused(
@@ -321,6 +331,40 @@ fn each_refusal_names_its_repair() {
                 yes,
                 &no_answer,
                 "sudo systemctl start docker",
+            ),
+            // The socket of `DOCKER_HOST` or of a context is gone, and the context itself is.
+            (
+                &[("T_HOST", "unix:///gone.sock"), ("T_SAYS", gone)],
+                yes,
+                &no_socket,
+                &either,
+            ),
+            (
+                &[("T_HOST", ""), ("T_LOST", "1"), ("T_SAYS", lost)],
+                yes,
+                &no_context,
+                local,
+            ),
+            // A `docker` that is no client: each call prints the same words and fails.
+            (
+                &[
+                    ("T_IS", hint),
+                    ("T_HOST", hint),
+                    ("T_LOST", "1"),
+                    ("T_SAYS", hint),
+                ],
+                yes,
+                only_a_hint,
+                &itself,
+            ),
+            (
+                &[(
+                    "T_SECURITY",
+                    "[name=seccomp,profile=builtin name=selinux name=cgroupns]",
+                )],
+                yes,
+                "SELinux keeps the containers of this Docker out of your folders",
+                &packages,
             ),
             (
                 &[(
@@ -415,13 +459,15 @@ fn each_refusal_names_its_repair() {
 
     // The folder.
     let other = format!("another folder: {LINE} -s -- FOLDER");
+    let go_on = format!("go on with it, in that folder: docker compose up -d; or {other}");
     let folders = |here: &Path| {
-        for name in ["full", "hidden", "locked"] {
+        for name in ["full", "hidden", "locked", "there"] {
             fs::create_dir(here.join(name)).unwrap();
         }
         fs::write(here.join("file"), "mine").unwrap();
         fs::write(here.join("full/file"), "mine").unwrap();
         fs::write(here.join("hidden/.file"), "mine").unwrap();
+        fs::write(here.join("there/bigbrotr.toml"), "mine").unwrap();
         symlink("full", here.join("to-full")).unwrap();
         symlink("nothing", here.join("to-nothing")).unwrap();
         symlink("file", here.join("to-file")).unwrap();
@@ -431,6 +477,12 @@ fn each_refusal_names_its_repair() {
     refused(
         &[
             (&[], &["full", "--yes"], "HERE/full is not empty", &other),
+            (
+                &[],
+                &["there", "--yes"],
+                "HERE/there has an installation already",
+                &go_on,
+            ),
             (
                 &[],
                 &["hidden", "--yes"],

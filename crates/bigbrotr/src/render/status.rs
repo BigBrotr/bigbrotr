@@ -1080,6 +1080,10 @@ pub(super) fn network(
             style.attention()
         )]);
         groups.push(vec!["one relay at a time tries it".to_owned()]);
+        // Then the relays of the canary are down, and the path is not.
+        groups.push(vec![
+            "if other programs do connect: bigbrotr status census -v".to_owned(),
+        ]);
     }
     let max = count(style, n.connections_per_s_max.into());
     if n.connections_per_s < n.connections_per_s_max {

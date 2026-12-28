@@ -28,25 +28,37 @@ main() {
     "the same by hand: https://bigbrotr.com/docs/${version%.*}/install#by-hand"
 
   command -v docker > /dev/null || no "this host has no Docker" "curl -fsSL https://get.docker.com | sudo sh"
-  host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2> /dev/null)
-  case $host in '' | unix://*) ;; *) no "Docker is on another host here ($host), and would make the folder there" \
-    "unset DOCKER_HOST DOCKER_CONTEXT; docker context use default" ;; esac
+  own='unset DOCKER_HOST DOCKER_CONTEXT; docker context use default'
+  host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2> /dev/null) || host= # a call that failed names no host
+  case $host in '' | unix://*) ;; *) no "Docker is on another host here ($host), and would make the folder there" "$own" ;; esac
   server=$(docker info --format '{{.ServerVersion}} {{.SecurityOptions}}' 2> /dev/null)
   docker=${server%% *}
   if [ -z "$docker" ]; then
     why=$(docker info --format '{{.ServerVersion}}' 2>&1 > /dev/null | tail -n 1)
-    case $(docker --version 2> /dev/null) in podman*) no "docker is podman on this host, and BigBrotr needs Docker" "$packages" ;; esac
+    is=$(docker --version 2>&1 | tr -s '\r\n' ' ')
+    case $is in
+      podman*) no "docker is podman on this host, and BigBrotr needs Docker" "$packages" ;;
+      'Docker version '*) ;;
+      *) no "docker is not Docker on this host, and says: ${is% }" "what it says, or Docker itself: https://docs.docker.com/engine/install/" ;;
+    esac
     # shellcheck disable=SC2016 # the shell of the reader fills it in
     case $why in *'permission denied while trying to connect'*) no "you may not use Docker" \
       'sudo usermod -aG docker "$USER"   # then log in again; it gives you the rights of root' ;; esac
-    no "Docker does not answer: $why" "sudo systemctl start docker"
+    case $host in
+      unix:///var/run/docker.sock) no "Docker does not answer: $why" "sudo systemctl start docker" ;;
+      '') no "Docker does not answer: $why" "$own" ;;
+      *) no "Docker does not answer: $why" "start the Docker of that address, or take the one of this host: $own" ;;
+    esac
   fi
   older "$docker" $oldest_docker && no "Docker is $docker, and BigBrotr needs $oldest_docker or newer" "$packages"
-  case $server in *name=rootless* | *name=userns*) no "init cannot write your files in a rootless Docker, or in one with userns-remap" \
-    "an ordinary Docker: https://docs.docker.com/engine/install/" ;; esac
   compose=$(docker compose version --short 2> /dev/null) || no "Docker has no Compose plugin" "$packages"
   older "$compose" $oldest_compose &&
     no "the Compose plugin is $compose, and BigBrotr needs $oldest_compose or newer" "$packages"
+  case $server in
+    *name=rootless* | *name=userns*) no "init cannot write your files in a rootless Docker, or in one with userns-remap" \
+      "an ordinary Docker: https://docs.docker.com/engine/install/" ;;
+    *name=selinux*) no "SELinux keeps the containers of this Docker out of your folders" "$packages" ;;
+  esac
 
   folder=bigbrotr
   case ${1:--} in -*) ;; *) folder=$1 && shift ;; esac
@@ -65,6 +77,8 @@ main() {
     made=yes
   elif [ ! -r "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
     no "you may not write in $folder" "$other"
+  elif [ -f "$folder/bigbrotr.toml" ]; then
+    no "$folder has an installation already" "go on with it, in that folder: docker compose up -d; or $other"
   elif [ -n "$(find "$folder/." ! -name . -prune)" ]; then
     no "$folder is not empty" "$other"
   fi
