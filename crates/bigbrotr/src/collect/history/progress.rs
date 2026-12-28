@@ -1,4 +1,4 @@
-//! What the runner tells the stage summary at each step of the plan: how far the history of each relay is, what the
+//! What the runner tells the stage summary at each plan: how far the history of each relay is, what the
 //! relays with work left wait for, and when history ends (docs/spec/flow.md#history-progress).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -67,7 +67,7 @@ impl Runner {
         })
     }
 
-    /// The progress of the relays of `inputs`. `Progress::left` waits for the end of the step.
+    /// The progress of the relays of `inputs`. `Progress::left` waits for the end of the plan.
     pub(super) fn progress(
         &self,
         inputs: &Inputs,
