@@ -507,7 +507,11 @@ fn history_at_the_pace() -> HistoryDoc {
 /// History in the first minute, before the first probe of a relay.
 fn no_relay_asked() -> HistoryDoc {
     let mut doc = first_history();
-    doc.collect.as_mut().unwrap().relays.history = 0;
+    let c = doc.collect.as_mut().unwrap();
+    c.relays.history = 0;
+    let h = &mut c.history;
+    (h.reached, h.received_events, h.bytes_per_s_1h) = (None, Some(0), 0.0);
+    (h.waits, h.held_by) = (HistoryWaits::default(), None);
     (doc.months, doc.months_done) = (Some(0), Some(0));
     doc
 }
