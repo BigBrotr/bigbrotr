@@ -1811,6 +1811,35 @@ async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
     assert!((1..10 * 1_024).contains(&read), "{read} rows");
 }
 
+// Property: a page of new and old events is inside its budget also where the new ones cost more by their times than by
+// their keys, and it moves the cursor: 40 new events whose times are in each granule of 81,920 rows, and 40 old ones in
+// granules of their own. By the keys the first half takes 95,232 rows; by the times of the new ones and the keys of the
+// old ones the page is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn new_and_old_events_fit_the_budget_together() {
+    let db = database().await;
+    let now = E0 / 1_000;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    // 40 authors with 2,048 events each, of the last hour and of the same hour a year before
+    let mut of_page = Vec::new();
+    for (ids, start) in [("new", now - 3_000), ("old", now - 31_536_000)] {
+        let time = format!("{start} + number % 2999");
+        write_of_40(&db, ids, &time, 40 * 2_048).await;
+        of_page.push(format!(
+            "id IN (SELECT SHA256(concat('{ids} ', toString(number * 41))) FROM numbers(40))"
+        ));
+    }
+    arrive(&db, &E0.to_string(), &of_page.join(" OR ")).await;
+    let q = query(&db).await;
+    let expected = stored(&db, "1").await;
+    assert_eq!(expected.len(), 80);
+    for max in [110_000, 130_000] {
+        let got = walk(&db, &q, &by_arrival("", 80), None, max).await;
+        assert_eq!(got.items, expected, "{max}");
+    }
+}
+
 // Property: a client that follows with `since` keeps pace while history fills the store: its walk reads the bodies of the
 // events that it gives and of no other one, by their times, in one statement, while 50,000 older events arrive in the same
 // epochs. Source of truth: the 40 new events written here, a direct query over `events` and `by_arrival`, and
