@@ -156,6 +156,23 @@ checks there is no share.
 
 It is the view from one host. Another place on earth has other times, and can reach what this one cannot.
 
+## The relays as a whole, day by day { #relay-census }
+
+<!-- meaning: stats.relay_census -->
+
+`./bigbrotr stats relay-census`. With `--by software` or another fact, a share is of the relays of which the fact is known
+(`counted`), not of all. Some facts are what the relay says of itself (software, NIPs, requirements), and others are what a
+check found (country, certificate, whether a stranger can read). The shares of a fact with several values, as the NIPs, can be
+more than 100 % together.
+
+## Events that only one group of relays has { #one-group }
+
+<!-- meaning: stats.one_group -->
+
+`./bigbrotr stats one-group`. An example: the events of a month whose every relay is in one country. It says how much would be
+harder to find without that country, not that it would be gone. An event on one relay alone is always in one group, and
+`on_one_relay` has the number of these. Where the country of that relay is not known, the event is in `not_known`.
+
 ## The amounts of zaps { #zaps }
 
 <!-- meaning: stats.zaps -->

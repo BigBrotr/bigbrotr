@@ -2,7 +2,9 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Headline, Question};
+use bigbrotr_core::doc::{
+    self, CensusFact, CensusScope, Common, CountBy as Counted, GroupBy, Headline, Question,
+};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
@@ -564,6 +566,33 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         file: AsFile,
     },
+    /// How many relays each ended day had, together or by one fact, such as the software that they state
+    RelayCensus {
+        #[command(flatten)]
+        asked: Asked,
+        /// One row for each value of this fact (default all: one row a day)
+        #[arg(long, value_name = "FACT", value_parser = word_of(CensusFact::EVERY, CensusFact::as_str))]
+        by: Option<CensusFact>,
+        /// The relays that answered a check on the day, or every one known at its end (default answered)
+        #[arg(long, value_name = "RELAYS", value_parser = word_of(CensusScope::EVERY, CensusScope::as_str))]
+        scope: Option<CensusScope>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+    /// The events of each month that were seen on the relays of one group alone: one host, one country, one software
+    OneGroup {
+        #[command(flatten)]
+        asked: Asked,
+        /// One row for each group of this property, the most events first (default: one row for each property)
+        #[arg(long, value_name = "PROPERTY", value_parser = word_of(Common::EVERY, Common::as_str))]
+        by: Option<Common>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
     /// How much zap receipts state, by month, and by receiver, event or sender; no receipt proves a payment
     Zaps {
         #[command(flatten)]
@@ -580,6 +609,17 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         file: AsFile,
     },
+}
+
+/// A word of the documents: one of `every`, as `word` writes it.
+fn word_of<T: Copy + Send + Sync + 'static, const N: usize>(
+    every: [T; N],
+    word: fn(T) -> &'static str,
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(every.map(word)).try_map(move |said| {
+        let mut every = every.into_iter();
+        every.find(|v| word(*v) == said).ok_or("no such word")
+    })
 }
 
 /// What a target of `stats zaps` is, by the name of its tag.
@@ -639,6 +679,8 @@ impl StatsCmd {
             | StatsCmd::NoHolderLeft { file, .. }
             | StatsCmd::SelectiveAbsence { file, .. }
             | StatsCmd::RelayReach { file, .. }
+            | StatsCmd::RelayCensus { file, .. }
+            | StatsCmd::OneGroup { file, .. }
             | StatsCmd::Zaps { file, .. } => Some(file),
             StatsCmd::Relay { .. } => None,
         }
@@ -664,6 +706,8 @@ impl StatsCmd {
             StatsCmd::DeletionCompliance { asked, .. } => (Question::DeletionCompliance, asked),
             StatsCmd::NoHolderLeft { asked, .. } => (Question::NoHolderLeft, asked),
             StatsCmd::SelectiveAbsence { asked, .. } => (Question::SelectiveAbsence, asked),
+            StatsCmd::RelayCensus { asked, .. } => (Question::RelayCensus, asked),
+            StatsCmd::OneGroup { asked, .. } => (Question::OneGroup, asked),
             StatsCmd::Zaps { asked, .. } => (Question::Zaps, asked),
             StatsCmd::RelayReach { as_of, .. } => {
                 return (Question::RelayReach, None, as_of.as_of);

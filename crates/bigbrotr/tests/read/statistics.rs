@@ -16,7 +16,7 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 19] = [
+const QUESTIONS: [&str; 21] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11 --by nip --sort events",
     "events --period month --month 2026-11 --compare previous",
@@ -35,6 +35,8 @@ const QUESTIONS: [&str; 19] = [
     "no-holder-left --month 2026-11 --kinds 1",
     "selective-absence --month 2026-11 --author-share 0.8",
     "relay-reach --days 7 --min-checks 2 --network clearnet",
+    "relay-census --since 2026-11-28 --until 2026-11-28 --by software --scope known",
+    "one-group --month 2026-11 --by country",
     "zaps --month 2026-11 --target-type p",
 ];
 
@@ -86,6 +88,13 @@ async fn installed() -> (TempDb, Env, Ev) {
             "INSERT INTO selective_absence_author VALUES (202611, 1, {key}, 1, 20, 5, 17, 0, 20, {day})"
         ),
         format!("INSERT INTO relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
+        format!(
+            "INSERT INTO relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0)"
+        ),
+        format!(
+            "INSERT INTO holder_month VALUES ('2026-11-01', 'cover', '1', 1, 3, 2, 3, {day}), \
+             ('2026-11-01', 'no_other_country', 'DE', 0, 2, 1, 2, {day})"
+        ),
         format!(
             "INSERT INTO zap_month VALUES (202611, 'p', {key}, {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
         ),
@@ -281,6 +290,8 @@ async fn analytics_as_of_exit() {
         "no-holder-left",
         "selective-absence",
         "relay-reach",
+        "relay-census",
+        "one-group",
     ] {
         let ask = ["stats", question, "--as-of", &last];
         let out = bigbrotr(&ask, &env, "");
@@ -373,6 +384,10 @@ fn analytics_flags_exit() {
         ("no-holder-left", "--relay", "wss://r001.example"),
         ("relay-reach", "--month", "2026-11"),
         ("relay-reach", "--days", "367"),
+        ("relay-census", "--by", "country_code"),
+        ("relay-census", "--scope", "all"),
+        ("one-group", "--by", "software_version"),
+        ("one-group", "--relay", "wss://r001.example"),
         ("zaps", "--kinds", "9735"),
         ("zaps", "--target-type", "r"),
         ("selective-absence", "--relay-share", "1.5"),
@@ -514,7 +529,7 @@ async fn stats_index_is_the_list() {
         assert_eq!(item["available"], false, "{item}");
         assert_eq!(item["now"], Value::Null, "{item}");
         // no census was started here either
-        let of_census = word(item) == "relay-reach";
+        let of_census = ["relay-reach", "relay-census"].contains(&&*word(item));
         let why = if of_census {
             "not_measured"
         } else {

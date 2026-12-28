@@ -1,0 +1,7 @@
+$ bigbrotr stats relay-census --since 2026-12-08
+DAY         RELAYS  OF     SHARE    ADDRESSES  BEHIND A CDN
+2026-12-08   1,600  1,600  100.0 %        371            38
+2026-12-09   1,600  1,600  100.0 %        374            39
+
+relays     those that answered a check on the day
+complete   to 2026-12-09
