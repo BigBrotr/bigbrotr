@@ -189,7 +189,11 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         s.row("relays", &[relay_facts(style, &c.relays)]);
         if let Some((stages, sizes)) = doc.stages.as_ref().zip(doc.sizes) {
             let of = |open: u32, most: u32| {
-                format!("{} of {}", count(style, open.into()), count(style, most.into()))
+                format!(
+                    "{} of {}",
+                    count(style, open.into()),
+                    count(style, most.into())
+                )
             };
             let sockets = &stages.sockets;
             s.row(

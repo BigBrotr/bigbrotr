@@ -35,11 +35,7 @@ pub(super) struct Share {
 impl Share {
     /// The parts at `sizes`, those of the relays that the file or the seed list names: the first read of the registry
     /// comes before any actor starts.
-    pub(super) fn new(
-        of: CollectShare,
-        sizes: Collect,
-        (pool, lists): (Pool, ListRoom),
-    ) -> Share {
+    pub(super) fn new(of: CollectShare, sizes: Collect, (pool, lists): (Pool, ListRoom)) -> Share {
         let share = Share {
             of,
             wanted: Pool::new(0, pool.size(PoolKind::History), 0),
@@ -60,7 +56,10 @@ impl Share {
     /// goes with its holder: an epoch, a request, a session, a half of the map.
     pub(super) fn follow(&self, relays: Demand) -> Collect {
         let sizes = self.of.split(relays);
-        if self.now.send_if_modified(|now| std::mem::replace(now, sizes) != sizes) {
+        if self
+            .now
+            .send_if_modified(|now| std::mem::replace(now, sizes) != sizes)
+        {
             self.resize(&sizes);
             tracing::debug!(
                 relays = relays.live,

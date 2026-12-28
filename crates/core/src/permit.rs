@@ -51,10 +51,7 @@ struct Room {
 impl Room {
     fn new(kind: PoolKind, size: u64, metrics: &PermitMetrics) -> Self {
         let label = PoolLabel { pool: kind };
-        let capacity = metrics
-            .permits_capacity_bytes
-            .get_or_create(&label)
-            .clone();
+        let capacity = metrics.permits_capacity_bytes.get_or_create(&label).clone();
         capacity.set(size);
         let gauge = metrics.permits_bytes.get_or_create(&label).clone();
         gauge.set(0);

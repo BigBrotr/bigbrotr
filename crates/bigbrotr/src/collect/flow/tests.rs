@@ -1089,12 +1089,7 @@ impl Role {
         Role::start_with(db, ids, limits, wiring).await
     }
 
-    async fn start_with(
-        db: &TempDb,
-        ids: Arc<dyn Ids>,
-        limits: Governed,
-        wiring: Wiring,
-    ) -> Role {
+    async fn start_with(db: &TempDb, ids: Arc<dyn Ids>, limits: Governed, wiring: Wiring) -> Role {
         Role::start_on(db, &db.postgres_url(), DEADLINE, ids, limits, wiring).await
     }
 

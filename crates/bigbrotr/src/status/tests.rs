@@ -959,10 +959,7 @@ async fn renders_from_document() {
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     for none in [added, canonical("wss://no.such.example.org").unwrap()] {
-        assert_eq!(
-            relay_now(&url, &none, false, NOW).await.unwrap().1,
-            None
-        );
+        assert_eq!(relay_now(&url, &none, false, NOW).await.unwrap().1, None);
     }
 }
 

@@ -190,10 +190,9 @@ R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is meas
 ```
 $ bigbrotr config check
 …
-warning: memory = "5GB" holds 1,431 sockets: 1,411 live and the history floor of 20
-         (bandwidth 5MB/s would use 400). 401 of 1,812 active relays get no live socket;
-         they are read by the daily req revisit of the last 48 h, without arrival times.
-         memory >= "7GB" gives every active relay a live socket and the full history pool.
+warning: 401 of 1,812 active relays get no live socket, only the daily req revisit: the collect
+         part of memory 5 GB holds 1,431 sockets: 1,411 live and the history floor of 20; the
+         computed need is 6.2 GB: write memory = "7GB" for every relay live, or list fewer relays
 ```
 
 Calculation: collector share at 5 GB = 0.786 + 31% × (5 − 2.866) = 1.45 GB; minus the message pool 0.07, 0.5 and 0.2 leaves 0.68 GB; ÷ 464 KiB = 1,431 sockets held; live = min(1,812, 1,431 − 20) = 1,411; history pool = min(1,812, 400, 1,431 − 1,411) = 20. At 7 GB the share is 2.07 GB and has room for 2,736 sockets: 1,812 live and a history pool of min(400, 924) = 400 (the column "Whole network" above). At 6 GB it has room for 2,084, so 1,812 live and a history pool of 272: 7 GB is the smallest whole number of GB that gives every relay a live socket and history its full pool.

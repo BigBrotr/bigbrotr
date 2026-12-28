@@ -61,14 +61,14 @@ pub(crate) use bigbrotr_core::service::Service;
 pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
 pub(crate) use changes::{Changes, RemovedKey, changes};
-#[cfg(test)]
-pub(crate) use derived::{COLD_PER_RELAY, part_for};
 use derived::Load;
 pub(crate) use derived::{
     AS_THE_LARGEST, Collect, CollectShare, Connections, Cores, Cpus, Demand, DiskFreeMin,
-    HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list,
-    census_gap, sockets_of_need, whole_gb,
+    HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split,
+    WORKING_MEMORY, best_list, census_gap, sockets_of_need, whole_gb,
 };
+#[cfg(test)]
+pub(crate) use derived::{COLD_PER_RELAY, part_for};
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;

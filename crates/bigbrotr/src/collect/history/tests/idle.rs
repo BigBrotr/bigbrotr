@@ -250,7 +250,7 @@ async fn a_probe_goes_before_the_next_range() {
         live: 1_000,
         history: 1,
     }
-.follow();
+    .follow();
     runner.step().await;
     assert!(runner.runs.len() == 1 && runner.runs.values().all(|r| r.relay == old));
     // The relay is due for a probe, as one with no class is.

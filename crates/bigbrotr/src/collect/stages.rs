@@ -34,8 +34,8 @@ use super::rows::Seen;
 use super::scheduler::plan::Months;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
-    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sizes, Sockets, Stages,
-    Wanted, Writer,
+    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sizes, Sockets,
+    Stages, Wanted, Writer,
 };
 
 /// Rates, the shares of the last minute and the lags span this much.

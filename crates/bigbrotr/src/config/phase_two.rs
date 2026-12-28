@@ -15,8 +15,8 @@ use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     AS_THE_LARGEST, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB,
     HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Part, Relays, SOCKET, Seeds, Setting, Split,
-    WORKING_MEMORY, build, census, derived,
-    derived::history_wanted, keys, kinds, serve, size, sockets_of_need,
+    WORKING_MEMORY, build, census, derived, derived::history_wanted, keys, kinds, serve, size,
+    sockets_of_need,
 };
 
 /// The one warning about the connections of collect for the relays of `derived` (`Derived::reads`), with its key and its
@@ -70,14 +70,15 @@ pub(crate) fn connections_short(
         let why = match fixed {
             Some(n) => format!(
                 "connections = {n} gives {} live sockets and a history pool of {}",
-                c.live, c.history_pool
+                thousands(c.live),
+                thousands(c.history_pool)
             ),
             None => format!(
                 "the collect part of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor of \
                  {HISTORY_FLOOR}",
                 gb(derived.memory),
-                c.socket_room,
-                c.live
+                thousands(c.socket_room),
+                thousands(c.live)
             ),
         };
         let message = format!(

@@ -2326,7 +2326,10 @@ fn the_connections_follow_the_registry() {
         assert_eq!(connections["live"], plan["live"]);
         assert_eq!(connections["history"], plan["history_pool"]);
         let number = |key: &str| plan[key].as_u64().unwrap();
-        ([number("relays"), number("live"), number("history_pool")], short)
+        (
+            [number("relays"), number("live"), number("history_pool")],
+            short,
+        )
     };
 
     // A registry with no relay yet: the list says what comes.

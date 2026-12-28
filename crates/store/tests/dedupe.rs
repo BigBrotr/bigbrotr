@@ -1136,7 +1136,7 @@ fn skipped_id_is_present_and_not_known() {
 
 // dedupe::a_smaller_map_keeps_what_waits. Property: a map that gets smaller loses no id at that moment: its young half is
 // full sooner, and the halves leave by the rule of any map, never before the rows of their ids are acknowledged. An empty
-// map has its new size at once, a larger one too. Source of truth: docs/spec/flow.md#permits ("The sizes follow the
+// map has its new size at once; one with ids gets a larger half when it turns. Source of truth: docs/spec/flow.md#permits ("The sizes follow the
 // relays") and docs/spec/collect.md#dedupe-map; ten ids a half, then three, by hand.
 #[test]
 fn a_smaller_map_keeps_what_waits() {
@@ -1166,8 +1166,12 @@ fn a_smaller_map_keeps_what_waits() {
     assert!(map.turn(None).is_some());
     assert_eq!(map.len(), 3);
     map.resize(5 * 2 * 64);
-    enter(&mut map, 18..22, 4);
+    enter(&mut map, 18..21, 4);
+    assert!(map.turn(None).is_some(), "a larger half is the next one");
+    enter(&mut map, 21..25, 5);
     assert!(map.turn(None).is_none(), "the larger half has room");
+    enter(&mut map, 25..26, 5);
+    assert!(map.turn(None).is_some());
 }
 
 // dedupe::open_epoch_id_stays. Property: a half of the map leaves only when the other one is full, and never before the

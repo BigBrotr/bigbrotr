@@ -497,10 +497,7 @@ impl Steer {
     pub(super) fn cold(&self, lane: Lane, cold: &ColdBytes) {
         let most = self.cold_per_relay.get();
         for (relay, actor) in read_actors(&self.actors).iter() {
-            let over = cold
-                .relays
-                .get(relay)
-                .is_some_and(|&b| b >= most);
+            let over = cold.relays.get(relay).is_some_and(|&b| b >= most);
             if over != actor.held.of(lane).swap(over, Ordering::Relaxed) {
                 match lane {
                     Lane::Live => actor.hold_reads(over),

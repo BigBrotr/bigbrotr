@@ -669,7 +669,11 @@ fn share_for(sockets: u64, relays: u64) -> Share {
         connections: config::Connections::Auto,
     };
     let lists = bigbrotr_net::neg::ListRoom::of_rest(0);
-    Share::new(of, of.split(Demand::of(relays)), (Pool::new(0, 0, 0), lists))
+    Share::new(
+        of,
+        of.split(Demand::of(relays)),
+        (Pool::new(0, 0, 0), lists),
+    )
 }
 
 // Property (#2955): the registry grows from 10 to 100 relays while collect runs, and with no restart each of the 100 is
@@ -722,7 +726,10 @@ async fn registry_grows_while_collect_runs() {
     assert_eq!(share.pool.size(PoolKind::History), 2 * now.live_pool_bytes);
     assert_eq!(share.wanted.credit().cap(), 2 * now.live_pool_bytes);
     assert_eq!(2 * share.cold_quota.get(), now.cold_quota_bytes);
-    assert_eq!(share.lists.ids(), usize::try_from(now.live_pool_bytes / 40).unwrap());
+    assert_eq!(
+        share.lists.ids(),
+        usize::try_from(now.live_pool_bytes / 40).unwrap()
+    );
     role.stop().await;
 }
 
@@ -775,7 +782,11 @@ async fn a_smaller_pool_waits_for_its_sessions() {
     for ended in 0..3 {
         runner.step().await;
         let running: BTreeSet<RelayId> = runner.runs.values().map(|r| r.relay).collect();
-        assert_eq!(running, checks.keys().copied().collect(), "no session is cut");
+        assert_eq!(
+            running,
+            checks.keys().copied().collect(),
+            "no session is cut"
+        );
         let live = runner.placed.live.clone();
         assert_eq!(live.len(), [3, 4, 5][ended], "{ended} sessions ended");
         assert!(first.iter().all(|(r, _)| live.contains(r)));

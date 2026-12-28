@@ -867,7 +867,7 @@ async fn audits_leave_half_of_the_pool() {
             live: 0,
             history: 4,
         }
-.follow();
+        .follow();
         runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
         runner.parts.credit.set(64 << 20);
         for step in 1..=2 {
