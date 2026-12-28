@@ -185,7 +185,7 @@ A size of the configuration prints as its shortest exact text with at most one d
 | Command | What it does |
 |---|---|
 | `docker compose up -d --no-recreate <service>` | starts the service when it does not run, with the services that it needs. A container that is there keeps its id: a change of the configuration that waits is not applied by it, and an engine never starts again under a role |
-| `docker compose up -d` | the one repair that can make a container again: when census, maintain and serve do not run, and collect neither where the file runs one. It starts every service, `reader` too, of which no row tells, and ends the change that [an `up` that was cut short](deploy.md#cut-short) left half done. `--no-recreate` could start the containers of the release before there |
+| `docker compose up -d` | the one repair that can make a container again: when no role runs, and when census, maintain and serve have stopped while collect runs, which Compose stops before it makes an engine again ([from 2.29.4](deploy.md#compose-versions)). It starts every service, `reader` too, of which no row tells, and ends the change that [an `up` that was cut short](deploy.md#cut-short) left half done. `--no-recreate` could start the containers of the release before there |
 | `docker compose ps -a <service>` | shows the container, a stopped one too |
 | `docker compose logs <service> --tail 50` | its last lines; the engines write their warnings and errors there too |
 
