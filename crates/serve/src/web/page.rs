@@ -38,6 +38,7 @@ pub enum Place {
     Events,
     Statistics,
     Coverage,
+    Rank,
     About,
     Status,
     Config,
@@ -50,6 +51,7 @@ impl Place {
             Place::Events => "Events",
             Place::Statistics => "Statistics",
             Place::Coverage => "Coverage",
+            Place::Rank => "Rank",
             Place::About => "About",
             Place::Status => "Status",
             Place::Config => "Config",
@@ -62,6 +64,7 @@ impl Place {
             Place::Events => "/events",
             Place::Statistics => "/stats",
             Place::Coverage => "/coverage",
+            Place::Rank => "/rank",
             Place::About => "/about",
             Place::Status => "/status",
             Place::Config => "/config",
@@ -200,17 +203,20 @@ impl Page {
             Place::Events,
             Place::Statistics,
             Place::Coverage,
+            Place::Rank,
             Place::About,
             Place::Status,
             Place::Config,
         ];
-        let open = match self.context.reader {
-            Reader::Stranger => &[],
-            Reader::Visitor | Reader::Token { ops: false, .. } => ALL.get(..5).unwrap_or_default(),
-            Reader::Token { ops: true, .. } => ALL,
+        let open = |place: &&Place| match self.context.reader {
+            Reader::Stranger => false,
+            Reader::Visitor | Reader::Token { ops: false, .. } => {
+                !matches!(place, Place::Status | Place::Config)
+            }
+            Reader::Token { ops: true, .. } => true,
         };
         let there = |place: &&Place| self.context.leads(place.path());
-        open.iter().filter(there).collect()
+        ALL.iter().filter(open).filter(there).collect()
     }
 
     /// Why a place of the bar has nothing to show yet (docs/spec/web.md#status); its page still answers.
