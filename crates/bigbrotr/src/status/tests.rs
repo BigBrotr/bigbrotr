@@ -119,7 +119,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
                      "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
-                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0, "own_fault_clock": 0 },
                      "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
                    "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },

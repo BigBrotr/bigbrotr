@@ -353,12 +353,7 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
     params(CensusDays, Fact, AsOf, PagedOrFile)
 )]
 async fn relay_census(caller: Caller, mut p: Params) -> Listed<RelayCensusDoc> {
-    let ask = RelayCensusAsk {
-        range: range(&mut p),
-        by: p.one("by", params::word).unwrap_or_default(),
-        scope: p.one("scope", params::word).unwrap_or_default(),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = relay_census_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::relay_census(caller.query(), &ask, paging(&page), caller.budget());
@@ -373,11 +368,7 @@ async fn relay_census(caller: Caller, mut p: Params) -> Listed<RelayCensusDoc> {
     params(Periods, InCommon, AsOf, PagedOrFile)
 )]
 async fn one_group(caller: Caller, mut p: Params) -> Listed<OneGroupDoc> {
-    let ask = OneGroupAsk {
-        range: range(&mut p),
-        by: p.one("by", params::word),
-        as_of: p.one("as_of", insert_day),
-    };
+    let ask = one_group_of(&mut p);
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::one_group(caller.query(), &ask, paging(&page), caller.budget());
@@ -403,6 +394,25 @@ async fn zaps(caller: Caller, mut p: Params) -> Listed<ZapsDoc> {
     let doc = stats::zaps(caller.query(), &ask, paging(&page), caller.budget());
     let doc = doc.await?;
     Ok(List::of(page, caller.query().source(), doc))
+}
+
+/// What a request asks of the relays of each day.
+pub(crate) fn relay_census_of(p: &mut Params) -> RelayCensusAsk {
+    RelayCensusAsk {
+        range: range(p),
+        by: p.one("by", params::word).unwrap_or_default(),
+        scope: p.one("scope", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    }
+}
+
+/// What a request asks of the events on the relays of one group.
+pub(crate) fn one_group_of(p: &mut Params) -> OneGroupAsk {
+    OneGroupAsk {
+        range: range(p),
+        by: p.one("by", params::word),
+        as_of: p.one("as_of", insert_day),
+    }
 }
 
 /// What a request asks of the pairs of relays.

@@ -4,8 +4,8 @@
 
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, ArrivalSpreadItem, CollectionOf, CollectionScope, DeletionComplianceDoc,
-    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OverlapDoc, Period,
-    SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
+    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OneGroupDoc,
+    OneGroupItem, OverlapDoc, Period, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -76,6 +76,10 @@ by_month! {
     NoHolderLeftDoc: |item| match item {
         NoHolderLeftItem::Counted(item) => Some(&*item.month),
         NoHolderLeftItem::NotRecorded(_) => None,
+    };
+    OneGroupDoc: |item| match item {
+        OneGroupItem::Counted(item) => Some(&*item.month),
+        OneGroupItem::NotRecorded(_) => None,
     };
     ArrivalSpreadDoc: |item| match item {
         ArrivalSpreadItem::Counted(item) => Some(&*item.month),

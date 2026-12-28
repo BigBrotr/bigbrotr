@@ -4,8 +4,10 @@ use askama::Template;
 
 use super::count::kind_said;
 use super::over_time::{NEWEST, newest};
+use crate::web::author;
 use crate::web::head::Context;
 use crate::web::html::Html;
+use crate::web::person::Person;
 
 /// The head of a column.
 #[derive(Clone, Copy)]
@@ -37,6 +39,17 @@ impl Cell {
     /// The name of a kind, and its page.
     pub(super) fn kind(context: &Context, kind: u16) -> Cell {
         Cell::name(&kind_said(kind), context.kind(kind))
+    }
+
+    /// The holder of the hex key `pubkey` by the npub, and the page of the author.
+    pub(super) fn author(context: &Context, pubkey: &str) -> Cell {
+        match Person::of(pubkey, None) {
+            Some(person) => {
+                let href = context.leads(author::PATH).then(|| person.path());
+                Cell::name(&person.short(), href)
+            }
+            None => Cell::name(pubkey, None),
+        }
     }
 
     /// A name of a stranger or of this program, and its page.
