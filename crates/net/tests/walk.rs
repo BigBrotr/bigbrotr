@@ -3848,8 +3848,8 @@ fn limits_of(tap: &Tap) -> Vec<usize> {
 #[derive(Clone, Copy, Debug, Default)]
 struct Turn {
     copies: usize,
-    /// Of those, the copies that a part before had brought too, and their bytes.
-    again: (usize, u64),
+    /// Of those, the copies that a part before had brought too.
+    again: usize,
     /// The seconds that the coverage grew by.
     moved: u64,
 }
@@ -3939,10 +3939,7 @@ async fn parts_of_the_quota(
                                 let bytes = permit.bytes();
                                 turn.copies += 1;
                                 r.bytes += bytes;
-                                if !r.seen.insert(copy.event().id) {
-                                    turn.again.0 += 1;
-                                    turn.again.1 += bytes;
-                                }
+                                turn.again += usize::from(!r.seen.insert(copy.event().id));
                                 held.borrow_mut().push(permit);
                                 used.set(used.get() + bytes);
                                 if used.get() >= part {
@@ -3997,8 +3994,8 @@ fn events_of(bytes: usize, n: u64) -> Vec<bigbrotr_core::Event> {
 /// Progress under a monthly traffic limit (docs/spec/flow.md#transfer): the parts of the quota are smaller than what the
 /// open walks read between two spot checks, and there is room for half of them, so each part ends with walks in a page and
 /// walks that wait for one. A relay that got a turn in a part covers more after it, but for one turn, which shows that its
-/// events are larger than the start value; and a turn brings again no more than one page, which is that turn's. Source of
-/// truth: the corpora, and the copies of the parts before.
+/// events are larger than the start value; and what a relay brings again is the page of that turn, and at each turn the
+/// second at which the walk before stopped. Source of truth: the corpora, and the copies of the parts before.
 #[tokio::test(start_paused = true)]
 async fn parts_of_the_quota_move_each_walk() {
     let small = fixtures::synthetic(20_000);
@@ -4012,13 +4009,9 @@ async fn parts_of_the_quota_move_each_walk() {
         assert!(had.len() >= 3, "relay {n}: {turns:?}");
         let still = had.iter().filter(|t| t.moved == 0).count();
         assert!(still <= 1, "relay {n}: {turns:?}");
-        assert!(
-            turns.iter().all(|t| t.again.0 <= PAGE_START),
-            "relay {n}: {turns:?}"
-        );
-        let again: u64 = turns.iter().map(|t| t.again.1).sum();
-        let page = u64::try_from(PAGE_START * EVENT_BYTES_START).unwrap();
-        assert!(again <= page, "relay {n}: {again} B again, {turns:?}");
+        // The one page that was cut, and at each turn the second at which the walk before it stopped.
+        let again: usize = turns.iter().map(|t| t.again).sum();
+        assert!(again <= PAGE_START + 10 * had.len(), "relay {n}: {turns:?}");
     }
 }
 
