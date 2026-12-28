@@ -836,10 +836,9 @@ impl Walk {
     /// end and every `CHECK_EVERY` pages or `CHECK_EVENTS` events.
     fn advance(&mut self, until: Option<u64>) {
         let until = until.filter(|u| *u >= self.window.t_from);
-        // [walked, to) is read now, but for the gaps.
-        let walked = until.map_or(self.window.t_from, |u| u + 1);
+        // [t_from, to) is read now, but for the gaps. Below the end of the window no page follows that could answer a doubt.
         let stretch = Window {
-            t_from: self.read_from(walked),
+            t_from: until.map_or(self.window.t_from, |u| self.read_from(u + 1)),
             t_to: self.checked,
         };
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;

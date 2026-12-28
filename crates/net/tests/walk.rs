@@ -179,18 +179,21 @@ proptest! {
     /// walk, after some whole pages or in the middle of one, what the walks cover is read or named: every event of a covered
     /// second came, or its second is a gap. The look below a second in doubt goes out or not, and a restart of collect loses
     /// where a walk stopped, at random. The one exception is rule 2 itself: under 20 events of the last second of a window
-    /// that has nothing below count as all of it.
+    /// that has nothing below count as all of it. A walk that nothing stops covers all of its window, also when its first
+    /// second has events (`at_event`).
     #[test]
     fn stopped_walks_claim_what_they_read(
         events in relay_content(),
         cut in prop_oneof![1..20usize, 20..=600usize],
-        w in window(),
+        (w, at_event) in (window(), any::<bool>()),
         stops in collection::vec(
             (0..5usize, proptest::option::of(0..600usize), any::<bool>(), any::<bool>()),
             40,
         ),
     ) {
         let relay = FakeRelay::new(&events, cut);
+        let first = events.iter().filter(|e| asked(e, w, None)).map(|e| e.created_at).min();
+        let w = Window { t_from: first.filter(|_| at_event).unwrap_or(w.t_from), ..w };
         let (mut left, mut ids, mut gaps) = (w, HashSet::new(), HashSet::new());
         let (mut page, mut kept, mut came, mut seam) = (PAGE_START, None, None, None);
         for (pages, half, looks, restarts) in stops {
@@ -228,6 +231,7 @@ proptest! {
                     Step::Done(end) => break end,
                 }
             };
+            prop_assert!(stopped || end.window == left, "{:?} covers {:?}", left, end);
             gaps.extend(end.saturated.iter().map(|g| g.second));
             let inside = events.iter().filter(|e| asked(e, left, None));
             let last = inside.map(|e| e.created_at).min().filter(|_| cut < 20);
@@ -3742,6 +3746,32 @@ fn stop_after_a_second_of_few_events() {
         let mut walk = in_doubt(relay);
         walk.on_last_page();
         assert_eq!(end(&mut walk), (Status::NoCredit, above));
+    }
+}
+
+/// Rule 2: the first second of a window has no page below it, so fewer than 20 events that came twice there are all of it,
+/// and the walk covers its whole window. Else the next walk would ask the same second again, for ever. Restricted: a relay
+/// that can have cut that second at this count. Source of truth: docs/spec/collect.md#req-walk; the windows, by hand.
+#[test]
+fn few_events_in_the_first_second_of_a_window() {
+    for count in [1, 2, 10, 19] {
+        for (above, cut) in [(0, 500), (0, count), (3, 500)] {
+            let first = (0..19).map(|n| ev(n, 100, 1)).take(count);
+            let events: Vec<Ev> = first
+                .chain((0..above).map(|n| ev(50 + n, 150 + n, 1)))
+                .collect();
+            let relay = FakeRelay::new(&events, cut);
+            for t_to in [101, 200] {
+                let w = Window { t_from: 100, t_to };
+                let walk = Walk::new(w, None, PAGE_START).up_to(PAGE_MAX);
+                let end = drive(walk, &relay, None, &events, None).outcome;
+                assert_eq!(
+                    (end.status, end.window),
+                    (Status::Ok, w),
+                    "{count} events, {above} above, cut {cut}"
+                );
+            }
+        }
     }
 }
 
