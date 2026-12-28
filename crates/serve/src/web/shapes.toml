@@ -6,13 +6,10 @@
 # of the shape has a text of `never`.
 #
 # [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page, where
-# {event} is the newest note of the record and {author} its key; it answers 200, or `answers`. `document` is the schema of
+# {event} is the newest note of the record and {author} the npub of its key; it answers 200, or `answers`. `document` is the schema of
 # the document, which the resource and the command give; `refused` is the type of the problem that both have in its place.
 # `on."<shape>"` is what is not as usual on a shape: `missing` are the words of docs/spec/api.md#conventions that the page,
 # the document and the text of the command all have; `says` are texts of the page.
-
-[[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
-# statements that turn the record of the test into that of this shape. `record = false`: nothing is stored.
 
 [[shape]]
 name = "default"
@@ -248,7 +245,7 @@ document = "event_relays"
 
 [[page]]
 routes = ["/authors/{pubkey}", "/v1/authors/{pubkey}"]
-ask = "/v1/authors/{author}"
+ask = "/authors/{author}"
 document = "author"
 
 [[page]]
