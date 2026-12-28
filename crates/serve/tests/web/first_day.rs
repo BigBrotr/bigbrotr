@@ -96,6 +96,10 @@ pub(crate) async fn first_hour() -> TempDb {
     );
     ch(&db, &sighted).await;
     recorded::located(&db).await;
+    // the data are of this minute too: a page of months ends with the month of the data
+    let written = "UPDATE batch SET w = $1";
+    let now = SystemTime::now();
+    db.postgres().execute(written, &[&now]).await.unwrap();
 
     collecting(&db).await;
     db.postgres()

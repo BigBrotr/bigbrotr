@@ -118,7 +118,7 @@ Open an event, an author, a relay or a kind
 [ Event id, npub, relay, kind or words                                                        ] Go
 Events seen, May 2027      Keys that signed an event, May 2027      Relays up, now
 58.2 M                     431,877                                  1,362
-+4.0 % on April (56.0 M)   +2.1 % on April (423,004)                of 1,482, 120 down
+↑ 4.0 % on April (56.0 M)  ↑ 2.1 % on April (423,004)               of 1,482, 120 down
 ▂▃▃▄▅▅▆▆▇                  ▃▃▄▄▄▅▅▅▆                                ▆▆▇▇▆▇▇▇▇
 Events seen by day, last 30 days                          Events by family of kinds, May 2027
 ▅▆▅▆▇▇▆▅▆▆▅▆▇▇▆▅▆▆▅▆▇▇▆▅▆▆▅▆▇▇                            reaction 31.2 % ▇▇▇▇▇▇ · note 24.0 % ▇▇▇▇▇ · …
@@ -140,7 +140,7 @@ What changed
 - **The period is in the label.** The number is of one month; a label "Events" with "58.2 M" under it is read as a total. The month is the last complete one because every denominator of the product is a month ([api.md#denominators](api.md#denominators)).
 - **"seen" is in the label of the events.** A headline number is the part of a page that is quoted and photographed alone, so one word travels with the number. Whose view it is stands in the context line ([#context-rule](#context-rule)).
 - **"Keys that signed an event", not "active authors".** A reader of a home reads "authors" as people, and a zap server or a relay monitor signs events too.
-- **A change shows both values**, `+4.0 % on April (56.0 M)`: a percent alone cannot be checked. No change is printed against a running period. When the document flags either month with `low_coverage`, or says with `coverage_changed` that other shares of the relays gave the two, there is no percent: the value of the month before stands alone with the reason ("October: 56,012,300, low coverage"; "October: 56,012,300, read from other relays"; on a question page also "October: 56,012,300, coverage not known", for a month that no session asked for or that an import gave), and a later month with low coverage has the words in its own label. The difference of two months read from different shares of the relays is mostly the collector. The page uses the flags of the document and adds no mark of its own.
+- **A change shows both values**, `↑ 4.0 % on April (56.0 M)`: a percent alone cannot be checked. No change is printed against a running period. When the document flags either month with `low_coverage`, or says with `coverage_changed` that other shares of the relays gave the two, there is no percent: the value of the month before stands alone with the reason ("October: 56,012,300, low coverage"; "October: 56,012,300, read from other relays"; on a question page also "October: 56,012,300, coverage not known", for a month that no session asked for or that an import gave), and a later month with low coverage has the words in its own label. The difference of two months read from different shares of the relays is mostly the collector. The page uses the flags of the document and adds no mark of its own.
 - **The relays are counted by their health words.** Under `up` stand the total, the relays that are `down` and those not checked yet or not sure, which add up to the total ([census.md#health-word](census.md#health-word)). The registry is free to read, so this number is of the minute; every other one is as old as "complete to", and the sentence that says so names those that the job of that day has not counted yet. "Known" relays are not on the home but where only the census runs ([#home-shape](#home-shape)): the largest count of the registry is the one that says least, and it stands on the relay list as a choice of scope.
 - **The coverage is on its own page.** The home says only whether it was low, beside the number that it changes.
 - **"What changed"** holds at most six sentences, each with its two values and a link to the page of the number. It prints the list `changes` of `/v1/stats/summary` in its order, but for a number that the home does not show, which takes no place of the six: a past period now counts at least 1 % more or less than a week ago (`revised`), and the coverage of the last month fell (`coverage_fell`). The thresholds are fields of the document (`params`). With no change the block is not there.
@@ -739,7 +739,7 @@ A reader scans a page of numbers. Words that repeat beside every number are skip
 | Exact count | `1,993,155`: the default, in a table, in a sentence and in a line under a figure | exact integer |
 | Rounded count | `12.4 k`, `24.2 M`, `1.28 billion` (`G` only with bytes), only where the place is short: the large figure of a tile or of a block, the second value of a change, a sentence of "What changed", the description of a page, a column of a list whose values pass one million, the label of an axis; the exact value is in the title and in "The numbers"; one column uses one form | exact integer |
 | Shares | one decimal (`97.1 %`); a share above 0 and under 0.1 % with two significant digits (`0.00026 %`, `0.030 %`), so it never reads as zero; 0 is `0 %` | a ratio from 0 to 1 |
-| Change | `+4.0 % on October (56.0 M)`: the sign, the percent, the period before, its value. Only between two closed periods; no colour says that more is good. For a count under 1,000 the difference: `+58 on last week (1,304)` | the two values |
+| Change | `↑ 4.0 % on October (56.0 M)`: an arrow, which a screen reader and a copy have as "up" or "down" (a column of changes and the terminal have the sign, `+4.0 %`), the percent, the period before, its value. Only between two closed periods; no colour says that more is good. For a count under 1,000 the difference: `↑ 58 on last week (1,304)` | the two values |
 | Scores | e-notation with three significant figures (`3.10e-6`) | `Float64` |
 | Estimates | marked `est` (only true estimates, such as days until a disk guard) | — |
 | Bytes | GB = 10^9, GiB = 2^30, as in the configuration | integer bytes |
@@ -795,7 +795,7 @@ A number that explains itself gets no text and no "i".
 | coordinate 30023:52f2…:attic-log | `coordinates` (filter); the input `naddr1…` |
 | on 1,103 addresses and 58 CDN addresses | `addresses`, `addresses_cdn`: an address is a network address |
 | session 81388120 | `session` |
-| +4.0 % on 2026-10 (56.0 M) | `change`, `compared` |
+| ↑ 4.0 % on 2026-10 (56.0 M) | `change`, `compared` |
 | family | `family` of the kind registry |
 | Receipt amounts (unverified) · as written, not checked | `"verified": false`; a NIP-05 name |
 
