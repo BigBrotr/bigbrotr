@@ -45,6 +45,11 @@ const HOW: [&str; 2] = [
      were read from different parts of the relays.",
 ];
 
+/// Why the arrival spread has no row in the first days, also after the first count
+/// (docs/spec/statistics.md#arrival-spread).
+const FIRST_WEEK: &str =
+    "an event has 7 days to arrive on other relays, so the first numbers come in the second week";
+
 /// The pages of a theme that are no question of the list: their path and what they answer.
 fn others(theme: Theme) -> &'static [(&'static str, &'static str, &'static str)] {
     match theme {
@@ -109,7 +114,7 @@ impl Index {
 
 /// Why a question has no number.
 struct Silent {
-    word: MissingWord,
+    label: &'static str,
     why: String,
 }
 
@@ -127,18 +132,24 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
                 Part::Record
             };
             let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, question));
+            let is_of_week = *word == MissingWord::NotYet
+                && question == Of::ArrivalSpread.word()
+                && doc.first_count.is_none();
             let why = match at_meta.flatten() {
                 Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
+                None if is_of_week => FIRST_WEEK.to_owned(),
                 None => missing::reason(*word, part, &here).text,
             };
-            silent.insert(question, Silent { word: *word, why });
+            // the label says "after the next count"
+            let label = if is_of_week { "not yet" } else { word.label() };
+            silent.insert(question, Silent { label, why });
         }
     }
     // the document has the requests, which are counted without their tags
     let deletions = Of::Deletions.word();
     if let Some(kinds) = at_meta(&visit, deletions) {
         silent.entry(deletions).or_insert_with(|| Silent {
-            word: MissingWord::NotMeasured,
+            label: MissingWord::NotMeasured.label(),
             why: format!("{kinds} at the level meta, without the tags that name what to delete"),
         });
     }
@@ -351,7 +362,7 @@ fn page(
             href,
             now: match (&item.now, silent) {
                 (Some(now), _) => answer(item, now),
-                (None, Some(silent)) => state::unknown(silent.word.label()),
+                (None, Some(silent)) => state::unknown(silent.label),
                 (None, None) => Html::text(nowhere),
             },
             why: silent

@@ -4,7 +4,9 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, Missing, thousands};
+use bigbrotr_core::doc::{
+    CountDoc, CountGroup, EventsDoc, GroupBy, KindRange, Missing, thousands, without_tags,
+};
 use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::{content, npub, short as short_id};
@@ -88,12 +90,10 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     if let Some(end) = end.filter(|end| end != AFTER_9999) {
         let _ = writeln!(s, "newest first, from {end} UTC back");
     }
-    if doc.items.is_none() {
-        let _ = writeln!(
-            s,
-            "{DASH}  no kind of this filter is stored ({})",
-            skipped(&doc.skipped_kinds)
-        );
+    if let Some(why) = no_list(doc) {
+        for line in words(&format!("{DASH}  {why}"), WIDTH) {
+            let _ = writeln!(s, "{line}");
+        }
     } else if let Some(short) = short(doc, limit) {
         for line in words(&short, WIDTH) {
             let _ = writeln!(s, "{line}");
@@ -104,6 +104,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
         let _ = writeln!(s, "no events");
     } else if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
+    }
+    for line in missed(doc).iter().flat_map(|why| words(why, WIDTH)) {
+        let _ = writeln!(s, "{line}");
     }
     if let Some(searched) = searched(doc) {
         let _ = writeln!(s, "{searched}");
@@ -154,7 +157,8 @@ pub(crate) fn later(doc: &CountDoc, end: u64, style: &Style) -> Option<String> {
         ("events are", "them")
     };
     let said = format!(
-        "{} {events} dated later than {} UTC, where this list ends; --since {} --until {} shows {them}",
+        "{}{} {events} dated later than {} UTC, where this list ends; --since {} --until {} shows {them}",
+        at_least(doc),
         thousands(n),
         created(end),
         end.saturating_add(1),
@@ -210,10 +214,11 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
         };
     }
     if doc.count.is_none() {
-        let which = skipped(&doc.skipped_kinds);
-        return format!("{n}  no kind of this filter is stored ({which})\n");
+        let why = unknown(&doc.untagged_kinds, &doc.skipped_kinds);
+        return words(&format!("{n}  {why}"), WIDTH).join("\n") + "\n";
     }
-    for line in words(&format!("{n} {}", inert_line(&doc.said())), WIDTH) {
+    let number = format!("{}{n} {}", at_least(doc), inert_line(&doc.said()));
+    for line in words(&number, WIDTH) {
         let _ = writeln!(s, "{line}");
     }
     if !doc.skipped_kinds.is_empty() {
@@ -231,6 +236,11 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     s
 }
 
+/// The words before a number that a filter by a lost tag makes too low.
+fn at_least(doc: &CountDoc) -> &'static str {
+    if doc.is_at_least() { "at least " } else { "" }
+}
+
 /// Why a count that was asked how to cite it has no citation.
 fn no_cite(doc: &CountDoc, style: &Style) -> Vec<Fact> {
     let of_cite = doc.missing.0.iter().filter(|(field, _)| field == "cite");
@@ -241,9 +251,13 @@ fn no_cite(doc: &CountDoc, style: &Style) -> Vec<Fact> {
 
 /// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged or why there is none.
 pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
-    let said = doc
-        .count
-        .map(|_| format!("count\t{}", inert_line(&doc.said())));
+    let said = match doc.count {
+        Some(_) if doc.is_at_least() => {
+            format!("at least this number; {}", inert_line(&doc.said()))
+        }
+        Some(_) => inert_line(&doc.said()),
+        None => unknown(&doc.untagged_kinds, &doc.skipped_kinds),
+    };
     let cite = doc
         .cite
         .as_ref()
@@ -251,7 +265,8 @@ pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
         .map(|text| format!("cite\t{}", inert(text)));
     let no_cite = no_cite(doc, style).into_iter();
     let no_cite = no_cite.map(|(label, parts)| format!("{label}\t{}", parts.concat()));
-    said.into_iter().chain(cite).chain(no_cite).collect()
+    let said = [format!("count\t{said}")].into_iter();
+    said.chain(cite).chain(no_cite).collect()
 }
 
 /// The first day or the kind of a group, and its events.
@@ -266,6 +281,29 @@ fn group_cells(group: &CountGroup, style: &Style) -> Vec<String> {
     vec![of, number(style, count)]
 }
 
+/// Why there is no list: in a pipe, no row says it.
+pub(crate) fn no_list(doc: &EventsDoc) -> Option<String> {
+    let why = || unknown(&doc.untagged_kinds, &doc.skipped_kinds);
+    doc.items.is_none().then(why)
+}
+
+/// Why a list that stands can have fewer events than are stored.
+pub(crate) fn missed(doc: &EventsDoc) -> Option<String> {
+    let why = without_tags(&doc.untagged_kinds).filter(|_| doc.items.is_some())?;
+    Some(format!("there can be more: {why}"))
+}
+
+/// Why nothing is known of the filter: the kinds of it that can be without their tags, or that are not stored.
+fn unknown(untagged: &[KindRange], skipped_kinds: &[u16]) -> String {
+    match without_tags(untagged) {
+        Some(why) => format!("not known: {why}"),
+        None => format!(
+            "no kind of this filter is stored ({})",
+            skipped(skipped_kinds)
+        ),
+    }
+}
+
 /// `kind 4, 1059`: the kinds that `[collect.kinds]` stores at `skip`.
 fn skipped(kinds: &[u16]) -> String {
     let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
@@ -274,7 +312,7 @@ fn skipped(kinds: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{CountDoc, EventsDoc};
+    use bigbrotr_core::doc::{CountDoc, EventsDoc, KindRange, MissingWord};
     use serde_json::json;
 
     use super::{Listing, beside_count, count, events};
@@ -296,7 +334,7 @@ mod tests {
             vec![]
         };
         serde_json::from_value(json!({
-            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "restricted_kinds": [], "not_found": not_found,
+            "format": "bigbrotr.events/1", "items": items, "skipped_kinds": skipped, "untagged_kinds": [], "restricted_kinds": [], "not_found": not_found,
             "missing": {}, "next": next, "plan": "id_index",
             "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
             "links": { "self": null }
@@ -395,7 +433,18 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
         assert!(!show(&behind(0), &TTY).contains("behind"));
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
-        assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
+        let mut none = page(json!(null), &[], None);
+        assert_eq!(show(&none, &TTY), skipped);
+        none.missing.0 = vec![("items".to_owned(), MissingWord::NotMeasured)];
+        none.untagged_kinds = vec![KindRange::One(7)];
+        let bare = "—  not known: stored events of kind 7 can be without their tags, so a filter by\na tag can miss them\n";
+        assert_eq!(show(&none, &TTY), bare);
+        // with events the list stands, and says that there can be more
+        let mut some = page(json!([item("e1", "gm")]), &[], None);
+        some.untagged_kinds = vec![KindRange::One(1), KindRange::Range([5, 7])];
+        let more = "\nthere can be more: stored events of kinds 1, 5-7 can be without their tags, so a\nfilter by a tag can miss them\n";
+        assert!(show(&some, &TTY).ends_with(more), "{}", show(&some, &TTY));
+        assert_eq!(super::missed(&none), None);
     }
 
     // Property: with `--with relays` each row has the number of the relays of its event before the content, a relay with
@@ -430,14 +479,15 @@ mod tests {
         assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
 
-    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip` there is no number,
-    // and never 0. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
+    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip`, or with nothing
+    // found by a tag that a kind can have lost, there is no number, and never 0; a number by such a tag is "at least".
+    // Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
     #[test]
     fn a_count_that_cannot_be_said() {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": count, "basis": "distinct_ids", "skipped_kinds": skipped,
-                "restricted_kinds": [],
+                "untagged_kinds": [], "restricted_kinds": [],
                 "missing": {}, "plan": "by_time", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1,
                 "links": { "self": null }
             }))
@@ -449,6 +499,30 @@ mod tests {
         let some = count(&doc(Some(12), &[4]), &TTY);
         assert_eq!(some, "12 stored here so far\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+        let mut none = doc(None, &[]);
+        none.missing.0 = vec![("count".to_owned(), MissingWord::NotMeasured)];
+        none.untagged_kinds = vec![KindRange::One(7)];
+        let why =
+            "stored events of kind 7 can be without their tags, so a filter by a tag can miss them";
+        let lines = why.replace("filter by ", "filter by\n");
+        assert_eq!(count(&none, &TTY), format!("—  not known: {lines}\n"));
+        assert_eq!(
+            beside_count(&none, &pipe),
+            [format!("count\tnot known: {why}")]
+        );
+        let some = CountDoc {
+            count: Some(12),
+            missing: Default::default(),
+            ..none
+        };
+        assert_eq!(count(&some, &pipe), "12\n");
+        let said = format!("stored here so far; {why}");
+        assert_eq!(
+            beside_count(&some, &pipe),
+            [format!("count\tat least this number; {said}")]
+        );
+        let text = count(&some, &TTY).replace('\n', " ");
+        assert_eq!(text, format!("at least 12 {said} "));
     }
 
     // Property: a count that was asked how to cite it, and has no citation because the number left no time for it, says so,
@@ -458,7 +532,7 @@ mod tests {
     fn a_count_with_no_time_for_its_citation() {
         let doc: CountDoc = serde_json::from_value(json!({
             "format": "bigbrotr.count/1", "count": 12, "basis": "distinct_ids", "coverage": null, "cite": null,
-            "skipped_kinds": [], "restricted_kinds": [],
+            "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [],
             "missing": { "coverage": "over_budget", "cite": "over_budget" }, "plan": "by_time",
             "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1, "links": { "self": null }
         }))
@@ -490,7 +564,8 @@ mod tests {
         let doc = |by: &str, items: serde_json::Value| -> CountDoc {
             serde_json::from_value(json!({
                 "format": "bigbrotr.count/1", "count": 1_234, "basis": "statistics", "by": by, "items": items,
-                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "kind_day",
+                "complete_to": "2026-12-09", "cut": null, "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [],
+                "missing": {}, "plan": "kind_day",
                 "cost": { "rows": 1_204, "ms": 18 },
                 "as_of_ms": 1, "links": { "self": null }
             }))

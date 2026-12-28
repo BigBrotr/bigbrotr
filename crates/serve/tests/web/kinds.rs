@@ -51,6 +51,19 @@ fn items(doc: &Value) -> &Vec<Value> {
     doc["items"].as_array().unwrap()
 }
 
+/// Each page and each document that `page` names answers: a link to a question that refuses the kind leads to nothing.
+async fn all_lead_somewhere(addr: SocketAddr, page: &[Tag]) {
+    for href in links(page) {
+        let is_of_page = ["/v1/", "/stats/", "/events", "/kinds"]
+            .iter()
+            .any(|path| href.starts_with(path));
+        if is_of_page {
+            let answer = asked(addr, href, OPS).await;
+            assert_eq!(answer.status, 200, "{href}: {}", answer.text());
+        }
+    }
+}
+
 /// The item of `month` in a document by month.
 fn of_month<'a>(doc: &'a Value, month: &str) -> &'a Value {
     let is_of = |item: &&Value| {
@@ -165,7 +178,35 @@ async fn kinds_table() {
 
     let of = page(addr, "/kinds?family=machine").await;
     assert!(words(&of).contains("No event of a kind of the family seen in November 2026"));
+    assert_eq!(documents(&of).len(), 1);
+    let of = words(&page(addr, "/kinds?family=note").await);
+    assert!(
+        of.contains("AND family IN ('note')") && of.contains("--family note"),
+        "{of}"
+    );
     assert_eq!(asked(addr, "/kinds?family=notes", OPS).await.status, 400);
+}
+
+// Property: the largest page of the list, the kinds with the longest names and large numbers in each month, has room in the
+// budget of a page, and leads to the next one. Source of truth: docs/spec/web.md#speed, which `page` asserts.
+#[tokio::test]
+async fn a_full_page_of_kinds_has_room() {
+    let db = a_year().await;
+    let of = format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT addMonths(toDate('2025-11-04'), m), kind, {D}, 123456789 + kind * 1000 + m * 777, 100, 0 \
+         FROM (SELECT arrayJoin(range(14)) AS m) AS months \
+         CROSS JOIN (SELECT kind FROM kinds ORDER BY length(name) DESC, kind LIMIT 60) AS longest"
+    );
+    ch(&db, &of).await;
+    let addr = open(&db).await;
+    let full = page(addr, "/kinds?limit=500").await;
+    assert_eq!(rows(&full, "list").len(), 35);
+    assert!(
+        links(&full)
+            .iter()
+            .any(|href| href.starts_with("/kinds?") && href.contains("cursor="))
+    );
 }
 
 // Property (`web::kind_page`): the figures of the page of a kind are the fields of its documents, and its two charts have
@@ -303,10 +344,17 @@ async fn kind_states() {
     assert!(!text.contains("family"), "{text}");
 
     let (text, _) = said(1059).await;
-    assert!(
-        text.contains("Keys that signed one, November 2026 left out of this question"),
-        "{text}"
-    );
+    for wanted in [
+        "Keys that signed one, November 2026 left out of this question",
+        "Relays seen holding one, November 2026 left out of this question",
+        "First live arrival, November 2026 left out of this question",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    assert!(!text.contains("not read this time"), "{text}");
+    for kind in [1, UNNAMED, SKIPPED, 1059, 9735] {
+        all_lead_somewhere(addr, &page(addr, &format!("/kinds/{kind}")).await).await;
+    }
     let (text, has_chart) = said(9735).await;
     assert!(
         text.contains("No event of kind 9735 seen None has a date from 1 January 2026")
@@ -338,6 +386,47 @@ async fn kind_states() {
             "{path}: {text}"
         );
     }
+}
+
+// Property: in the first month, whose days are counted and whose end has not come, the keys of a kind say when they are
+// counted, and not that a read failed; and the relays of a kind have the coverage of the kind, which can be whole in a
+// month that few relays gave whole. Source of truth: docs/spec/web.md#state-of-a-period, and the rows written here.
+#[tokio::test]
+async fn a_number_has_the_state_of_its_own_document() {
+    let db = a_year().await;
+    for sql in [
+        "TRUNCATE TABLE author_volume_month".to_owned(),
+        "DELETE FROM derived_state WHERE tbl = 'author_volume_month'".to_owned(),
+        // most relays gave the month without the kind 5
+        format!(
+            "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) \
+             SELECT arrayJoin(range(2, 19)), 202611, 'anon', 'req', 2592000, 2592000, [(5, 5)], {D}"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    for path in ["/kinds", "/kinds/1"] {
+        let page = page(addr, path).await;
+        let text = words(within(&page, "main"));
+        assert!(
+            text.contains("not yet: after the next count")
+                && !text.contains("not read this time")
+                && !text.contains("ClickHouse did not give it"),
+            "{path}: {text}"
+        );
+        all_lead_somewhere(addr, &page).await;
+    }
+    let text = words(within(&page(addr, "/kinds/1").await, "main"));
+    let of = asked(addr, "/v1/stats/replication?kinds=1&month=2026-11", OPS).await;
+    assert_eq!(of.ok()["coverage"][0]["low_coverage"], false);
+    for wanted in [
+        "Events seen, November 2026 (low coverage)",
+        "Relays seen holding one, November 2026 ",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    assert!(!text.contains("holding one, November 2026 (low"), "{text}");
 }
 
 // Property (`web::kind_links`, with the crawl of `web::every_link_leads_somewhere`): on the pages of the statistics each

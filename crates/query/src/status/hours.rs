@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(events, [Some(15), None, None, Some(10), Some(4)]);
         assert_eq!(doc.items[4].events_hours, Some(0));
         // the first hour of an installation has the events since its first row, and none without a count
-        let first = |seen| document(&rows[4..], seen, Last::Day, later).items;
+        let first = |seen| document(&rows[3..], seen, Last::Day, later).items;
         assert_eq!(first(Some(74)).len(), 1);
         assert_eq!(
             (first(Some(74))[0].events, first(None)[0].events),
@@ -182,8 +182,8 @@ mod tests {
         );
     }
 
-    // Property: a day has the events between two midnights, the day of now those up to its newest row, the highest delay
-    // and memory and the lowest free space of its hours, and the last size of the tables. Source of truth: by hand.
+    // Property: a day has the events between two midnights, the day of now those up to the count of this moment, the
+    // highest delay and memory and the lowest free space of its hours, and the last size of the tables. Source of truth: by hand.
     #[test]
     fn a_day_is_from_midnight_to_midnight() {
         let first = MIDNIGHT - 24;
