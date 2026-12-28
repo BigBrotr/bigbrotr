@@ -34,6 +34,7 @@ use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
 use crate::applied::{self, Applied, File};
 use crate::calendar;
 use crate::client::Client;
+use crate::disk_sync::EpochSync;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::Again;
 use crate::pg::lock;
@@ -270,6 +271,9 @@ pub struct DiskFree {
     /// Below it history, rebuilds, compaction and `backup verify` stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_guard_bytes: Option<u64>,
+    /// How an epoch waits for the disk; absent while a migration is pending.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epoch_sync: Option<EpochSync>,
 }
 
 // docs/spec/deploy.md#backup-verify.
@@ -587,6 +591,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             refuse_bytes: guards.as_ref().map(|g| g.refuse),
             collection_guard_bytes: guards.as_ref().map(|g| g.collection),
             history_guard_bytes: guards.as_ref().map(|g| g.history),
+            epoch_sync: EpochSync::read(store.clickhouse()).await?,
         },
         backup,
     ))

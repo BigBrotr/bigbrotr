@@ -772,7 +772,7 @@ impl Writer {
         .await?;
         epoch.done.latest = true;
         if let Err(e) = timed(&m, CENSUS, "disk", self.disk.sync(since)).await {
-            // Not every row is on the disk: the next attempt writes each again.
+            // Not every row is on the disk: the next attempt writes each again, also those of the plain tables.
             epoch.done = Done::default();
             epoch.since = None;
             self.forget_copies();

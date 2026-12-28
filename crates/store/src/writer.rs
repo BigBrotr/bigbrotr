@@ -1715,6 +1715,7 @@ impl Writer {
         if open == 0 {
             return Ok(0);
         }
+        let since = self.disk.since();
         // The final row wins the merge by `ended`; at least `started`, so it never covers time before it. Its insert day is
         // that of now, which this start keeps open: the day of `ended` can be closed.
         self.ch
@@ -1736,6 +1737,8 @@ impl Writer {
             .execute()
             .await
             .map_err(ch_error("close the open sessions"))?;
+        // Else a later start could find them open again, and close them at a W that they never reached.
+        self.disk.sync(since).await?;
         Ok(open)
     }
 
@@ -1776,8 +1779,7 @@ impl Writer {
     }
 
     /// The number of `open` sessions, with no write: the sign of an unclean stop (docs/spec/collect.md#start-stop-crash,
-    /// step 3). The start repair reads it before it marks the locator days, because `close_open_sessions` takes the
-    /// sign away and goes last.
+    /// step 3).
     pub async fn open_sessions(&self) -> Result<u64, Error> {
         self.ch
             .query("SELECT count() FROM sessions FINAL WHERE status = 'open'")

@@ -311,6 +311,50 @@ async fn failure_at_each_step_acknowledges_nothing() {
     }
 }
 
+// Property: a census epoch is acknowledged only after a sync of the disk that comes after its last row; after a failed
+// one no copy counts as there, and the epoch is sent again whole. Source of truth: the rows of a pair that ran with no
+// fault, each once or, in a plain table, twice.
+#[tokio::test]
+async fn a_census_epoch_waits_for_the_disk() {
+    let mut db = TempDb::new().await;
+    let mut calls = 0;
+    db.sync_with(move || {
+        calls += 1;
+        if calls == 1 {
+            Err("a test disk that fails".to_owned())
+        } else {
+            Ok(())
+        }
+    });
+    for (table, _) in STEPS {
+        // A merge would hide the second send. Named, as the server is shared.
+        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let mut w = db.census_writer().await;
+    let mut epoch = fixture();
+    let rows = async || {
+        let mut rows = Vec::new();
+        for (table, _) in STEPS {
+            let all = count(&db, &format!("SELECT count() FROM {table}")).await;
+            let distinct = format!("SELECT count() FROM (SELECT DISTINCT * FROM {table})");
+            rows.push((all, count(&db, &distinct).await));
+        }
+        rows
+    };
+    let told = w.commit_census(&mut epoch).await.unwrap_err().to_string();
+    assert!(told.contains("a test disk that fails"), "{told}");
+    let once = rows().await;
+    assert!(
+        once.iter()
+            .all(|&(all, distinct)| all > 0 && all == distinct),
+        "{once:?}"
+    );
+    w.commit_census(&mut epoch).await.unwrap();
+    let twice: Vec<(u64, u64)> = once.iter().map(|&(all, _)| (2 * all, all)).collect();
+    assert_eq!(rows().await, twice);
+}
+
 /// SplitMix64: the random epochs of a test, the same in every run.
 struct Random(u64);
 

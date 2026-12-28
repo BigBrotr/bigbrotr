@@ -26,7 +26,7 @@ pub struct Parts {
 /// it (docs/spec/flow.md#alerts). It needs `SELECT` on `system.detached_parts`: a user without it gets the engine's
 /// `ACCESS_DENIED`, never 0.
 pub async fn broken_parts(store: &Store) -> Result<u64, Error> {
-    let (lost, _) = repair::set_aside(store).await?;
+    let (lost, _) = repair::set_aside(store, repair::boot_id().ok().as_deref()).await?;
     Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 

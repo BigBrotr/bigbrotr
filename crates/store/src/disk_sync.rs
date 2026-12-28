@@ -10,19 +10,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
 /// The tables that an epoch of collect or of the census and a block of an import write, with those that a view fills
-/// from them. Only these have two forms: `set_form` turns their synced inserts off where one call covers them.
-pub const EPOCH_TABLES: [&str; 23] = [
+/// from them. Only these have two forms: `set_form` turns their synced inserts off where one call covers them. After a
+/// failed call each row is sent again: it merges with the first one, or is there twice in `checks`, `relay_state_log` and
+/// `rounds`. `retention` keeps its synced insert, which is rare: ClickHouse skips the second insert of a token that it took,
+/// also with the rows of the first gone from the disk.
+pub const EPOCH_TABLES: [&str; 22] = [
     "events",
     "sightings",
     "sessions",
     "transitions",
-    "retention",
     "samples",
     "checks",
     "relays",
@@ -231,7 +235,7 @@ impl Look {
     }
 }
 
-#[derive(clickhouse::Row, serde::Deserialize)]
+#[derive(clickhouse::Row, Deserialize)]
 struct Disk {
     name: String,
     local: bool,
@@ -313,7 +317,7 @@ async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, 
     Ok(proven)
 }
 
-#[derive(clickhouse::Row, serde::Deserialize)]
+#[derive(clickhouse::Row, Deserialize)]
 struct Table {
     name: String,
     /// ClickHouse syncs the files of each insert and the folder of its part.
@@ -351,6 +355,30 @@ async fn set(ch: &Client, table: &str, synced: bool) -> Result<(), Error> {
     .execute()
     .await
     .map_err(ch_error("set how the tables of an epoch are synced"))
+}
+
+// docs/spec/flow.md#one-sync.
+/// How an epoch waits for the disk before its acknowledgement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EpochSync {
+    /// Once, for all its rows.
+    Once,
+    /// At each insert, for no role is proven to see the disk of each table.
+    EachInsert,
+}
+
+impl EpochSync {
+    /// The form that ClickHouse has now; `None` before the tables are there.
+    pub(crate) async fn read(ch: &Client) -> Result<Option<EpochSync>, Error> {
+        let tables = tables(ch).await?;
+        Ok(
+            (!tables.is_empty()).then(|| match tables.iter().any(|t| t.synced) {
+                true => EpochSync::EachInsert,
+                false => EpochSync::Once,
+            }),
+        )
+    }
 }
 
 /// Turns the synced inserts of `EPOCH_TABLES` off where each disk of the table is proven (`Store::on_disk`), and on
@@ -422,5 +450,109 @@ impl Store {
     /// How the rows that this store sends get onto the disk.
     pub fn disk(&self) -> &DiskSync {
         &self.disk
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::{DiskSync, Look, MOVES, Says};
+
+    /// A call that takes its answers from the test, which counts the calls.
+    fn answered() -> (DiskSync, mpsc::Sender<Result<(), String>>, Arc<AtomicU32>) {
+        let (answer, answers) = mpsc::channel();
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = Arc::clone(&calls);
+        let disk = DiskSync::start(move || {
+            called.fetch_add(1, Ordering::SeqCst);
+            answers.recv().unwrap()
+        });
+        (disk.unwrap(), answer, calls)
+    }
+
+    // Property: a failed call counts for everyone who wrote before it, also for one whose own call came later and
+    // succeeded, or who stopped waiting for the failed one; a writer that starts after it is not told. Source of truth:
+    // Linux tells a failed write once, to one call (docs/spec/flow.md#one-sync).
+    #[tokio::test]
+    async fn a_failed_call_counts_for_each_write_before_it() {
+        let (disk, answer, _) = answered();
+        let (first, second) = (disk.since(), disk.since());
+        let given_up = tokio::time::timeout(Duration::from_millis(1), disk.sync(first)).await;
+        assert!(given_up.is_err());
+        answer.send(Err("the disk said no".to_owned())).unwrap();
+        for since in [first, second] {
+            answer.send(Ok(())).unwrap();
+            let told = disk.sync(since).await.unwrap_err().to_string();
+            assert!(told.contains("the disk said no"), "{told}");
+        }
+        let later = disk.since();
+        answer.send(Ok(())).unwrap();
+        disk.sync(later).await.unwrap();
+    }
+
+    // Property: a disk that does not answer holds its callers and nothing else: the only thread of the runtime goes on,
+    // and those who wait share the next call. Source of truth: the calls counted here.
+    #[tokio::test]
+    async fn callers_wait_beside_a_disk_that_hangs() {
+        let (disk, answer, calls) = answered();
+        let wait = |disk: &DiskSync| {
+            let (disk, since) = (disk.clone(), disk.since());
+            tokio::spawn(async move { disk.sync(since).await })
+        };
+        let first = wait(&disk);
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let rest = [wait(&disk), wait(&disk), wait(&disk)];
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!first.is_finished() && rest.iter().all(|r| !r.is_finished()));
+        for _ in 0..2 {
+            answer.send(Ok(())).unwrap();
+        }
+        first.await.unwrap().unwrap();
+        for one in rest {
+            one.await.unwrap().unwrap();
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    // Property: with no call, ClickHouse synced each insert, so there is nothing to wait for.
+    #[tokio::test]
+    async fn no_call_waits_for_nothing() {
+        let disk = DiskSync::default();
+        assert!(!disk.is_one_call());
+        disk.sync(disk.since()).await.unwrap();
+    }
+
+    // Property: one file system shows the engine a free space between the two looks at the folder around its read; a
+    // write between them says nothing; another size, or a free space far from both, is another disk. Source of truth: the
+    // numbers by hand.
+    #[test]
+    fn two_disks_never_agree() {
+        const FREE: u64 = 1 << 40;
+        const SIZE: u64 = 2 << 40;
+        let look = |before, engine, after| Look {
+            before: (before, SIZE),
+            engine,
+            after: (after, SIZE),
+        };
+        let page = 4096;
+        for (look, says) in [
+            (look(FREE, (FREE, SIZE), FREE), Says::Same),
+            (look(FREE, (FREE - page, SIZE), FREE - 2 * page), Says::Same),
+            (look(FREE - 2 * page, (FREE - page, SIZE), FREE), Says::Same),
+            (look(FREE, (FREE - page, SIZE), FREE), Says::Nothing),
+            (look(FREE, (FREE, SIZE), FREE - MOVES - page), Says::Nothing),
+            (look(FREE, (FREE - MOVES - page, SIZE), FREE), Says::Other),
+            (look(FREE, (FREE + MOVES + page, SIZE), FREE), Says::Other),
+            (look(FREE, (FREE, SIZE + page), FREE), Says::Other),
+        ] {
+            assert_eq!(look.says(), says, "{look:?}");
+        }
     }
 }

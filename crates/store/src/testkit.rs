@@ -28,6 +28,7 @@ use crate::chain::{self, Clock, Item, Rows};
 use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
+use crate::disk_sync::DiskSync;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
@@ -628,11 +629,20 @@ impl TempDb {
         user
     }
 
+    /// The writers that this pair opens from here on call `sync` where a role calls `syncfs`.
+    pub fn sync_with(&mut self, sync: impl FnMut() -> Result<(), String> + Send + 'static) {
+        match DiskSync::start(sync) {
+            Ok(disk) => self.store.disk = disk,
+            Err(e) => panic!("the sync of {}: {e}", self.name),
+        }
+    }
+
     /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own
     /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
-        match Writer::open(self.collect_client(Places::LIVE), pg).await {
+        let disk = self.store.disk().clone();
+        match Writer::open(self.collect_client(Places::LIVE), pg, disk).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
         }
@@ -654,7 +664,7 @@ impl TempDb {
             live: self.collect_client(Places::LIVE),
             bulk: self.collect_client(Places::HISTORY),
         };
-        match Writer::lanes(clients, pg).await {
+        match Writer::lanes(clients, pg, store.disk().clone()).await {
             Ok(w) => w,
             Err(e) => panic!("writers of {}: {e}", self.name),
         }
@@ -715,7 +725,7 @@ impl TempDb {
     pub async fn census_writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
         let ch = Client::new(self.clickhouse_as("census"), Places::CENSUS);
-        match Writer::open(ch, pg).await {
+        match Writer::open(ch, pg, self.store.disk().clone()).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
         }

@@ -1017,7 +1017,7 @@ $ ./bigbrotr doctor --json
   "invariants_checked_to": "2027-05-17", "detached_parts": 0,
   "parts": { "snapshot_ms": 1810609200000, "uncovered": 0 },
   "disk": { "free_bytes": 3190000000000, "free_ratio": 0.886, "refuse_bytes": 31000000000,
-            "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000 },
+            "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000, "epoch_sync": "once" },
   "backup": { "target": "s3", "last_ok_ms": 1810624200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
                           "last_proven_ms": 1809587400000, "unproven": 0 } },

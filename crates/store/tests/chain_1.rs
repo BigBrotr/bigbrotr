@@ -6,6 +6,8 @@
 mod chain_common;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
@@ -349,6 +351,53 @@ async fn epoch_retry_is_idempotent() {
     assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
 }
 
+// Property: an epoch is acknowledged only after a sync of the disk that comes after its last row: with a failed one all
+// its rows are in ClickHouse, and no batch row, no cursor and no acknowledgement; the epoch is then sent again whole, as
+// the disk can have lost any of them, and one good sync acknowledges it. Source of truth: the rows in both engines, and
+// the calls counted here.
+#[tokio::test]
+async fn an_epoch_waits_for_the_disk() {
+    let mut db = TempDb::without_fsync().await;
+    let calls = Arc::new(AtomicU32::new(0));
+    let (called, fails) = (Arc::clone(&calls), 3);
+    db.sync_with(move || match called.fetch_add(1, Ordering::SeqCst) {
+        n if n < fails => Err("a test disk that fails".to_owned()),
+        _ => Ok(()),
+    });
+    let relays = relays(&db, 2).await;
+    let epoch = walk(1, &synthetic(60), &relays, 1_000);
+    let raw = "SELECT count() FROM sightings";
+    let of_locators = "SELECT (SELECT count() FROM id_index) + (SELECT count() FROM by_arrival)";
+    let mut w = db.writer().await;
+    let told = w.commit(&epoch).await.unwrap_err().to_string();
+    assert!(told.contains("a test disk that fails"), "{told}");
+    assert_eq!(ch_count(&db, raw).await, 120);
+    assert_eq!(ch_count(&db, of_locators).await, 120);
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+    assert_eq!(db.store().cursor(relays[0]).await.unwrap(), None);
+
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    let chain = tokio::spawn(testkit::one_lane(rx, w, acks));
+    let mut map = bigbrotr_store::dedupe::Recent::default();
+    let event = &synthetic(61)[60];
+    let a = copy(event, relays[0], 1_796_860_000_000);
+    let seen = map.enter(&a, 0);
+    tx.send(Item::Copy(a, seen, permit())).await.unwrap();
+    drop(tx);
+    chain.await.unwrap().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), fails + 1);
+    assert!(ack.borrow().is_some());
+    assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+    // each failed attempt of the epoch and the good one
+    let one = format!("{raw} WHERE id = unhex('{}')", hex::encode(event.id.0));
+    assert_eq!(ch_count(&db, &one).await, u64::from(fails));
+    assert_eq!(
+        ch_count(&db, &format!("SELECT count() FROM ({one} GROUP BY ALL)")).await,
+        1
+    );
+}
+
 // Property: a cursor moves only with the acknowledgement of its epoch: a failure at any step leaves it where the
 // last acknowledged epoch put it. Source of truth: the cursor row in PostgreSQL, read by the test.
 #[tokio::test]
@@ -607,20 +656,6 @@ async fn a_final_row_has_its_insert_day() {
     let last = ch_count(&db, today).await;
     let closed = ch_count(&db, "SELECT toUInt64(ins) FROM sessions FINAL WHERE id = 2").await;
     assert!((first..=last).contains(&closed), "{closed}");
-}
-
-/// The marks of `marked_day`: table, insert day, `since` in Unix milliseconds.
-async fn marks(db: &TempDb) -> Vec<(String, i32, i64)> {
-    db.postgres()
-        .query(
-            "SELECT tbl, ins, (extract(epoch FROM since) * 1000)::bigint FROM marked_day ORDER BY tbl, ins",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1), r.get(2)))
-        .collect()
 }
 
 // Property: W is the watermark of the producer, never the time of the seal: each epoch takes the highest

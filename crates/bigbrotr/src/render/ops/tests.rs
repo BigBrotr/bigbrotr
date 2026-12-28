@@ -49,7 +49,8 @@ fn healthy() -> Value {
         "invariants_checked_to": "2027-05-17", "detached_parts": 0,
         "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": 0 },
         "disk": { "free_bytes": 3_190_000_000_000_u64, "free_ratio": 0.886, "refuse_bytes": 31_000_000_000_u64,
-                  "collection_guard_bytes": 41_300_000_000_u64, "history_guard_bytes": 51_700_000_000_u64 },
+                  "collection_guard_bytes": 41_300_000_000_u64, "history_guard_bytes": 51_700_000_000_u64,
+                  "epoch_sync": "once" },
         "backup": { "target": "s3", "last_ok_ms": 1_810_624_200_000_i64,
                     "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,
                                 "last_proven_ms": 1_809_587_400_000_i64, "unproven": 0 } },
@@ -178,7 +179,8 @@ fn largest_doctor() -> Value {
                         "so_far_ms": null, "missing": {} } },
             "parts": { "snapshot_ms": 1_810_609_200_000_i64, "uncovered": MOST },
             "disk": { "free_bytes": MOST, "free_ratio": 0.999_999, "refuse_bytes": MOST,
-                      "collection_guard_bytes": MOST, "history_guard_bytes": MOST },
+                      "collection_guard_bytes": MOST, "history_guard_bytes": MOST,
+                      "epoch_sync": "each_insert" },
             "backup": { "target": "file", "last_ok_ms": 1_810_624_200_000_i64,
                         "verify": { "cycle_done": 4000, "cycle_total": 4000, "last_proven_ms": null, "unproven": 4000,
                                     "last_failure_ms": 1_810_624_200_000_i64 } }
@@ -827,6 +829,7 @@ disk\tfree_ratio\t0.886
 disk\thistory_guard_bytes\t51700000000
 disk\tcollection_guard_bytes\t41300000000
 disk\trefuse_bytes\t31000000000
+disk\tepoch_sync\tonce
 ok\tbackup\ttarget\ts3
 backup\tlast_ok\t1810624200000
 backup\tlast_proven\t1809587400000

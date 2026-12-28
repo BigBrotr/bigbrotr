@@ -916,7 +916,7 @@ CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by 
                                              -- software to retention (census.md#checks)
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)    -- the version of the conformance rules that made facts; the newest row wins
 ) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
-SETTINGS storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
   fingerprint FixedString(32) CODEC(LZ4),
@@ -930,7 +930,7 @@ CREATE TABLE bigbrotr.certs (
   key_type    LowCardinality(String) CODEC(LZ4)  -- rsa-2048, ecdsa-p256, ed25519; the object identifier of a type with
                                                  -- no word
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
-SETTINGS storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.ip_info (
   ip          IPv6 CODEC(LZ4),
@@ -944,7 +944,7 @@ CREATE TABLE bigbrotr.ip_info (
   accuracy_km Nullable(UInt16) CODEC(LZ4),
   cdn         LowCardinality(String) CODEC(LZ4)  -- provider when the address is in config/cdn-ranges.txt; '' otherwise
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
-SETTINGS storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.alias_tests (
   relay       UInt32 CODEC(LZ4),                 -- the tested address: relay id, or 0 for a candidate
@@ -999,7 +999,7 @@ CREATE TABLE bigbrotr.id_index (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -1012,7 +1012,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived',
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
@@ -1022,7 +1022,7 @@ CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -1033,7 +1033,7 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
@@ -1095,7 +1095,7 @@ CREATE TABLE bigbrotr.relay_latest (
   health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
-SETTINGS storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- Health of a relay per day
 CREATE TABLE bigbrotr.relay_health_day (
@@ -1143,7 +1143,7 @@ CREATE TABLE bigbrotr.collect_span (
   live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
   history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
@@ -1181,7 +1181,7 @@ CREATE TABLE bigbrotr.session_span (
   spans  SimpleAggregateFunction(groupUniqArrayArray,
            Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
-SETTINGS storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.session_span_of_sessions TO bigbrotr.session_span SQL SECURITY NONE AS
 WITH if(JSONHas(filter, 'kept'),
@@ -1229,7 +1229,7 @@ CREATE TABLE bigbrotr.check_day (
           Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
                       waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
 SELECT toDate(at, 'UTC') AS day, relay,

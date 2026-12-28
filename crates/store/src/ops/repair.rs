@@ -79,14 +79,16 @@ pub(super) struct Broken {
     first: Option<i64>,
     /// Of the storage policy `record`: no rebuild gives its rows again.
     pub(super) record: bool,
-    /// An active part of its partition lies in its block range: the part was a merge, and its sources are here again.
+    /// A part from before the start of ClickHouse lies in its block range: it was a merge, and its sources are here
+    /// again. A part from after the start says nothing, as an insert can take the block number of a broken part again.
     has_sources: bool,
 }
 
 impl Broken {
     /// Whether rows of an acknowledged write are gone with it. Every such write was on the disk before its
     /// acknowledgement, so a stop of the host breaks only parts that are newer than the last sync, which nobody
-    /// acknowledged, and merges, whose sources ClickHouse keeps until they are on the disk.
+    /// acknowledged, and merges, whose sources ClickHouse keeps until they are on the disk. `on_disk` is `None` when
+    /// the host did not stop, so nothing that was written is lost, or when no sync is known.
     fn is_loss(&self, on_disk: Option<&Blocks>) -> bool {
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
             return true;
@@ -95,8 +97,12 @@ impl Broken {
     }
 }
 
-/// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`).
-pub(super) async fn set_aside(store: &Store) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
+/// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`), which are there only
+/// between a start of the host and the check after it, that removes them. `boot_id`: `boot_id()`.
+pub(super) async fn set_aside(
+    store: &Store,
+    boot_id: Option<&str>,
+) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
     let broken: Vec<Broken> = store
         .clickhouse()
         .query(
@@ -106,7 +112,7 @@ pub(super) async fn set_aside(store: &Store) -> Result<(Vec<Broken>, Vec<Broken>
                arrayExists(a -> a.1 = table AND a.2 = partition_id AND a.3 >= min_block_number \
                  AND a.4 <= max_block_number, \
                  (SELECT groupArray((table, partition_id, min_block_number, max_block_number)) FROM system.parts \
-                  WHERE database = currentDatabase() AND active AND table IN \
+                  WHERE database = currentDatabase() AND modification_time < now() - uptime() AND table IN \
                     (SELECT table FROM system.detached_parts WHERE database = currentDatabase()))) AS has_sources \
              FROM system.detached_parts WHERE database = currentDatabase() \
                AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
@@ -118,7 +124,10 @@ pub(super) async fn set_aside(store: &Store) -> Result<(Vec<Broken>, Vec<Broken>
     if broken.is_empty() {
         return Ok((broken, Vec::new()));
     }
-    let on_disk = checkpoint(store).await?.and_then(|c| c.on_disk);
+    let on_disk = checkpoint(store)
+        .await?
+        .filter(|c| boot_id.is_some_and(|now| now != c.seen.boot_id))
+        .and_then(|c| c.on_disk);
     Ok(broken
         .into_iter()
         .partition(|part| part.is_loss(on_disk.as_ref())))
@@ -152,17 +161,18 @@ pub struct Checked {
 /// At each tick: one sync of the disk, which also puts the merges since the last one on it before ClickHouse drops
 /// their sources, and the blocks that it covers (`Checkpoint::on_disk`).
 ///
-/// When ClickHouse or the host started since the last check (`started`), first: `view_tables` filled again, because a
-/// stop can come between a row and what its view writes; the parts that a stop cut, which held nothing acknowledged
-/// (`Broken::is_loss`), removed; and a `rebuild:<table>` job for each derived table with another part that
-/// the engine set aside as broken; a lost part of a
-/// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
-/// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`), as is that of a statistics
-/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). A run of the ranking that lost a part
-/// loses its other rows too, so that no surface shows a ranking with holes, and maintain computes a new one
-/// (docs/spec/statistics.md#rank). The jobs, the
-/// states and the new checkpoint are one transaction, so a run that stops before its end leaves the old checkpoint and
-/// the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host.
+/// When ClickHouse or the host started since the last check (`started`), before it:
+/// - `view_tables` is filled again, as a stop can come between a row and what its view writes;
+/// - the broken parts that held nothing acknowledged are removed (`Broken::is_loss`);
+/// - each derived table with another broken part gets a `rebuild:<table>` job. Such a part of a locator can hold the rows
+///   of any insert day, so the state of the table is `rebuilding` from here on (`rebuild::lost`), as is that of a
+///   statistics table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). A lost part of a record
+///   table is `doctor`'s (`RecordPartBroken`), as no rebuild gives its rows;
+/// - a run of the ranking that lost a part loses its other rows too, so that no surface shows a ranking with holes, and
+///   maintain computes a new one (docs/spec/statistics.md#rank).
+///
+/// The jobs, the states and the new checkpoint are one transaction, so a run that stops before its end leaves the old
+/// checkpoint and the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host.
 pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
     open_postgres(store).await?;
     let ch = store.clickhouse();
@@ -189,7 +199,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         return Ok(Checked::default());
     }
     view_tables::fill(ch, now).await?;
-    let (lost, cut) = set_aside(store).await?;
+    let (lost, cut) = set_aside(store, Some(boot_id)).await?;
     for part in &cut {
         ch.query(&format!(
             "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
@@ -413,46 +423,59 @@ async fn rebuild_day(
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCATORS, Seen, check};
+    use super::{Broken, Seen, started};
 
-    /// 2026-12-10 12:00:00 UTC, in insert day 20797.
-    const NOON_MS: i64 = 1_796_904_000_000;
-
-    fn seen(start: i64, boot: &str) -> Seen {
-        Seen {
+    // Property: a start of ClickHouse more than 1 s after the stored one, another boot id, or no stored check is a new
+    // start; the same start (to 1 s, the error of two reads) and boot id, or an earlier start, is none. Source of truth:
+    // docs/spec/data.md#unclean-stop.
+    #[test]
+    fn a_start_is_seen_once() {
+        let seen = |start, boot: &str| Seen {
             clickhouse_start: start,
             boot_id: boot.to_owned(),
+        };
+        let stored = seen(1_000, "a");
+        assert!(started(None, &stored));
+        for (now, is_new) in [
+            (seen(1_002, "a"), true),
+            (seen(1_000, "b"), true),
+            (seen(10, "b"), true),
+            (seen(1_000, "a"), false),
+            (seen(1_001, "a"), false),
+            (seen(999, "a"), false),
+            (seen(10, "a"), false),
+        ] {
+            assert_eq!(started(Some(&stored), &now), is_new, "{now:?}");
         }
     }
 
-    // Property: a start of ClickHouse more than 1 s after the stored one, another boot id, or no stored check gives one
-    // mark per locator for each insert day that the last 24 h touch; the same start (to 1 s, the error of two reads)
-    // and boot id, or an earlier start, give none. Source of truth: docs/spec/data.md#unclean-stop, step 1, and the
-    // days counted here by hand (20797 is 2026-12-10).
+    // Property: a broken part is a loss when its first block is at or below the highest one that was on the disk, unless
+    // its sources are there; also when nothing says what was on the disk, or its name gives no block. Source of truth:
+    // docs/spec/data.md#unclean-stop, the cases by hand.
     #[test]
-    fn marks_the_days_of_the_last_24_h() {
-        let stored = seen(1_000, "a");
-        let both: Vec<_> = [20_796, 20_797]
-            .into_iter()
-            .flat_map(|d| LOCATORS.map(|l| (l, d)))
-            .collect();
-        assert_eq!(check(Some(&stored), &seen(1_002, "a"), NOON_MS), both);
-        assert_eq!(check(Some(&stored), &seen(1_000, "b"), NOON_MS), both);
-        assert_eq!(check(None, &seen(1_000, "a"), NOON_MS), both);
-        for same in [
-            seen(1_000, "a"),
-            seen(1_001, "a"),
-            seen(999, "a"),
-            seen(10, "a"),
+    fn a_broken_part_is_a_loss_by_its_blocks() {
+        let part = |first, has_sources| Broken {
+            table: "events".to_owned(),
+            name: String::new(),
+            partition: "202612".to_owned(),
+            first,
+            record: true,
+            has_sources,
+        };
+        let on_disk = [("events".to_owned(), 7)].into();
+        for (first, has_sources, is_loss) in [
+            (Some(7), false, true),
+            (Some(8), false, false),
+            (Some(1), true, false),
+            (Some(8), true, false),
+            (None, false, true),
         ] {
-            assert_eq!(check(Some(&stored), &same, NOON_MS), Vec::new(), "{same:?}");
+            let part = part(first, has_sources);
+            assert_eq!(part.is_loss(Some(&on_disk)), is_loss, "{part:?}");
+            assert!(part.is_loss(None), "{part:?}");
         }
-        // At the first and the last millisecond of a day the 24 h still touch two days.
-        let midnight = NOON_MS - 43_200_000;
-        assert_eq!(check(None, &stored, midnight)[0].1, 20_796);
-        assert_eq!(check(None, &stored, midnight).last().unwrap().1, 20_797);
-        assert_eq!(check(None, &stored, midnight - 1)[0].1, 20_795);
-        assert_eq!(check(None, &stored, midnight - 1).last().unwrap().1, 20_796);
+        // The table had no part at all when its last sync ended.
+        assert!(!part(Some(1), false).is_loss(Some(&[("tags".to_owned(), 7)].into())));
     }
 
     // Property: the boot id of this host reads as one line with no space around it. Source of truth: the kernel file
