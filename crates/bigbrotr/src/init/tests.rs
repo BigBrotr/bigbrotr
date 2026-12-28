@@ -1864,8 +1864,8 @@ fn one_relay_for_each_answer() {
 }
 
 /// Property: when the person is in another folder than the installation, `next:` begins with the way into it; else no
-/// command is a `cd`. Source of truth: docs/spec/deploy.md#one-line. What root types: `init::root_types_the_printed_lines`
-/// of the deploy tests.
+/// command is a `cd`. On the screen a long path stays one word. Source of truth: docs/spec/deploy.md#one-line. What root
+/// types: `init::root_types_the_printed_lines` of the deploy tests.
 #[test]
 fn next_begins_in_the_folder() {
     let seeds = fixture(3_000_000);
@@ -1883,6 +1883,35 @@ fn next_begins_in_the_folder() {
         let first = next.iter().find(|c| c.starts_with("cd "));
         assert_eq!(first.map(String::as_str), cd);
         assert_eq!(next[0].starts_with("cd "), cd.is_some(), "{next:?}");
+    }
+    let of = |text: &str| {
+        text.replace(
+            "LONG",
+            "/srv/a-long-name-of-a-folder/with-one-more-name-below-it",
+        )
+    };
+    for (folder, word) in [
+        (
+            "LONG/and-one-more-below/bigbrotr",
+            "LONG/and-one-more-below/bigbrotr",
+        ),
+        (
+            "LONG/and one more below/bigbrotr",
+            "'LONG/and one more below/bigbrotr'",
+        ),
+        (
+            "LONG/it's one more below/bigbrotr",
+            r"'LONG/it'\''s one more below/bigbrotr'",
+        ),
+    ] {
+        empty("next");
+        let host = Host {
+            folder: Some(of(folder)),
+            ..host(&seeds)
+        };
+        let line = format!("\n  cd {}\n", of(word));
+        let shown = yes(&[], &host).text;
+        assert!(shown.contains(&line), "{shown}");
     }
 }
 

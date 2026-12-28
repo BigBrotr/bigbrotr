@@ -424,6 +424,7 @@ fn each_refusal_names_its_repair() {
         fs::write(here.join("hidden/.file"), "mine").unwrap();
         symlink("full", here.join("to-full")).unwrap();
         symlink("nothing", here.join("to-nothing")).unwrap();
+        symlink("file", here.join("to-file")).unwrap();
         let read_only = fs::Permissions::from_mode(0o555);
         fs::set_permissions(here.join("locked"), read_only).unwrap();
     };
@@ -446,7 +447,13 @@ fn each_refusal_names_its_repair() {
             (
                 &[],
                 &["to-nothing", "--yes"],
-                "HERE/to-nothing is a link to a folder that is not there",
+                "HERE/to-nothing is a link, and there is no folder behind it",
+                &other,
+            ),
+            (
+                &[],
+                &["to-file", "--yes"],
+                "HERE/to-file is a link, and there is no folder behind it",
                 &other,
             ),
             (
@@ -510,10 +517,14 @@ fn it_runs_the_long_line() {
             (Some("empty"), "empty"),
             (Some("to-empty"), "to-empty"),
             (Some("HERE/whole"), "whole"),
+            // Above the folder behind the link, where `mkdir` makes it.
+            (Some("to-below/../new"), "above/new"),
         ] {
             let here = host.here();
             fs::create_dir(here.join("empty")).unwrap();
             symlink("empty", here.join("to-empty")).unwrap();
+            fs::create_dir_all(here.join("above/below")).unwrap();
+            symlink("above/below", here.join("to-below")).unwrap();
             let given = given.map(|g| g.replace("HERE", here.to_str().unwrap()));
             let args: Vec<&str> = given.as_deref().into_iter().chain(flags).collect();
             let out = host.line(shell, &here, &[], &args);

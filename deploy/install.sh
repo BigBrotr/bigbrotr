@@ -60,7 +60,7 @@ main() {
   case $folder in *:*) no "Docker takes no folder with a colon in its path: $folder" "$other" ;; esac
   made=
   if [ ! -d "$folder" ]; then
-    [ ! -L "$folder" ] || no "$folder is a link to a folder that is not there" "$other"
+    [ ! -L "$folder" ] || no "$folder is a link, and there is no folder behind it" "$other"
     made=$(mkdir "$folder" 2>&1) || no "$folder cannot be made: ${made##*: }" "$other"
     made=yes
   elif [ ! -r "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
@@ -68,6 +68,7 @@ main() {
   elif [ -n "$(find "$folder/." ! -name . -prune)" ]; then
     no "$folder is not empty" "$other"
   fi
+  case $folder/ in */../*) folder=$(cd -P "$folder" && pwd) ;; esac # Docker takes the .. after a link for another folder
 
   trap : INT # Ctrl-C ends docker, and the lines after it run
   # shellcheck disable=SC2086 # no word at all without a terminal

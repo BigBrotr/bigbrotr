@@ -50,6 +50,9 @@ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run
 
 The first command has to say 27 or more. An older Docker stops later, at the start, with an error of the network.
 
+When `mkdir` says that `bigbrotr` is there already, nothing was made: take another name, in both places. After an `init`
+that ended with an error you are in the new folder already, and only the lines from `docker run` on are to be typed again.
+
 For the data on another disk, add `--data /mnt/big/bigbrotr-data` at the end, and `-v /mnt/big:/mnt/big` before `-w`, so
 that `init` can measure it.
 
