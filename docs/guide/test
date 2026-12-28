@@ -3,6 +3,7 @@
 
 Needs the bigbrotr binary of this tree (--bin, $BIGBROTR_BIN or bigbrotr on PATH), mdBook ($MDBOOK or mdbook on PATH)
 and unshare with --map-current-user (the build runs with no network). Scratch files go to $TMPDIR."""
+import datetime
 import html
 import json
 import os
@@ -412,6 +413,20 @@ class Build(unittest.TestCase):
                     self.assertEqual(json.loads(html.unescape(shown)), json.loads(golden.read_text()))
         self.assertEqual(sections, {})
 
+    def test_a_page_of_the_guide_lists_its_heads_and_leads_to_its_source(self):
+        book = self.site / "docs/dev"
+        for page in html_files(book):
+            text, name = page.read_text(), page.relative_to(book).with_suffix(".md").as_posix()
+            with self.subTest(name):
+                listed = re.search(r'<nav class="otp".*?</nav>', text)
+                article = text[text.index("<article"):]
+                heads = re.findall(r'<h2 id="([^"]+)">', article)
+                self.assertEqual(re.findall('<a href="#([^"]+)">', listed.group(0)) if listed else [], heads if len(heads) > 1 else [])
+                # A reference is made from the binary: it has no source to edit.
+                edit = re.findall(r'<a href="https://github\.com/BigBrotr/bigbrotr/edit/dev/([^"]+)">Edit this page</a>', text)
+                self.assertEqual(edit, ["docs/guide/" + name] if (GUIDE / name).is_file() else [])
+                self.assertNotRegex(text, "<!-- (heads|source) -->")
+
     def test_every_page_of_the_guide_is_there_as_markdown(self):
         book = self.site / "docs/dev"
         self.assertEqual({p.relative_to(book).with_suffix(".html") for p in book.rglob("*.md")
@@ -738,7 +753,7 @@ class Build(unittest.TestCase):
         self.assertEqual([p for p in named if not p.startswith("0.3/")], [coming + "/later", ""])
         self.assertIn("https://bigbrotr.com/docs/0.3/setup.md", (site / "llms.txt").read_text())
         # The menu has the list of the versions once there are two, and before it the documents alone.
-        menu = lambda page: re.search(r'<nav aria-label="Site"><a href="([^"]+)">Documents<', page.read_text()).group(1)
+        menu = lambda page: re.search(r'<nav aria-label="Site"><a href="([^"]+)">Guide<', page.read_text()).group(1)
         self.assertEqual([menu(site / page) for page in ("index.html", "docs/dev/setup.html", "docs/0.3/reference/api.html")],
                          ["docs/index.html", "../../docs/index.html", "../../../docs/index.html"])
         self.assertEqual([menu(self.site / page) for page in ("index.html", "docs/dev/setup.html", "docs/dev/reference/api.html")],
@@ -849,8 +864,7 @@ class Front(unittest.TestCase):
                     found = front.Links(page.read_text())
                     said = {link[link.index("blog/"):] for link in found.links if "blog/" in link}
                     self.assertEqual("blog/index.html" in said, there)
-                    # The documents of a version have the menu, and the pages of no version name the feed too.
-                    self.assertEqual("blog/atom.xml" in said, there and not re.match(r"docs/.+/", name))
+                    self.assertEqual("blog/atom.xml" in said, there)
                     self.assertEqual("blog" in found.places, there and name in ("index.html", "blog/index.html"))
                     self.assertTrue(there or not said, said)
             self.assertEqual("Blog</a></li>" in (site / "404.html").read_text(), there)
@@ -864,6 +878,45 @@ class Front(unittest.TestCase):
             lost = (site / "404.html").read_text()
             self.assertIn('href="%sblog/index.html"' % url, lost)
             self.assertNotIn("og:url", lost)
+
+    def test_the_foot_of_each_page_leads_to_all_that_a_reader_looks_for(self):
+        source = "https://github.com/BigBrotr/bigbrotr"
+        for page in html_files(self.site):
+            foot = re.search(r"<footer.*?</footer>", page.read_text(), re.S)
+            with self.subTest(page.relative_to(self.site).as_posix()):
+                there = {re.sub(r"^(\.\./)*", "", link.removeprefix(guide.URL)) for link in front.Links(foot.group(0)).links}
+                # The guide of a book is its own first page: dead_links knows that each address is there.
+                self.assertLessEqual({"blog/index.html", "blog/atom.xml", "operators/index.html", "privacy/index.html",
+                                      "index.html#project", source, source + "/security/advisories/new",
+                                      source + "/blob/dev/LICENSE-MIT", source + "/blob/dev/LICENSE-APACHE"}, there)
+                self.assertTrue(there & {"index.html", "docs/dev/index.html"}, there)
+                # The public installation of the project does not answer yet.
+                self.assertNotIn("observatory.", page.read_text())
+
+    def test_the_file_for_reports_of_a_weakness_never_ends_while_somebody_builds(self):
+        # The source of truth: RFC 9116, which asks for Contact and Expires, once, and for an end within a year.
+        at = lambda *day: datetime.datetime(*day, tzinfo=datetime.timezone.utc)
+        for now, end in ((at(2026, 1, 31), "2026-12-01"), (at(2026, 2, 1), "2027-01-01"), (at(2026, 12, 28), "2027-11-01")):
+            self.assertIn("\nExpires: %sT00:00:00Z\n" % end, front.security_txt(guide.URL, now))
+        fields = [line.split(": ", 1) for line in (self.other / ".well-known/security.txt").read_text().splitlines()]
+        self.assertEqual([name for name, _ in fields], ["Contact", "Expires", "Preferred-Languages", "Canonical"])
+        fields = dict(fields)
+        self.assertTrue(fields["Contact"].startswith("https://"))
+        self.assertEqual(fields["Canonical"], self.OTHER + ".well-known/security.txt")
+        left = datetime.datetime.fromisoformat(fields["Expires"]) - datetime.datetime.now(datetime.timezone.utc)
+        self.assertTrue(300 <= left.days < 366, left)
+
+    def test_the_pages_load_nothing_from_another_host(self):
+        # What /privacy/ says. A link that a reader follows is no load, and a script is looked for in every page of Build.
+        for page in html_files(self.other):
+            # With this policy a browser loads nothing from another host, whatever a page holds.
+            policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page.read_text()).group(1)
+            self.assertTrue(policy.startswith("default-src 'none';"), policy)
+            self.assertNotRegex(policy, r"\*|https?:|unsafe", page)
+            for tag in re.findall(r'<(?:img|source|link rel="(?:icon|stylesheet)")[^>]*>', page.read_text()):
+                self.assertNotRegex(tag, r"=\"(?:https?:)?//(?!%s)" % re.escape(self.OTHER.split("//")[1]), page)
+        for sheet in self.other.rglob("*.css"):
+            self.assertNotRegex(sheet.read_text(), r"(?:url\(|@import)\s*[\"']?(?:https?:)?//", sheet)
 
     def test_the_nostr_identity_of_the_project_answers(self):
         # The source of truth: https://bigbrotr.com/.well-known/nostr.json and the profile of the project (its kind 0),
