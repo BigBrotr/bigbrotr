@@ -17,7 +17,7 @@ const FEW: u64 = 131_072;
 
 /// The parts in which a read by keys is taken to meet its rows (start value). It takes at most a granule of each for each
 /// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
-const PARTS: u64 = 16;
+pub(super) const PARTS: u64 = 16;
 
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).

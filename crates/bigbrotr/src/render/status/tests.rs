@@ -1085,7 +1085,7 @@ fn census_not_announced() {
         let words: Vec<&str> = text.split_whitespace().collect();
         words.join(" ")
     };
-    let why = "68 active relays not announced: checked less often than every 2 h, no live socket";
+    let why = "68 active relays not announced: not checked every 2 h, no live socket";
     let mut doc = publishing_census();
     let counts = "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting";
     assert!(text(&doc, true).contains(&format!("{counts} {why} publish wss://")));

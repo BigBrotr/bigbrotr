@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
-use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, Writer};
+use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, UNBLOCKED, Writer};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -21,6 +21,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::{FromSql, Type};
 
 use crate::coverage::unix_ms;
+use crate::lookup::registry::STATE_REASON;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
@@ -172,6 +173,50 @@ pub struct ProbeRow {
 /// The newest rows of each check type that `Store::probe_rows` reads of a relay: the writes of two days.
 const PROBE_ROWS: u8 = 8;
 
+/// The relays that the census can check, with the columns of `census_registry`.
+const CENSUS_RELAYS: &str = "SELECT r.id, r.url, r.host, r.network, r.state, r.health, r.state_at, r.recheck_at, \
+       s.refused_since \
+     FROM relay r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay = r.id \
+     WHERE r.state IN ('active', 'dormant')";
+
+/// The relays of the rows of `CENSUS_RELAYS`.
+fn census_registry(rows: &[Row], at: &'static str) -> Result<CensusRegistry, Error> {
+    let mut out = CensusRegistry::default();
+    for r in rows {
+        // An id below 0 (a hand wrote it) names no `RelayId`: the relay is not read.
+        let Ok(id) = u32::try_from(get::<i32>(r, 0, at)?).map(RelayId) else {
+            tracing::warn!("a relay id below 0 in the registry: not read");
+            continue;
+        };
+        let text: String = get(r, 1, at)?;
+        let url = match canonical(&text) {
+            Ok(url) if url.as_str() == text => url,
+            // The URL rules changed after the row was written, or a hand wrote it: this relay is not read, and
+            // the URL text is data, so only the id is logged.
+            _ => {
+                tracing::warn!(
+                    relay_id = id.0,
+                    "a stored relay URL that the URL rules refuse: not read"
+                );
+                out.refused.push(id);
+                continue;
+            }
+        };
+        out.relays.push(CensusRelay {
+            id,
+            url,
+            host: u32::try_from(get::<i32>(r, 2, at)?).unwrap_or(0),
+            network: get::<Word<NetworkWord>>(r, 3, at)?.0.0,
+            state: get::<Word<RelayState>>(r, 4, at)?.0,
+            health: get::<Word<Health>>(r, 5, at)?.0,
+            state_at: get(r, 6, at)?,
+            recheck_at: get(r, 7, at)?,
+            refused_since: get(r, 8, at)?,
+        });
+    }
+    Ok(out)
+}
+
 impl Store {
     /// Each `active` or `dormant` relay with a host, from one statement (one snapshot), in id order. The import
     /// pseudo relays have no host and are not here.
@@ -179,51 +224,27 @@ impl Store {
         let at = "read the registry of the census";
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
-                pg.query(
-                    "SELECT r.id, r.url, r.host, r.network, r.state, r.health, r.state_at, r.recheck_at, \
-                       s.refused_since \
-                     FROM relay r JOIN host h ON h.id = r.host LEFT JOIN relay_status s ON s.relay = r.id \
-                     WHERE r.state IN ('active', 'dormant') ORDER BY r.id",
-                    &[],
-                )
-                .await
-                .map_err(pg_error(at))
+                pg.query(&format!("{CENSUS_RELAYS} ORDER BY r.id"), &[])
+                    .await
+                    .map_err(pg_error(at))
             })
             .await?;
-        let mut out = CensusRegistry::default();
-        for r in &rows {
-            // An id below 0 (a hand wrote it) names no `RelayId`: the relay is not read.
-            let Ok(id) = u32::try_from(get::<i32>(r, 0, at)?).map(RelayId) else {
-                tracing::warn!("a relay id below 0 in the registry: not read");
-                continue;
-            };
-            let text: String = get(r, 1, at)?;
-            let url = match canonical(&text) {
-                Ok(url) if url.as_str() == text => url,
-                // The URL rules changed after the row was written, or a hand wrote it: this relay is not read, and
-                // the URL text is data, so only the id is logged.
-                _ => {
-                    tracing::warn!(
-                        relay_id = id.0,
-                        "a stored relay URL that the URL rules refuse: not read"
-                    );
-                    out.refused.push(id);
-                    continue;
-                }
-            };
-            out.relays.push(CensusRelay {
-                id,
-                url,
-                host: u32::try_from(get::<i32>(r, 2, at)?).unwrap_or(0),
-                network: get::<Word<NetworkWord>>(r, 3, at)?.0.0,
-                state: get::<Word<RelayState>>(r, 4, at)?.0,
-                health: get::<Word<Health>>(r, 5, at)?.0,
-                state_at: get(r, 6, at)?,
-                recheck_at: get(r, 7, at)?,
-                refused_since: get(r, 8, at)?,
-            });
-        }
-        Ok(out)
+        census_registry(&rows, at)
+    }
+
+    /// Those of `census_relays` that a user unblocked at `from` or later and that are in the state that this gave them.
+    pub async fn unblocked_relays(&self, from: SystemTime) -> Result<Vec<CensusRelay>, Error> {
+        let at = "read the relays that a user unblocked";
+        let sql = format!(
+            "{CENSUS_RELAYS} AND r.state_at >= $1 AND ({STATE_REASON}) = '{UNBLOCKED}' ORDER BY r.id"
+        );
+        let sql = &sql;
+        let rows = self
+            .postgres_run(Again::Always, |pg| async move {
+                pg.query(sql, &[&from]).await.map_err(pg_error(at))
+            })
+            .await?;
+        Ok(census_registry(&rows, at)?.relays)
     }
 
     /// The head of the state log of each relay of `relays`, from one statement, in relay order, one per relay; a

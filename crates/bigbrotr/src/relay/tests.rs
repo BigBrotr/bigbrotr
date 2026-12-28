@@ -9,12 +9,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::time::Time;
+use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Askers, Coordination};
 use bigbrotr_store::testkit::TempDb;
 
+use super::NextAsk;
 use super::add::{self, AddItem, AddResult};
 use crate::config;
 use crate::date::Date;
@@ -853,6 +856,26 @@ async fn add_of_an_onion_waits() {
     );
 }
 
+// Property: with both roles on, nothing asks an unblocked relay on Tor while `networks` does not hold `"tor"`, and with it
+// collect asks an active one. Source of truth: docs/spec/config.md, `networks` ("which networks are contacted"), and
+// docs/spec/cli.md#relay (`next`).
+#[test]
+fn unblocked_on_a_network_that_is_off() {
+    let url = canonical(&format!("ws://{}d.onion", "a".repeat(55))).unwrap();
+    let runs = Askers {
+        collect: true,
+        census: true,
+    };
+    let mut config = config::Config::default();
+    let next = |config: &config::Config, state| NextAsk::of(&url, state, config, runs);
+    for state in [RelayState::Active, RelayState::Dormant] {
+        assert_eq!(next(&config, state), NextAsk::NetworkOff);
+    }
+    config.networks.push(Network::Tor);
+    assert_eq!(next(&config, RelayState::Active), NextAsk::Collect);
+    assert_eq!(next(&config, RelayState::Dormant), NextAsk::Census);
+}
+
 // Property: the URLs of `relay add` are the arguments, then one URL per line of `--file`: blank lines, lines that start
 // with `#` and the text after the URL (a comment of a seed list) are left out, a repeated URL stays an item; a file
 // that is no UTF-8 text, and a file with no URL, refuse with exit 2 before any write or dial. Source of truth:
@@ -1023,8 +1046,6 @@ fn free_port(ip: Ipv4Addr) -> u16 {
 #[test]
 fn an_added_relay_that_the_file_does_not_name() {
     use crate::config::Relays;
-    use bigbrotr_core::doc::RelayState;
-    use bigbrotr_core::url::canonical;
     use std::path::Path;
     let url = |host: &str| format!("wss://{host}.example.com");
     let item = |host: &str, result, state| AddItem {

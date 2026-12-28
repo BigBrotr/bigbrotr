@@ -86,6 +86,8 @@ async fn one_block_per_question() {
         "/v1/stats/no-holder-left?as_of=2026-11-01",
         "/v1/stats/selective-absence?as_of=2026-11-01",
         "/v1/stats/relay-reach?as_of=2026-11-01",
+        "/v1/stats/relay-census?as_of=2026-11-01",
+        "/v1/stats/one-group?as_of=2026-11-01",
     ] {
         let refused = answer(addr, target).await;
         assert_eq!(refused.status, 422, "{target}: {}", refused.text());

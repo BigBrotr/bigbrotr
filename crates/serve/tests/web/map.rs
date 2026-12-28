@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::common::{OPS, asked, private, query, start};
+use crate::common::{OPS, app, asked, private, query, start};
 use crate::markup::{said, tags, within};
 use crate::recorded::canon_loader;
 use crate::world;
@@ -58,5 +58,39 @@ async fn map_cdn_apart() {
         ["/relays?country=DE&scope=known"]
     );
 
+    // the census has ended no day
+    let days = words("answered");
+    assert!(
+        days.contains("Relays that answered, by network: not yet"),
+        "{days}"
+    );
+
     assert_eq!(asked(addr, "/map?scope=all", OPS).await.status, 400);
+}
+
+// Property: the relays that answered per day are those of the question of the census by network, whatever part of the
+// registry the rest of the page has, and the page leads to its document. Source of truth: the rows written here.
+#[tokio::test]
+async fn map_per_day() {
+    let db = crate::recorded::world().await;
+    let rows = "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) VALUES \
+                (20795, 'answered', 'network', 'clearnet', 811, 852, 700, 9), \
+                (20795, 'answered', 'network', 'tor', 41, 852, 41, 0), \
+                (20796, 'answered', 'network', 'clearnet', 813, 855, 700, 9), \
+                (20796, 'answered', 'network', 'tor', 42, 855, 42, 0), \
+                (20796, 'known', 'network', 'clearnet', 999, 999, 900, 9)";
+    world::ch(&db, rows).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    for target in ["/map", "/map?scope=known"] {
+        let answer = asked(addr, target, OPS).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let page = tags(answer.text());
+        let numbers = said(within(&page, "numbers"));
+        for row in ["2026-12-0881141", "2026-12-0981342"] {
+            assert!(numbers.contains(row), "{row}: {numbers}");
+        }
+        assert!(!numbers.contains("999"), "{target}: {numbers}");
+        let document = "/v1/stats/relay-census?by=network";
+        assert!(page.iter().any(|tag| tag.get("href") == Some(document)));
+    }
 }
