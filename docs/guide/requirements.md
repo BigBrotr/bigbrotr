@@ -7,8 +7,8 @@ and the traffic are the cost.
 
 - Linux on x86_64 or on arm64 (aarch64), with 4 cores, 4 GB of memory and an SSD of 250 GB or more. A laptop is good enough
   to try it. On a Mac or on Windows it runs in Docker Desktop, to try it only.
-- Docker Engine 27 or newer, with the Compose plugin. Some distributions have an older one (Debian 13 has 26.1): take
-  the packages of [Docker itself](https://docs.docker.com/engine/install/).
+- Docker Engine 27 or newer, with the Compose plugin 2.29.4 or newer. Some distributions have an older one (Debian 13
+  has Docker 26.1): take the packages of [Docker itself](https://docs.docker.com/engine/install/).
 - Your user can run `docker` without `sudo`. Docker gives such a user the rights of root, so take one that you trust with
   them. BigBrotr runs as that user, and every file of it is yours.
 - Outgoing connections to relays, mostly on port 443. With fewer than nine relays, also with your own one alone, BigBrotr

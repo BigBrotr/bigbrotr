@@ -20,6 +20,8 @@ x-bigbrotr: &bb
   logging: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
+    clickhouse: &engine {condition: service_healthy, restart: true}   # an engine that is made again: the roles stop before it and start after it
+    postgres: *engine
 services:
   clickhouse:                       # v0.1
     image: clickhouse/clickhouse-server:26.8.73.10@sha256:561b5a6c558dd63670dfcba1bdc4d5994400676fe042231004d1f113f7715272
@@ -46,6 +48,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment: {POSTGRES_USER: bigbrotr, POSTGRES_PASSWORD_FILE: /run/secrets/pg_bigbrotr}
     secrets: [pg_bigbrotr]
+    depends_on: {clickhouse: {condition: service_started}}   # both made again: this one too goes after the roles have stopped
     volumes: ["${BIGBROTR_DATA}/postgres:/var/lib/postgresql"]
     healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-p", "5432", "-U", "bigbrotr"], interval: 5s, retries: 30}   # over TCP
     restart: unless-stopped
