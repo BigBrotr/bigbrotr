@@ -540,6 +540,8 @@ def reference_api(binary, out_dir):
              "[openapi.json](openapi.json), and an installation gives it at `/openapi.json`.", "",
              "<p>%s %s</p>" % (cell(document["info"]["description"]),
                                cell(document["components"]["securitySchemes"]["bearer"]["description"])), "",
+             "A program sends the token in the header `Authorization: Bearer <token>`. `bigbrotr token new <name>` makes one, "
+             "and [Operate](../operate.md#pages) says at which address an installation answers.", "",
              *("- [%s](#%s)" % (html.escape(name), slug(name)) for name, _ in routes), ""]
     for name, operation in routes:
         answers = operation["responses"]
