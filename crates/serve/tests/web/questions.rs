@@ -726,6 +726,15 @@ async fn the_catalogue_is_the_list() {
         } else {
             assert!(!row[1].starts_with('0'), "{asks}: {row:?}");
         }
+        // its page, that of each relay, or the command that has the answer
+        let question = item["question"].as_str().unwrap();
+        let path = match item["links"]["self"].is_null() {
+            true => "/relays".to_owned(),
+            false => format!("/stats/{question}"),
+        };
+        let has_page = links(within(&index, "questions")).contains(&&*path);
+        let command = format!("bigbrotr stats {question}");
+        assert!(has_page || row[1].contains(&command), "{asks}: {row:?}");
     }
     // the label of the field, as its schema has it
     let text = words(within(&index, "questions"));
@@ -765,10 +774,30 @@ async fn the_catalogue_says_why_there_is_no_number() {
         let index = page(addr, "/stats").await;
         let doc = document(addr, &index, 0).await;
         let shown = rows(&index, "questions");
+        let has_shared = index.iter().any(|tag| tag.get("id") == Some("reasons"));
+        let shared = match has_shared {
+            true => words(within(&index, "reasons")),
+            false => String::new(),
+        };
+        // a row with the word alone has its reason over the table, once
         let row = |item: &Value| {
             let own = shown.iter().find(|row| item["asks"] == row[0]);
-            own.unwrap_or_else(|| panic!("{item}"))[1].clone()
+            let own = own.unwrap_or_else(|| panic!("{item}"))[1].clone();
+            // what stands after the word of a question with no page is no part of its reason
+            let word = own.split("; no page yet").next().unwrap_or_default();
+            match shared.find(&format!("{word}: ")) {
+                Some(at) => shared[at..].to_owned(),
+                None => own,
+            }
         };
+        for own in &shown {
+            let reason = own.get(1).and_then(|now| now.split_once(": "));
+            let of = |row: &&Vec<String>| row.get(1) == own.get(1);
+            let many = shown.iter().filter(of).count();
+            // "no single number: see its page" is no reason
+            let is_reason = reason.is_some_and(|(_, why)| !why.starts_with("see "));
+            assert!(!is_reason || many < 3, "{many}: {own:?}");
+        }
         let items = doc["items"].as_array().unwrap();
         items
             .iter()
@@ -1397,12 +1426,10 @@ async fn the_first_month_has_its_answer() {
         row.unwrap_or_else(|| panic!("{name}: {shown:?}"))[1].clone()
     };
     for name in ["events", "authors", "author_volume"] {
-        let now = now(name);
-        assert!(
-            now.contains("counted after the end of the month") && !now.contains("00:30"),
-            "{name}: {now}"
-        );
+        assert_eq!(now(name), "not yet", "{name}");
     }
+    let once = "not yet: the number of a whole month is counted after the end of the month";
+    assert_eq!(words(within(&index, "reasons")), once);
 
     // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
     for target in [
