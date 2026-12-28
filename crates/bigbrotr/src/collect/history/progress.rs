@@ -27,8 +27,11 @@ impl Runner {
         held: Option<&RelayUrl>,
         now_ms: i64,
     ) -> Option<Wait> {
-        if self.own_fault(relay) {
-            return Some(Wait::Fault);
+        let fault = read_actors(&self.parts.actors)
+            .get(&relay)
+            .and_then(|a| a.own_fault());
+        if let Some(fault) = fault {
+            return Some(Wait::Fault(fault));
         }
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
             return Some(Wait::Host);
@@ -43,12 +46,12 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, and `waits`
-    /// what `wait_of` said before.
+    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, `ways` what
+    /// those left of the connections, and `waits` what `wait_of` said before.
     pub(super) fn wait(
         &self,
         relay: RelayId,
-        runs: &HashSet<RelayId>,
+        (runs, ways): (&HashSet<RelayId>, &Ways),
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
         credit: u64,
@@ -61,6 +64,8 @@ impl Runner {
                 Wait::Credit
             } else if class.is_some_and(|c| self.lacks.contains(&c)) {
                 Wait::Memory
+            } else if !ways.can(relay) {
+                Wait::Connection
             } else {
                 Wait::Place
             }

@@ -492,7 +492,7 @@ fn history_of_profiles() -> HistoryDoc {
         (h["reached"], h["ends"]) = (Value::Null, Value::Null);
         h["present"] = json!({ "before": "2026-11-13", "relays": 12, "alone": true });
         h["waits"] = json!({ "asked": 9, "host_pace": 2, "host_pace_at_key": 0, "hourly_connections": 0,
-                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0 });
+                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0, "own_fault_clock": 0 });
     });
     doc.since = Some("2026-11-13".to_owned());
     doc
@@ -538,7 +538,7 @@ fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
-            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0
+            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0, "own_fault_clock": 0
         });
     })
 }
@@ -1428,19 +1428,24 @@ fn what_holds_history_and_the_key() {
     c.relays.history_done = c.relays.history;
     c.history.held_by = Some("answers".to_owned());
     assert!(collect(&by_id, &PIPE).contains("but for events that collect still asks by id."));
-    let held = |word: &str, clock_off_s: Option<i64>| {
+    let held = |word: &str, clock_off_s: Option<i64>, (faults, of_clock): (u32, u32)| {
         let mut doc = stages();
         let c = doc.collect.as_mut().unwrap();
         c.history.held_by = Some(word.to_owned());
         c.auth_clock_off_s = clock_off_s;
+        c.history.waits.own_fault = faults;
+        c.history.waits.own_fault_clock = of_clock;
         collect(&doc, &PIPE)
     };
-    let disk = held("disk", None);
+    let disk = held("disk", None, (0, 0));
     assert!(disk.contains("\nmore\tbigbrotr status disk\n"), "{disk}");
-    let proxy = held("own_fault", None);
-    assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
-    assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
-    let clock = held("own_fault", Some(-61));
+    // With both faults at once the sentence is of the one that most relays wait for.
+    for (clock_off_s, waits) in [(None, (900, 0)), (Some(-61), (900, 450))] {
+        let proxy = held("own_fault", clock_off_s, waits);
+        assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
+        assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
+    }
+    let clock = held("own_fault", Some(-61), (900, 451));
     assert!(clock.contains("Its clock is off by -61 s"), "{clock}");
     assert!(!clock.contains("\nfix\t") && !clock.contains("Nothing to do."));
 }
@@ -1464,6 +1469,7 @@ fn largest_history() -> HistoryDoc {
         sockets: u32::MAX,
         credit: u32::MAX,
         own_fault: u32::MAX,
+        own_fault_clock: u32::MAX,
     };
     // Live alone uses the rest of the month: the longest sentence, beside the longest numbers.
     held.transfer = Some(DayTransfer {

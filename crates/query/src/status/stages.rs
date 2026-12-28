@@ -996,6 +996,7 @@ mod tests {
             sockets: 1,
             credit: 0,
             own_fault: 1,
+            own_fault_clock: 0,
         };
         let of = |change: fn(&mut HistoryWaits)| {
             let mut i = Inputs { waits, ..calm() };

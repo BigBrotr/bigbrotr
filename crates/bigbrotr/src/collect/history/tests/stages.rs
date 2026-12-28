@@ -2,7 +2,7 @@
 //! with no second left to ask, and the hosts whose pause holds one with work left. The record is read with the SQL of
 //! this file.
 
-use super::asks::{steps_on, write_class};
+use super::asks::{runner_over, steps_on, write_class};
 use super::*;
 
 /// The top of the refused windows of each relay that stop its history (`refused_auth` here: no probe follows).
@@ -351,4 +351,40 @@ fn history_days_left() {
     assert_eq!(said(left(&no_pace("sockets"))), of_all("sockets"));
     let soon = left(&|p, _| p["history"]["ends"]["slowest"]["days"] = 0.4.into());
     assert_eq!(soon.days_left, Some(0));
+}
+
+// stages::the_last_connection_of_a_host. Property: a host with one new connection left gives it to one of its two relays,
+// and the same step counts the other in `hourly_connections`, not in `sockets` with places of the pool free; with two
+// left both are asked. Source of truth: docs/spec/flow.md#history-limit; the two relays, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_last_connection_of_a_host() {
+    let db = TempDb::new().await;
+    let net = replay(1, synthetic(5), ReplayClass::Paged).await;
+    let mut relays = Vec::new();
+    for path in ["a", "b"] {
+        let port = net.addr(0).port();
+        let url = canonical(&format!("ws://r0.replay.test:{port}/{path}")).unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, id, Class::Paged).await;
+        relays.push((id, url));
+    }
+    for (left, want) in [(2, (2, 0, 0)), (1, (1, 1, 0))] {
+        let (mut runner, _reports) =
+            runner_over(&db, &relays, Some(OCT_1), Guard::default(), None).await;
+        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+        runner.parts.credit.set(CREDIT);
+        let (table, url) = (runner.parts.table.clone(), &relays[0].1);
+        let taken = (0..60).find(|taken| {
+            table.told(url, 0, now_ms() + taken * 60_000 + 30_000);
+            table.reach(url) == Reach::Dial(left)
+        });
+        assert!(taken.is_some(), "no time leaves {left}");
+        runner.step().await;
+        let reading = crate::collect::stages::Reading::default();
+        let w = runner.parts.tally.collect(now_ms(), &reading).history.waits;
+        assert_eq!((w.asked, w.hourly_connections, w.sockets), want, "{w:?}");
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
 }

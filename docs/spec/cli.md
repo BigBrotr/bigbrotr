@@ -445,7 +445,7 @@ $ bigbrotr status --json
                    "reached": "2024-03-01", "held_by": "bandwidth",
                    "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
                               "relay_wait": 138, "memory": 0, "sockets": 141,
-                              "credit": 0, "own_fault": 0 },
+                              "credit": 0, "own_fault": 0, "own_fault_clock": 0 },
                    "days_left": 9, "end": "bandwidth", "present": null },
       "bottleneck": "sockets", "auth_clock_off_s": null },
     "census": { "state": "running", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 7,

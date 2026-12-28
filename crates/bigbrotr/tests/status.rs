@@ -88,7 +88,7 @@ fn part(at_ms: i64) -> Value {
                      "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
                      "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
                      "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0, "own_fault_clock": 0 },
                      "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,

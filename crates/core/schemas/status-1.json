@@ -1184,6 +1184,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "own_fault_clock": {
+          "title": "Own fault clock",
+          "description": "Of `own_fault`, the relays that wait for the clock; the others wait for the proxy.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "relay_wait": {
           "title": "Relay wait",
           "description": "Its last session or connection failed, and it is asked again later.",
@@ -1208,7 +1215,8 @@
         "memory",
         "sockets",
         "credit",
-        "own_fault"
+        "own_fault",
+        "own_fault_clock"
       ]
     },
     "Imported": {

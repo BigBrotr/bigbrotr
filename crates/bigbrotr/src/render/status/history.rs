@@ -249,14 +249,13 @@ pub(super) fn why_no_faster(
             )
         }
         Some("own_fault") => {
-            let why = c.auth_clock_off_s.map_or_else(
-                || "Its Tor proxy does not answer.".to_owned(),
-                |s| {
-                    format!(
-                        "Its clock is off by {s} s, so it answers no login. Set the clock right."
-                    )
-                },
-            );
+            let why = if by_clock(c) {
+                let by = c.auth_clock_off_s.map(|s| format!(" by {s} s"));
+                let by = by.unwrap_or_default();
+                format!("Its clock is off{by}, so it answers no login. Set the clock right.")
+            } else {
+                "Its Tor proxy does not answer.".to_owned()
+            };
             let left = relays(style, w.own_fault.into());
             format!("Most of the history that is left waits for this host: {left}. {why}")
         }
@@ -292,11 +291,17 @@ fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<Stri
     }
 }
 
+/// Of the relays that a fault of this host holds, most wait for its clock, and not for its proxy.
+fn by_clock(c: &CollectStatus) -> bool {
+    let w = &c.history.waits;
+    w.own_fault_clock > w.own_fault / 2
+}
+
 /// What to do beside `why_no_faster`.
 pub(super) fn way_on(c: &CollectStatus) -> Next {
     match c.history.held_by.as_deref() {
         Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
-        Some("own_fault") if c.auth_clock_off_s.is_some() => Next::Said,
+        Some("own_fault") if by_clock(c) => Next::Said,
         Some("own_fault") => Next::Run(vec!["docker compose up -d".to_owned()]),
         _ => Next::Nothing,
     }

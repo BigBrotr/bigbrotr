@@ -327,6 +327,8 @@ pub struct HistoryWaits {
     pub credit: u32,
     /// The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.
     pub own_fault: u32,
+    /// Of `own_fault`, the relays that wait for the clock; the others wait for the proxy.
+    pub own_fault_clock: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
