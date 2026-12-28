@@ -186,8 +186,6 @@ async fn reads(name: &str) {
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
     let pairs = pairs(&event, &author, record::now_ms() / 1000);
-    let dump = std::path::Path::new("/work/scratch/816/matrix").join(name.replace([',', ' '], "-")); // TEMP
-    std::fs::create_dir_all(&dump).unwrap(); // TEMP
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
     let mut wrong = String::new();
@@ -203,11 +201,6 @@ async fn reads(name: &str) {
                 .replace("{author}", &npub)
                 .replace("{nip11}", &sha256("bb"));
             let (status, _, body) = page(addr, &ask, &[&bearer]);
-            std::fs::write(
-                dump.join(format!("R{n:02}.html")),
-                format!("<!-- {status} {ask} -->\n{body}"),
-            )
-            .unwrap(); // TEMP
             let text = words(&body);
             if status != case.answers.unwrap_or(row.answers) {
                 fails(&ask, format!("answers {status}"));
@@ -230,14 +223,6 @@ async fn reads(name: &str) {
         let (status, _, body) = page(addr, &pair.path, &[&bearer]);
         let args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
         let (exit, out, err) = folder.run(&args, &env);
-        std::fs::write(
-            dump.join(format!("R{n:02}.txt")),
-            format!(
-                "{status} {exit:?} {}\n{body}\n---\n{out}\n---\n{err}",
-                pair.path
-            ),
-        )
-        .unwrap(); // TEMP
         let doc: Value = serde_json::from_str(&body).unwrap();
         let refused = case.refused.as_ref().or(row.refused.as_ref());
         let of = format!("{document} at {}", pair.path);
