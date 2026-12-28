@@ -6,7 +6,7 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{Missing, RankDoc, RankEstimateDoc};
 use bigbrotr_query::Walked;
 
-use super::form::{Columns, DASH, Listing, count, counted, heads, word};
+use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
 use super::stats::{missing, sentence};
@@ -43,7 +43,7 @@ pub(crate) fn rank(doc: &RankDoc, style: &Style, listing: &mut Listing) -> Strin
                 inert_line(&item.pubkey),
                 named(item.name.as_ref()),
                 score(item.score, style),
-                count(style, item.followers.into()),
+                or_dash(item.followers, |n| count(style, n.into())),
             ]
         })
         .collect();
@@ -180,7 +180,7 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     if let Some(key) = &doc.service_key {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));
     }
-    facts.extend(unnamed(&doc.missing));
+    facts.extend(unknown(&doc.missing));
     facts
 }
 
@@ -210,7 +210,7 @@ fn estimated(doc: &RankEstimateDoc, style: &Style) -> Vec<Fact> {
             ]],
         ),
     ];
-    facts.extend(unnamed(&doc.missing));
+    facts.extend(unknown(&doc.missing));
     facts
 }
 
@@ -219,11 +219,12 @@ fn named(name: Option<&String>) -> String {
     name.map_or_else(|| DASH.to_owned(), |name| inert_line(name))
 }
 
-/// Why names are not known.
-fn unnamed(why: &Missing) -> impl Iterator<Item = Fact> {
+/// Why the names or the followers are not known.
+fn unknown(why: &Missing) -> impl Iterator<Item = Fact> {
+    let line = |part: String| part.replace("items.", "");
     missing(why)
         .into_iter()
-        .map(|(_, parts)| ("missing", vec![parts]))
+        .map(move |(_, parts)| ("missing", vec![parts.into_iter().map(line).collect()]))
 }
 
 /// What a run knew: its nodes, those with a stored list, those with no out-edge, and the edges.

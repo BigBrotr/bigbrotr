@@ -16,10 +16,12 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::periods::Of;
 use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use serde::Deserialize;
 
+use crate::author::FOLLOWS;
 use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
@@ -50,7 +52,7 @@ pub struct RankAsk {
 pub(crate) struct Run {
     pub(crate) run: u32,
     pub(crate) as_of: u16,
-    started_ms: i64,
+    pub(crate) started_ms: i64,
     ended_ms: i64,
     seeds: Vec<[u8; 32]>,
     pub(crate) seeds_hash: [u8; 32],
@@ -190,14 +192,15 @@ struct Node {
 }
 
 impl Key {
-    fn item(self, names: &Names) -> RankedKey {
+    /// The item of this key; without its followers where the lists that make them are not known.
+    fn item(self, knows_lists: bool, names: &Names) -> RankedKey {
         RankedKey {
             pubkey: hex::encode(self.pubkey),
             name: names.of(&self.pubkey),
             position: self.position,
             rank: self.rank,
             score: self.score,
-            followers: self.followers,
+            followers: knows_lists.then_some(self.followers),
         }
     }
 }
@@ -262,10 +265,18 @@ impl Query {
                     self.keys(&run, least, from, limit, rest).await?
                 }
             };
+            let periods = rest.within(self.periods(rest)).await;
+            let periods = periods.map_err(|e| refused(e, Sought::Ranking, None, Vec::new()))?;
+            let lists = periods.known(
+                &self.kinds,
+                FOLLOWS,
+                Of::TableAt("list_span", run.started_ms),
+            );
             let named = keys.iter().map(|key| key.pubkey);
             let names = self.names(named.chain(run.seeds.iter().copied()), rest);
             let names = names.await.map_err(|e| of_rank(e, budget))?;
             let missing = [
+                lists.err().map(|word| ("items.followers".to_owned(), word)),
                 names.missing("seed_names", run.seeds.iter()),
                 names.missing("items.name", keys.iter().map(|key| &key.pubkey)),
             ];
@@ -290,7 +301,10 @@ impl Query {
                 floor: run.floor,
                 max_score: run.max_score,
                 service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
-                items: keys.into_iter().map(|key| key.item(&names)).collect(),
+                items: keys
+                    .into_iter()
+                    .map(|key| key.item(lists.is_ok(), &names))
+                    .collect(),
                 missing: Missing(missing.into_iter().flatten().collect()),
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),

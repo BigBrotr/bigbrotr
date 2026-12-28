@@ -10,7 +10,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     EventBody, EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface,
-    quoted, thousands,
+    quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -150,7 +150,7 @@ pub(super) async fn events(
         ..filter.clone()
     };
     let later = match later {
-        Some((end, count)) => Later::of(end, count, &own)?,
+        Some((end, count)) => Later::of(end, count, !list.untagged_kinds.is_empty(), &own)?,
         None => None,
     };
     let shown = list.items.as_ref().map_or(0, Vec::len).whole();
@@ -161,15 +161,20 @@ pub(super) async fn events(
     } else if has_more && let Some(events) = stored(&app, &own).await {
         (Some(Total::Stored(events)), None)
     } else {
+        let exact = match list.untagged_kinds.is_empty() {
+            true => Total::Is,
+            false => Total::AtLeast,
+        };
         let count = async {
             if !has_more {
-                return Ok(Total::Is(shown));
+                return Ok(exact(shown));
             }
-            if let Some(most) = list.matching_at_most {
+            let most = (list.matching_at_most).filter(|_| list.untagged_kinds.is_empty());
+            if let Some(most) = most {
                 return Ok(Total::AtMost(most));
             }
             match q.count_to(&read, COUNTED + 1, few).await {
-                Ok(Some(n)) if n <= COUNTED => Ok(Total::Is(n.max(shown))),
+                Ok(Some(n)) if n <= COUNTED => Ok(exact(n.max(shown))),
                 Ok(_) => Ok(Total::MoreThan(COUNTED)),
                 Err(ReadError::QueryTooBroad { .. }) => Ok(Total::MoreThan(shown)),
                 Err(e) => Err(e),
@@ -208,6 +213,8 @@ async fn stored(app: &App, own: &Address) -> Option<u64> {
 /// The number of the events of the filter, beside the rows of its first page.
 enum Total {
     Is(u64),
+    /// Of a filter by a tag that stored events can have lost.
+    AtLeast(u64),
     MoreThan(u64),
     /// Of a search: the matches that the index gives.
     AtMost(u64),
@@ -219,6 +226,8 @@ enum Total {
 struct Later {
     /// `None`: not counted in the time of a page.
     count: Option<u64>,
+    /// There can be more of them than `count`.
+    is_at_least: bool,
     end: Html,
     href: String,
 }
@@ -227,6 +236,7 @@ impl Later {
     fn of(
         end: u64,
         count: Result<Option<u64>, ReadError>,
+        is_at_least: bool,
         own: &Address,
     ) -> Result<Option<Later>, ReadError> {
         let count = match count {
@@ -243,17 +253,19 @@ impl Later {
         let until = u64::MAX.to_string();
         Ok(Some(Later {
             count,
+            is_at_least,
             end: fmt::created_at(end),
             href: own.to(PATH, &[], &[("since", &since), ("until", &until)]),
         }))
     }
 
     fn words(&self) -> String {
+        let least = if self.is_at_least { "At least " } else { "" };
         match self.count {
             None => "Events can be".to_owned(),
-            Some(1) => "1 event is".to_owned(),
+            Some(1) => format!("{least}1 event is"),
             Some(n) if n > COUNTED => format!("More than {} events are", thousands(COUNTED)),
-            Some(n) => format!("{} events are", thousands(n)),
+            Some(n) => format!("{least}{} events are", thousands(n)),
         }
     }
 
@@ -638,8 +650,8 @@ struct EventsPage<'a> {
     page: Page,
     title: Html,
     form: Form,
-    notice: Option<Html>,
-    /// The number of rows; `None`: no kind of the filter is stored, so there is no list.
+    notices: Vec<Html>,
+    /// The number of rows; `None`: nothing can be known of the filter, so there is no list.
     rows: Option<usize>,
     /// The most rows of a page.
     limit: usize,
@@ -699,7 +711,10 @@ impl<'a> EventsPage<'a> {
         let count = own.to("/v1/events/count", &without, &ends.collect::<Vec<_>>());
         EventsPage {
             title: title(Some(filter.sort)),
-            notice: skipped(list).or_else(|| restricted(list)),
+            notices: [untagged(list), skipped(list), restricted(list)]
+                .into_iter()
+                .flatten()
+                .collect(),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
             table: Html::of(&Table {
@@ -814,6 +829,27 @@ fn title(sort: Option<EventSort>) -> Html {
     .into()
 }
 
+/// The kinds of which a stored event can have lost a tag of the filter.
+fn untagged(list: &EventsDoc) -> Option<Html> {
+    let why = without_tags(&list.untagged_kinds)?;
+    let (what, line) = match list.items {
+        None => (
+            "Not measured by this installation",
+            "There is no count and no list of the events with this tag: “0 events” would say something else.",
+        ),
+        Some(_) => (
+            "There can be more events with this tag",
+            "The list has those that are stored with their tags.",
+        ),
+    };
+    let notice = Notice {
+        lead: format!("{what}: {why}"),
+        lines: vec![Html::text(line)],
+        ..Notice::default()
+    };
+    Some(notice.into())
+}
+
 /// The kinds of the filter that this installation does not store.
 fn skipped(list: &EventsDoc) -> Option<Html> {
     let kinds: Vec<String> = list.skipped_kinds.iter().map(u16::to_string).collect();
@@ -840,7 +876,8 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
 
 /// The notice in the place of the list, for a filter whose every kind needs a token.
 fn restricted(list: &EventsDoc) -> Option<Html> {
-    if list.items.is_some() || list.restricted_kinds.is_empty() {
+    let is_else = list.items.is_some() || !list.untagged_kinds.is_empty();
+    if is_else || list.restricted_kinds.is_empty() {
         return None;
     }
     let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
@@ -1129,6 +1166,8 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
 
 #[cfg(test)]
 mod tests {
+    use bigbrotr_core::doc::{KindRange, MissingWord};
+
     use super::*;
 
     fn address(query: &str) -> Address {
@@ -1172,6 +1211,32 @@ mod tests {
             page.contains(lead) && page.contains("id=\"list\""),
             "{page}"
         );
+    }
+
+    // Property: a list of which nothing is found because a kind can have lost the tag of the filter is not drawn, and the
+    // page says why and never "0 events"; one with events stands, and the page names the kinds and says "at least".
+    // Source of truth: docs/spec/web.md#events.
+    #[test]
+    fn a_lost_tag_is_no_empty_list() {
+        let none = |doc: &mut EventsDoc| {
+            doc.items = None;
+            doc.untagged_kinds = vec![KindRange::One(7)];
+            doc.missing.0 = vec![("items".to_owned(), MissingWord::NotMeasured)];
+        };
+        let why = "stored events of kind 7 can be without their tags";
+        let page = page_of("kinds=1,7", none, None);
+        let lead = format!("Not measured by this installation: {why}");
+        assert!(page.contains(&lead), "{page}");
+        assert!(!page.contains("id=\"list\""), "{page}");
+        let some = |doc: &mut EventsDoc| doc.untagged_kinds = vec![KindRange::One(7)];
+        let page = page_of("kinds=1,7", some, Some(Total::AtLeast(2)));
+        let lead = format!("There can be more events with this tag: {why}");
+        assert!(
+            page.contains(&lead) && page.contains("id=\"list\""),
+            "{page}"
+        );
+        let total = "At least <span class=\"d\">2</span> events match";
+        assert!(page.contains(total), "{page}");
     }
 
     // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a
@@ -1246,6 +1311,10 @@ mod tests {
     fn a_total_says_what_it_is() {
         for (total, words) in [
             (Total::Is(1), "<span class=\"d\">1</span> event matches"),
+            (
+                Total::AtLeast(1),
+                "At least <span class=\"d\">1</span> event matches",
+            ),
             (
                 Total::Is(1_200),
                 "<span class=\"d\">1,200</span> events match",
@@ -1343,7 +1412,7 @@ mod tests {
     #[test]
     fn the_later_events_have_a_link_that_stays() {
         let own = address("kinds=1&limit=50");
-        let later = Later::of(1_000, Ok(Some(3)), &own).unwrap().unwrap();
+        let later = Later::of(1_000, Ok(Some(3)), false, &own).unwrap().unwrap();
         assert_eq!(
             later.href,
             format!("/events?kinds=1&limit=50&since=1001&until={}", u64::MAX)
@@ -1352,7 +1421,10 @@ mod tests {
         let query = later.href.split_once('?').unwrap().1;
         let shown = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
         assert_eq!(Newest::AtNow(1_798_104_233_000).end(&shown), None);
-        assert!(Later::of(1_000, Ok(Some(0)), &own).unwrap().is_none());
+        let none = Later::of(1_000, Ok(Some(0)), true, &own);
+        assert!(none.unwrap().is_none());
+        let least = Later::of(1_000, Ok(Some(3)), true, &own);
+        assert_eq!(least.unwrap().unwrap().words(), "At least 3 events are");
     }
 
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page

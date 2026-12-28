@@ -125,8 +125,8 @@ struct Key {
     name: Option<String>,
     /// `3.10e-6`.
     score: String,
-    /// Not in an estimate.
-    followers: Option<u32>,
+    /// `–` where they are not known; not in an estimate.
+    followers: Option<Html>,
 }
 
 impl Key {
@@ -180,8 +180,8 @@ struct RankPage {
     find: Html,
     from: Html,
     keys: Vec<Key>,
-    /// Why a name is not there.
-    unnamed: Option<Html>,
+    /// Why the names or the followers are not there.
+    unknown: Vec<Html>,
     next: Option<String>,
     /// There is a ranking to ask, or a value to correct.
     has_forms: bool,
@@ -221,7 +221,7 @@ impl RankPage {
             over: None,
             choices: Html::default(),
             keys: Vec::new(),
-            unnamed: None,
+            unknown: Vec::new(),
             next: None,
             has_forms: true,
             nip85: match nip85 {
@@ -296,11 +296,11 @@ impl RankPage {
                 person,
                 name,
                 score: score(item.score),
-                followers: Some(item.followers),
+                followers: Some(item.followers.map_or_else(|| Html::text("–"), fmt::number)),
             }
         });
         self.keys = keys.collect();
-        self.unnamed = unnamed(&doc.missing);
+        self.unknown = unknown(&doc.missing);
         self.choices = self.least().into();
         let next = doc.page.next.as_deref();
         self.next = next.map(|next| self.address.to(PATH, &[], &[("cursor", next)]));
@@ -358,7 +358,7 @@ impl RankPage {
             }
         });
         self.keys = keys.collect();
-        self.unnamed = unnamed(&doc.missing);
+        self.unknown = unknown(&doc.missing);
         let json = self
             .address
             .to(JSON, &["tables"], &[("limit", &limit.to_string())]);
@@ -430,11 +430,16 @@ impl RankPage {
     }
 }
 
-/// Why the names of the page are not there.
-fn unnamed(missing: &Missing) -> Option<Html> {
-    let word = state::word("items.name", missing)?;
-    Some(Html::text(&format!(
-        "A key with no name can have one: {}.",
-        word.label()
-    )))
+/// Why the names and the followers of the page are not there, a sentence each.
+fn unknown(missing: &Missing) -> Vec<Html> {
+    let of = [
+        ("items.name", "A key with no name can have one"),
+        ("items.followers", "The followers are not known"),
+    ];
+    of.into_iter()
+        .filter_map(|(field, what)| {
+            let word = state::word(field, missing)?;
+            Some(Html::text(&format!("{what}: {}.", word.label())))
+        })
+        .collect()
 }

@@ -5,10 +5,10 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use bigbrotr_core::doc::{Cost, RankDoc, RankedKey};
-use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::doc::{Cost, MissingWord, RankDoc, RankedKey};
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
-use bigbrotr_core::{Level, PubKey, nip19};
+use bigbrotr_core::{Kind, Level, PubKey, nip19};
 use bigbrotr_query::{Query, RankAsk, ReadError, walk};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
@@ -86,7 +86,7 @@ fn items(ranking: &Ranking) -> Vec<RankedKey> {
         position,
         rank: key.rank,
         score: key.score,
-        followers: u32::try_from(followers(key.pubkey)).unwrap(),
+        followers: Some(u32::try_from(followers(key.pubkey)).unwrap()),
     };
     (1..).zip(ranking.by_position()).map(of).collect()
 }
@@ -99,6 +99,43 @@ async fn refusal(q: &Query, ask: &RankAsk, after: Option<&str>) -> (u16, u8, Val
     let e = q.rank(ask, 5, after, ANSWER).await.unwrap_err();
     let problem = serde_json::to_value(e.problem()).unwrap();
     (e.problem().status, e.exit_code(), problem)
+}
+
+// Property (`rank::followers_that_are_not_known`): with the follow lists at `meta` or at `skip`, or stored at `meta` in
+// an earlier period, no key of the list has a number of followers, and the document has the word; the position, the
+// rank and the score stand. Source of truth: docs/spec/statistics.md#not-known, and the levels written here.
+#[tokio::test]
+async fn followers_that_are_not_known() {
+    let db = database().await;
+    let ranking = small(7);
+    ranking.write(&db).await;
+    let of = |level| KindPolicy::new(&[(Selector::Kind(Kind(3)), level)], Level::Full).unwrap();
+    let was_meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                    (1, 'all', '{\"default\":\"full\",\"3\":\"meta\"}', 0), (2, 'all', '{\"default\":\"full\"}', 0)";
+    for (level, period, word) in [
+        (Level::Meta, None, MissingWord::NotMeasured),
+        (Level::Skip, None, MissingWord::NotCollected),
+        (Level::Full, Some(was_meta), MissingWord::NotMeasured),
+    ] {
+        if let Some(period) = period {
+            run(&db, period).await;
+        }
+        let q = query_storing(&db, of(level)).await.ranking(true);
+        let doc = page(&q, &RankAsk::default(), 100, None).await;
+        // no profile is stored, and the statistics of the day are not there
+        let words = [
+            ("items.followers", word),
+            ("seed_names", MissingWord::NotYet),
+            ("items.name", MissingWord::NotYet),
+        ];
+        assert_eq!(
+            doc.missing.0,
+            words.map(|(path, word)| (path.to_owned(), word))
+        );
+        let mut want = items(&ranking);
+        want.iter_mut().for_each(|item| item.followers = None);
+        assert_eq!(doc.items, want, "{level:?}");
+    }
 }
 
 // Property (`rank::list_document`): with an older converged run and a newer one that did not converge, the document has
@@ -338,13 +375,14 @@ async fn declared_names() {
     profile(&db, key(6), (T0 + 11, 0x61), "full", r#"{"name":"back"}"#).await;
     assert_eq!(names(&q).await, (want(Some("back")), json!({})));
 
-    for (level, word) in [
-        (Level::Skip, "not_collected"),
-        (Level::Lean, "not_measured"),
+    let skipped = json!({ "items.followers": "not_collected", "items.name": "not_collected" });
+    for (level, words) in [
+        (Level::Skip, skipped),
+        (Level::Lean, json!({ "items.name": "not_measured" })),
     ] {
         let of = query_storing(&db, KindPolicy::all(level)).await;
         let (_, missing) = names(&of.ranking(true)).await;
-        assert_eq!(missing, json!({ "items.name": word }));
+        assert_eq!(missing, words);
     }
 
     // so many other profiles that a look for these keys reads more rows than the request may

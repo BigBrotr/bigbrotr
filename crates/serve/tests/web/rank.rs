@@ -233,6 +233,27 @@ async fn a_served_ranking_names_its_service_key() {
     }
 }
 
+// Property (`web::rank_page`): where a follow list can be stored without its tags no key has a number of followers, never a 0, and
+// one line says why; the ranks stand. Source of truth: the levels written here, docs/spec/statistics.md#not-known.
+#[tokio::test]
+async fn followers_that_are_not_known_say_so() {
+    let db = world_with(&[]).await;
+    ranking(412, 20).write(&db).await;
+    let was_meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                    (1, 'all', '{\"default\":\"full\",\"3\":\"meta\"}', 0), (2, 'all', '{\"default\":\"full\"}', 0)";
+    ch(&db, was_meta).await;
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let page = page(addr, "/rank").await;
+    let doc = document(addr, &page).await;
+    assert_eq!(doc["missing"]["items.followers"], "not_measured", "{doc}");
+    has_items(&page, &doc);
+    let shown = rows(&page, "keys");
+    assert!(shown.iter().all(|row| row[5] == "–"), "{shown:?}");
+    let text = main(&page);
+    let why = "The followers are not known: not measured by this installation.";
+    assert!(text.contains(why), "{text}");
+}
+
 // Property (`web::rank_from_field`): the ranking from another key has the items of its document, says that it is an estimate and
 // of how many walks, and names the run of its graph; a key outside the graph says so over the ranking of the seeds, and a key
 // that cannot be read is written back. Source of truth: the document of `/v1/rank?from=`, and docs/spec/web.md#rank.
