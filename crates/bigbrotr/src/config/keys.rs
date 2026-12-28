@@ -162,7 +162,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: r#"`"all"` or `"off"`"#,
         unit: None,
-        readers: &[Collect],
+        readers: &[Collect, Census, Maintain, Serve],
         read: |file, item, config| {
             if let Some(provenance) = file.provenance(item) {
                 config.provenance = provenance;

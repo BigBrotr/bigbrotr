@@ -52,6 +52,10 @@ pub struct IndexItem {
     pub available: bool,
     /// The last insert day that the tables of the question hold, `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
+    /// The insert day that brings the first rows, `YYYY-MM-DD`, where they wait for more than the next count:
+    /// `first_day` of the arrival spread in the first week of an installation. Null for every other question, before the
+    /// first count, and from that day on.
+    pub first_day: Option<String>,
     /// The number that stands for the question in its last ended period; null for a question with none, for one whose last
     /// two ended periods hold no event, and with its word in `missing` before the first number is shown.
     pub now: Option<Now>,

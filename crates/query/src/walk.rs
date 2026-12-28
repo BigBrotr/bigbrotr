@@ -20,6 +20,7 @@ mod own;
 mod seen;
 mod served;
 pub(crate) use count::Counted;
+pub(crate) use estimate::SIGHTING_ROWS;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;
@@ -59,8 +60,8 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
-/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
-/// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
+/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
+/// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
 /// The most key ranges of one run in a read of `events` (`by_month`): neighbours in the key of the table. The engine holds
 /// each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the
@@ -442,6 +443,10 @@ const HALVES: usize = 5;
 /// The most rows of a set of a page: the engine holds each in memory, about 270 bytes (measured on 26.8.73), and an
 /// anonymous query has 1 GB at most.
 const SET: u64 = 1_000_000;
+/// The most rows that a slice out of key order has beside the granules of its ends (start value). Its statement sorts them,
+/// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
+/// operator, 50 million, would be 10 GB.
+const SORTED: u64 = 2_000_000;
 
 /// What one request read for its page.
 pub(crate) struct Read {
@@ -481,6 +486,18 @@ struct Way {
     /// The most events that it leads to: each costs the reads of the open conditions.
     events: u64,
     is_read: bool,
+    /// The fewest rows that one of its slices was estimated at: about those of the granules at the ends of each key value,
+    /// which any slice has.
+    ends: u64,
+}
+
+impl Way {
+    /// Whether a statement of `cost` would hold too many rows (`SORTED`).
+    fn is_large(&self, cost: Cost) -> bool {
+        let main = &self.source.main;
+        let has_many = |rows: u64| rows.saturating_sub(self.ends) > SORTED;
+        !main.in_order && main.is_distinct() && cost.rows.is_none_or(has_many)
+    }
 }
 
 /// Where a walk goes on: after the id `after` in the second `at`, or at the end of that second (`None`: no end).
@@ -627,6 +644,13 @@ impl Rows {
         rest.is_some_and(|rest| rest.iter().any(|b| *b != 0xff))
     }
 
+    /// Whether a statement leaves out the rows that a merge has not joined yet. For `DISTINCT` the engine holds each key of
+    /// the range in memory, 1 GB for about 5 million (measured on 26.8.73), and a word can be in more events of one month,
+    /// so those of a search come twice up to a merge: `Batch::once`.
+    fn is_distinct(&self) -> bool {
+        self.bytes < 32 || self.pk.is_none()
+    }
+
     /// The conditions of the range from `start` down to `from`.
     fn range(&self, from: u64, start: &Start) -> String {
         let mut sql = between(from, start.at);
@@ -756,10 +780,11 @@ impl Source {
         } else {
             ""
         };
-        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
-        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
-        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
-        let distinct = if is_of_events { "" } else { "DISTINCT" };
+        let distinct = if self.main.is_distinct() {
+            "DISTINCT"
+        } else {
+            ""
+        };
         format!(
             "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
@@ -1196,6 +1221,7 @@ impl<'q> Reads<'q> {
                 source,
                 events: u64::MAX,
                 is_read: false,
+                ends: u64::MAX,
             });
         }
         let look = |locator: &Locator| looks.iter().find(|(of, _)| of == locator);
@@ -1430,8 +1456,14 @@ impl<'q> Reads<'q> {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
                 c.rows.is_some_and(fits)
             };
+            for cost in &costs {
+                let way = &mut w.ways[cost.way];
+                way.ends = way.ends.min(cost.rows.unwrap_or(u64::MAX));
+            }
             let least = costs[0];
-            let half = slicer.halved(&slice).filter(|_| !fits(&&least));
+            let is_large = w.ways[least.way].is_large(least);
+            let half = slicer.halved(&slice);
+            let half = half.filter(|_| is_large || !fits(&&least));
             // The second that the best way does not read: any other one that does.
             let fitting = costs.iter().find(fits).copied();
             match (half, fitting) {
@@ -1457,7 +1489,8 @@ impl<'q> Reads<'q> {
                     .await?;
             }
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if left.is_near(cost) && left.rows.is_some_and(fits) {
+            let is_large = w.ways[left.way].is_large(left);
+            if left.is_near(cost) && left.rows.is_some_and(fits) && !is_large {
                 (slice, cost) = (whole, left);
             }
         }
@@ -1580,8 +1613,9 @@ impl<'q> Reads<'q> {
             }
             // `None`: over the row limit of the user
             let mut sum = Some(0u64);
-            for sql in reads(n, run) {
-                let rows = self.estimated(&sql, f).await?;
+            let sent = reads(n, run);
+            for sql in &sent {
+                let rows = self.estimated(sql, f).await?;
                 sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
                 if !sum.is_some_and(|s| self.has_room(s)) {
                     break;
@@ -1592,7 +1626,10 @@ impl<'q> Reads<'q> {
             }
             if run < n.min(TERMS.into()) {
                 run = TERMS.into();
-                continue;
+                // no month with more rows than a run: the same text has the same estimate
+                if reads(n, run) != sent {
+                    continue;
+                }
             }
             if asked <= 1 {
                 return Err(self.over(sum, fix(f)));
@@ -1838,8 +1875,7 @@ impl<'q> Reads<'q> {
         let mut end: Option<(Reverse<u64>, String)> = None;
         for sql in reads {
             let of: Vec<T> = self.read(sql, f).await?;
-            let is_whole = |last: &&T| last.found() <= u64::try_from(of.len()).unwrap_or(u64::MAX);
-            if let Some(last) = of.last().filter(|last| !is_whole(last)) {
+            if let Some(last) = last_with_room(&of) {
                 let last = (Reverse(last.created_at()), last.id().to_owned());
                 end = Some(end.map_or(last.clone(), |end| end.min(last)));
             }
@@ -2141,9 +2177,46 @@ fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> Vec<&[T]> {
     runs
 }
 
+/// The order in which a statement gives its bodies, and so which of them have no room on the page.
+enum Order {
+    /// That of a page by `created_at`, after this key.
+    Created(Option<Key>),
+    /// That of the key ranges which are asked. Those that share the first 8 bytes of their ids stay together, for a
+    /// position by arrival is behind such a group.
+    Asked,
+}
+
+/// The statement of the bodies of `runs` (`standing_of`) with the conditions `cond`: the first ones that `room` holds, at
+/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have; `None`: that of `Order::Created`.
+fn bodies_of<T: Item>(
+    runs: impl Iterator<Item = String>,
+    cond: &str,
+    ids: Option<String>,
+    room: u64,
+) -> String {
+    let place = ids.map(|ids| format!("WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place "));
+    let (by, order) = match place {
+        Some(_) => ("place", "place, id"),
+        None => ("e.created_at DESC, e.id", "created_at DESC, id"),
+    };
+    let cut = if T::IS_CUT {
+        format!(
+            " WINDOW w AS (ORDER BY {by}) \
+             QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{}SELECT {} FROM {} AS e WHERE {cond}{cut} ORDER BY {order}",
+        place.unwrap_or_default(),
+        T::COLUMNS,
+        standing_of(runs)
+    )
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run` (`by_month`).
-/// `words`: the condition of its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it. The others as in `body_read`.
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
@@ -2152,14 +2225,21 @@ fn body_reads<T: Item>(
     member: &Member<'_>,
     room: u64,
 ) -> Vec<String> {
-    let cut = if T::IS_CUT {
-        format!(
-            " WINDOW w AS (ORDER BY e.created_at DESC, e.id ROWS UNBOUNDED PRECEDING) \
-             QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR row_number() OVER w = 1"
-        )
-    } else {
-        String::new()
-    };
+    locs.chunks(usize::from(TERMS))
+        .map(|locs| body_read::<T>(f, Order::Created(page), words, (locs, run), member, room))
+        .collect()
+}
+
+/// The read of the bodies of the key ranges of `locs` that `member` takes and `f` holds, in this order: one statement,
+/// which reads the ranges in runs of up to `run` (`by_month`). `words`: the condition of its search (`Reads::words`).
+fn body_read<T: Item>(
+    f: &Filter,
+    order: Order,
+    words: &str,
+    (locs, run): (&[Loc], usize),
+    member: &Member<'_>,
+    room: u64,
+) -> String {
     let rows = |run: &[&Loc]| {
         let terms: Vec<String> = run
             .iter()
@@ -2193,18 +2273,24 @@ fn body_reads<T: Item>(
         };
         format!("{member}WHERE {}", terms.join(" OR "))
     };
-    let read = |chunk: &[Loc]| {
-        let mut chunk: Vec<&Loc> = chunk.iter().collect();
-        chunk.sort_by(|a, b| a.place().cmp(&b.place()));
-        let runs = by_month(&chunk, run, |l| l.created_at);
-        format!(
-            "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
-            T::COLUMNS,
-            standing_of(runs.into_iter().map(rows)),
-            exact(f, page)
-        )
+    let (page, ids) = match order {
+        Order::Created(page) => (page, None),
+        Order::Asked => (
+            None,
+            Some(join(locs.iter().map(|l| format!("unhex('{}')", l.idp)))),
+        ),
     };
-    locs.chunks(usize::from(TERMS)).map(read).collect()
+    let mut locs: Vec<&Loc> = locs.iter().collect();
+    locs.sort_by(|a, b| a.place().cmp(&b.place()));
+    let runs = by_month(&locs, run, |l| l.created_at);
+    let runs = runs.into_iter().map(rows);
+    bodies_of::<T>(runs, &format!("{}{words}", exact(f, page)), ids, room)
+}
+
+/// The last one of `rows`, all that a statement of `bodies_of` gives, when it found others that have no room.
+fn last_with_room<T: Item>(rows: &[T]) -> Option<&T> {
+    let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    rows.last().filter(|last| last.found() > n)
 }
 
 /// The bodies of several statements in page order, each once: the rows of one group can be in two statements.
@@ -2561,17 +2647,34 @@ mod tests {
                     kind: 30_023,
                     created_at: month(i % months),
                     pk: format!("{i:016x}"),
-                    idp: format!("{i:064x}"),
+                    idp: format!("{i:016x}{i:048x}"),
                 })
                 .collect();
             let f = Filter {
                 kinds: (30_000..31_000).collect(),
                 ..tagged(vec!["x".to_owned()])
             };
-            let reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            let mut reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            // by arrival: the prefixes of `by_arrival`, and the ids of the coordinates of a filter
+            let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
+            let of_arrival = |l: Loc| Loc {
+                pk: l.pk[8..].to_owned(),
+                idp: prefix(&l.idp),
+                ..l
+            };
+            let locs: Vec<Loc> = locs.into_iter().map(of_arrival).collect();
+            let ids = Member::Ids(&ids);
+            reads.push(body_read::<Body>(
+                &f,
+                Order::Asked,
+                "",
+                (&locs, RUN),
+                &ids,
+                1,
+            ));
             let bytes: Vec<usize> = reads.iter().map(String::len).collect();
             assert!(
-                bytes.len() == 1 && bytes[0] < FIELD_BYTES - 4_096,
+                bytes.len() == 2 && bytes.iter().all(|n| *n < FIELD_BYTES - 4_096),
                 "{months}: {bytes:?}"
             );
         }

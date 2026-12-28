@@ -22,6 +22,7 @@ pub mod live;
 mod marks;
 pub mod meta;
 pub mod missing;
+mod names;
 mod party;
 pub mod plan;
 mod presence;
@@ -85,6 +86,7 @@ pub use prunes::open_prune;
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
 pub use sightings::sightings;
 pub use so_far::KindsSoFar;
+pub use untagged::Lacks;
 
 use filter::invalid;
 use kept::Kept;
