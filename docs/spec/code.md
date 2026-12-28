@@ -1166,7 +1166,17 @@ Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day
 
 `errors` shows what the design of a failed call rests on: a write that fails is told once to each folder that was open before it, never to one that was opened later, and the call waits for a disk that hangs (`dm-flakey`, a suspended device).
 
-Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12: RESULTS
+Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form in a run of its own, by the scripts from which this test was made; cuts, and in how many of them a row of an acknowledged epoch was gone:
+
+| Form | ext4 | XFS |
+|---|---|---|
+| `once` | 52, 0 | 52, 0 |
+| `live` | 42, 0 (in 36 before the journal was sent again) | 42, 0 (36) |
+| `replace` | 35, 0 | 35, 0 |
+| `merges` | 28, 0 | 28, 0 |
+| `merges-bare` | 4, 4 | 4, 2 |
+| `none` | 13, 11 | 13, 13 |
+| `each`, before ClickHouse synced its merges | 22, 9: the locators and the tables of the views | 22, 6 |
 
 <a id="acceptance"></a>
 ### Acceptance checks
