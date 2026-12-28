@@ -214,30 +214,33 @@ impl Turn {
         self.opened = true;
         let reached = |url: &RelayUrl| self.table.reached(url);
         let before: Vec<i64> = self.urls.iter().map(reached).collect();
-        let mut open = pin!(open);
         let mut late = None;
         let mut is_late = false;
         let any =
             |waits: fn(&Table, &RelayUrl) -> bool| self.urls.iter().any(|u| waits(&self.table, u));
-        // The table marks the wait in the poll in which the dial comes to it.
-        let done = poll_fn(|cx| {
-            if let Poll::Ready(done) = open.as_mut().poll(cx) {
-                return Poll::Ready(Some(done));
-            }
-            if any(Table::holding) {
-                return Poll::Ready(None);
-            }
-            let Some(until) = self.until.filter(|_| any(Table::in_line)) else {
-                return Poll::Pending;
-            };
-            let left = || self.clock.sleep(until.saturating_sub(self.clock.now()));
-            is_late = late.get_or_insert_with(left).as_mut().poll(cx).is_ready();
-            match is_late {
-                true => Poll::Ready(None),
-                false => Poll::Pending,
-            }
-        })
-        .await;
+        let done = {
+            // It ends with this block: until then the table counts the connection of a dial that waits.
+            let mut open = pin!(open);
+            // The table marks the wait in the poll in which the dial comes to it.
+            poll_fn(|cx| {
+                if let Poll::Ready(done) = open.as_mut().poll(cx) {
+                    return Poll::Ready(Some(done));
+                }
+                if any(Table::holding) {
+                    return Poll::Ready(None);
+                }
+                let Some(until) = self.until.filter(|_| any(Table::in_line)) else {
+                    return Poll::Pending;
+                };
+                let left = || self.clock.sleep(until.saturating_sub(self.clock.now()));
+                is_late = late.get_or_insert_with(left).as_mut().poll(cx).is_ready();
+                match is_late {
+                    true => Poll::Ready(None),
+                    false => Poll::Pending,
+                }
+            })
+            .await
+        };
         if done.is_some() || is_late {
             let urls = self.urls.iter().zip(before);
             let lost = urls.filter(|(url, before)| reached(url) == *before);
