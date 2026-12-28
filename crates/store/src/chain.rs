@@ -32,7 +32,7 @@ use crate::writer::{
 /// The cold quota of a writer without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
-const RETRY_FIRST: Duration = Duration::from_millis(100);
+pub(crate) const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// One row for the open epoch, or the watermark of the producer.
@@ -339,7 +339,7 @@ async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Er
 }
 
 /// The wait before the next try of what failed with `e`; an error that a retry cannot clear comes back at once.
-async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(), Error> {
+pub(crate) async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(), Error> {
     match e {
         Error::CollectLocked
         | Error::CollectFenced

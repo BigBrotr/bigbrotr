@@ -2347,14 +2347,36 @@ async fn open_numbers_of_both_lanes() {
     let unsynced = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (1, 0, 1, 20796, true, '')";
     a.postgres().batch_execute(unsynced).await.unwrap();
     let target = target(&a).await;
-    // With no collect these rows can be the only ones after a stop of the host, so no backup of them is a whole one.
+    // These rows can be the only ones after a stop of the host, and only collect writes them again.
     let refused = run(a.store(), &target, plan(start())).await.unwrap_err();
     let Error::BackupRefused { fix, .. } = &refused else {
         panic!("{refused}");
     };
     assert_eq!(fix, "docker compose up -d --no-recreate collect");
+    // Collect holds its lock before it has written them again, so a backup waits until they have left the journal.
     let collect = a.store().collect_lock().await.unwrap();
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    a.postgres().batch_execute("SELECT 1").await.unwrap();
+    let session = super::doctor::pg_session(&a).await;
+    let asks = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
+                AND query LIKE 'SELECT min(epoch), coalesce(sum(octet_length(whole))%')";
+    let asked = async {
+        while !session
+            .query_one(asks, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut waits = std::pin::pin!(run(a.store(), &target, plan(start())));
+    tokio::select! {
+        r = &mut waits => panic!("a backup with an epoch in the journal: {r:?}"),
+        () = asked => {}
+    }
+    let written_again = "DELETE FROM live_journal";
+    session.batch_execute(written_again).await.unwrap();
+    let backup = waits.await.unwrap();
     drop(collect);
 
     let b = TempDb::unmigrated().await;

@@ -132,7 +132,7 @@ impl Coordination {
     }
 }
 
-async fn unsynced(c: &impl GenericClient) -> Result<Unsynced, Error> {
+pub(crate) async fn unsynced(c: &impl GenericClient) -> Result<Unsynced, Error> {
     let at = "read what waits for a sync of the disk";
     let sql = "SELECT min(epoch), coalesce(sum(octet_length(whole)), 0)::bigint FROM live_journal";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;

@@ -556,6 +556,8 @@ async fn act(
         let other = refuse_same_file_system(store).await;
         refused(store, job::BACKUP_RUN, other).await?;
     }
+    let whole = sent_again(store.postgres()).await;
+    refused(store, job::BACKUP_RUN, whole).await?;
     let mut dates = Dates::of(store, run.at, run.keep_days).await?;
     let lock = Lock::take(
         store,
@@ -762,14 +764,6 @@ impl Lock {
             return Err(Error::BackupRefused {
                 reason: restore::stopped(&id),
                 fix: restore::AGAIN.to_owned(),
-            });
-        }
-        if unsent(pg).await? {
-            return Err(Error::BackupRefused {
-                reason: "collect has stopped with events that only PostgreSQL has for certain: its next start writes \
-                         them to ClickHouse again"
-                    .to_owned(),
-                fix: "docker compose up -d --no-recreate collect".to_owned(),
             });
         }
         // A running row whose lock nobody held belongs to a dead process.
@@ -1237,16 +1231,51 @@ async fn backup(
     Ok((doc, existing))
 }
 
-/// Whether the journal of live holds an epoch and no collect runs, which would send it again before anything else: a
-/// stop of the host can have taken its rows from ClickHouse.
-async fn unsent(pg: &tokio_postgres::Client) -> Result<bool, Error> {
-    Ok(!lock::held(pg, &Key::COLLECT).await? && !live_journal::list(pg).await?.is_empty())
+/// Returns when each epoch that the journal of live holds now has left it. A stop of the host can have taken their rows from
+/// ClickHouse, and collect, which alone writes them again, holds its lock long before it has done so; a copy of `batch` made
+/// meanwhile would say for good that the record has them. Refused with no collect, and after `SENT_AGAIN`.
+async fn sent_again(pg: &tokio_postgres::Client) -> Result<(), Error> {
+    let started = Instant::now();
+    let held = live_journal::list(pg).await?;
+    let Some(last) = held.last().map(|h| h.epoch) else {
+        return Ok(());
+    };
+    loop {
+        let oldest = live_journal::unsynced(pg).await?.oldest;
+        // Later epochs have higher numbers.
+        if oldest.is_none_or(|n| u64::try_from(n).is_ok_and(|n| n > last)) {
+            return Ok(());
+        }
+        if !lock::held(pg, &Key::COLLECT).await? {
+            return Err(Error::BackupRefused {
+                reason: "collect has stopped with events that only PostgreSQL has for certain: its next start writes \
+                         them to ClickHouse again"
+                    .to_owned(),
+                fix: "docker compose up -d --no-recreate collect".to_owned(),
+            });
+        }
+        if started.elapsed() >= SENT_AGAIN {
+            return Err(Error::BackupRefused {
+                reason: format!(
+                    "collect has not put every event of before on the disk of ClickHouse after {} s: it writes them \
+                     again after a stop of the host, or the disk is slow",
+                    SENT_AGAIN.as_secs()
+                ),
+                fix: "run the same command again when bigbrotr status shows no problem of the disk"
+                    .to_owned(),
+            });
+        }
+        tokio::time::sleep(DRAIN_POLL).await;
+    }
 }
+
+/// The longest wait for live to put its epochs on the disk (start value): six times what its journal holds on a good disk.
+const SENT_AGAIN: Duration = Duration::from_secs(60);
 
 /// The PostgreSQL tables that no backup holds. `part_snapshot`: its block ranges are those of this ClickHouse, and
 /// `RESTORE` gives each part new block numbers, so on another host `doctor` would take every range for a lost part.
-/// `live_journal`: what a sync of this disk has not covered yet; the pieces of the backup have those rows, as no backup
-/// starts while a stop can have taken them (`unsent`).
+/// `live_journal`: what a sync of this disk has not covered yet; the pieces of the backup have those rows, as each backup
+/// waits until collect has written what a stop can have taken (`sent_again`).
 const NOT_COPIED: [&str; 2] = ["part_snapshot", "live_journal"];
 
 /// The text of a table that goes into one part of its file (start value). maintain, whose part of the memory is 64 MiB,

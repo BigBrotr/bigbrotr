@@ -389,6 +389,48 @@ async fn rows_and_batches() {
     assert_eq!(broken(&db).await, []);
 }
 
+// Property: a block that a failed call can have taken rows of goes out again in the same run, whole, with the copies of its
+// relays and under its number, before it is acknowledged; its bodies count as new. Source of truth: the raw copies in
+// ClickHouse, `batch` by SQL, and the calls that this test answers.
+#[tokio::test]
+async fn a_failed_sync_sends_the_block_again() {
+    let mut db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let mut answers = [Err("a test disk that fails".to_owned()), Ok(())].into_iter();
+    db.sync_with(move || answers.next().unwrap());
+    let written = [
+        "events",
+        "by_arrival",
+        "sightings",
+        "id_index",
+        "by_time",
+        "by_author",
+    ];
+    for table in written.iter().chain(&["relays"]) {
+        let stop = format!("SYSTEM STOP MERGES {table}");
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let run = import(&db, db.store()).await;
+    let ack = run.block(block(&synthetic(5), relay), |_| Checkpoint::new());
+    let ack = ack.await.unwrap();
+    assert_eq!((ack.new, ack.known), (5, 0));
+    for table in written {
+        let copies = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
+        assert_eq!(copies, 10, "{table}");
+    }
+    let copies = format!("SELECT count() FROM relays WHERE id = {}", relay.0);
+    assert_eq!(ch_count(&db, &copies).await, 2);
+    let one = "SELECT uniqExact(epoch) FROM by_arrival";
+    assert_eq!(ch_count(&db, one).await, 1);
+    let batches: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(batches, 1);
+}
+
 // Property: the checkpoint of a block is made from what the block wrote, and holds it when the block is acknowledged; the
 // keys of `note` stay beside it. Bodies of new ids are counted by level, and one that replaces a poorer row is richer.
 // Each richer row of a kind whose table was rebuilt after a level raise adds 1 to `late` of that mark, in the

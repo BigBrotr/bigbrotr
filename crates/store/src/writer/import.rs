@@ -21,9 +21,9 @@ use super::{
     level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::calendar::day;
-use crate::chain::{Clock, Wall};
+use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
-use crate::disk_sync::DiskSync;
+use crate::disk_sync::{DiskSync, Since};
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -140,6 +140,7 @@ pub struct Turn<'a> {
     _gate: RwLockReadGuard<'a, ()>,
 }
 
+#[derive(Default)]
 struct Copied {
     relays: HashSet<u32>,
     hosts: HashSet<u32>,
@@ -409,7 +410,7 @@ impl ImportWriter {
         mut epoch: Epoch,
         checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
     ) -> Result<BlockAck, Error> {
-        let since = self.disk.since();
+        let mut since = self.disk.since();
         // Before the number is taken: while it is open, the walk by arrival ends below it.
         self.copy_registry(&epoch).await?;
         let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
@@ -434,24 +435,20 @@ impl ImportWriter {
             s.src = self.run.get();
         }
         let epoch = &epoch;
+        let mut wait = RETRY_FIRST;
+        // ClickHouse still shows the rows that a failed call lost, so a next run would find these bodies stored: the block
+        // goes out again here, whole and under its number, until a call ends well.
+        while let Err(e) = self.send(epoch, since).await {
+            match e {
+                Error::DiskSync { .. } => again(e, epoch.number, &mut wait).await?,
+                e => return Err(e),
+            }
+            since = self.disk.since();
+            *self.copied.lock().await = Copied::default();
+            self.copy_registry(epoch).await?;
+        }
         // No body of it came `Unsure`: the import read its keys.
         let found = &Found::new();
-        self.insert("by_arrival", &by_arrival_rows(epoch, found))
-            .await?;
-        let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
-        self.insert_refs("events", &bodies).await?;
-        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
-        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
-        tokio::try_join!(
-            self.insert_refs("sightings", &sightings),
-            self.insert("id_index", &id_index),
-            self.insert("tags", &tags),
-            self.insert("by_time", &by_time),
-            self.insert("by_author", &by_author),
-        )?;
-        // Blocks beside each other that end together share one call.
-        self.disk.sync(since).await?;
         let rows = epoch.rows(found);
         let ack = BlockAck {
             epoch: epoch.number,
@@ -460,7 +457,7 @@ impl ImportWriter {
             new_meta: epoch.new_at(Level::Meta),
             richer,
             known: count(keys.len()) - new - richer,
-            sightings: count(sightings.len()),
+            sightings: count(epoch.sightings.len()),
         };
         // An object of JSON values always serializes.
         let checkpoint = serde_json::to_string(&checkpoint(&ack)).unwrap_or_default();
@@ -477,6 +474,27 @@ impl ImportWriter {
             "import block acknowledged"
         );
         Ok(ack)
+    }
+
+    /// The rows of `epoch` in the order of the chain, then the call that covers them and what was written since `since`.
+    async fn send(&self, epoch: &Epoch, since: Since) -> Result<(), Error> {
+        let found = &Found::new();
+        self.insert("by_arrival", &by_arrival_rows(epoch, found))
+            .await?;
+        let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
+        self.insert_refs("events", &bodies).await?;
+        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
+        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
+        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
+        tokio::try_join!(
+            self.insert_refs("sightings", &sightings),
+            self.insert("id_index", &id_index),
+            self.insert("tags", &tags),
+            self.insert("by_time", &by_time),
+            self.insert("by_author", &by_author),
+        )?;
+        // Blocks beside each other that end together share one call.
+        self.disk.sync(since).await
     }
 
     /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.
