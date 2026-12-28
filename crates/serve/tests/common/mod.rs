@@ -4,8 +4,9 @@
 #[path = "../../../bigbrotr/tests/common/schema.rs"]
 pub(crate) mod schema;
 
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Level;
@@ -488,4 +489,32 @@ pub(crate) async fn asked(addr: SocketAddr, target: &str, secret: &str) -> Answe
 
 pub(crate) async fn get(addr: SocketAddr, target: &str) -> Answer {
     send(addr, "GET", target, &[], "").await
+}
+
+/// Every log line of the process as JSON text, at every level: one subscriber for the binary, because tracing asks
+/// each callsite once which subscriber wants it.
+#[allow(dead_code)]
+pub(crate) fn log() -> Arc<Mutex<Vec<u8>>> {
+    #[derive(Clone)]
+    struct Lines(Arc<Mutex<Vec<u8>>>);
+    impl Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    Arc::clone(LOG.get_or_init(|| {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let writer = Lines(Arc::clone(&lines));
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .init();
+        lines
+    }))
 }

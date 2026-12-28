@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
@@ -27,7 +26,7 @@ use tokio::net::TcpStream;
 
 use crate::api::{answer, in_time};
 use crate::common::{
-    ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, private, query_of, send, start,
+    ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, log, private, query_of, send, start,
 };
 use crate::record::whole::Whole as _;
 
@@ -531,33 +530,6 @@ async fn etag_304() {
     );
     let head = send(addr, "HEAD", "/v1/probe/nothing", &[], "").await;
     assert_eq!((head.status, head.body.len()), (404, 0));
-}
-
-/// Every log line of the process as JSON text, at every level: one subscriber for the binary, because tracing asks
-/// each callsite once which subscriber wants it.
-pub(crate) fn log() -> Arc<Mutex<Vec<u8>>> {
-    #[derive(Clone)]
-    struct Lines(Arc<Mutex<Vec<u8>>>);
-    impl Write for Lines {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
-    Arc::clone(LOG.get_or_init(|| {
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let writer = Lines(Arc::clone(&lines));
-        tracing_subscriber::fmt()
-            .json()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .init();
-        lines
-    }))
 }
 
 // Property: a request leaves one line with its method, the template of its route, its status and its id, and no line
