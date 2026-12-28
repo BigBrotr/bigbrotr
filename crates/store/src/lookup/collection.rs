@@ -50,9 +50,24 @@ impl Default for Collections {
 impl Collections {
     /// The `collection` of the relay with the number `relay`, and the paths that its document adds to `missing`.
     pub(super) fn object(&self, relay: u32) -> (Collection, Vec<(String, MissingWord)>) {
-        let missing = self.missing.iter();
-        let missing = missing.map(|(field, word)| (format!("collection.{field}"), *word));
-        (self.of(relay).clone(), missing.collect())
+        let of = self.of(relay);
+        let missing = self.missing(of);
+        let missing = missing.map(|(field, word)| (format!("collection.{field}"), word));
+        (of.clone(), missing.collect())
+    }
+
+    /// The fields of `of` that are missing for a known cause: those of every relay, and its removals when no audit
+    /// compared it.
+    fn missing(&self, of: &Collection) -> impl Iterator<Item = (&'static str, MissingWord)> {
+        let removals = ("removals", MissingWord::NotAudited);
+        let known = |(field, _): &(&str, MissingWord)| *field == removals.0;
+        let is_known = of.removals.is_some() || self.missing.iter().any(known);
+        let own = (!is_known).then_some(removals);
+        let deleted = of.removals.as_ref().map(|removals| removals.deleted);
+        let is_there = move |(field, _): &(&str, MissingWord)| {
+            deleted == Some(None) || *field != "removals.deleted"
+        };
+        self.missing.iter().copied().filter(is_there).chain(own)
     }
 
     /// Fills the fields of the record of `item`, the item of the relay with the number `relay`.
@@ -62,11 +77,9 @@ impl Collections {
         item.seen_on_no_other.clone_from(&of.seen_on_no_other);
         item.removals.clone_from(&of.removals);
         item.history.clone_from(&of.history);
-        let missing = self
-            .missing
-            .iter()
-            .filter(|(field, _)| !matches!(*field, "days" | "arrived_first"));
-        let missing = missing.map(|(field, word)| ((*field).to_owned(), *word));
+        let missing = self.missing(of);
+        let missing = missing.filter(|(field, _)| !matches!(*field, "days" | "arrived_first"));
+        let missing = missing.map(|(field, word)| (field.to_owned(), word));
         item.missing.0.extend(missing);
     }
 
