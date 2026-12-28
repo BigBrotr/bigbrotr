@@ -4067,7 +4067,7 @@ async fn deletions_have_the_coverage_of_their_months() {
     let one = whole(&db, &q, "deletions --month 2026-11").await;
     let of = &one["coverage"][0];
     let line = format!(
-        " · relays covered {} of {} · ",
+        " · relays covered {} of {} in 2026-11 · ",
         of["relays_covered"], of["relays_collected"]
     );
     assert!(one["cite"].as_str().unwrap().contains(&line), "{one}");

@@ -19,7 +19,8 @@ const RAW: [&str; 7] = [
 ];
 
 // Property (`web::no_chart_reads_raw_events`): on a record with complete days, the pages of the network read no table with
-// a row for each event, nor its marks; the page of an author reads them as often as the documents of the author and of its latest events do
+// a row for each event, nor its marks, but the list of the cited events, which reads those that it shows by their keys; the
+// page of an author reads them as often as the documents of the author and of its latest events do
 // (docs/spec/web.md#author), so no part of it has a read of its own; and no page sends more statements than its number
 // here. Source of truth: the statements that ClickHouse logged for each page and for the two documents, with the tables
 // that each of them read.
@@ -59,7 +60,7 @@ async fn no_chart_reads_raw_events() {
         // six of them are the runs of the questions that a job counts by the month, and three say why a question has no
         // number: the levels of the periods, the first start of collect, and which of these questions have an item
         ("/stats", 13),
-        ("/stats/summary", 4),
+        ("/stats/summary", 5),
         ("/kinds", 26),
         ("/kinds/1", 30),
         ("/stats/authors", 17),
@@ -68,6 +69,10 @@ async fn no_chart_reads_raw_events() {
         ("/stats/replication?compare=previous", 26),
         ("/stats/delay", 10),
         ("/stats/deletions?compare=previous", 20),
+        ("/stats/zaps", 4),
+        ("/stats/zaps?target_type=p", 8),
+        ("/stats/cited", 9),
+        ("/rank", 0),
         ("/stats/overlap", 21),
         ("/stats/arrival-spread", 10),
         ("/stats/spot-checks", 4),
@@ -112,10 +117,11 @@ async fn no_chart_reads_raw_events() {
     assert!(!of_documents.is_empty());
     for (door, _) in doors.iter().filter(|(door, _)| !door.starts_with("/v1/")) {
         let raw = raw_at(door);
-        let wanted = if *door == author {
-            of_documents.len()
-        } else {
-            0
+        let wanted = match *door {
+            door if door == author => of_documents.len(),
+            // the place of each event of the list by its id, and then the events by their whole keys
+            "/stats/cited" => 2,
+            _ => 0,
         };
         assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");
     }

@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block main %}
+<nav class="back" aria-label="Where this page is">{% if let Some(index) = index %}<a href="{{ index }}">Statistics</a> › <a href="{{ index }}#money">Money and graph</a>{% else %}Statistics › Money and graph{% endif %}</nav>
+{{ title }}
+{%- for notice in notices %}
+{{ notice }}
+{%- endfor %}
+{%- if let Some(over) = over %}
+<dl class="facts"><dt>insert day</dt><dd><span class="d nowrap">{{ over.as_of }}</span></dd><dt>keys</dt><dd>{{ fmt::number(over.nodes) }}</dd><dt>follows</dt><dd>{{ fmt::number(over.edges) }}</dd><dt>need</dt><dd>{{ fmt::bytes(over.need_bytes) }}<span class="note">the graph in memory</span></dd><dt>bound</dt><dd>{{ fmt::bytes(over.bound_bytes) }}<span class="note">a sixteenth of the memory of the installation</span></dd></dl>
+{%- endif %}
+{%- if let Some(last) = last %}
+<p class="say">The last run: {{ fmt::number(last.run) }}, of the insert day <span class="d nowrap">{{ last.as_of }}</span>, {{ fmt::number(last.passes) }} passes, {% if last.converged %}converged{% else %}not converged{% endif %}.{% if last.converged && address.has("from") %} It has <a href="{{ PATH }}">the ranking of the seeds</a>.{% endif %}</p>
+{%- endif %}
+{%- if let Some(run) = run %}
+{%- let doc = run.doc %}
+<p class="say">{{ OPINION[0] }}{{ page.context.kind_link(FOLLOWS) }}{{ OPINION[1] }}</p>
+<section class="block" id="run" aria-labelledby="h-run">
+  <div class="head"><h2 id="h-run">Run {{ fmt::number(doc.run) }}</h2><span class="aside">counted to <span class="d nowrap">{{ doc.as_of }}</span></span></div>
+  <dl class="facts"><dt>{% if doc.seeds.len() == 1 %}seed{% else %}{{ fmt::number(doc.seeds.len()) }} seeds{% endif %}</dt><dd><ul>
+  {%- for seed in run.seeds -%}
+  <li><a href="/authors/{{ seed.npub }}">{{ seed.npub }}</a>{% if let Some(name) = seed.name %} <span class="words" lang="">{{ name }}</span>{% endif %}</li>
+  {%- endfor -%}
+  </ul>{% if run.more > 0 %}<span class="note">and {{ fmt::number(run.more) }} more, in the JSON</span>{% endif %}</dd>
+  <dt>keys in the graph</dt><dd>{{ fmt::number(doc.nodes) }}<span class="note">{{ fmt::number(doc.listed) }} with a stored follow list, {{ fmt::number(doc.dangling) }} with no follow that is known here</span></dd>
+  <dt>follows</dt><dd>{{ fmt::number(doc.edges) }}</dd>
+  <dt>lists older than one year</dt><dd>{{ fmt::number(doc.aged_lists) }}<span class="note">{{ self.part(*doc.aged_lists, *doc.listed) }} of the stored lists</span></dd>
+  <dt>over a key at random</dt><dd>{{ fmt::number(doc.floor) }}<span class="note">keys with a larger score than one picked at random</span></dd></dl>
+  <details class="fold"><summary>How the run ended</summary><div class="fold-b"><dl class="facts"><dt>passes</dt><dd>{{ fmt::number(doc.passes) }}<span class="note">{% if doc.converged %}converged{% else %}not converged{% endif %}</span></dd><dt>last change</dt><dd><span class="d">{{ self.small(doc.l1) }}</span><span class="note">the sum of the changes of every score in the last pass</span></dd><dt>largest score</dt><dd><span class="d">{{ self.score(doc.max_score) }}</span></dd><dt>started</dt><dd>{{ self.at(doc.started_ms) }}</dd><dt>ended</dt><dd>{{ self.at(doc.ended_ms) }}</dd><dt>algorithm</dt><dd>{{ fmt::number(doc.algorithm) }}</dd><dt>hash of the seeds</dt><dd>{{ doc.seeds_hash }}</dd></dl></div></details>
+</section>
+{%- if let (Some(key), Some(goes)) = (doc.service_key.as_ref(), nip85) %}
+<section class="block" id="nip85" aria-labelledby="h-nip85">
+  <div class="head"><h2 id="h-nip85">NIP-85 assertions</h2></div>
+  <dl class="facts"><dt>service key</dt><dd>{{ key }}</dd><dt>where they go</dt><dd>{{ goes }}</dd><dt>stored assertions</dt><dd>{{ fmt::number(doc.floor) }}<span class="note">one for each key with a larger score than one picked at random</span></dd></dl>
+</section>
+{%- endif %}
+{%- endif %}
+{%- if let Some(estimate) = estimate %}
+{%- let doc = estimate.doc %}
+<section class="block" id="keys" aria-labelledby="h-keys">
+  <div class="head"><h2 id="h-keys">From another key</h2><span class="aside">estimate by {{ fmt::number(doc.walks) }} walks</span></div>
+  <p class="say">The point of view of {% if let Some(from) = estimate.from %}<a class="d" href="{{ from.path() }}">{{ from.short() }}</a>{% endif %}, over the graph of run {{ fmt::number(doc.run.run) }}: {{ fmt::number(doc.run.nodes) }} keys, counted to <span class="d nowrap">{{ doc.run.as_of }}</span>. It is not <a href="{{ PATH }}">the ranking of the seeds</a>.</p>
+{%- else if run.is_some() %}
+<section class="block" id="keys" aria-labelledby="h-keys">
+  <div class="head"><h2 id="h-keys">Keys by position</h2></div>
+  {{ choices }}
+{%- endif %}
+{%- if run.is_some() || estimate.is_some() %}
+  {%- if keys.is_empty() %}
+  <p class="say">No key of the run has this rank.</p>
+  {%- else %}
+  <table class="tbl rows mid"><thead><tr><th class="num">Position</th><th class="num">Rank</th><th>Key</th><th>Name, as its holder wrote it</th><th class="num">Score</th>{% if estimate.is_none() %}<th class="num">Followers</th>{% endif %}</tr></thead><tbody>
+  {%- for key in keys -%}
+  <tr><td class="num" data-k="position">{{ fmt::number(key.position) }}</td><td class="num" data-k="rank">{{ fmt::number(key.rank) }}</td><td class="lead">{% if let Some(person) = key.person %}<a class="d" href="{{ person.path() }}">{{ person.short() }}</a>{% endif %}</td><td class="w"><span class="say">{% if let Some(name) = key.name %}<span lang="">{{ name }}</span>{% endif %}</span></td><td class="num" data-k="score">{{ key.score }}</td>{% if let Some(n) = key.followers %}<td class="num" data-k="followers">{{ n }}</td>{% endif %}</tr>
+  {%- endfor -%}
+  </tbody></table>
+  {%- endif %}
+  {%- for why in unknown %}
+  <p class="cap">{{ why }}</p>
+  {%- endfor %}
+  {%- if next.is_some() || self.first().is_some() %}
+  <div class="pager"><span>{{ fmt::number(keys.len()) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}</span><span class="pager-r">{% if let Some(first) = self.first() %}<a class="btn" href="{{ first }}">First page</a>{% endif %}{% if let Some(next) = next %}<a class="btn" href="{{ next }}">Next page</a>{% endif %}</span></div>
+  {%- endif %}
+</section>
+{%- endif %}
+{%- if has_forms %}
+<div class="grid">
+<section class="block c-6" id="find" aria-labelledby="h-find"><div class="head"><h2 id="h-find">The place of one key</h2></div><form class="form" action="{{ PATH }}" method="get">{{ find }}<div class="f go"><button class="btn primary">Find</button></div></form></section>
+<section class="block c-6" id="from" aria-labelledby="h-from"><div class="head"><h2 id="h-from">The ranking from another key</h2></div><form class="form" action="{{ PATH }}" method="get">{{ from }}<div class="f go"><button class="btn primary">Estimate</button></div></form></section>
+</div>
+{%- endif %}
+{% endblock %}

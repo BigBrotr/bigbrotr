@@ -6,6 +6,7 @@
 mod arrival_spread;
 mod author_volume;
 mod authors;
+mod cited;
 mod count;
 mod delay;
 mod deletion_compliance;
@@ -28,6 +29,7 @@ mod selective_absence;
 mod spot_checks;
 mod summary;
 mod table;
+mod zaps;
 
 use std::time::SystemTime;
 
@@ -81,6 +83,8 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<replication::OnRelays>(pages);
     let pages = of::<delay::Delays>(pages);
     let pages = of::<deletions::Requests>(pages);
+    let pages = of::<zaps::Amounts>(pages);
+    let pages = of::<cited::Cited>(pages);
     let pages = of::<overlap::Pairs>(pages);
     let pages = of::<arrival_spread::Spread>(pages);
     let pages = of::<spot_checks::Answers>(pages);
@@ -719,6 +723,16 @@ fn related(name: &str) -> &'static [Go] {
             Go::Question("deletion_compliance"),
             Go::Question("no_holder_left"),
             Go::Question("events"),
+        ],
+        "zaps" => &[
+            Go::Question("cited"),
+            Go::Question("authors"),
+            Go::Question("events"),
+        ],
+        "cited" => &[
+            Go::Question("zaps"),
+            Go::Question("events"),
+            Go::Page("/rank", "Which keys do the seeds trust?"),
         ],
         _ => &[],
     }

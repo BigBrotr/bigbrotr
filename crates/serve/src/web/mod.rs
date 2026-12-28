@@ -32,6 +32,7 @@ mod movement;
 mod page;
 mod person;
 mod question;
+mod rank;
 mod reference;
 mod relay;
 mod relay_cells;
@@ -65,6 +66,7 @@ pub fn pages() -> Pages {
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
         .public(relays::PATH, get(relays::relays))
+        .public(rank::PATH, get(rank::rank))
         .public(compare::PATH, get(compare::compare))
         .public(relay_page::PATH, get(relay_page::relay))
         .public(coverage::PATH, get(coverage::coverage))

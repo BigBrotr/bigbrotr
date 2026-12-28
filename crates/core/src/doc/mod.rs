@@ -61,7 +61,7 @@ pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
     DeclaredRelay, DeclaredRelayFields, DeletionRequest, DeletionRequests, DeletionTarget,
     FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError, OutboxReason, Profile,
-    RankState, RelaysPerEvent,
+    RankState, RelaysPerEvent, declared,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
@@ -73,7 +73,7 @@ pub use coverage::{
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, slug, thousands,
+    METHODS, Question, Rebuilding, Source, sats, slug, thousands,
 };
 
 pub use event::{
