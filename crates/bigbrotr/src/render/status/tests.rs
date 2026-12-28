@@ -5,11 +5,13 @@
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NetworkPace,
-    NextJob, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
+    NextJob, OpenPrune, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings,
+    StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::pg::rows::job::TargetRoom;
+use bigbrotr_store::pg::rows::seen::Seen;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -471,7 +473,28 @@ pub(super) fn a_prune_runs() -> StatusDoc {
     let mut doc = first_screen();
     waits(&mut doc.roles.collect);
     doc.verdict = prune_verdict();
+    doc.prune = Some(OpenPrune {
+        what: "author".to_owned(),
+        started_ms: doc.as_of_ms - 40_000,
+    });
     doc
+}
+
+// Property: the line of an action of `prune` that has not ended says what ends it when it stopped in the middle: maintain,
+// and where no maintain runs its start or the next prune. Source of truth: docs/spec/data.md#stays-removed.
+#[test]
+fn what_ends_a_stopped_prune() {
+    let mut doc = a_prune_runs();
+    let line = "if it stopped, maintain ends it in minutes when nothing holds it up";
+    assert!(status(&doc, &PIPE).contains(line));
+    for state in [RoleState::Stopped, RoleState::Stale] {
+        doc.roles.maintain.as_mut().unwrap().state = state;
+        let text = status(&doc, &PIPE);
+        let line = "if it stopped, a start of maintain or the next prune ends it";
+        assert!(text.contains(line), "{text}");
+    }
+    doc.prune = None;
+    assert!(!status(&doc, &PIPE).contains("if it stopped"));
 }
 
 /// The memory of history is full, and a history whose collect is late.
@@ -492,6 +515,14 @@ fn first_history() -> HistoryDoc {
     doc.credit_bytes = doc.credit_cap_bytes;
     let c = doc.collect.as_mut().unwrap();
     (c.relays.history_done, c.history.days_left) = (0, None);
+    doc
+}
+
+/// History in the first minute, before the first probe of a relay.
+fn no_relay_asked() -> HistoryDoc {
+    let mut doc = first_history();
+    doc.collect.as_mut().unwrap().relays.history = 0;
+    (doc.months, doc.months_done) = (Some(0), Some(0));
     doc
 }
 
@@ -909,6 +940,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, typed, doc) in [
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
+        ("status/history-no-relay", "", no_relay_asked()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -1850,6 +1882,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
 /// The first screen of an installation that names no relay, an hour after its third import.
 fn only_imports() -> StatusDoc {
     let (mut doc, ..) = monitor(false);
+    (doc.runs_census, doc.roles.census) = (false, None);
     doc.imported = Some(Imported {
         import_id: 3,
         source: "export:Alice \u{202e}archive".to_owned(),
@@ -1969,6 +2002,44 @@ fn no_collect_is_to_run() {
     }
 }
 
+// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of
+// relays, and never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the
+// row written here.
+#[test]
+fn stored_with_no_relay_written_down() {
+    let of = |provenance: bool, relays: i32| {
+        let mut limits = derived().limits();
+        limits.records_relays = provenance;
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.seen = Some(Seen {
+            events: 38_151,
+            relays,
+            since: at(NOW - 3_600_000),
+            ins: i32::try_from(NOW / 86_400_000).unwrap(),
+            events_ins: 38_151,
+            events_before: 0,
+        });
+        rows.stored = Some(38_151);
+        let doc = build(&rows, &limits, NOW).unwrap().doc;
+        (status(&doc, &PIPE), doc.seen.unwrap().relays)
+    };
+    let (text, relays) = of(false, 0);
+    assert_eq!(relays, None);
+    let stored = lines_of(&text, "stored\t");
+    assert!(
+        !stored.is_empty() && !stored.concat().contains("relay"),
+        "{text}"
+    );
+    let (text, relays) = of(true, 5);
+    assert_eq!(relays, Some(5));
+    assert!(
+        lines_of(&text, "stored\t")
+            .concat()
+            .contains("events on 5 relays"),
+        "{text}"
+    );
+}
+
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.
 // Source of truth: the counts of the documents, and the nouns written here.
 #[test]
@@ -1996,7 +2067,7 @@ fn a_record_of_one_relay() {
         text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
-    assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");
+    assert!(text.contains("\nhistory   no relay asked\n"), "{text}");
 
     let mut none = census_doc();
     let r = &mut none.registry;
@@ -2069,6 +2140,32 @@ fn each_hold_has_its_fix() {
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
             "{row:?}"
         );
+    }
+}
+
+// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
+// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
+// docs/spec/cli.md#status, the first minute.
+#[test]
+fn history_of_no_relay_says_why() {
+    let mut doc = no_relay_asked();
+    for (asks, sentence) in [
+        (
+            true,
+            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        for style in [&PIPE, &TTY] {
+            let text = history(&doc, style);
+            let says = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(says.contains(sentence), "{text}");
+            assert!(!says.contains("fix:"), "{text}");
+        }
     }
 }
 

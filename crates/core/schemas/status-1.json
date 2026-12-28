@@ -200,10 +200,27 @@
         "$ref": "#/$defs/Pending"
       }
     },
+    "prune": {
+      "title": "Prune",
+      "description": "The action of `bigbrotr prune` or `keep` that has not ended, of several the first; null with none, and while ClickHouse does not answer.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenPrune"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "roles": {
       "title": "Roles",
       "description": "Keyed by role name; a role that does not run is absent.",
       "$ref": "#/$defs/Roles"
+    },
+    "runs_census": {
+      "title": "Runs census",
+      "description": "The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is to run, and `roles.census` is null.",
+      "type": "boolean"
     },
     "schema": {
       "title": "Schema",
@@ -302,11 +319,13 @@
     "config_fix",
     "schema",
     "collects",
+    "runs_census",
     "roles",
     "stored",
     "seen",
     "sightings",
     "imported",
+    "prune",
     "traffic",
     "network",
     "lag",
@@ -1655,6 +1674,27 @@
       "required": [
         "job",
         "at_ms"
+      ]
+    },
+    "OpenPrune": {
+      "description": "An action that takes a part out of the record. It runs, or it stopped in the middle, and maintain goes on with it: until its end an answer can hold a part of what it removes.",
+      "type": "object",
+      "properties": {
+        "started_ms": {
+          "title": "Started",
+          "description": "The time of the start, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "what": {
+          "title": "What",
+          "description": "Its form, never what it removes: `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or `import`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "what",
+        "started_ms"
       ]
     },
     "Pending": {

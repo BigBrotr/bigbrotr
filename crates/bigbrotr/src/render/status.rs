@@ -91,6 +91,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     roles(&mut s, style, doc);
     stored(&mut s, style, doc, first);
     imported(&mut s, style, doc);
+    open_prune(&mut s, style, doc);
     if let Some(c) = &doc.roles.collect {
         s.row("history", &[history_left(style, doc, c)]);
     }
@@ -392,7 +393,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         }
     }
     match &r.census {
-        None => no_state(s, Service::Census, starts(Service::Census)),
+        None if doc.runs_census => no_state(s, Service::Census, starts(Service::Census)),
+        None => {}
         Some(c) => {
             let facts = census_facts(style, doc, c);
             role(
@@ -925,6 +927,29 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("import", &[run, vec![when]]);
 }
 
+/// `author · not ended, started 3 min ago !`: a removal that runs or stopped in the middle, and what goes on with it.
+/// `what` is a word of the program, never the key or the ids.
+fn open_prune(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(p) = &doc.prune else { return };
+    let ago = age_between(p.started_ms, doc.as_of_ms);
+    let since = format!("not ended, started {ago} ago {}", style.attention());
+    let left = "an answer can still hold what it removes".to_owned();
+    let maintain = doc.roles.maintain.as_ref();
+    let ends = if maintain.is_some_and(|m| runs(m.state)) {
+        "if it stopped, maintain ends it in minutes when nothing holds it up"
+    } else {
+        "if it stopped, a start of maintain or the next prune ends it"
+    };
+    s.row(
+        "prune",
+        &[
+            vec![inert(&p.what), since],
+            vec![left],
+            vec![ends.to_owned()],
+        ],
+    );
+}
+
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
     if doc
@@ -943,7 +968,7 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     let r = &c.relays;
     if r.history == 0 {
-        return vec!["no relay to ask".to_owned()];
+        return vec!["no relay asked".to_owned()];
     }
     let mut facts = vec![format!(
         "{} of {} done",

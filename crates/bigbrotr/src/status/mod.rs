@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
+    MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -252,10 +252,11 @@ pub(crate) async fn view(
     let mut c = Coordination::connect_now(&engines.postgres)
         .await
         .map_err(Failed::Store)?;
-    // Both ask ClickHouse, and a dead one holds the screen once.
-    let (refused, sightings) = tokio::join!(
+    // Each asks ClickHouse, and a dead one holds the screen once.
+    let (refused, sightings, prune) = tokio::join!(
         migrations::refused(&c, engines.clickhouse.as_deref()),
-        sightings(engines.clickhouse.as_deref())
+        sightings(engines.clickhouse.as_deref()),
+        open_prune(engines.clickhouse.as_deref())
     );
     let (mut view, rows) = match bigbrotr_query::status::view(&mut c, limits, now_ms).await {
         Ok(read) => read,
@@ -270,8 +271,14 @@ pub(crate) async fn view(
             fix: problem.fix,
         };
     }
-    view.doc.sightings = sightings;
+    (view.doc.sightings, view.doc.prune) = (sightings, prune);
     Ok(view.compare(crate::deploy::file(path), &rows))
+}
+
+/// The action of prune that has not ended, from the ClickHouse of the URL `clickhouse`.
+async fn open_prune(clickhouse: Option<&str>) -> Option<OpenPrune> {
+    let ch = clickhouse.and_then(bigbrotr_store::clickhouse_at)?;
+    bigbrotr_query::open_prune(&ch).await
 }
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
@@ -297,7 +304,7 @@ pub(crate) async fn relay_now(
     let rows = read(&mut c, instant(now_ms)).await?;
     let collect = rows.governor.as_ref().and_then(|g| {
         let part = collect_part(g).ok()??;
-        let roles = roles::roles(&rows, (true, true), Some(&part), now_ms);
+        let roles = roles::roles(&rows, Runs::EVERY, Some(&part), now_ms);
         let role = roles.iter().find(|r| r.role == "collect");
         Some(collect_now(&part, role, g.live, now_ms))
     });
@@ -378,7 +385,7 @@ pub(crate) async fn judged(
         read(&mut c, instant(now_ms)).await.ok()
     };
     let rows = rows.await;
-    let stopped = rows.as_ref().map(|r| not_running(r, limits.collects));
+    let stopped = rows.as_ref().map(|r| not_running(r, limits.runs()));
     let stopped = stopped.unwrap_or_default();
     let census = rows.filter(|_| !stopped.contains(&Service::Census));
     let census = census.and_then(|rows| {

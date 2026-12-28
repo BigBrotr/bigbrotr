@@ -261,7 +261,7 @@ Release: v0.3.
 ## Supply chain and releases
 
 - Exact dependency versions in one list; a new dependency needs a `DECISIONS.md` row ([code.md#dependencies](code.md#dependencies)). Few dependencies in the hot path; no `nostr-sdk`; verification on `sha2` and `secp256k1` directly, with no library cache (RUSTSEC-2026-0224).
-- `cargo audit` on every push to `dev` (T2). An advisory opens an issue at once.
+- `cargo audit` on every push to `dev` (T2) and every night (T3). An advisory opens an issue at once.
 - `unsafe_code = "forbid"` in the workspace.
 - Engine users have least privilege: `collect` SELECT and INSERT on `bigbrotr`, never a delete (a crash between two chain steps is repaired from the epoch journal, [flow.md#epoch](flow.md#epoch)); `census` INSERT only on its tables; `reader` and `reader_public` SELECT only, under their profiles; `canon_loader` SELECT on `bigbrotr.relay_canon` only, from inside the ClickHouse container only; `admin` only for `migrate`, `maintain` and restore.
 - The release workflow is the only place that builds release artefacts, from a commit whose T2 run is green, without `test-dial`. A build runs the code of every dependency (build scripts and macros), so the jobs that build have a token that only reads; one other job, which compiles nothing, publishes and signs. Its actions are pinned by commit. Test: `release::release_jobs`.

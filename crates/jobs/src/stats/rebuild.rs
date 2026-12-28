@@ -649,7 +649,7 @@ async fn needed(
             Table::Day(step) => is_pruned(job, session, step).await?,
             _ => false,
         };
-        let tags_of = lists.or((name == "deletion").then_some(OF_DELETION));
+        let tags_of = lists.or(tags_of(name));
         let is_asked = asked.contains(&lock_of(name))
             || match tags_of {
                 Some(kinds) => job::lacks_refetched(&session.pg, name, kinds).await?,
@@ -665,8 +665,18 @@ async fn needed(
     Ok(needed)
 }
 
-/// The kinds whose tags `deletion` reads.
-const OF_DELETION: &[u16] = &[5, 62];
+/// The kinds whose tags the table `name`, which holds no lists, keeps numbers over (docs/spec/statistics.md#level-raise,
+/// rule 5).
+fn tags_of(name: &str) -> Option<&'static [u16]> {
+    match name {
+        "deletion" => Some(&[5, 62]),
+        "author_counts" => Some(&[1, 7, 1984]),
+        "cited_day" => Some(&[1, 6, 7, 16, 1111, 9735]),
+        // the other zap tables are built with it
+        "zap_signer_month" => Some(&[9735]),
+        _ => None,
+    }
+}
 
 /// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
 pub(super) async fn is_pruned(
@@ -754,6 +764,8 @@ struct Read {
     done: Day,
     /// The oldest relay map that one of them counts by: a table made from it counts by no later one.
     canon: i32,
+    /// `step::removals` from before the count.
+    removals: i64,
 }
 
 /// A table that is filled month by month.
@@ -1145,7 +1157,7 @@ impl Rebuild<'_> {
         }
         // Before the rows go: a run that stops here leaves them to the next one, which finds no copy of them.
         statistics::forget(self.job.store, name, &filled.dropped).await?;
-        place::exchange(self.job.store, filled.next).await?;
+        place::exchange(self.job.store, filled.next, filled.read.done).await?;
         (self.tell)(Said::InPlace);
         if in_parts {
             place::drop_part(self.job.store, name).await?;
@@ -1200,6 +1212,7 @@ impl Rebuild<'_> {
         let lost = uncounted(self.job, step.table).await?;
         let without = self.without().await?;
         let last_prune = last_prune(self.job, step).await?;
+        read.removals = step::removals(self.job, step).await?;
         let rows = Rows {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
@@ -1232,7 +1245,7 @@ impl Rebuild<'_> {
         if keeps {
             statistics::forget(self.job.store, step.table, &without).await?;
         }
-        place::exchange(self.job.store, next).await?;
+        place::exchange(self.job.store, next, read.done).await?;
         (self.tell)(Said::InPlace);
         if let Some(prune) = last_prune {
             let name = pruned_of(step.table);
@@ -1371,7 +1384,7 @@ impl Rebuild<'_> {
                     }
                     self.session.prove().await?;
                 }
-                place::replace_partition(self.job.store, next, partition).await?;
+                place::replace_partition(self.job.store, next, partition, self.last.into()).await?;
             }
         }
         Ok(())
@@ -1421,6 +1434,7 @@ impl Rebuild<'_> {
         let mut read = Read {
             done: self.last.into(),
             canon: self.canon,
+            removals: 0,
         };
         for &table in after {
             let row = derived::get(&self.session.pg, table).await?;
@@ -1452,7 +1466,7 @@ impl Rebuild<'_> {
         if let Table::Day(step) = table
             && step.rests_on_sources()
         {
-            step::keep_sources(self.session, step).await?;
+            step::keep_sources(self.session, step, read.removals).await?;
         }
         // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again with no mark.
         if let Some((_, marks)) = self.raises.iter().find(|(raised, _)| *raised == name) {

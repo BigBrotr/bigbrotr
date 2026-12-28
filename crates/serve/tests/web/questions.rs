@@ -108,7 +108,7 @@ pub(crate) async fn a_year() -> TempDb {
     db
 }
 
-fn words(tags: &[Tag]) -> String {
+pub(crate) fn words(tags: &[Tag]) -> String {
     said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -127,7 +127,7 @@ fn note_of(doc: &Value, month: &str) -> &'static str {
     }
 }
 
-fn count(n: &Value) -> String {
+pub(crate) fn count(n: &Value) -> String {
     thousands(n.as_u64().unwrap())
 }
 
@@ -169,7 +169,7 @@ async fn open_keeping(db: &TempDb) -> SocketAddr {
     start(keeping(db, LOOK).await, http::api(), pages).await
 }
 
-async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
+pub(crate) async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
     let answer = asked(addr, target, OPS).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     let bytes = answer.text().len();
@@ -178,7 +178,7 @@ async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
 }
 
 /// The documents that a page names, in its order.
-fn documents(page: &[Tag]) -> Vec<String> {
+pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
     let cite = links(within(page, "cite"));
     let of_api = cite.into_iter().filter(|href| href.starts_with("/v1/"));
     of_api
@@ -777,6 +777,22 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
+    // the first rows of the arrival spread are later than the next count
+    for sql in [
+        "TRUNCATE TABLE arrival_spread".to_owned(),
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
+        ),
+    ] {
+        ch(&lean, &sql).await;
+    }
+    let found = numbers(&lean, Level::Full).await;
+    let mut found = found.iter();
+    let spread = found.find(|(question, _)| question == "arrival-spread");
+    let wanted = "not yet: an event has 7 days to arrive on other relays";
+    assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -823,6 +839,16 @@ async fn the_summary_is_the_log() {
         .iter()
         .find(|row| row[0] == "Keys seen for the first time");
     assert_eq!(new.unwrap()[1..], ["not in the log"]);
+    // and one that this installation cannot make says why
+    let store = db.store_as(&db.reader().await).await;
+    let core = query_storing(&db, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let skips = start(private(&db, core).await, http::api(), pages).await;
+    let table = rows(&page(skips, "/stats/summary").await, "months");
+    let new = table
+        .iter()
+        .find(|row| row[0] == "Keys seen for the first time");
+    assert_eq!(new.unwrap()[1..], ["not collected"]);
 
     // the file has the same values
     let csv = links(&summary)

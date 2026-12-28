@@ -65,7 +65,7 @@ pub(crate) fn monitor_only_start() -> config::Start {
 }
 
 /// The limits of a file that names no relay: nothing asks one, and the record holds what is imported.
-fn only_imports() -> Derived {
+pub(crate) fn only_imports() -> Derived {
     let text = "[collect]\nrelays = []\n[resources]\nmemory = \"6GB\"\n";
     of_text(text, derived_of)
 }
