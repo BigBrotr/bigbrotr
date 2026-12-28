@@ -288,22 +288,30 @@ pub struct First<T> {
 }
 
 impl<T> First<T> {
-    /// Of the first `most` rows, those that fit in the bytes of so many ordinary ones. A row that alone takes more than
-    /// is left does not stand: a URL can take 40 KB. `bytes`: what the names and links of a row need.
+    /// Of the first `most` rows, those that fit in the bytes of so many ordinary ones. The small ones take the room first, so
+    /// a long one hides none of them: a URL can take 40 KB. `bytes`: what the names and links of a row need.
     pub fn of(
         all: impl ExactSizeIterator<Item = T>,
         most: usize,
         bytes: impl Fn(&T) -> usize,
     ) -> First<T> {
         let count = all.len();
-        let mut used = 0;
-        let has_room = |row: &T| {
-            let with = used + ROW + bytes(row);
-            let fits = with <= most * ORDINARY;
-            used = if fits { with } else { used };
-            fits
-        };
-        let rows: Vec<T> = all.take(most).filter(has_room).collect();
+        let rows: Vec<T> = all.take(most).collect();
+        let mut sizes: Vec<(usize, usize)> =
+            (rows.iter().map(|row| ROW + bytes(row))).zip(0..).collect();
+        sizes.sort_unstable();
+        let mut left = most * ORDINARY;
+        let mut standing: Vec<usize> = (sizes.into_iter())
+            .map_while(|(size, at)| {
+                left = left.checked_sub(size)?;
+                Some(at)
+            })
+            .collect();
+        standing.sort_unstable();
+        let rows = (rows.into_iter().zip(0..))
+            .filter(|(_, at)| standing.binary_search(at).is_ok())
+            .map(|(row, _)| row);
+        let rows: Vec<T> = rows.collect();
         let more = count - rows.len();
         First { rows, more }
     }
@@ -339,8 +347,8 @@ pub(super) fn more_in(more: usize, [one, many]: &[&str; 2], json: Option<&str>) 
 mod tests {
     use super::*;
 
-    // Property: a row that alone takes more than the room that is left does not stand, the later ones that fit do, and the
-    // number of the rest counts it; with no room for any row the number alone is there. Source of truth: the rows here.
+    // Property: the rows stand in their order, a long one hides no small one before or after it, and the number of the rest
+    // counts those that do not stand; with no room for any row the number alone is there. Source of truth: the rows here.
     #[test]
     fn a_row_without_room_is_counted() {
         let of = |rows: &[usize]| {
@@ -349,6 +357,8 @@ mod tests {
         };
         assert_eq!(of(&[100, 40_000, 200]), (vec![100, 200], 1));
         assert_eq!(of(&[40_000, 40_000]), (vec![], 2));
+        assert_eq!(of(&[1_900, 200, 100]), (vec![200, 100], 1));
+        assert_eq!(of(&[1_000, 200]), (vec![1_000, 200], 0));
         assert_eq!(of(&[1, 2, 3, 4]), (vec![1, 2, 3], 1));
         assert!(First::of([0; 0].into_iter(), 3, |_| 0).is_empty());
     }
