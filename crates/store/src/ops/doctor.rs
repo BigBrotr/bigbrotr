@@ -44,6 +44,7 @@ use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::role_status;
+use crate::writer::live_journals;
 use crate::writer::{Lane, Lanes};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
@@ -1319,22 +1320,31 @@ async fn every_key(
     // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
     let [first_sightings, first_events] = first;
     let mut journal: Vec<Journal> = Vec::new();
-    if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
+    // The events of the epochs that the next start writes again whole: a power cut can have taken their bodies too.
+    let mut again: HashSet<Key> = HashSet::new();
+    let found = !first_sightings.is_empty() || !first_events.is_empty();
+    if found && settle(store, wait).await? == Ended::Stopped {
         // Of each row the entries of these bodies alone, one row in memory at a time.
         let keys: HashSet<&Key> = first_events.iter().flat_map(|(_, keys)| keys).collect();
-        epoch_journal::each(pg, |mut row| {
+        let mut see = |mut row: Journal| {
             row.entries.retain(|e| keys.contains(&entry_key(e)));
             match journal.last_mut() {
                 Some(last) if last.epoch == row.epoch => last.entries.extend(row.entries),
                 _ => journal.push(row),
             }
+        };
+        epoch_journal::each(pg, &mut see).await?;
+        live_journals(pg, |row| {
+            again.extend(row.entries.iter().map(entry_key));
+            see(row);
         })
         .await?;
     }
     let mut without_event = 0;
     let mut events_again = HashSet::new();
     for (part, sightings) in first_sightings {
-        without_event += crate::count(still(ch, sightings, CHECKS[0], part, limits).await?.len());
+        let still = still(ch, sightings, CHECKS[0], part, limits).await?;
+        without_event += crate::count(still.iter().filter(|key| !again.contains(key)).count());
     }
     for (part, events) in first_events {
         events_again.extend(still(ch, events, CHECKS[1], part, limits).await?);

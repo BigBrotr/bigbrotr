@@ -180,6 +180,7 @@ async fn run(
             .map(|url| Address::parse(url).map_or("unknown", |a| a.kind())),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
+        sync: None,
         since,
         config: loaded,
         clickhouse: None,

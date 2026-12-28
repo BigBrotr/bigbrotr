@@ -1,0 +1,280 @@
+//! The epochs of live that wait for no sync of the disk (docs/spec/flow.md#one-sync). The commit of its number writes an
+//! epoch whole into `live_journal`: from there on it is safe, and its inserts are not synced. Its rows go with a later
+//! epoch transaction, once a call has covered it. An epoch that a failed call or a stop can have taken rows of is sent
+//! again from there, whole: each of its rows has the key of the first time.
+
+use std::collections::{BTreeMap, HashMap};
+
+use bigbrotr_core::RelayId;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use super::{Change, Completed, Epoch, Found, Move, SightingRow, Writer, Written};
+use crate::dedupe::fallback::Stored;
+use crate::disk_sync::{Ended, Rows};
+use crate::pg::rows::epoch_journal::Journal;
+use crate::pg::rows::{live_journal, marked_day, open_epoch, repeats};
+use crate::{Error, count, pg_error};
+
+/// The bytes that live keeps in `live_journal` before it waits for a call, as history does (start value): over ten
+/// minutes at 0.75 MB for each epoch of 2 s.
+pub const MOST: u64 = 512_000_000;
+
+/// The epoch of a `Written` in `live_journal`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kept {
+    /// The number that its rows have there. A resend takes a new number and leaves them under this one.
+    pub(super) epoch: u64,
+    pub(super) bytes: u64,
+}
+
+/// An acknowledged epoch whose rows are in `live_journal`.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Unsynced {
+    kept: Kept,
+    ended: Ended,
+}
+
+impl Unsynced {
+    pub(super) fn new(kept: Kept, ended: Ended) -> Unsynced {
+        Unsynced { kept, ended }
+    }
+
+    pub(super) fn is_one_of(&self, epochs: &[u64]) -> bool {
+        epochs.contains(&self.kept.epoch)
+    }
+}
+
+/// What `live_journal` holds of an epoch.
+#[derive(Serialize)]
+struct Whole<'a> {
+    epoch: &'a Epoch,
+    found: Vec<&'a Stored>,
+}
+
+#[derive(Deserialize)]
+struct Read {
+    epoch: Epoch,
+    found: Vec<Stored>,
+}
+
+impl Read {
+    /// The epoch under `number`, as it was at its seal.
+    fn under(self, number: u64) -> (Epoch, Found) {
+        let mut epoch = self.epoch;
+        epoch.number = number;
+        let bodies = epoch.bodies.iter().enumerate();
+        epoch.body_at = bodies.map(|(i, b)| (b.row.id, i)).collect();
+        (epoch, self.found.into_iter().map(|s| (s.id, s)).collect())
+    }
+}
+
+impl Epoch {
+    /// Its bytes in `live_journal`; `None` when it has no row and moves no cursor.
+    pub(super) fn whole(&self, found: &Found) -> Result<Option<Vec<u8>>, Error> {
+        if self.rows(found) == 0 && self.cursors.is_empty() {
+            return Ok(None);
+        }
+        let found = found.values().collect();
+        live_journal::pack(&Whole { epoch: self, found })
+            .map(Some)
+            .map_err(|e| Error::DiskSync {
+                reason: format!("pack the epoch: {e}"),
+            })
+    }
+}
+
+/// The epochs of `live_journal` as `epoch_journal` holds those of history: what the next start of collect writes.
+pub(crate) async fn journals(
+    pg: &tokio_postgres::Client,
+    mut see: impl FnMut(Journal),
+) -> Result<(), Error> {
+    for held in live_journal::list(pg).await? {
+        let read: Read = live_journal::read(pg, held.epoch).await?;
+        let (epoch, found) = read.under(held.epoch);
+        epoch.journal(&found).map(&mut see);
+    }
+    Ok(())
+}
+
+impl Writer {
+    /// Sends again each epoch that a failed call can have taken rows of, then waits while the epochs that no call has
+    /// covered hold more than `most` bytes of `live_journal`.
+    pub(super) async fn settle(&mut self, most: u64) -> Result<(), Error> {
+        loop {
+            let lost: Vec<Kept> = self.kept(Rows::Lost).collect();
+            if lost.is_empty() {
+                let waiting: u64 = self.kept(Rows::Waiting).map(|kept| kept.bytes).sum();
+                if waiting <= most {
+                    return Ok(());
+                }
+                self.disk.sync(self.disk.since()).await?;
+                continue;
+            }
+            tracing::warn!(epochs = ?lost.iter().map(|k| k.epoch).collect::<Vec<_>>(), "the disk did not take every row; the epochs are sent again");
+            self.forget_copies();
+            for kept in lost {
+                let ended = self.send_again(kept).await?;
+                let sent = self.unsynced.iter_mut();
+                for u in sent.filter(|u| u.kept.epoch == kept.epoch) {
+                    u.ended = ended;
+                }
+            }
+        }
+    }
+
+    /// Every acknowledged epoch is on the disk, and `live_journal` is empty: the end of a run.
+    pub(crate) async fn settle_all(&mut self) -> Result<(), Error> {
+        self.settle(0).await?;
+        let all: Vec<u64> = self.unsynced.iter().map(|u| u.kept.epoch).collect();
+        live_journal::delete(self.pg.lock().await.client().await?, &all).await?;
+        self.unsynced.clear();
+        Ok(())
+    }
+
+    fn kept(&self, rows: Rows) -> impl Iterator<Item = Kept> {
+        let of = self.unsynced.iter();
+        of.filter(move |u| self.disk.rows(u.ended) == rows)
+            .map(|u| u.kept)
+    }
+
+    /// The epochs that a call has covered: the next epoch transaction deletes their rows.
+    pub(super) fn on_disk(&self) -> Vec<u64> {
+        self.kept(Rows::OnDisk).map(|kept| kept.epoch).collect()
+    }
+
+    /// Writes every row of an acknowledged epoch again, under a new number: a walk by arrival has passed its own. Its
+    /// cursors have moved, and a later epoch can have moved them on.
+    async fn send_again(&mut self, kept: Kept) -> Result<Ended, Error> {
+        let now_ms = self.inputs.clock.now_ms();
+        let number = {
+            let mut connection = self.pg.lock().await;
+            open_epoch::take_again(connection.client().await?, now_ms).await?
+        };
+        let (epoch, mut w) = self.read(kept, number).await?;
+        let m = self.metrics.clone();
+        Box::pin(self.ch_steps(&epoch, &mut w, &m)).await?;
+        let at = "close an epoch that was sent again";
+        let mut connection = self.pg.lock().await;
+        let pg = connection.client().await?;
+        let tx = pg.transaction().await.map_err(pg_error(at))?;
+        open_epoch::acknowledged(&tx, number).await?;
+        for (table, ins) in w.marks(&epoch) {
+            marked_day::mark(&tx, table, i32::from(ins), epoch.sealed_at()).await?;
+        }
+        for (table, part, rows) in w.repeated(&epoch) {
+            repeats::add(&tx, table, part, rows).await?;
+        }
+        tx.commit().await.map_err(pg_error(at))?;
+        w.ended.ok_or(Error::CollectLocked)
+    }
+
+    /// The epoch `kept` under `number`, with no step sent. ClickHouse can hold its rows already, so they count as those
+    /// of failed steps.
+    async fn read(&mut self, kept: Kept, number: u64) -> Result<(Epoch, Written), Error> {
+        let mut connection = self.pg.lock().await;
+        let read: Read = live_journal::read(connection.client().await?, kept.epoch).await?;
+        let (epoch, found) = read.under(number);
+        let w = Written {
+            kept: Some(kept),
+            found,
+            asked: true,
+            failed: ["events", "sightings", "transitions"].into(),
+            ..Written::new(number, self.disk.since())
+        };
+        Ok((epoch, w))
+    }
+
+    /// Sends again each epoch that an earlier process left in `live_journal`, whatever of it landed. One that it did not
+    /// acknowledge ends as its chain would have, with its transaction: it is the last one of live, so its cursor moves
+    /// are newer than every stored one.
+    pub(super) async fn finish_live(&mut self) -> Result<Vec<Completed>, Error> {
+        let held = live_journal::list(self.pg.lock().await.client().await?).await?;
+        let mut done = Vec::with_capacity(held.len());
+        for held in held {
+            let kept = Kept {
+                epoch: held.epoch,
+                bytes: held.bytes,
+            };
+            let sightings = if held.is_acked {
+                let ended = self.send_again(kept).await?;
+                self.unsynced.push(Unsynced::new(kept, ended));
+                0
+            } else {
+                let now_ms = self.inputs.clock.now_ms();
+                let number = {
+                    let mut connection = self.pg.lock().await;
+                    let pg = connection.client().await?;
+                    match open_epoch::is_open(pg, held.epoch).await? {
+                        true => held.epoch,
+                        false => open_epoch::take_again(pg, now_ms).await?,
+                    }
+                };
+                let (epoch, w) = self.read(kept, number).await?;
+                self.written = Some(w);
+                self.commit(&epoch).await?;
+                count(epoch.sightings.len())
+            };
+            done.push(Completed {
+                epoch: held.epoch,
+                sightings,
+                not_found: 0,
+            });
+        }
+        self.settle_all().await?;
+        Ok(done)
+    }
+}
+
+/// `Epoch::sightings` without its keys, which the rows hold.
+pub(super) mod sightings {
+    use super::*;
+
+    type Key = ([u8; 32], u32, i8);
+
+    pub fn serialize<S: Serializer>(
+        rows: &HashMap<Key, SightingRow>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(rows.values())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<HashMap<Key, SightingRow>, D::Error> {
+        let rows = Vec::<SightingRow>::deserialize(d)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| ((r.id, r.relay, r.method), r))
+            .collect())
+    }
+}
+
+/// `Epoch::cursors` as the relay, its `pos` and its `pinned`.
+pub(super) mod cursors {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(
+        moves: &BTreeMap<RelayId, Move>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(moves.iter().map(|(relay, m)| (relay.0, m.pos, m.pinned)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<BTreeMap<RelayId, Move>, D::Error> {
+        let moves = Vec::<(u32, Change, Change)>::deserialize(d)?;
+        let of = |(relay, pos, pinned)| (RelayId(relay), Move { pos, pinned });
+        Ok(moves.into_iter().map(of).collect())
+    }
+}
+
+/// The reader of `super::fixed`.
+pub(super) fn fixed<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[u8; N], D::Error> {
+    let bytes = Vec::<u8>::deserialize(d)?;
+    let n = bytes.len();
+    bytes
+        .try_into()
+        .map_err(|_| D::Error::invalid_length(n, &"the bytes of a FixedString"))
+}

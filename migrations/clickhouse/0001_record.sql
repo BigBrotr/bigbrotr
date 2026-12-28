@@ -185,7 +185,7 @@ CREATE TABLE IF NOT EXISTS id_index (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
-SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 256, storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -198,7 +198,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived',
+SETTINGS storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 -- The feed locators by_time and by_author, the arrival locator by_arrival, the relay map relay_canon with its
@@ -212,7 +212,7 @@ CREATE TABLE IF NOT EXISTS by_time (                  -- feed of a kind, newest 
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -223,7 +223,7 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
@@ -468,7 +468,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
 -- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
--- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span).
+-- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
@@ -476,7 +476,7 @@ CREATE TABLE IF NOT EXISTS collect_span (
   live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
   history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
@@ -499,7 +499,7 @@ CREATE TABLE IF NOT EXISTS session_span (
   spans  SimpleAggregateFunction(groupUniqArrayArray,
            Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS session_span_of_sessions TO session_span SQL SECURITY NONE AS
 WITH if(JSONHas(filter, 'kept'),
@@ -536,7 +536,7 @@ CREATE TABLE IF NOT EXISTS check_day (
           Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
                       waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
-SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS index_granularity = 256, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS check_day_of_checks TO check_day SQL SECURITY NONE AS
 SELECT toDate(at, 'UTC') AS day, relay,
@@ -565,7 +565,7 @@ CREATE TABLE IF NOT EXISTS docs (
   facts        String DEFAULT '' COMMENT 'The fields that the census extracted, as a JSON object.' CODEC(ZSTD(3)),
   rule_version UInt8 DEFAULT 0  COMMENT 'Version of the conformance rules that made facts.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS storage_policy = 'record';
 
 -- Leaf certificates, once per fingerprint: checks.cert and relay_latest.cert name a row
 CREATE TABLE IF NOT EXISTS certs (
@@ -579,7 +579,7 @@ CREATE TABLE IF NOT EXISTS certs (
   not_after   DateTime               COMMENT 'End of the validity.' CODEC(LZ4),
   key_type    LowCardinality(String) COMMENT 'Type of the public key.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS storage_policy = 'record';
 
 -- What one edition of the address database says of an address: checks.ip and checks.ip_edition name a row
 CREATE TABLE IF NOT EXISTS ip_info (
@@ -594,7 +594,7 @@ CREATE TABLE IF NOT EXISTS ip_info (
   accuracy_km Nullable(UInt16)       COMMENT 'Accuracy radius of the location, km.' CODEC(LZ4),
   cdn         LowCardinality(String) COMMENT 'Provider when the address is in config/cdn-ranges.txt; empty otherwise.' CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS storage_policy = 'record';
 
 -- One row per run of an alias test (docs/spec/census.md#alias-row); the registry keeps only the latest verdict
 CREATE TABLE IF NOT EXISTS alias_tests (
@@ -632,7 +632,7 @@ CREATE TABLE IF NOT EXISTS relay_latest (
   health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+SETTINGS storage_policy = 'derived';
 
 -- Health of a relay per ended UTC day; written by maintain from checks and rounds
 CREATE TABLE IF NOT EXISTS relay_health_day (

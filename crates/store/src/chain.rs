@@ -231,10 +231,14 @@ pub async fn lane(
         }
         if done
             && chain.is_none()
-            && let Some(w) = idle
+            && let Some(mut w) = idle
         {
             // Every epoch is acknowledged and no row is left: nothing of this lane can still come
             // (docs/spec/statistics.md#clean-stop).
+            let mut wait = RETRY_FIRST;
+            while let Err(e) = w.settle_all().await {
+                again(e, 0, &mut wait).await?;
+            }
             return Ok(w);
         }
         tokio::select! {
@@ -307,19 +311,23 @@ async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Er
     loop {
         match numbered_commit(w, epoch).await {
             Ok(ack) => return Ok(ack),
-            Err(
-                e @ (Error::CollectLocked
-                | Error::CollectFenced
-                | Error::ProvenanceOffRow { .. }
-                | Error::NoOkFinalRow { .. }),
-            ) => {
-                return Err(e);
-            }
-            Err(e) => {
-                tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(RETRY_MAX);
-            }
+            Err(e) => again(e, epoch.number(), &mut wait).await?,
+        }
+    }
+}
+
+/// The wait before the next try of what failed with `e`; an error that a retry cannot clear comes back at once.
+async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(), Error> {
+    match e {
+        Error::CollectLocked
+        | Error::CollectFenced
+        | Error::ProvenanceOffRow { .. }
+        | Error::NoOkFinalRow { .. } => Err(e),
+        e => {
+            tracing::warn!(epoch, error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
+            tokio::time::sleep(*wait).await;
+            *wait = (*wait * 2).min(RETRY_MAX);
+            Ok(())
         }
     }
 }

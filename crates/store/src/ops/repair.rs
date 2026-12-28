@@ -5,25 +5,35 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use serde::{Deserialize, Serialize};
 
 use super::bulk::{self, Ids};
 use super::rebuild::{self, Left, OF_PART, Rows, insert_in_parts};
 use super::restore::lost;
-use super::{Hooks, REBUILT, open_postgres, view_tables};
-use crate::client::{IN_TRANSACTION, Query};
+use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
+use crate::calendar::day;
+use crate::client::{Client, IN_TRANSACTION, Query};
 use crate::disk::DiskFreeMin;
+use crate::disk_sync::EpochSync;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
 use crate::pg::rows::marked_day::{self, Locator, Mark};
-use crate::{Error, Store, ch_error, pg_error};
+use crate::writer::in_order;
+use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The job whose row holds the checkpoint of the check at a start.
 const JOB: &str = "repair";
 
 /// The host boot id: one value per kernel boot, the same in every container of the host.
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Two reads of one boot second differ by less (`Seen::kernel_start`): the uptime is a second old at most, and a clock
+/// moves slowly.
+const CLOCK_S: i64 = 5;
 
 /// The tables of the keys and the follows of the ranking, one partition a run. No rebuild gives them again, a new run
 /// does. The keys go first: a run counts while they are there.
@@ -35,7 +45,44 @@ pub struct Seen {
     /// The start of the ClickHouse server, Unix seconds: now less its uptime, both whole seconds, so two reads of one
     /// start differ by at most 1.
     pub clickhouse_start: i64,
+    /// Of the host of this process (`boot_id`).
     pub boot_id: String,
+    /// The start of the kernel under ClickHouse, Unix seconds, by the uptime that it tells: ClickHouse can run on another
+    /// host. `None`: it tells none.
+    pub kernel_start: Option<i64>,
+}
+
+impl Seen {
+    async fn now(ch: &Client, boot_id: &str) -> Result<Seen, Error> {
+        let (now, uptime, kernel): (i64, i64, Option<i64>) = ch
+            .query(
+                "SELECT toInt64(toUnixTimestamp(now())), toInt64(uptime()), \
+                   (SELECT toInt64(value) FROM system.asynchronous_metrics WHERE metric = 'OSUptime')",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the start of ClickHouse"))?;
+        Ok(Seen {
+            clickhouse_start: now - uptime,
+            boot_id: boot_id.to_owned(),
+            kernel_start: kernel.map(|uptime| now - uptime),
+        })
+    }
+
+    /// ClickHouse started since `stored`: more than 1 s after the stored start, as two reads of one start differ by at
+    /// most 1 s.
+    fn has_started_since(&self, stored: &Seen) -> bool {
+        self.boot_id != stored.boot_id || self.clickhouse_start > stored.clickhouse_start + 1
+    }
+
+    /// The kernel under ClickHouse is another one than at `stored`, so what no sync had put on the disk is gone. A stop
+    /// of ClickHouse alone, also a kill, loses nothing that it wrote: the kernel keeps it. A clock that was set makes
+    /// one boot look like two, never two like one.
+    fn has_booted_since(&self, stored: &Seen) -> bool {
+        let same = |a: i64, b: i64| (a - b).abs() <= CLOCK_S;
+        let kernel = self.kernel_start.zip(stored.kernel_start);
+        self.boot_id != stored.boot_id || !kernel.is_some_and(|(a, b)| same(a, b))
+    }
 }
 
 /// The checkpoint of the job row `repair` (docs/spec/data.md#unclean-stop).
@@ -50,6 +97,9 @@ struct Checkpoint {
     /// Of the last sync that ended well (`synced`); `None` before the first.
     #[serde(default)]
     on_disk: Option<Blocks>,
+    /// One call covers every table of an epoch, the locators too (`EpochSync::Once`), and `on_disk` is of such a call.
+    #[serde(default)]
+    one_call: bool,
 }
 
 /// By table, a block number: every part whose blocks are at or below it was on the disk when a sync ended.
@@ -62,10 +112,11 @@ pub fn boot_id() -> std::io::Result<String> {
     std::fs::read_to_string(BOOT_ID).map(|s| s.trim().to_owned())
 }
 
-/// Whether the engine or the host started since `stored`: a start of ClickHouse more than 1 s after the stored one (two
-/// reads of one start differ by at most 1 s), or another boot id. With nothing stored no check has run yet, so yes.
-fn started(stored: Option<&Seen>, now: &Seen) -> bool {
-    stored.is_none_or(|s| s.boot_id != now.boot_id || now.clickhouse_start > s.clickhouse_start + 1)
+/// The insert days of the last 24 h at `now_ms`, for each locator, in the order of `Writer`'s marks: an epoch of collect
+/// that marks the same days waits for that transaction, never in a cycle with it.
+fn last_day(now_ms: i64) -> Vec<(Locator, i32)> {
+    let days = i32::from(day(now_ms - DAY_MS))..=i32::from(day(now_ms));
+    in_order(days.flat_map(|d| LOCATORS.map(|l| (l, d))))
 }
 
 /// A part that ClickHouse found broken and set aside, of the table `table` in this database.
@@ -92,16 +143,17 @@ impl Broken {
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
             return true;
         };
-        !self.has_sources && on_disk.0.get(&self.table).is_some_and(|last| first <= *last)
+        !self.has_sources
+            && on_disk
+                .0
+                .get(&self.table)
+                .is_some_and(|last| first <= *last)
     }
 }
 
 /// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`), which are there only
-/// between a start of the host and the check after it, that removes them. `boot_id`: `boot_id()`.
-pub(super) async fn set_aside(
-    store: &Store,
-    boot_id: Option<&str>,
-) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
+/// between a start of the host and the check after it, that removes them. `now`: of now.
+async fn set_aside(store: &Store, now: Option<&Seen>) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
     let broken: Vec<Broken> = store
         .clickhouse()
         .query(
@@ -125,11 +177,21 @@ pub(super) async fn set_aside(
     }
     let on_disk = checkpoint(store)
         .await?
-        .filter(|c| boot_id.is_some_and(|now| now != c.seen.boot_id))
+        .filter(|c| now.is_some_and(|now| now.has_booted_since(&c.seen)))
         .and_then(|c| c.on_disk);
     Ok(broken
         .into_iter()
         .partition(|part| part.is_loss(on_disk.as_ref())))
+}
+
+/// The parts of the record that ClickHouse set aside and that held acknowledged rows.
+pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
+    let now = match boot_id() {
+        Ok(id) => Some(Seen::now(store.clickhouse(), &id).await?),
+        Err(_) => None,
+    };
+    let (lost, _) = set_aside(store, now.as_ref()).await?;
+    Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 
 /// The blocks of now, once they are on the disk. It puts the merges since the last call there too, before ClickHouse
@@ -155,6 +217,8 @@ pub fn synced(store: &Store) -> impl Future<Output = Result<Blocks, Error>> + Se
 /// What one check did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Checked {
+    /// The marks written; a day already marked keeps its mark.
+    pub marked: u64,
     /// The parts that ClickHouse set aside and that held nothing acknowledged, `<table>/<part>`, removed.
     pub cut: Vec<String>,
     /// The `rebuild:<table>` jobs queued for broken parts of derived tables.
@@ -165,7 +229,9 @@ pub struct Checked {
 
 /// The check of each tick. It keeps `on_disk`, what the last `synced` gave, `None` while none ended.
 ///
-/// When ClickHouse or the host started since the last check (`started`):
+/// When ClickHouse or the host started since the last check (`Seen::has_started_since`), and when no check has run yet:
+/// - the last 24 h of each locator are marked, but only after a new boot (`Seen::has_booted_since`), and only where no
+///   call covers the locators, as no insert into them is synced then;
 /// - `view_tables` is filled again, as a stop can come between a row and what its view writes;
 /// - the broken parts that held nothing acknowledged are removed (`Broken::is_loss`);
 /// - each derived table with another broken part gets a `rebuild:<table>` job. Such a part of a locator can hold the rows
@@ -185,28 +251,30 @@ pub async fn run(
 ) -> Result<Checked, Error> {
     open_postgres(store).await?;
     let ch = store.clickhouse();
-    let clickhouse_start: i64 = ch
-        .query("SELECT toInt64(toUnixTimestamp(now())) - toInt64(uptime())")
-        .fetch_one()
-        .await
-        .map_err(ch_error("read the start of ClickHouse"))?;
-    let now_seen = Seen {
-        clickhouse_start,
-        boot_id: boot_id.to_owned(),
-    };
+    let now_seen = Seen::now(ch, boot_id).await?;
     let stored = checkpoint(store).await?;
     if stored
         .as_ref()
-        .is_some_and(|c| !started(Some(&c.seen), &now_seen))
+        .is_some_and(|c| !now_seen.has_started_since(&c.seen))
     {
         if let (Some(mut kept), Some(_)) = (stored, &on_disk) {
             kept.on_disk = on_disk;
+            kept.one_call = one_call(store).await?;
             job::set_position(store.postgres(), JOB, &json(&kept), now).await?;
         }
         return Ok(Checked::default());
     }
     view_tables::fill(ch, now).await?;
-    let (lost, cut) = set_aside(store, Some(boot_id)).await?;
+    let is_whole = match &stored {
+        Some(c) => c.one_call || !now_seen.has_booted_since(&c.seen),
+        None => one_call(store).await?,
+    };
+    let marks = if is_whole {
+        Vec::new()
+    } else {
+        last_day(unix_ms(now))
+    };
+    let (lost, cut) = set_aside(store, Some(&now_seen)).await?;
     for part in &cut {
         ch.query(&format!(
             "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
@@ -223,7 +291,9 @@ pub async fn run(
         .collect();
     let named = |p: &Broken| format!("{}/{}", p.table, p.name);
     let parts: Vec<String> = broken.iter().map(|p| named(p)).collect();
-    let (before, kept) = stored.map(|c| (c.broken, c.on_disk)).unwrap_or_default();
+    let (before, kept, was_one_call) = stored
+        .map(|c| (c.broken, c.on_disk, c.one_call))
+        .unwrap_or_default();
     let new = broken
         .iter()
         .zip(&parts)
@@ -249,6 +319,10 @@ pub async fn run(
     let checkpoint = Checkpoint {
         seen: now_seen,
         broken: parts,
+        one_call: match on_disk {
+            Some(_) => one_call(store).await?,
+            None => was_one_call,
+        },
         on_disk: on_disk.or(kept),
     };
     let checkpoint = json(&checkpoint);
@@ -260,6 +334,10 @@ pub async fn run(
         .transaction()
         .await
         .map_err(pg_error(at))?;
+    let mut marked = 0;
+    for (tbl, ins) in marks {
+        marked += u64::from(marked_day::mark(&tx, tbl, ins, now).await?);
+    }
     job::queue(&tx, &queued, &serde_json::json!({ "cause": "broken part" })).await?;
     let locators: Vec<Locator> = REBUILT
         .into_iter()
@@ -279,10 +357,15 @@ pub async fn run(
     job::set_position(&tx, JOB, &checkpoint, now).await?;
     tx.commit().await.map_err(pg_error(at))?;
     Ok(Checked {
+        marked,
         cut: cut.iter().map(named).collect(),
         queued,
         runs,
     })
+}
+
+async fn one_call(store: &Store) -> Result<bool, Error> {
+    Ok(EpochSync::read(store.clickhouse()).await? == Some(EpochSync::Once))
 }
 
 /// A struct of strings and numbers always serializes.

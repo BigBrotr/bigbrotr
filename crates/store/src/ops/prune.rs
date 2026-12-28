@@ -32,6 +32,7 @@ use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::{EventId, Level, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -45,10 +46,10 @@ use crate::disk_sync::Since;
 use crate::locator::Incomplete;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
+use crate::pg::rows::{job, live_journal};
 use crate::writer::{Lowering, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
@@ -1669,7 +1670,8 @@ impl Pause {
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound, held).await
+            writers_stopped(store, bound, held).await?;
+            no_epoch_comes_back(store).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1708,6 +1710,22 @@ async fn free(pause: Option<Pause>) {
     if let Some(pause) = pause {
         pause.free().await;
     }
+}
+
+/// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
+/// writes them again, also the events that this prune removes.
+async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
+    let held = live_journal::list(store.postgres()).await?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(Error::CollectNotStopped {
+        detail: format!(
+            "collect stopped in the middle of its work, and its next start writes its last {} epochs again",
+            held.len()
+        ),
+        fix: format!("{}, then run the prune again", Service::Collect.start()),
+    })
 }
 
 /// Waits until every writer of bodies has stopped: collect, then each import with a `running` job row

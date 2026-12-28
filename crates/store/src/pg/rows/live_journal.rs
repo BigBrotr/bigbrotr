@@ -1,0 +1,118 @@
+//! `live_journal`: the epochs of live that a sync of the disk of ClickHouse has not covered yet, whole
+//! (docs/spec/flow.md#one-sync). `open_epoch::take_whole` writes the rows with the number, in the commit that makes the
+//! epoch safe; the epoch transaction says that it is acknowledged; and a later one deletes the rows after a sync.
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio_postgres::GenericClient;
+use tokio_postgres::types::{FromSql, Type};
+
+use super::{BoxError, get};
+use crate::{Error, pg_error};
+
+/// The most bytes of one row: PostgreSQL holds up to four times a row in memory while it writes or reads it.
+const PART: usize = 1 << 20;
+
+/// An epoch of the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub epoch: u64,
+    /// It has its `batch` row.
+    pub is_acked: bool,
+    /// The bytes of its rows.
+    pub bytes: u64,
+}
+
+/// `value` as `whole` holds it.
+pub(crate) fn pack(value: &impl Serialize) -> std::io::Result<Vec<u8>> {
+    let mut out = zstd::Encoder::new(Vec::new(), 0)?;
+    serde_json::to_writer(&mut out, value)?;
+    out.finish()
+}
+
+struct Packed<T>(T);
+
+impl<'a, T: DeserializeOwned> FromSql<'a> for Packed<T> {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Packed<T>, BoxError> {
+        Ok(Packed(serde_json::from_reader(std::io::BufReader::new(
+            zstd::Decoder::new(raw)?,
+        ))?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        <&[u8] as FromSql>::accepts(ty)
+    }
+}
+
+/// The cuts of `whole`, one for each row of its epoch.
+pub(super) fn parts(whole: &[u8]) -> std::slice::Chunks<'_, u8> {
+    whole.chunks(PART)
+}
+
+/// The epochs of the table, by number.
+pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<Held>, Error> {
+    let at = "read the journal of live";
+    let sql = "SELECT epoch, bool_and(acked), sum(octet_length(whole))::bigint FROM live_journal \
+               GROUP BY epoch ORDER BY epoch";
+    let rows = c.query(sql, &[]).await.map_err(pg_error(at))?;
+    rows.iter()
+        .map(|row| {
+            Ok(Held {
+                epoch: number(get(row, 0, at)?),
+                is_acked: get(row, 1, at)?,
+                bytes: number(get(row, 2, at)?),
+            })
+        })
+        .collect()
+}
+
+/// The value that `pack` made of `epoch`. A row that is not there, or bytes that are no such value, is an error that
+/// names the epoch.
+pub(crate) async fn read<T: DeserializeOwned>(
+    c: &impl GenericClient,
+    epoch: u64,
+) -> Result<T, Error> {
+    let at = format!("read epoch {epoch} of the journal of live");
+    // NULL, which no value takes, when a row is missing.
+    let sql = "SELECT CASE WHEN count(*) = min(parts) THEN string_agg(whole, ''::bytea ORDER BY part) END \
+               FROM live_journal WHERE epoch = $1";
+    let row = c.query_one(sql, &[&key(epoch)]).await;
+    let row = row.map_err(pg_error(at.clone()))?;
+    get::<Packed<T>>(&row, 0, &at).map(|packed| packed.0)
+}
+
+/// Whether `epoch` has a row.
+pub(crate) async fn holds(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
+    let at = "look for an epoch in the journal of live";
+    let sql = "SELECT EXISTS (SELECT FROM live_journal WHERE epoch = $1)";
+    let row = c.query_one(sql, &[&key(epoch)]).await;
+    get(&row.map_err(pg_error(at))?, 0, at)
+}
+
+/// `epoch` is acknowledged; `false`: it has no row.
+pub(crate) async fn acknowledge(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
+    let sql = "UPDATE live_journal SET acked = true WHERE epoch = $1";
+    let rows = c.execute(sql, &[&key(epoch)]).await;
+    rows.map(|n| n > 0)
+        .map_err(pg_error("acknowledge an epoch in the journal of live"))
+}
+
+/// Deletes the rows of `epochs`: they are on the disk of ClickHouse.
+pub(crate) async fn delete(c: &impl GenericClient, epochs: &[u64]) -> Result<(), Error> {
+    if epochs.is_empty() {
+        return Ok(());
+    }
+    let epochs: Vec<i64> = epochs.iter().map(|&e| key(e)).collect();
+    c.execute("DELETE FROM live_journal WHERE epoch = ANY($1)", &[&epochs])
+        .await
+        .map(drop)
+        .map_err(pg_error("delete epochs of the journal of live"))
+}
+
+fn key(epoch: u64) -> i64 {
+    i64::try_from(epoch).unwrap_or(i64::MAX)
+}
+
+fn number(n: i64) -> u64 {
+    u64::try_from(n).unwrap_or(0)
+}

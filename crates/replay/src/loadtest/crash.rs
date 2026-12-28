@@ -821,7 +821,10 @@ async fn cycles(
             })
             .await?;
         stack.run(&["stop", "--timeout", "40", "collect"])?;
-        let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
+        let journal = psql(
+            stack,
+            "SELECT (SELECT count(*) FROM epoch_journal) + (SELECT count(*) FROM live_journal)",
+        )?;
         let w_last = windows(&acked).last().copied().unwrap_or(0);
         let gaps = gaps(&ch, RECORD, w_last)?;
         let marked = marked_of(&psql(stack, MARKED_SQL)?)?;
@@ -856,7 +859,7 @@ async fn cycles(
             (
                 None,
                 Some(format!(
-                    "epoch_journal holds {} rows after a clean stop",
+                    "the journals of collect hold {} rows after a clean stop",
                     journal.trim()
                 )),
             )

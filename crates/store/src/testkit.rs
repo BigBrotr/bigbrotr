@@ -629,9 +629,10 @@ impl TempDb {
         user
     }
 
-    /// The writers that this pair opens from here on call `sync` where a role calls `syncfs`.
+    /// The writers that this pair opens from here on call `sync` where a role calls `syncfs`, and only when a writer
+    /// waits for it.
     pub fn sync_with(&mut self, sync: impl FnMut() -> Result<(), String> + Send + 'static) {
-        match DiskSync::start(sync) {
+        match DiskSync::start(Duration::from_secs(3_600), sync) {
             Ok(disk) => self.store.disk = disk,
             Err(e) => panic!("the sync of {}: {e}", self.name),
         }
@@ -1115,6 +1116,21 @@ impl Sent {
     pub fn try_recv(&mut self) -> Option<Item> {
         self.recv().now_or_never().flatten()
     }
+}
+
+/// What the chain of a lane does with a sealed epoch of no number: it takes the number, then commits. A second call sends
+/// the same epoch again under it.
+pub async fn commit(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
+    if epoch.number() == 0 {
+        w.take_number(epoch).await?;
+    }
+    w.commit(epoch).await
+}
+
+/// `writer`, whose lane waits for a call once `live_journal` holds more than `bytes` that none has covered.
+pub fn keep_at_most(mut writer: Writer, bytes: u64) -> Writer {
+    writer.most = bytes;
+    writer
 }
 
 /// An open epoch with this number, as the chain of a lane makes it.

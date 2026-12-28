@@ -81,14 +81,7 @@ async fn remove(db: &TempDb, tbl: Locator, ins: i32) {
 
 /// Moves the ClickHouse start of the checkpoint of the job row `repair` back by `s` seconds.
 async fn start_back(db: &TempDb, s: i64) {
-    db.postgres()
-        .execute(
-            "UPDATE job SET checkpoint = jsonb_set(checkpoint, '{clickhouse_start}', \
-               to_jsonb((checkpoint->>'clickhouse_start')::bigint - $1)) WHERE name = 'repair'",
-            &[&s],
-        )
-        .await
-        .unwrap();
+    set_back(db, "clickhouse_start", s).await;
 }
 
 pub(crate) async fn clear_marks(db: &TempDb) {
@@ -96,6 +89,66 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .execute("DELETE FROM marked_day", &[])
         .await
         .unwrap();
+}
+
+/// Sets a number of the checkpoint of the job row `repair` back by `s` seconds.
+async fn set_back(db: &TempDb, key: &str, s: i64) {
+    let sql = "UPDATE job SET checkpoint = jsonb_set(checkpoint, ARRAY[$1], \
+                 to_jsonb((checkpoint->>$1)::bigint - $2)) WHERE name = 'repair'";
+    db.postgres().execute(sql, &[&key, &s]).await.unwrap();
+}
+
+// Property: a new start of ClickHouse on the boot of the last check marks no day of a locator. A new boot of the host, or
+// of the kernel under a ClickHouse that runs on another host, marks the last 24 h of each locator where ClickHouse syncs
+// each insert, for it syncs none into a locator; and none where one call covers them, as the journal of live has what a
+// power cut took. With no check before it the form of now decides. A check with no new start marks nothing. Source of
+// truth: docs/spec/data.md#unclean-stop: D is the day of the clock of the check.
+#[tokio::test]
+async fn only_a_new_boot_marks_the_last_day() {
+    let (now, boot) = (at(noon(D)), repair::boot_id().unwrap());
+    let all: Vec<(Locator, i32)> = [D - 1, D]
+        .into_iter()
+        .flat_map(|day| LOCATORS.map(|l| (l, day)))
+        .collect();
+    for is_one_call in [false, true] {
+        let db = match is_one_call {
+            true => TempDb::without_fsync().await,
+            false => TempDb::new().await,
+        };
+        let synced = async || Some(repair::synced(db.store()).await.unwrap());
+        let run =
+            async |boot: &str, on_disk| repair::run(db.store(), boot, on_disk, now).await.unwrap();
+        let marked = if is_one_call { 0 } else { 8 };
+        assert_eq!(run(&boot, synced().await).await.marked, marked, "no check");
+        for (back, before, want) in [
+            // no new start
+            (("clickhouse_start", 1), &*boot, 0),
+            // ClickHouse alone
+            (("clickhouse_start", 3), &*boot, 0),
+            (("clickhouse_start", 900), &*boot, 0),
+            // the host, with this process
+            (("clickhouse_start", 900), "another boot", marked),
+        ] {
+            clear_marks(&db).await;
+            run(before, synced().await).await;
+            clear_marks(&db).await;
+            set_back(&db, back.0, back.1).await;
+            let check = run(&boot, None).await;
+            let case = format!("{is_one_call} {back:?} {before}");
+            assert_eq!(check.marked, want, "{case}");
+            let mut want = if want > 0 { all.clone() } else { Vec::new() };
+            let mut found = marks(&db).await;
+            want.sort_by_key(|(l, day)| (l.as_str(), *day));
+            found.sort_by_key(|(l, day)| (l.as_str(), *day));
+            assert_eq!(found, want, "{case}");
+        }
+        // the kernel under a ClickHouse on another host
+        clear_marks(&db).await;
+        run(&boot, synced().await).await;
+        set_back(&db, "clickhouse_start", 900).await;
+        set_back(&db, "kernel_start", 900).await;
+        assert_eq!(run(&boot, None).await.marked, marked, "another kernel");
+    }
 }
 
 // Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span` and
@@ -260,7 +313,14 @@ async fn a_part_that_a_stop_cut_is_removed() {
         for epoch in [1, 2] {
             // The blocks of the second epoch are above those of the check between the two.
             if checked == Some("between") && epoch == 2 {
-                repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
+                repair::run(
+                    db.store(),
+                    before,
+                    Some(repair::synced(db.store()).await.unwrap()),
+                    now,
+                )
+                .await
+                .unwrap();
                 for table in ["events", "tags"] {
                     let sql = format!("TRUNCATE TABLE {table}");
                     db.clickhouse().query(&sql).execute().await.unwrap();
@@ -275,7 +335,14 @@ async fn a_part_that_a_stop_cut_is_removed() {
             .await;
         }
         if checked == Some("after") {
-            repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
+            repair::run(
+                db.store(),
+                before,
+                Some(repair::synced(db.store()).await.unwrap()),
+                now,
+            )
+            .await
+            .unwrap();
         }
         for table in ["events", "tags"] {
             break_a_part(&db, table).await;
@@ -317,7 +384,14 @@ async fn a_merge_that_a_stop_cut_is_no_loss() {
             .await;
         }
         let before = "another boot";
-        repair::run(db.store(), before, Some(repair::synced(db.store()).await.unwrap()), now).await.unwrap();
+        repair::run(
+            db.store(),
+            before,
+            Some(repair::synced(db.store()).await.unwrap()),
+            now,
+        )
+        .await
+        .unwrap();
         merge_cut(&db, "events", is_older).await;
         let check = repair::run(db.store(), &boot, None, now).await.unwrap();
         assert_eq!(check.cut.len(), usize::from(is_older), "{check:?}");
@@ -359,8 +433,8 @@ async fn merge_cut(db: &TempDb, table: &str, is_older: bool) {
     }
 }
 
-// Property (race): the release of a stopped import marks its days in the order in which an epoch transaction of collect
-// marks its own, by day, then by table name. So a transaction that has marked one of these
+// Property (race): the repair after a start and the release of a stopped import mark their days in the order in which an
+// epoch transaction of collect marks its own, by day, then by table name. So a transaction that has marked one of these
 // days takes every later one while the other writer waits for it, and neither ends in a deadlock. The first mark tells
 // an order that is not by name, the second one an order by table before day. Source of truth: the deadlock check of
 // PostgreSQL on two real transactions.
@@ -383,37 +457,48 @@ async fn marks_wait_in_no_cycle() {
         .flat_map(|day| names.map(|l| (l, day)))
         .collect();
     let writer = BodyWriter::Import(7.try_into().unwrap());
-    for held in [0, 1] {
-        clear_marks(&db).await;
-        let open = format!(
-            "INSERT INTO open_epoch VALUES (1, '{writer}', '{{{}, {D}}}')",
-            D - 1
-        );
-        db.postgres().batch_execute(&open).await.unwrap();
-        let tx = epoch.transaction().await.unwrap();
-        let (tbl, ins) = all[held];
-        marked_day::mark(&tx, tbl, ins, at(noon(D))).await.unwrap();
-        let other = async { open_epoch::release(&import, writer).await.map(drop) };
-        let later = async {
-            waiting(&db).await;
-            for &(tbl, ins) in &all[held + 1..] {
-                marked_day::mark(&tx, tbl, ins, at(noon(D))).await?;
-            }
-            tx.commit().await.unwrap();
-            Ok::<_, bigbrotr_store::Error>(())
-        };
-        let both = Box::pin(async { tokio::join!(other, later) });
-        let ended = within("both transactions end", both).await;
-        assert!(
-            matches!(ended, (Ok(()), Ok(()))),
-            "held {:?}: {ended:?}",
-            all[held]
-        );
-        assert_eq!(marks(&db).await.len(), all.len());
-        db.postgres()
-            .batch_execute("DELETE FROM open_epoch")
-            .await
-            .unwrap();
+    for of_import in [false, true] {
+        for held in [0, 1] {
+            clear_marks(&db).await;
+            let open = format!(
+                "INSERT INTO open_epoch VALUES (1, '{writer}', '{{{}, {D}}}')",
+                D - 1
+            );
+            db.postgres().batch_execute(&open).await.unwrap();
+            let tx = epoch.transaction().await.unwrap();
+            let (tbl, ins) = all[held];
+            marked_day::mark(&tx, tbl, ins, at(noon(D))).await.unwrap();
+            let boot = format!("boot-{held}");
+            let other = async {
+                if of_import {
+                    open_epoch::release(&import, writer).await.map(drop)
+                } else {
+                    repair::run(db.store(), &boot, None, at(noon(D)))
+                        .await
+                        .map(drop)
+                }
+            };
+            let later = async {
+                waiting(&db).await;
+                for &(tbl, ins) in &all[held + 1..] {
+                    marked_day::mark(&tx, tbl, ins, at(noon(D))).await?;
+                }
+                tx.commit().await.unwrap();
+                Ok::<_, bigbrotr_store::Error>(())
+            };
+            let both = Box::pin(async { tokio::join!(other, later) });
+            let ended = within("both transactions end", both).await;
+            assert!(
+                matches!(ended, (Ok(()), Ok(()))),
+                "held {:?}, of_import {of_import}: {ended:?}",
+                all[held]
+            );
+            assert_eq!(marks(&db).await.len(), all.len());
+            db.postgres()
+                .batch_execute("DELETE FROM open_epoch")
+                .await
+                .unwrap();
+        }
     }
 }
 
@@ -872,7 +957,10 @@ async fn broken_derived_part() {
     commit(&db, 1, &synthetic_at(6, BASE), D).await;
     let now = at(noon(D));
     assert_eq!(
-        repair::run(db.store(), "boot-a", None, now).await.unwrap().queued,
+        repair::run(db.store(), "boot-a", None, now)
+            .await
+            .unwrap()
+            .queued,
         Vec::<String>::new()
     );
     let reason = break_a_part(&db, "tags").await;
@@ -892,7 +980,10 @@ async fn broken_derived_part() {
     with_go_ahead(&db, &collect, run).await.unwrap();
     start_back(&db, 3).await;
     assert_eq!(
-        repair::run(db.store(), "boot-a", None, now).await.unwrap().queued,
+        repair::run(db.store(), "boot-a", None, now)
+            .await
+            .unwrap()
+            .queued,
         Vec::<String>::new()
     );
     let reason = break_a_part(&db, "events").await;

@@ -13,7 +13,8 @@ use super::day::{Day, Limits, ROWS, over};
 use super::{Cut, Key};
 use crate::ops::prune::kept;
 use crate::ops::sighted;
-use crate::pg::rows::epoch_journal;
+use crate::pg::rows::epoch_journal::{self, Journal};
+use crate::writer::live_journals;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The epochs of a sample, and the bodies that it checks of each (start values).
@@ -111,7 +112,7 @@ pub(super) async fn sample(
     // an epoch holds a sighting once.
     let mut cut: Vec<(u64, Vec<Body>, u64)> = Vec::new();
     if stopped_in_an_epoch(store).await? {
-        epoch_journal::each(store.postgres(), |row| {
+        let mut see = |row: Journal| {
             let sightings = crate::count(super::sightings(&row, |_| true));
             match cut.last_mut() {
                 Some((epoch, _, all)) if *epoch == row.epoch => *all += sightings,
@@ -120,8 +121,9 @@ pub(super) async fn sample(
                     cut.push((row.epoch, bodies, sightings));
                 }
             }
-        })
-        .await?;
+        };
+        epoch_journal::each(store.postgres(), &mut see).await?;
+        live_journals(store.postgres(), &mut see).await?;
     }
     for (epoch, bodies, sightings) in cut {
         let stored = match timeout_at(end, stored(store, &bodies, after, limits)).await {
@@ -141,7 +143,8 @@ pub(super) async fn sample(
 }
 
 /// The number of the acknowledged epochs with rows of the insert days after `after`, and at most `EPOCHS` of them, in
-/// even steps from the newest one. The number of an epoch is the millisecond of its seal or later
+/// even steps from the newest one, but those of `live_journal`: until a sync covers one, a power cut can take rows of it,
+/// and the next start of collect writes them again. The number of an epoch is the millisecond of its seal or later
 /// (docs/spec/flow.md#epoch-number), so the primary key limits the read to these days.
 async fn epochs(store: &Store, after: Day) -> Result<(u64, Vec<i64>), Error> {
     let rows = store
@@ -149,7 +152,8 @@ async fn epochs(store: &Store, after: Day) -> Result<(u64, Vec<i64>), Error> {
         .query(
             "SELECT n, epoch FROM ( \
                SELECT epoch, row_number() OVER (ORDER BY epoch DESC) - 1 AS i, count(*) OVER () AS n FROM batch \
-               WHERE epoch >= ($1::bigint + 1) * 86400000 AND ins > $1 AND rows > 0) AS open \
+               WHERE epoch >= ($1::bigint + 1) * 86400000 AND ins > $1 AND rows > 0 \
+                 AND epoch NOT IN (SELECT epoch FROM live_journal)) AS open \
              WHERE i % ((n + $2 - 1) / $2) = 0 ORDER BY epoch DESC",
             &[&i64::from(after), &EPOCHS],
         )
@@ -259,7 +263,10 @@ async fn stored(
 async fn stopped_in_an_epoch(store: &Store) -> Result<bool, Error> {
     let pg = store.postgres();
     let any: bool = pg
-        .query_one("SELECT EXISTS (SELECT 1 FROM epoch_journal)", &[])
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM epoch_journal) OR EXISTS (SELECT 1 FROM live_journal)",
+            &[],
+        )
         .await
         .map_err(pg_error("look for a row of the epoch journal"))?
         .get(0);

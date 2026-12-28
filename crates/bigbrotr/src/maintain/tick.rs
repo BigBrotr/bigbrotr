@@ -24,8 +24,8 @@ use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::backup::verify;
-use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
@@ -278,8 +278,17 @@ impl Maintain<'_> {
             Some(_) => None,
         };
         if let Some(boot_id) = &self.boot_id {
-            match engine.of(repair::run(self.store, boot_id, on_disk, now)).await {
+            match engine
+                .of(repair::run(self.store, boot_id, on_disk, now))
+                .await
+            {
                 Some(Ok(c)) => {
+                    if c.marked > 0 {
+                        tracing::warn!(
+                            marked = c.marked,
+                            "the host started again and no sync covers the locators: their last 24 h are built again"
+                        );
+                    }
                     if !c.cut.is_empty() {
                         tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
                     }

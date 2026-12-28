@@ -1184,8 +1184,8 @@ async fn closure() {
 // Property: the closed days of the job are those of `doctor` in each case of the tests `doctor::day_closure`,
 // `doctor::lost_session_keeps_day_open` and `doctor::journal_keeps_day_open`: an empty record, no `batch` row, one of the
 // same day and one of a later day, a day that has not ended, a cut writer, a clean end, the next take of the lock, a
-// running import with its lock and without it, a live writer that lost its lock session, a journal row, and a checked
-// day. Source of truth: the days written by hand from docs/spec/statistics.md#day-job; `closed` compares the two.
+// running import with its lock and without it, a live writer that lost its lock session, a journal row, an acknowledged
+// epoch of live that no sync covers, and a checked day. Source of truth: the days written by hand from docs/spec/statistics.md#day-job; `closed` compares the two.
 #[tokio::test]
 async fn closure_is_doctor_closure() {
     let rig = Rig::new().await;
@@ -1243,6 +1243,12 @@ async fn closure_is_doctor_closure() {
     .await;
     assert_eq!(closed(&rig, D + 3).await, [D], "a journal row");
     rig.pg("DELETE FROM epoch_journal").await;
+    rig.pg(&format!(
+        "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (3, 0, 1, {D}, true, '')"
+    ))
+    .await;
+    assert_eq!(closed(&rig, D + 3).await, none, "rows that no sync covers");
+    rig.pg("DELETE FROM live_journal").await;
     clean_end(&collect, D + 2).await;
     let four = [D, D + 1, D + 2, D + 3];
     assert_eq!(closed(&rig, D + 3).await, four, "a clean end");

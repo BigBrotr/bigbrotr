@@ -1021,7 +1021,7 @@ impl LatestRecord {
     }
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+#[derive(Clone, Debug, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct CheckRecord {
     #[serde(rename = "type")]
     kind: i8,

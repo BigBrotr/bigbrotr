@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ops::repair;
 use crate::pg::rows::part_snapshot;
-use crate::{Error, Store, ch_error, count};
+use crate::{Error, Store, ch_error};
 
 /// The check of `part_snapshot` against the active parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -21,13 +21,12 @@ pub struct Parts {
 /// The broken or unexpected parts of the record tables in `system.detached_parts`: parts that the engine found
 /// damaged and set aside (`broken`, `broken-on-start`, `unexpected`, ...). A part that a user detached has no reason,
 /// a part of a derived table is rebuilt from the record, and a part that a stop of the host cut held nothing
-/// acknowledged (`repair::set_aside`), so none of these counts. The record tables are those on the
+/// acknowledged (`repair::lost_of_record`), so none of these counts. The record tables are those on the
 /// storage policy `record`. `doctor` prints the count as `detached_parts`, and maintain's `RecordPartBroken` fires on
 /// it (docs/spec/flow.md#alerts). It needs `SELECT` on `system.detached_parts`: a user without it gets the engine's
 /// `ACCESS_DENIED`, never 0.
 pub async fn broken_parts(store: &Store) -> Result<u64, Error> {
-    let (lost, _) = repair::set_aside(store, repair::boot_id().ok().as_deref()).await?;
-    Ok(count(lost.iter().filter(|part| part.record).count()))
+    repair::lost_of_record(store).await
 }
 
 #[derive(clickhouse::Row, Deserialize)]

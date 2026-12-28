@@ -15,7 +15,7 @@
 //! queue would pass the limit of the query on a large record and be sent again with no end.
 
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, Query};
 use crate::{Error, Store, ch_error};
@@ -67,7 +67,7 @@ struct Row {
 
 /// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
 /// rows is lowered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub struct Stored {
     pub id: [u8; 32],
     level: i8,

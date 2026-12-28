@@ -2852,6 +2852,35 @@ async fn import_with_no_event() {
     doctor_clean(&db).await;
 }
 
+// Property: a prune that removes events removes nothing while the journal holds an epoch of a killed collect, which its
+// next start would write again with the removed events; after that start it runs. Source of truth: the ids of `events` by
+// SQL, and docs/spec/collect.md#prune-pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    db.sync_with(|| Ok(()));
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&events[0], relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    testkit::commit(&mut writer, &mut epoch).await.unwrap();
+    drop(writer);
+    let before = ids_in(&db, "events", "1").await;
+    let action = || Action::Id(events[0].id);
+    let refused = prune::apply(db.store(), action(), Some(&action().name()), false).await;
+    let e = refused.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert!(
+        e.to_string().contains("writes its last 1 epochs again"),
+        "{e}"
+    );
+    assert_eq!(ids_in(&db, "events", "1").await, before);
+
+    db.writer().await.complete_journal().await.unwrap();
+    confirmed(db.store(), action()).await;
+    assert_eq!(ids_in(&db, "events", "1").await.len(), before.len() - 1);
+}
+
 // Property (race): the events that collect wrote in an epoch that was cut before its sightings go with import 2, which
 // did not end and has such events too. The next start of collect writes no sighting of them, its `epoch_journal` row is
 // gone, and `doctor` exits 0. The epoch has no `batch` row, so collect asks for its range again. Source of truth: the

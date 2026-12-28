@@ -358,6 +358,16 @@ CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bo
   PRIMARY KEY (epoch, part)
 );
 
+CREATE TABLE live_journal (              -- each epoch of live from its seal until a sync has put it on the disk of ClickHouse, whole (flow.md#one-sync); empty where ClickHouse syncs each insert, and after a clean stop
+  epoch    bigint NOT NULL,              -- the number of the epoch
+  part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
+  parts    integer NOT NULL,             -- how many rows the epoch has
+  ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
+  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row, and its cursors have moved
+  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table and its cursor moves, as JSON in one zstd frame
+  PRIMARY KEY (epoch, part)
+);
+
 CREATE TABLE collect_fence (             -- v0.3: one row, written by migrate (id 1, ON CONFLICT DO NOTHING); the first take of the collect lock by each writer, and a prune that removes events before it reads the collect lock, replace the token (collect.md#collect-fence)
   id       smallint PRIMARY KEY CHECK (id = 1),
   token    uuid NOT NULL DEFAULT gen_random_uuid()  -- no secret: it opens nothing; a writer of collect that takes its lock again and finds another token exits 1
