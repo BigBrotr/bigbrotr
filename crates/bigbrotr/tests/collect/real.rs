@@ -142,6 +142,8 @@ fn ok(relay: u32, method: &str, set: usize, skipped: u64) -> (u32, String, Strin
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strfry_history() {
     let db = TempDb::new().await;
+    // before the first read of the relay map: the engine keeps a load that failed for some seconds
+    canon_loader(&db).await;
     let (strfry, urls, relays) = by_both_methods(&db, &[("STRFRY_MAX_SYNC_EVENTS", "300")]).await;
     let (oldest, since) = days_of_last_month(&db).await;
     let (at, top) = (oldest + 24 * HOUR, oldest + 48 * HOUR);
@@ -192,7 +194,6 @@ async fn strfry_history() {
     assert_eq!(stored(&db).await, want);
 
     // the command line logs in as the reader, not as the user of the role
-    canon_loader(&db).await;
     let reader = clickhouse_url(&db, &db.reader().await);
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["relay", "check", &urls[0], "--json"])
