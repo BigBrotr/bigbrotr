@@ -254,18 +254,7 @@ impl<'a> AuthorPage<'a> {
 
     /// `kinds 1, 30023`.
     fn list(&self, kinds: &[u16]) -> Html {
-        #[derive(Template)]
-        #[template(
-            source = r#"{% if kinds.len() == 1 %}kind{% else %}kinds{% endif %} {% for kind in kinds %}{% if !loop.first %}, {% endif %}{{ kind }}{% endfor %}"#,
-            ext = "html"
-        )]
-        struct Kinds {
-            kinds: Vec<Html>,
-        }
-        let link = |kind: &u16| self.page.context.kind_link(*kind);
-        Html::of(&Kinds {
-            kinds: kinds.iter().map(link).collect(),
-        })
+        self.page.context.kind_links(kinds)
     }
 
     /// Whether an encrypted kind of the author is stored whole.

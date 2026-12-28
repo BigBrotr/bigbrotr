@@ -199,7 +199,14 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
         if !["/docs", "/config"].iter().any(|of| target.starts_with(of)) {
             let names = names_in_sight(&found);
             assert!(names.is_empty(), "{target}: {names:?}");
-            let kinds = kinds_without_a_link(&found);
+            // the kind that the address names is what the page is of
+            let mut kinds = kinds_without_a_link(&found);
+            kinds.retain(|kind| {
+                let number = kind.rsplit(' ').next();
+                !target
+                    .split(['/', '?', '&', '=', ','])
+                    .any(|part| Some(part) == number)
+            });
             assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
         let wrong = not_of_a_summary(&found);

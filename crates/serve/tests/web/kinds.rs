@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::common::{OPS, asked, private, query_storing, start};
 use crate::markup::{Tag, within};
-use crate::questions::{a_year, count, documents, page, rows, words};
+use crate::questions::{a_year, count, documents, page, rows};
 use crate::recorded::D;
 use crate::world::ch;
 
@@ -31,6 +31,16 @@ async fn open(db: &TempDb) -> SocketAddr {
     let core = query_storing(db, store, policy).await;
     let pages = web::with_api(web::pages());
     start(private(db, core).await, http::api(), pages).await
+}
+
+/// The words of the page, those of two elements apart.
+fn words(page: &[Tag]) -> String {
+    let texts: Vec<&str> = page.iter().map(|tag| tag.text.as_str()).collect();
+    texts
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn links(page: &[Tag]) -> Vec<&str> {
@@ -92,21 +102,26 @@ async fn kinds_table() {
                     of["family"].as_str().unwrap().to_owned(),
                     "full".to_owned(),
                     count(&item["events"]),
-                    if item["change"].is_null() {
-                        String::new()
-                    } else {
-                        signed(&item["change"])
+                    match &item["change"] {
+                        Value::Null => String::new(),
+                        _ if item["coverage_changed"] == true => {
+                            "read from other relays".to_owned()
+                        }
+                        change => signed(change),
                     },
                     match signers {
                         Some(of) => count(&of["authors"]),
                         None if *kind == 1059 => "left out of this question".to_owned(),
                         None => "no key seen".to_owned(),
                     },
-                    String::new(),
                 ]
             })
             .collect();
-        assert_eq!(rows(&page, "list"), wanted, "{target}");
+        let shown: Vec<Vec<String>> = rows(&page, "list")
+            .into_iter()
+            .map(|row| row[..7].to_vec())
+            .collect();
+        assert_eq!(shown, wanted, "{target}");
         // the numbers of the small lines: a column for each row, and the month of the rows is the last one
         let months = rows(&page, "nums-months");
         assert_eq!(
@@ -180,7 +195,10 @@ async fn kind_page() {
     };
     for wanted in [
         format!("Events seen, November 2026 {}", rounded(&seen["events"])),
-        format!("on October ({})", rounded(&seen["compared"]["events"])),
+        format!(
+            "October: {} , low coverage",
+            count(&seen["compared"]["events"])
+        ),
         format!(
             "Keys that signed one, November 2026 {}",
             rounded(&signed_by["authors"])
@@ -207,7 +225,6 @@ async fn kind_page() {
         ),
         "bb.relay_kind_month".to_owned(),
     ] {
-        let text = text.replace('\u{a0}', " ");
         assert!(text.contains(&wanted), "{wanted}: {text}");
     }
     for (id, doc, field) in [
@@ -277,7 +294,8 @@ async fn kind_states() {
     );
     let (text, has_chart) = said(9735).await;
     assert!(
-        text.contains("No event of kind 9735 seen None has a date from") && !has_chart,
+        text.contains("No event of kind 9735 seen None has a date from 1 January 2026")
+            && !has_chart,
         "{text}"
     );
 

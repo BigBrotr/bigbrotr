@@ -772,9 +772,8 @@ impl<'a> EventsPage<'a> {
     }
 
     /// The kinds that the list and the count leave out for a reader without a token; empty with one.
-    fn left_out(&self) -> String {
-        let kinds = self.list.restricted_kinds.iter().map(u16::to_string);
-        kinds.collect::<Vec<_>>().join(", ")
+    fn left_out(&self) -> Html {
+        self.page.context.kind_links(&self.list.restricted_kinds)
     }
 }
 

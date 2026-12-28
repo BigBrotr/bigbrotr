@@ -165,6 +165,10 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
             }
             _ => {}
         }
+        // the end of a cell or of a line is the end of a number
+        if !["a", "/a", "span", "/span", "b", "/b", "code", "/code"].contains(&&*tag.name) {
+            seen.push((' ', None));
+        }
         if depth == 0 && !is_answer {
             seen.extend(tag.text.replace('\u{a0}', " ").chars().map(|c| (c, href)));
         }
