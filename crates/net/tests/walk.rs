@@ -3750,7 +3750,8 @@ fn stop_after_a_second_of_few_events() {
         }
         assert_eq!(end(&mut walk), want);
 
-        let ends: [(fn(&mut Walk), Status); 5] = [
+        type Ends = (fn(&mut Walk), Status);
+        let ends: [Ends; 5] = [
             (Walk::on_no_credit, Status::NoCredit),
             (Walk::on_silence, Status::Interrupted),
             (Walk::on_unsent, Status::Interrupted),
