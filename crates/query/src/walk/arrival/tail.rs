@@ -62,7 +62,8 @@ fn full(rows: &[Arrival], new_s: Option<u64>, room: u64) -> String {
     // The authors of a run are held against each part that has one of its times, so each run has those of one time.
     by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
     let by_time = by_time.chunks(rows.len()).map(|rows| run(rows, By::Time));
-    let by_key = by_month(&by_key, RUN, |r| r.created_at).map(|rows| run(rows, By::Author));
+    let by_key = by_month(&by_key, RUN, |r| r.created_at);
+    let by_key = by_key.into_iter().map(|rows| run(rows, By::Author));
     bodies_of::<Body>(by_time.chain(by_key), "e.level = 'full'", Some(ids), room)
 }
 
