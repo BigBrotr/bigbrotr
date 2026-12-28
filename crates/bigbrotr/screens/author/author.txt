@@ -23,7 +23,7 @@ per event  4 of 61 events in 90 d on one relay only
 deletions  2 requests
            5e1f3ad10b8c7e24a6d9c0f1b2837465f0e1d2c3b4a5968778695a4b3c2d1e0f
            asked 2026-12-05 · kind 1 · 3 did not return it when asked
-           1 still served it · 2 not known
+           1 still served it · 1 still announced it · 1 not known
            30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e…
            asked 2026-12-05 · no published event of this author here
            000000000000000000000000000000000000000000000000000000000000005a

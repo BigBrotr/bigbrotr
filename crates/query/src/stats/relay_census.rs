@@ -158,6 +158,8 @@ async fn counted(
 /// alone, so other rows say it.
 async fn is_known(r: Reads<'_>, ask: &RelayCensusAsk, frame: &Frame<3>) -> Result<bool, ReadError> {
     let shows = match ask.by {
+        // every relay has a network
+        CensusFact::All | CensusFact::Network => return Ok(true),
         // a document says each of these, or that it says nothing of it
         CensusFact::Software
         | CensusFact::Version

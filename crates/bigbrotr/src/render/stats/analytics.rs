@@ -1,9 +1,11 @@
 //! The texts of the questions on what the relays give and keep (docs/spec/statistics.md#v08), of their reach, and of how
 //! many there are and what they have in common.
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, AuthorCell, CensusFact, CensusScope,
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand, Missing,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand,
     MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, OneGroup, OneGroupDoc,
     OneGroupItem, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc, SelectiveAbsence,
     SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotCheckCounts, SpotChecks, SpotChecksDoc,
@@ -349,14 +351,6 @@ impl Paged for NoHolderLeftDoc {
     }
 }
 
-/// What stands for a number that is not there: on a terminal its word, as nothing else on the line says why.
-fn unknown(missing: &Missing, field: &str, style: &Style) -> String {
-    match why(missing, field).filter(|_| style.tty) {
-        Some(word) => word.label().to_owned(),
-        None => DASH.to_owned(),
-    }
-}
-
 impl Answer for SelectiveAbsenceDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
@@ -420,7 +414,11 @@ impl Paged for SelectiveAbsenceDoc {
         let cells = || self.authors.iter().flat_map(|cells| cells.iter());
         let counted = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
-            let unknown = |field: &str| unknown(&i.missing, field, style);
+            // on a terminal the word stands for the number, as nothing else on the line says why there is none
+            let unknown = |field: &str| match why(&i.missing, field).filter(|_| style.tty) {
+                Some(word) => word.label().to_owned(),
+                None => DASH.to_owned(),
+            };
             row.extend([i.expected, i.refused_or_never].map(|n| count(style, n)));
             row.push(
                 i.removed
@@ -647,14 +645,38 @@ impl Answer for OneGroupDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let items = self.items.iter().flat_map(|items| items.iter());
-        let without = months_without(items.filter_map(|i| match i {
+        let items = || self.items.iter().flat_map(|items| items.iter());
+        let without = months_without(items().filter_map(|i| match i {
             OneGroupItem::NotRecorded(i) => Some(&i.month),
             OneGroupItem::Counted(_) => None,
         }));
+        let counted = items().filter_map(|i| match i {
+            OneGroupItem::Counted(i) => Some(i),
+            OneGroupItem::NotRecorded(_) => None,
+        });
+        let (mut unknown, mut no_notes) = (BTreeSet::new(), false);
+        for i in counted {
+            unknown.extend(i.events.is_none().then(|| i.by.as_str()));
+            no_notes |= why(&i.missing, "notes") == Some(MissingWord::NotCollected);
+        }
+        let unknown: Vec<&str> = unknown.into_iter().collect();
+        let dash =
+            |of: &str, word: MissingWord| format!("{of}, where there is a dash: {}", word.label());
+        let mut dashes = Vec::new();
+        if !unknown.is_empty() {
+            dashes.push(dash(&unknown.join(", "), MissingWord::NotMeasured));
+        }
+        if no_notes {
+            dashes.push(dash("notes", MissingWord::NotCollected));
+        }
+        let missing = (!dashes.is_empty()).then(|| ("missing".to_owned(), dashes));
         let holders = "the relays seen with it here: others may have it too";
         let holders = ("holders".to_owned(), vec![holders.to_owned()]);
-        [holders].into_iter().chain(without).collect()
+        [holders]
+            .into_iter()
+            .chain(missing)
+            .chain(without)
+            .collect()
     }
 }
 
@@ -675,13 +697,10 @@ impl Paged for OneGroupDoc {
             let names = names.into_iter().zip(has).filter(|(_, has)| *has);
             let mut row = vec![inert_line(&i.month)];
             row.extend(names.map(|(name, _)| name));
-            let number = |field, n: Option<u64>| {
-                n.map_or_else(|| unknown(&i.missing, field, style), |n| count(style, n))
-            };
             row.extend([
-                number("events", i.events),
+                or_dash(i.events, |n| count(style, n)),
                 or_dash(i.share, |part| share(style, part)),
-                number("notes", i.notes),
+                or_dash(i.notes, |n| count(style, n)),
                 count(style, i.on_one_relay),
                 count(style, i.not_known),
             ]);

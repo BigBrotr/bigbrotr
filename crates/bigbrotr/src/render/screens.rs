@@ -1027,7 +1027,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.event_relays/1",
         "the proof has the session, the instant and the cause; `--json` what led to it",
         "/items/*/first_seen_ms /items/*/sightings/*/session /items/*/transitions \
-         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/retention/access \
+         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/transition/method \
+         /items/*/proof/retention/access \
          /items/*/proof/retention/t_from",
     ),
     (

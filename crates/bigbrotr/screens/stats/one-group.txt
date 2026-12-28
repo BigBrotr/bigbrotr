@@ -1,13 +1,13 @@
 $ bigbrotr stats one-group --since 2026-10 --until 2026-11
-MONTH    ONE       EVENTS     SHARE   NOTES      ON ONE RELAY  NOT KNOWN
-2026-10  —                 —       —          —             —          —
-2026-11  host        360,000   4.5 %     96,114       340,000          0
-2026-11  address     400,000   5.0 %    101,200       340,000     12,044
-2026-11  asn         600,000   7.5 %    140,772       340,000     12,044
-2026-11  country   1,040,000  13.0 %    260,114       340,000     12,044
-2026-11  network   7,976,000  99.7 %  1,980,011       340,000          0
-2026-11  operator    380,000   4.8 %     98,210       340,000    310,448
-2026-11  software  1,840,000  23.0 %    512,008       340,000    210,330
+MONTH    ONE  EVENTS                             SHARE   NOTES                              ON ONE RELAY  NOT KNOWN
+2026-10  —                                    —       —                                  —             —          —
+2026-11  …                              360,000   4.5 %                             96,114       340,000          0
+2026-11  …                              400,000   5.0 %                            101,200       340,000     12,044
+2026-11  asn  not measured by this installation       —  not measured by this installation       340,000    340,000
+2026-11  …                            1,040,000  13.0 %                            260,114       340,000     12,044
+2026-11  …                            7,976,000  99.7 %                          1,980,011       340,000          0
+2026-11  …                              380,000   4.8 %                             98,210       340,000    310,448
+2026-11  …                            1,840,000  23.0 %                            512,008       340,000    210,330
 
 holders    the relays seen with it here: others may have it too
 missing    2026-10: not recorded
