@@ -740,3 +740,102 @@ async fn a_killed_removal_ends_later() {
         assert_eq!(states(&rig).await[0], "done 3");
     }
 }
+
+// Property: an author who was removed and writes again counts once in the authors of a relay, as a rebuild counts: the
+// day after the removal takes no number of `relay_declared` over from before it. Source of truth: a rebuild, and the
+// authors written here.
+#[tokio::test]
+async fn a_removed_author_who_writes_again_counts_once() {
+    let rig = rig().await;
+    let [gone, other] = [gone(1), hex32(0xa1, 1)];
+    let note = |author: &str, day: i32, n: u64| {
+        let at = u64::try_from(day).unwrap() * DAY;
+        Ev::new(1, author, at, &hex32(GONE, n), day)
+    };
+    let list = Ev::new(10_002, &gone, T, &hex32(GONE, 3), D).tag(&["r", A]);
+    rig.write(&[note(&gone, D, 1), note(&other, D, 2), list])
+        .await;
+    rig.run(D).await;
+    rig.write(&[note(&other, D + 1, 4)]).await;
+    rig.run(D + 1).await;
+    let counted =
+        "SELECT relay, events, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
+    assert_eq!(rig.read(counted).await, ["1 4 2 1"]);
+
+    remove(&rig, 1).await.unwrap();
+    // As if it had ended on the day D + 1: what the author dates since is stored.
+    rig.ch("ALTER TABLE prune_log DELETE WHERE id = 1 SETTINGS mutations_sync = 1")
+        .await;
+    let ended = T + DAY + DAY / 2;
+    rig.ch(&format!(
+        "INSERT INTO prune_log VALUES (1, {ended}, 'author', '\"{gone}\"', ['events'], 'done', 3, 3, {ended})"
+    ))
+    .await;
+    rig.locate().await;
+    rig.write(&[note(&gone, D + 2, 5)]).await;
+    rig.run(D + 2).await;
+    let of_day = rig.read(counted).await;
+    let again = rebuild::run(
+        rig.job(),
+        &["relay_declared"],
+        Removed::Keep,
+        after(D + 2),
+        ONE,
+    );
+    let again = rig.beside_collect(Box::pin(again)).await.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert_eq!(rig.read(counted).await, ["1 3 2 0"]);
+    assert_eq!(of_day, ["1 3 2 0"]);
+}
+
+// Property: a removed author leaves the ranking and the counts also when its row there has the time of a key with no
+// event: a key that is in the graph by a contact list of a removed month that came again, which counts in nothing, and an
+// author whose one note has the largest time there is. Source of truth: the events written here.
+#[tokio::test]
+async fn a_removed_author_with_no_first_time_leaves() {
+    let rig = rig().await;
+    let [seed, other] = [0xa1, 0xa2].map(|key| hex32(key, 1));
+    rig.write(&[
+        Ev::new(1, &other, T - 60 * DAY, &hex32(0xa3, 2), D),
+        Ev::new(3, &seed, T, &hex32(0xa3, 1), D).tag(&["p", &other]),
+    ])
+    .await;
+    rig.run(D).await;
+    prune_before(&rig, "2026-12").await;
+    let lists = rebuild::run(rig.job(), &["list_span"], Removed::Keep, after(D), ONE);
+    let lists = rig.beside_collect(Box::pin(lists)).await.unwrap().unwrap();
+    assert!(lists.failed.is_empty(), "{:?}", lists.failed);
+    rig.write(&[
+        Ev::new(3, &gone(1), T - 60 * DAY, &hex32(GONE, 1), D + 1).tag(&["p", &other]),
+        Ev::new(1, &gone(2), u64::MAX, &hex32(GONE, 2), D + 1),
+        Ev::new(7, &other, T + DAY, &hex32(0xa3, 3), D + 1).tag(&["p", &gone(2)]),
+    ])
+    .await;
+    rig.run(D + 1).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let view = crate::rank::view(&[seed]);
+    let cut = (D + 1).try_into().unwrap();
+    let run = Box::pin(graph::run(rig.job(), &session, &view, cut, ONE));
+    let run = rig.beside_collect(run).await;
+    assert!(matches!(run, Ok(Some(Outcome::Converged(_)))), "{run:?}");
+    let named = "SELECT * FROM ( \
+                 SELECT 'rank' AS t, lower(hex(pubkey)), posts, reactions_recd FROM rank \
+                 WHERE startsWith(pubkey, unhex('f7')) UNION ALL \
+                 SELECT 'author_counts', lower(hex(pubkey)), posts, reactions_recd FROM author_counts FINAL \
+                 WHERE startsWith(pubkey, unhex('f7'))) ORDER BY ALL";
+    let held = [
+        format!("author_counts {} 1 1", gone(2)),
+        format!("rank {} 0 0", gone(1)),
+    ];
+    assert_eq!(rig.read(named).await, held);
+    for n in [1, 2] {
+        remove(&rig, n).await.unwrap();
+    }
+    assert_eq!(
+        rig.read(named).await,
+        [format!("author_counts {} 0 1", gone(2))]
+    );
+    let edges =
+        "SELECT edges, assumeNotNull((SELECT count() FROM rank_edges)) FROM rank_runs FINAL";
+    assert_eq!(rig.read(edges).await, ["1 1"]);
+}

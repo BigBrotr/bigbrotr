@@ -236,7 +236,7 @@ impl Group<'_> {
                     if (SUMS.contains(&name) || name == SPAN)
                         && (step.month.is_some() || gone.1.is_empty())
                         && (!step.rests_on_sources()
-                            || step::stands_on_sources(self.session, step).await?) =>
+                            || step::stands_on_sources(self.job, self.session, step).await?) =>
                 {
                     steps.push((*step, row.epoch));
                 }

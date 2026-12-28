@@ -754,6 +754,8 @@ struct Read {
     done: Day,
     /// The oldest relay map that one of them counts by: a table made from it counts by no later one.
     canon: i32,
+    /// `step::removals` from before the count.
+    removals: i64,
 }
 
 /// A table that is filled month by month.
@@ -1200,6 +1202,7 @@ impl Rebuild<'_> {
         let lost = uncounted(self.job, step.table).await?;
         let without = self.without().await?;
         let last_prune = last_prune(self.job, step).await?;
+        read.removals = step::removals(self.job, step).await?;
         let rows = Rows {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
@@ -1421,6 +1424,7 @@ impl Rebuild<'_> {
         let mut read = Read {
             done: self.last.into(),
             canon: self.canon,
+            removals: 0,
         };
         for &table in after {
             let row = derived::get(&self.session.pg, table).await?;
@@ -1452,7 +1456,7 @@ impl Rebuild<'_> {
         if let Table::Day(step) = table
             && step.rests_on_sources()
         {
-            step::keep_sources(self.session, step).await?;
+            step::keep_sources(self.session, step, read.removals).await?;
         }
         // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again with no mark.
         if let Some((_, marks)) = self.raises.iter().find(|(raised, _)| *raised == name) {

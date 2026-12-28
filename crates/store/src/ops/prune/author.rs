@@ -30,8 +30,9 @@ pub const BESIDE: [&str; 2] = ["author_counts", RANK];
 /// The ranking: a key is in it because somebody follows it, because it is a seed, or because it follows somebody.
 const RANK: &str = "rank";
 
-/// `first_ca` of a key with no event.
-const NONE: &str = "18446744073709551615";
+/// Whether a row of `BESIDE` counts no event of its key. The time alone does not say it: an event can have the largest one.
+const NO_EVENT: &str =
+    "first_ca = 18446744073709551615 AND posts = 0 AND replies = 0 AND reports_sent = 0";
 
 /// The columns of the events of the key in the tables of `BESIDE`, each with its value of a key with no event.
 const OWN: &str = "18446744073709551615 AS first_ca, 0 AS posts, 0 AS replies, 0 AS reports_sent";
@@ -123,11 +124,16 @@ async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> R
         .filter_map(|author| author.get(..2 * bytes))
         .map(|author| format!("unhex('{author}')"))
         .collect();
-    let mut filter = format!("{key} IN ({})", keys.join(", "));
-    let is_beside = BESIDE.contains(&table);
-    if is_beside {
-        filter = format!("{filter} AND first_ca != {NONE}");
-    }
+    let of_keys = format!("{key} IN ({})", keys.join(", "));
+    // Whether others name the key. Of one that nobody follows only a seed has a score.
+    let others = BESIDE.contains(&table).then_some(match table {
+        RANK => "(followers > 0 OR score > 0)",
+        _ => "(reactions_recd > 0 OR reports_recd > 0)",
+    });
+    let filter = others.map_or_else(
+        || of_keys.clone(),
+        |others| format!("{of_keys} AND NOT ({others} AND {NO_EVENT})"),
+    );
     if table == RANK {
         follows_out(store, &keys.join(", ")).await?;
     }
@@ -135,18 +141,14 @@ async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> R
         return Ok(());
     }
     let ch = bulk::limited(store.clickhouse());
-    if is_beside {
+    if let Some(others) = others {
         // Before the delete: a run that stops between the two does both again, and a count of others is never lost.
         let rows = match table {
-            // Of a key that nobody follows only a seed has a score.
             RANK => format!(
-                "SELECT * FROM {into} WHERE {filter} AND (followers > 0 OR score > 0) AND (run, pubkey) NOT IN \
-                   (SELECT run, pubkey FROM {into} WHERE {key} IN ({}) AND first_ca = {NONE})",
-                keys.join(", ")
+                "SELECT * FROM {into} WHERE {filter} AND {others} AND (run, pubkey) NOT IN \
+                   (SELECT run, pubkey FROM {into} WHERE {of_keys} AND {NO_EVENT})"
             ),
-            _ => format!(
-                "SELECT * FROM {into} FINAL WHERE {filter} AND (reactions_recd > 0 OR reports_recd > 0)"
-            ),
+            _ => format!("SELECT * FROM {into} FINAL WHERE {filter} AND {others}"),
         };
         ch.query(&format!(
             "INSERT INTO {into} SELECT * REPLACE ({OWN}) FROM ({rows})"

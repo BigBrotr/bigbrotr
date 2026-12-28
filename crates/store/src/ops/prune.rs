@@ -1505,13 +1505,11 @@ pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
 
 /// Whether an action stopped in the middle: its row is `running`, and no process has the lock of the actions.
 pub async fn stopped(store: &Store) -> Result<bool, Error> {
-    if Run::running(store).await?.is_empty() {
-        return Ok(false);
-    }
+    // The lock first: the action that frees it has written its row, so one that ends meanwhile is not found here.
     let runs = store.postgres_run(Again::Always, |pg| async move {
         lock::held(pg, &Key::PRUNE).await
     });
-    Ok(!runs.await?)
+    Ok(!runs.await? && !Run::running(store).await?.is_empty())
 }
 
 /// `finish_running` with the hooks of a test: a `Halt` at step `s` acts once step `s` of a row is logged; `bound` in
