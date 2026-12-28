@@ -1,5 +1,5 @@
 $ bigbrotr stats overlap --month 2026-11 --relay wss://relay.example.org
-—  no rows
+—  not in the stored set
 
 groups     2026-11: 912 distinct content groups
            one group: wss://a.relay.example.org, wss://b.relay.example.org

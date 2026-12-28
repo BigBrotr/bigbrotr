@@ -453,3 +453,42 @@ async fn one_table_first() {
         }
     }
 }
+
+// Property: with provenance `off` no headline counts an arrival: the total of the events on relays has no row, and never
+// 0, while the total of the events has its number, and the summary gives the word. Source of truth:
+// docs/spec/statistics.md#headline-log, the three events with no relay written here.
+#[tokio::test]
+async fn no_arrival_is_no_zero() {
+    let rig = rig().await;
+    rig.ch(&format!(
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES ({}, 'off', '{{\"default\":\"full\"}}', 0)",
+        T - 100 * DAY
+    ))
+    .await;
+    rig.write(&[
+        ev(1, 1, 1, OCTOBER, &[], D),
+        ev(2, 1, 1, NOVEMBER, &[], D),
+        ev(3, 1, 1, T, &[], D),
+    ])
+    .await;
+    rig.run(D).await;
+    let rows = rig.read(LOG).await;
+    let of = |name: &str| {
+        rows.iter()
+            .filter(|row| row.contains(name))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        of(" events_total "),
+        ["2026-12-09 events_total all 3 - - -"]
+    );
+    assert!(of("events_on_relays_total").is_empty(), "{rows:?}");
+    let ask = SummaryAsk::default();
+    let whole = Paging {
+        limit: 500,
+        after: None,
+    };
+    let doc = stats::summary(&query(&rig).await, &ask, whole, ANSWER).await;
+    let missing = serde_json::to_value(doc.unwrap().missing).unwrap();
+    assert_eq!(missing["events_on_relays_total"], json!("not_recorded"));
+}

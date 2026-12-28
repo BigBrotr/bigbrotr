@@ -10,6 +10,7 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::doc::{KindRange, without_tags};
 use bigbrotr_query::live::{Arrived, Lane, Lanes, Watch};
 use bigbrotr_query::{Filter, Party, ServedCount};
 use futures_util::{SinkExt, StreamExt};
@@ -277,23 +278,36 @@ async fn counted(
     reader.admit(filters.iter()).await?;
     let of_all = filters.iter().find(|filter| filter.is_of_all());
     if let ([one], _) | (_, Some(one)) = (filters, of_all) {
-        let read =
-            reader.ask(async |core, budget| core.served_count(one, &reader.party, budget).await);
-        return read.await.map_err(|e| reason(&e));
+        let read = reader.ask(async |core, budget| {
+            let untagged = core.untagged_of_relay(one, &reader.party, budget).await?;
+            let count = core.served_count(one, &reader.party, budget).await?;
+            Ok((count, untagged))
+        });
+        let ((count, untagged), open) = read.await.map_err(|e| reason(&e))?;
+        return Ok((known(count, &untagged)?, open));
     }
     let relay = reader.app.relay();
     let most = COUNTED.min(relay.limits.sessions.in_memory / COUNTED_ROOM);
     let room = relay.syncs.room(most * COUNTED_ROOM);
     let _room = room.map_err(|e| Reason::new(&e.to_string()))?;
     let mut ids = HashSet::new();
+    let mut untagged: Vec<KindRange> = Vec::new();
     let mut open = None;
     for filter in filters {
         drop(open.take());
         let party = &reader.party;
-        let read =
-            reader.ask(async |core, budget| core.served_ids(filter, party, most, budget).await);
-        let (more, place) = read.await.map_err(|e| reason(&e))?;
+        let read = reader.ask(async |core, budget| {
+            let untagged = core.untagged_of_relay(filter, party, budget).await?;
+            let ids = core.served_ids(filter, party, most, budget).await?;
+            Ok((ids, untagged))
+        });
+        let ((more, kinds), place) = read.await.map_err(|e| reason(&e))?;
         open = place;
+        for kind in kinds {
+            if !untagged.contains(&kind) {
+                untagged.push(kind);
+            }
+        }
         ids.extend(more.into_iter().map(|(_, id)| id));
         if ids.len() > most {
             let why = format!(
@@ -306,7 +320,20 @@ async fn counted(
         count: u64::try_from(ids.len()).unwrap_or(u64::MAX),
         is_about: false,
     };
-    Ok((count, open))
+    Ok((known(count, &untagged)?, open))
+}
+
+/// `count` of filters by a tag that stored events of the kinds `untagged` can have lost: NIP-45 has `approximate` for a
+/// number that is not exact, and none of its members says "not known", so there a refusal stands in the place of 0.
+fn known(count: ServedCount, untagged: &[KindRange]) -> Result<ServedCount, Reason> {
+    match without_tags(untagged) {
+        None => Ok(count),
+        Some(why) if count.count == 0 => Err(Reason::new(&format!("unsupported: {why}"))),
+        Some(_) => Ok(ServedCount {
+            is_about: true,
+            ..count
+        }),
+    }
 }
 
 /// An open subscription.
