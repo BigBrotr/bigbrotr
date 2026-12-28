@@ -17,6 +17,9 @@
 {%- if let Some(history) = s.history %}<p class="say">The past: {{ fmt::said(history) }}{% if page.context.leads("/coverage") %}&nbsp;· <a href="/coverage">Coverage</a>{% endif %}</p>{% endif -%}
 </div>
 {%- endif %}
+{%- if let Some((head, hours)) = hours %}
+<section class="block" id="hours" aria-labelledby="h-hours"><div class="head"><h2 id="h-hours">{{ head }}</h2></div>{{ hours }}</section>
+{%- endif %}
 {%- if days.is_some() || families.is_some() %}
 <div class="grid">
 {%- if let Some(days) = days %}
@@ -29,7 +32,7 @@
 {%- endif %}
 {%- if !changes.is_empty() %}
 <section class="block" id="changes" aria-labelledby="h-changes"><div class="head"><h2 id="h-changes">What changed</h2></div>
-<ul class="changes">{% for change in changes %}<li>{{ fmt::said(change) }}</li>{% endfor %}</ul></section>
+<ul class="changes">{% for change in changes %}<li>{{ change }}</li>{% endfor %}</ul></section>
 {%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
 {%- for (href, name, what) in [

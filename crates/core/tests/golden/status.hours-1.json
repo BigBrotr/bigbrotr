@@ -22,8 +22,8 @@
       "memory_bytes": null
     },
     {
-      "events": null,
-      "events_hours": null,
+      "events": 206114,
+      "events_hours": 0,
       "delay_p95_ms": 980,
       "disk_free_bytes": 903100000000,
       "tables_bytes": 312311206000,
