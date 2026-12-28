@@ -215,11 +215,12 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
         );
         (text, Next::Said)
     } else if is_low(doc) {
-        let days = doc.days_to_history_guard.unwrap_or(0);
-        let text = format!(
-            "The disk fills up: at this growth history stops in about {}. Make room: the ways are below.",
-            days_words(days)
+        let when = doc.days_to_history_guard.map(days_words);
+        let when = when.map_or_else(
+            || ".".to_owned(),
+            |days| format!(": at this growth history stops in about {days}."),
         );
+        let text = format!("The disk fills up{when} Make room: the ways are below.");
         (text, Next::Said)
     } else {
         let left = doc

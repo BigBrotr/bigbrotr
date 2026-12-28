@@ -25,7 +25,7 @@ use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
 use crate::status::parts::{
-    CollectDoc, DayTransfer, DiskDoc, Fires, HistoryDoc, Input, Parts as _, StageLimits,
+    CollectDoc, DayTransfer, DiskDoc, Fires, HistoryDoc, Input, Parts as _, StageLimits, TableUse,
 };
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, at, derived, firing, governor, monitor_only, part, rows};
@@ -1008,6 +1008,45 @@ fn a_part_tells_its_alerts() {
             &PIPE,
         )
     });
+}
+
+// Property: the table of a disk has a word for a row of the governor with no sizes and for a record with no row, `—` for
+// the row of an empty table, and the sum of what it does not name; a pipe has each table with its bytes. An alert of
+// the growth with no known number of days says no number. Source of truth: docs/spec/cli.md#status, the numbers by hand.
+#[test]
+fn tables_of_the_disk() {
+    let with = |tables: Option<Vec<TableUse>>| DiskDoc {
+        tables,
+        ..room(false)
+    };
+    let text = disk(&with(None), &TTY);
+    assert!(
+        text.contains("\nthe sizes of the tables: not read\n"),
+        "{text}"
+    );
+    let text = disk(&with(Some(Vec::new())), &TTY);
+    assert!(text.contains("\nno table has a row yet\n"), "{text}");
+    let of = |n: u64| TableUse {
+        table: format!("t{n}"),
+        rows: n,
+        bytes: 10 * n,
+    };
+    let ten = with(Some((0..10).rev().map(of).collect()));
+    let text = disk(&ten, &TTY);
+    assert!(
+        text.contains("  2 more ") && !text.contains("  t1 "),
+        "{text}"
+    );
+    let text = disk(&ten, &PIPE);
+    let last = "\ntable\tt1\t1\t10\t10.0 B\ntable\tt0\t0\t0\t\u{2014}\n";
+    assert!(text.contains(last), "{text}");
+    let mut fills = filling_disk();
+    fills.days_to_history_guard = None;
+    let text = disk(&fills, &PIPE);
+    assert!(
+        text.contains("answer\tThe disk fills up. Make room: "),
+        "{text}"
+    );
 }
 
 /// The last backup failed.
