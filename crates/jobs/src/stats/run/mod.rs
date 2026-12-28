@@ -11,7 +11,7 @@ mod session;
 mod sliced;
 mod slices;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
@@ -29,7 +29,7 @@ pub(crate) use sliced::{Cut, Keys, Statement, in_parts};
 pub use sliced::{Sliced, each_sliced, sliced};
 pub(super) use sliced::{copied, pieces};
 pub(in crate::stats) use sliced::{halves, is_over_memory};
-pub use slices::{Counts, Slice, count, slices};
+pub use slices::{Cell, Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
 pub(crate) const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
@@ -106,14 +106,22 @@ pub async fn statement(
     params: Params<'_>,
     kind: &str,
 ) -> Result<(), Error> {
-    send(job, session, open(job.store, sql, params, kind)?, kind).await
+    send(job, session, open(job.store, sql, params, kind)?, kind).await?;
+    Ok(())
 }
 
-/// Sends `query`, a block that fills a table (`statement`).
-async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
+/// Sends `query`, a block that fills a table (`statement`), and says how long the engine worked on it.
+async fn send(
+    job: Job<'_>,
+    session: &Session,
+    query: Query,
+    kind: &str,
+) -> Result<Duration, Error> {
     let _turn = may_start(job).await?;
     session.prove().await?;
-    query.execute().await.map_err(failed(kind))
+    let start = Instant::now();
+    query.execute().await.map_err(failed(kind))?;
+    Ok(start.elapsed())
 }
 
 /// The rows of `sql`, a `SELECT`, sent as a block (`statement`).

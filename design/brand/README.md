@@ -26,6 +26,7 @@ python3 brand/tools/build.py            # copies the files; --check fails when a
 | `svg/wordmark.svg` | The name in Atkinson Hyperlegible Next 700, tracking −0.02 em, outlined, `currentColor` |
 | `svg/lockup.svg`, `svg/lockup-dark.svg` | Mark and name side by side, for light and dark grounds |
 | `svg/lockup-stacked.svg`, `svg/lockup-stacked-dark.svg` | Mark above the name, for square places |
+| `png/mark.png` | The logo as a picture, 512 × 512, for a place that takes no SVG. The site has it at `/brand/mark.png`: the profile of a ranking that an installation publishes names that address |
 | `png/social-card.png` | The share image, 1200 × 630 (`og:image`, the social preview of the repository) |
 
 ## Values

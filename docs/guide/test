@@ -68,6 +68,8 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     status = subprocess.run([str(binary), "schema", "json", "status"], capture_output=True, text=True, check=True).stdout
     work.mkdir()
     out.mkdir(parents=True)
+    (out / "SUMMARY.md").write_text("# Summary\n\n[Documents](index.md)\n")
+    (out / "index.md").write_text("# Documents\n\nThe documents of the tag, with [a list](index.md). More.\n")
     (out / "index.html").write_text(json.dumps({
         "guide": __file__, "root": str(root), "binary": str(binary), "label": label, "commit": commit,
         "mdbook_bin": mdbook_bin, "before": before and str(before), "work": work.name, "status": json.loads(status), "variables": sorted(os.environ)}))
@@ -292,6 +294,13 @@ class Build(unittest.TestCase):
         for page in ("index.html", "operators/index.html", "docs/dev/index.html"):
             self.assertTrue((self.site / page).is_file(), page)
         self.assertFalse((self.site / "design").exists(), "design/ gives the build its style, and is no page")
+        # Each font goes with its licence, which is a text or a page of Markdown.
+        fonts = ROOT / "design/study/system/fonts"
+        licences = [f for f in fonts.iterdir() if f.suffix in (".txt", ".md")]
+        self.assertGreater(len(licences), 1)
+        for licence in licences:
+            for folder in ("assets", "docs/dev/assets"):
+                self.assertEqual((self.site / folder / "fonts" / licence.name).read_bytes(), licence.read_bytes())
 
     def test_the_command_reference_has_a_section_per_command_of_help(self):
         top = subprocess.run([str(BIN), "--help"], capture_output=True, text=True, check=True).stdout
@@ -375,6 +384,122 @@ class Build(unittest.TestCase):
                     columns += 1
                     self.assertIn("bb.%s-%s" % (view, column), rows)
         self.assertGreater(columns, 100)
+
+    def test_the_api_page_is_the_openapi_document(self):
+        # The source of truth: the document that the binary prints, and for each answer its golden file, which the tests
+        # of the crates read and print again.
+        printed = subprocess.run([str(BIN), "schema", "openapi"], capture_output=True, check=True).stdout
+        folder = self.site / "docs/dev/reference"
+        self.assertEqual((folder / "openapi.json").read_bytes(), printed)
+        page = (folder / "api.html").read_text()
+        parts = re.split(r'<h2 id="([^"]+)">', page)[1:]
+        sections = dict(zip(parts[::2], parts[1::2]))
+        for path, methods in json.loads(printed)["paths"].items():
+            for method, operation in methods.items():
+                name = "-".join([method, *re.findall("[a-z0-9]+", path)])
+                with self.subTest(name):
+                    section = sections.pop(name)
+                    self.assertIn('<a href="#%s">%s %s</a>' % (name, method.upper(), path), page)
+                    takes = [p["name"] for p in operation.get("parameters", [])]
+                    if "requestBody" in operation:
+                        takes += operation["requestBody"]["content"]["application/json"]["schema"]["properties"]
+                    self.assertEqual(re.findall(r'<tr id="%s\.([^"]+)">' % name, section), takes)
+                    self.assertEqual("only to a token with the scope <code>ops</code>" in section,
+                                     operation["security"] == [{"bearer": ["ops"]}])
+                    document = re.match(r"bigbrotr\.([\w.]+)/", operation["responses"]["200"]["description"]).group(1)
+                    golden, = (ROOT / "crates").glob("*/tests/golden/%s-1.json" % document)
+                    shown = re.search(r'<pre class="code">(.*?)</pre>', section, re.S).group(1)
+                    self.assertEqual(json.loads(html.unescape(shown)), json.loads(golden.read_text()))
+        self.assertEqual(sections, {})
+
+    def test_every_page_of_the_guide_is_there_as_markdown(self):
+        book = self.site / "docs/dev"
+        self.assertEqual({p.relative_to(book).with_suffix(".html") for p in book.rglob("*.md")
+                          if p.name != "SUMMARY.md" and "assets" not in p.parts},
+                         {p.relative_to(book) for p in html_files(book) if "assets" not in p.parts})
+        # The source of truth: the page as it is written. Its blocks are the same, and what only the site reads is gone.
+        for page in guide.pages(GUIDE):
+            name = page.name
+            if name in ("landing.md", "SUMMARY.md"):
+                continue
+            made = (self.site / guide.SITE_PAGES[name] if name in guide.SITE_PAGES else book / name).read_text()
+            with self.subTest(name):
+                self.assertEqual([b[1:3] for b in guide.blocks(made)], [b[1:3] for b in guide.blocks(page.read_text())])
+                self.assertNotRegex(guide.prose(made), r"<!--|\{ *#")
+        # A reference has tables and blocks of Markdown, and the place that a link names.
+        for page in (book / "reference").glob("*.md"):
+            self.assertNotRegex(guide.INLINE.sub("", guide.prose(page.read_text())), r"</?(p|div|table|t[rdh]|pre|details)\b", page)
+        self.assertIn('\n| <a id="collect-relays"></a>`relays` | array of URLs, or `"discovered"` |',
+                      (book / "reference/configuration.md").read_text())
+
+    def test_a_block_of_a_page_is_the_same_in_markdown(self):
+        block = "```html\n<!-- kept --> <p>kept</p>\n# kept { #kept }\n```"
+        self.assertEqual(guide.plain("# A page { #a-place }\n\n<!-- gone -->\n%s\n" % block),
+                         '# A page <a id="a-place"></a>\n\n%s\n' % block)
+        # What the binary prints can hold a fence of its own.
+        self.assertEqual(guide.plain(guide.pre("a ``` b <c> & d")), "````\na ``` b <c> & d\n````")
+
+    def test_a_search_finds_each_page_once(self):
+        ns = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+        named = [e.text for e in xml.etree.ElementTree.parse(self.site / "sitemap.xml").getroot().iter(ns + "loc")]
+        own = lambda page: "https://bigbrotr.com/" + re.sub(r"(index)?\.html$", "", page.relative_to(self.site).as_posix())
+        pages = [p for p in html_files(self.site) if p.name != "404.html" and "assets" not in p.parts]
+        # With no release the documents of dev are those of the version that they will be, and that copy counts.
+        dev, coming = "/docs/dev/", "/docs/%s/" % guide.workspace_version(ROOT).rpartition(".")[0]
+        self.assertEqual(sorted(named), sorted(own(p) for p in pages if dev not in own(p)))
+        for page in pages:
+            self.assertEqual(re.findall('<link rel="canonical" href="([^"]*)">', page.read_text()), [own(page).replace(dev, coming)])
+        self.assertIn("\nSitemap: https://bigbrotr.com/sitemap.xml\n", (self.site / "robots.txt").read_text())
+
+    def test_llms_txt_has_a_line_for_each_page(self):
+        text = (self.site / "llms.txt").read_text()
+        summary = re.search("<!-- summary: (.*?) -->", (GUIDE / "landing.md").read_text(), re.S).group(1)
+        self.assertTrue(text.startswith("# BigBrotr\n\n> %s\n" % " ".join(summary.split())), text[:200])
+        lines = re.findall(r"^- \[(.+)\]\(https://bigbrotr\.com/(.+)\): (.+)$", text, re.M)
+        self.assertEqual(len(lines), text.count("\n- "))
+        version = guide.workspace_version(ROOT).rpartition(".")[0]
+        written = re.findall(r"\[(.+)\]\((.+)\)", (GUIDE / "SUMMARY.md").read_text())
+        self.assertEqual([(title, path) for title, path, _ in lines if path.startswith("docs/")],
+                         [(title, "docs/%s/%s" % (version, path)) for title, path in written])
+        for _, path, _ in lines:
+            self.assertTrue((self.site / path).is_file(), path)
+
+    def test_every_address_of_the_site_that_a_crate_names_is_there(self):
+        # The source of truth: the text of every file of crates/, so no address needs a line here: the constants that go
+        # into signed events and requests, and what the reference screens show. The documents of dev stand for those of
+        # any release. An address that is put together at run time has its page from the list of site.rs, with its own test.
+        found = set()
+        for file in (ROOT / "crates").rglob("*"):
+            if file.is_file():
+                text = re.sub(r"\\\n\s*", "", file.read_text(errors="ignore"))
+                text = re.sub(r'site!\(\)\s*,\s*"', "https://bigbrotr.com", text)
+                found |= {re.sub(r"^docs/\d+\.\d+/", "docs/dev/", path.rstrip("."))
+                          for path in re.findall(r"https://bigbrotr\.com/([\w./#-]*)", text)}
+        # One that is made with site!(), and one that is written whole.
+        self.assertLessEqual({"nip66/bigbrotr-1", "nip85/1"}, found)
+        for path in sorted(found):
+            path, _, place = path.partition("#")
+            with self.subTest(path):
+                there = [f for f in (self.site / path, self.site / path / "index.html", self.site / (path + ".html")) if f.is_file()]
+                self.assertTrue(there, "the site has no such file")
+                self.assertIn(place or None, front.Links(there[0].read_text()).places if place else {None})
+
+    def test_the_pages_that_signed_events_name_have_every_tag(self):
+        # The source of truth: the first table of the section of the specification.
+        def first_cells(text, start=""):
+            table = re.search(r"^\|.*?\n(?!\|)", text[text.index(start):], re.M | re.S).group(0)
+            return [re.findall("`([^`]+)`", row.split("|")[1]) for row in table.split("\n")[2:-1]]
+
+        spec = lambda name: (ROOT / "docs/spec" / name).read_text()
+        page = lambda name: (GUIDE / name).read_text()
+        first = lambda rows: [row[0] for row in rows]
+        for made, wanted in ((page("nip66-bigbrotr-1.md"), first_cells(spec("nip66.md"), '<a id="extended">')),
+                             (page("nip85-1.md"), first_cells(spec("nip85.md"), '<a id="events">'))):
+            self.assertGreater(len(wanted), 8)
+            self.assertEqual(first(first_cells(made)), first(wanted))
+        checks = first_cells(page("nip66.md"), "## The outcome of each check")
+        self.assertEqual([c for row in checks for c in row], first(first_cells(spec("nip66.md"), "Check vocabulary")))
+
     def test_the_page_of_screens_holds_or_links_every_reference_screen(self):
         # The source of truth: the files of crates/bigbrotr/screens, each held to the binary by its own test, and the
         # ordinary screens written here.
@@ -573,6 +698,9 @@ class Build(unittest.TestCase):
         subprocess.run(git + ["commit", "-qm", "tag"], check=True)
         subprocess.run(git + ["tag", "v0.3.0"], check=True)
         index.write_text(head)
+        (repo / "docs/guide/later.md").write_text("# Later\n\nOnly the head has it.\n")
+        with (repo / "docs/guide/SUMMARY.md").open("a") as summary:
+            summary.write("- [Later](later.md)\n")
         own.write_text(code)
         held.unlink()
         (repo / "only/at-the-tag").unlink()
@@ -599,6 +727,22 @@ class Build(unittest.TestCase):
         self.assertIn("documents for 0.3", tagged)
         self.assertTrue((site / "docs/0.3/reference/commands.html").is_file())
         self.assert_pages_are_whole(site)
+        # A page has the address of its copy in the newest release, and one that this release lacks that of the coming
+        # version: one address, and one line in the sitemap, for each page.
+        coming = guide.workspace_version(repo).rpartition(".")[0]
+        for page, one in (("dev/setup", "0.3/setup"), ("0.3/setup", "0.3/setup"), (coming + "/setup", "0.3/setup"),
+                          ("dev/later", coming + "/later"), (coming + "/later", coming + "/later")):
+            self.assertIn('<link rel="canonical" href="https://bigbrotr.com/docs/%s">' % one,
+                          (site / ("docs/%s.html" % page)).read_text())
+        named = re.findall("<loc>https://bigbrotr.com/docs/(.*)</loc>", (site / "sitemap.xml").read_text())
+        self.assertEqual([p for p in named if not p.startswith("0.3/")], [coming + "/later", ""])
+        self.assertIn("https://bigbrotr.com/docs/0.3/setup.md", (site / "llms.txt").read_text())
+        # The menu has the list of the versions once there are two, and before it the documents alone.
+        menu = lambda page: re.search(r'<nav aria-label="Site"><a href="([^"]+)">Documents<', page.read_text()).group(1)
+        self.assertEqual([menu(site / page) for page in ("index.html", "docs/dev/setup.html", "docs/0.3/reference/api.html")],
+                         ["docs/index.html", "../../docs/index.html", "../../../docs/index.html"])
+        self.assertEqual([menu(self.site / page) for page in ("index.html", "docs/dev/setup.html", "docs/dev/reference/api.html")],
+                         ["docs/dev/index.html", "index.html", "../index.html"])
 
     def test_the_build_needs_no_network_no_secret_and_no_root(self):
         self.assertNotEqual(os.getuid(), 0)
@@ -765,7 +909,7 @@ class Front(unittest.TestCase):
 
     def test_a_link_to_nothing_fails_the_build(self):
         docs = "https://bigbrotr.com/docs/%s/" % guide.workspace_version(ROOT).rpartition(".")[0]
-        dead = ("nowhere.html", "requirements.html#nowhere", docs + "nowhere#x", "nowhere.webp")
+        dead = ("nowhere.html", "../docs/dev/requirements.html#nowhere", docs + "nowhere#x", "nowhere.webp")
         page = self.repo / "docs/guide/how.md"
         was = page.read_text()
         page.write_text(was + "\n[a](nowhere.html) [b](../docs/dev/requirements.html#nowhere) "
@@ -775,9 +919,8 @@ class Front(unittest.TestCase):
             guide.build(self.tmp / "dead", self.bin, [], MDBOOK, root=self.repo)
         page.write_text(was)
         named = str(e.exception).split("\n")[1:]
-        self.assertEqual(len(named), len(dead), named)
-        for link in dead:
-            self.assertTrue(any(n.startswith("how/index.html: ") and n.endswith(link) for n in named), link)
+        # In the page and in the same page as Markdown.
+        self.assertEqual(sorted(named), sorted("how/index.%s: %s" % (kind, link) for kind in ("html", "md") for link in dead))
 
     def test_a_post_that_breaks_a_rule_names_it(self):
         good = "# A post\n\n<!-- summary: What it says. -->\n\nText.\n"

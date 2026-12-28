@@ -1037,22 +1037,33 @@ fn bulk_go_ahead() {
     }
 }
 
-// Property: the jobs wait while live is late, and go on at the first tick that finds it in time. A live that is late for
-// good holds them for 10 min, then lets them go for 5 min, again and again; and whatever live does, also when it is in
-// time for one tick now and then, the jobs have a third of the time less one wait. Source of truth:
-// docs/spec/flow.md#jobs-wait, the ticks counted here by hand.
+// Property: a live over its target of 5 s stops no job up to 15 s, three times the target; past them the jobs wait until
+// it is back at the target, and one whose lag nobody knows holds them no longer. A live that is late for good holds them
+// for 10 min, then lets them go for 5 min, again and again; and whatever live does, also when it is in time for one tick
+// now and then, the jobs have a third of the time less one wait. Source of truth: docs/spec/flow.md#jobs-wait, the ticks
+// counted here by hand.
 #[test]
 fn the_wait_for_live_has_a_bound() {
-    let waits = |late: &dyn Fn(u64) -> bool| -> Vec<bool> {
+    const FALLS: [f64; 7] = [2.0, 10.0, 16.0, 14.0, 5.1, 5.0, 14.0];
+    let of = |lag_s: &dyn Fn(u64) -> Option<f64>| -> Vec<bool> {
         let mut way = GiveWay::default();
         let ticks = 0..6 * 60 * 6_u64;
-        ticks.map(|n| way.tick(time(n * 10), late(n))).collect()
+        ticks.map(|n| way.tick(time(n * 10), lag_s(n))).collect()
     };
+    let waits = |late: &dyn Fn(u64) -> bool| of(&|n| Some(if late(n) { 15.1 } else { 5.0 }));
     let lengths = |waits: &[bool]| -> Vec<(bool, usize)> {
         let same = waits.chunk_by(|a, b| a == b);
         same.map(|c| (c[0], c.len())).take(4).collect()
     };
     assert_eq!(lengths(&waits(&|_| false)), [(false, 2_160)]);
+    assert_eq!(lengths(&of(&|_| Some(15.0))), [(false, 2_160)]);
+    let falls = |n: u64| FALLS.get(usize::try_from(n).unwrap()).copied();
+    assert_eq!(
+        lengths(&of(&|n| falls(n).or(Some(10.0)))),
+        [(false, 2), (true, 3), (false, 2_155)]
+    );
+    let ends = |n: u64| (n < 4).then_some(16.0);
+    assert_eq!(lengths(&of(&ends)), [(true, 4), (false, 2_156)]);
     assert_eq!(
         lengths(&waits(&|n| (6..9).contains(&n))),
         [(false, 6), (true, 3), (false, 2_151)]
@@ -1072,7 +1083,7 @@ fn the_wait_for_live_has_a_bound() {
     let mut way = GiveWay::default();
     let ahead = |n: u64| if n < 30 { 0 } else { 8 * 3_600 };
     let waits: Vec<bool> = (0..200)
-        .map(|n| way.tick(time(n * 10 + ahead(n)), true))
+        .map(|n| way.tick(time(n * 10 + ahead(n)), Some(15.1)))
         .collect();
     assert_eq!(
         lengths(&waits),
@@ -1080,18 +1091,27 @@ fn the_wait_for_live_has_a_bound() {
     );
 }
 
-// Property: a live lag past its target takes the go-ahead from every job, in the row that they ask, and says so; at the
-// target, and once live is in time again, the jobs have it, for the rule of the engine went on beside the wait: its word
-// is what a job gets that gives live no way. With no collect there is no live to wait for, whatever its last row says.
-// Source of truth: docs/spec/flow.md#jobs-wait, the
-// target of the live lag of docs/spec/flow.md#alerts (`LiveLagHigh`: 5 s), the `collect` part sent here.
+// Property: a live lag past three times its target takes the go-ahead from every job, in the row that they ask, and says
+// so, until live is back at the target; below that, and then, the jobs have it, for the rule of the engine went on beside
+// the wait: its word is what a job gets that gives live no way. With no collect there is no live to wait for, whatever
+// its last row says. Source of truth: docs/spec/flow.md#jobs-wait, the target of the live lag of
+// docs/spec/flow.md#alerts (`LiveLagHigh`: 5 s), the `collect` part sent here.
 #[tokio::test]
 async fn a_late_live_takes_the_go_ahead() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     let pool = Pool::new(MB, MAX, MB);
     let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
-    for (lag_s, waits) in [(5.0, false), (5.1, true), (300.0, true), (0.4, false)] {
+    for (lag_s, waits) in [
+        (Some(10.0), false),
+        (Some(15.0), false),
+        (Some(15.1), true),
+        (Some(300.0), true),
+        (Some(10.0), true),
+        (Some(5.0), false),
+        (Some(16.0), true),
+        (None, false),
+    ] {
         let part = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": lag_s } });
         w.collect.send_replace(part);
         // The engine is shared: a busy moment makes a tick that is not calm.
@@ -1101,13 +1121,13 @@ async fn a_late_live_takes_the_go_ahead() {
         }
         let row = row::read(db.postgres()).await.unwrap().unwrap();
         let want = if waits { Bulk::Pause } else { Bulk::MayStart };
-        assert_eq!(row.bulk, want, "{lag_s}");
-        assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{lag_s}");
+        assert_eq!(row.bulk, want, "{lag_s:?}");
+        assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{lag_s:?}");
         let beside = gov::go_ahead_beside_live(db.store(), FREE).await;
-        assert_eq!(beside, Bulk::MayStart, "{lag_s}");
-        assert_eq!(gov::gives_way(db.store()).await, waits, "{lag_s}");
+        assert_eq!(beside, Bulk::MayStart, "{lag_s:?}");
+        assert_eq!(gov::gives_way(db.store()).await, waits, "{lag_s:?}");
     }
-    let late = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": 9.0 } });
+    let late = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": 16.0 } });
     w.collect.send_replace(late);
     g.tick(db.store(), SystemTime::now()).await.unwrap();
     assert!(gov::gives_way(db.store()).await);

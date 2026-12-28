@@ -1032,7 +1032,7 @@ impl Rebuild<'_> {
                 let days = (first, self.last);
                 let working: Vec<&str> = tables.iter().flat_map(|t| t.step.pass).copied().collect();
                 let seconds = monthly::seconds(month)?;
-                let slices = if working.is_empty() {
+                let cells = if working.is_empty() {
                     Vec::new()
                 } else {
                     let seconds = seconds.clone();
@@ -1052,7 +1052,7 @@ impl Rebuild<'_> {
                         asked: (month, month),
                         without: &[],
                         limits: self.limits,
-                        slices: &slices,
+                        cells: &cells,
                         source: Source::RECORD,
                     };
                     if !report.has_failed(name)
@@ -1206,7 +1206,7 @@ impl Rebuild<'_> {
             asked: (0, u32::MAX),
             without: &without,
             limits: self.limits,
-            slices: &[],
+            cells: &[],
             source: Source::RECORD,
         };
         let keeps = Table::Day(step).keeps();
