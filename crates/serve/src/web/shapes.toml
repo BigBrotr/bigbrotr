@@ -306,7 +306,8 @@ routes = ["/v1/stats/relays/{relay}"]
 document = "stats.relay"
 
 [[page]]
-routes = ["/v1/stats/arrival-spread"]
+routes = ["/stats/arrival-spread", "/v1/stats/arrival-spread"]
+ask = "/stats/arrival-spread"
 document = "stats.arrival_spread"
 
 [[page]]
@@ -314,27 +315,33 @@ routes = ["/v1/stats/cited"]
 document = "stats.cited"
 
 [[page]]
-routes = ["/v1/stats/deletion-compliance"]
+routes = ["/stats/deletion-compliance", "/v1/stats/deletion-compliance"]
+ask = "/stats/deletion-compliance"
 document = "stats.deletion_compliance"
 
 [[page]]
-routes = ["/v1/stats/no-holder-left"]
+routes = ["/stats/no-holder-left", "/v1/stats/no-holder-left"]
+ask = "/stats/no-holder-left"
 document = "stats.no_holder_left"
 
 [[page]]
-routes = ["/v1/stats/overlap"]
+routes = ["/stats/overlap", "/v1/stats/overlap"]
+ask = "/stats/overlap"
 document = "stats.overlap"
 
 [[page]]
-routes = ["/v1/stats/relay-reach"]
+routes = ["/stats/relay-reach", "/v1/stats/relay-reach"]
+ask = "/stats/relay-reach"
 document = "stats.relay_reach"
 
 [[page]]
-routes = ["/v1/stats/selective-absence"]
+routes = ["/stats/selective-absence", "/v1/stats/selective-absence"]
+ask = "/stats/selective-absence"
 document = "stats.selective_absence"
 
 [[page]]
-routes = ["/v1/stats/spot-checks"]
+routes = ["/stats/spot-checks", "/v1/stats/spot-checks"]
+ask = "/stats/spot-checks"
 document = "stats.spot_checks"
 
 [[page]]
