@@ -44,7 +44,7 @@ const SUMMARIES: [(&str, &str); 10] = [
     ("relay_reach(days = 30)", "relay"),
     ("relay_reach(days = 65535)", "relay"),
     ("retention", "observed_at, relay"),
-    ("retention_horizon", "relay, access"),
+    ("retention_horizon", "relay, access, kind"),
     ("transition", "created_at, id, observed_at, relay"),
 ];
 
@@ -559,10 +559,11 @@ async fn relay_reach_view() {
     );
 }
 
-// Property: bb.retention_horizon gives per canonical relay and access the row with the newest horizon of the latest audit
-// day: not a newer horizon of an earlier day, nor another window of that day, nor one of 3 days or less; the rows of an alias count for its relay,
-// anon and auth stay apart, and a relay with no horizon has no row. declared is what the latest document of the relay
-// states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
+// Property: bb.retention_horizon gives per canonical relay and access, and per kind that has horizons of its own, the
+// row with the newest horizon of the latest audit day: not a newer horizon of an earlier day, nor another window of
+// that day, nor one of 3 days or less; the rows of an alias count for its relay, anon and auth stay apart, the kind 0
+// and the kind 65535 are kinds too, and a relay with no horizon has no row. declared is what the latest document of the
+// relay states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
 #[tokio::test]
 async fn retention_horizon_latest() {
     let db = database().await;
@@ -579,6 +580,16 @@ async fn retention_horizon_latest() {
     .await;
     run(
         &db,
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (1, '2026-11-04 08:00:00.000', 8, 'anon', 2000, 1786000000, 3, [(0, 6), (8, 65535)]), \
+         (1, '2026-11-03 08:00:00.000', 9, 'anon', 2000, 1787000000, 3, [(0, 6), (8, 65535)]), \
+         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000008, 3, [(1, 65535)]), \
+         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000008, 3, [(0, 65534)]), \
+         (3, '2026-11-04 08:00:00.000', 10, 'anon', 7, 1000007, 3, [(0, 0), (9, 9), (65535, 65535)])",
+    )
+    .await;
+    run(
+        &db,
         &format!(
             r#"INSERT INTO docs VALUES ({}, '{{}}', now64(3), '{{"retention":[{{"kinds":[1],"time":3600}},{{"time":null}}]}}', 1),
                ({}, '{{}}', now64(3), '{{"software":"x"}}', 1)"#,
@@ -591,18 +602,31 @@ async fn retention_horizon_latest() {
     nip11(&db, 3, "2026-11-01 00:00:00.000", Some(2)).await;
     let declared = r#"[{"kinds":[1],"time":3600},{"time":null}]"#;
     // 2026-11-04 00:00:00 is 1,793,750,400
-    let auth =
-        format!("wss://a.example auth 2026-11-02 09:00:00.000 0 1000005 1792609995 {declared}");
-    let b = "wss://b.example anon 2026-11-05 23:59:59.999 7 1000008 1792923191 \\N".to_owned();
+    let auth = format!(
+        "wss://a.example auth \\N 2026-11-02 09:00:00.000 4 0 1000005 1792609995 [] {declared}"
+    );
+    let seven = format!(
+        "wss://a.example anon 7 2026-11-04 08:00:00.000 8 2000 1786000000 7779200 [(0,6),(8,65535)] {declared}"
+    );
+    let b = [
+        "wss://b.example anon 0 2026-11-04 08:00:00.000 10 7 1000008 1792779192 [(1,65535)] \\N",
+        "wss://b.example anon 65535 2026-11-04 08:00:00.000 10 7 1000008 1792779192 [(0,65534)] \\N",
+        "wss://b.example anon \\N 2026-11-05 23:59:59.999 6 7 1000008 1792923191 [] \\N",
+    ]
+    .map(str::to_owned);
     assert_eq!(
         read(&db, "retention_horizon").await,
         [
-            "ws://a.example anon 2026-11-05 09:00:00.000 0 1770000000 23869200 \\N".to_owned(),
+            "ws://a.example anon \\N 2026-11-05 09:00:00.000 5 0 1770000000 23869200 [] \\N"
+                .to_owned(),
+            seven.clone(),
             format!(
-                "wss://a.example anon 2026-11-04 09:00:00.000 2000 1785000000 8782800 {declared}"
+                "wss://a.example anon \\N 2026-11-04 09:00:00.000 3 2000 1785000000 8782800 [] {declared}"
             ),
             auth.clone(),
-            b.clone(),
+            b[0].clone(),
+            b[1].clone(),
+            b[2].clone(),
         ]
     );
     run(
@@ -618,11 +642,14 @@ async fn retention_horizon_latest() {
     assert_eq!(
         read(&db, "retention_horizon").await,
         [
+            seven,
             format!(
-                "wss://a.example anon 2026-11-05 09:00:00.000 0 1770000000 23869200 {declared}"
+                "wss://a.example anon \\N 2026-11-05 09:00:00.000 5 0 1770000000 23869200 [] {declared}"
             ),
             auth,
-            b,
+            b[0].clone(),
+            b[1].clone(),
+            b[2].clone(),
         ],
         "the latest audit day is that of the alias"
     );

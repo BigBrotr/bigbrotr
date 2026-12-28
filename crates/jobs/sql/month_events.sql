@@ -4,7 +4,6 @@
 -- insert day {d}. A pseudo relay of an import holds nothing. The bodies come from month_bodies.
 INSERT INTO month_events_slice
 WITH
-  toDateTime64(0, 3, 'UTC') AS never,
   -- a pair has a removal in force at the end of {d} when its newest gone row, or the horizon above created_at, has no
   -- back row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
   moved AS (
@@ -13,17 +12,6 @@ WITH
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
-  -- per relay the newest horizon above created_at of each access and list of kinds not asked, as steps: they hold from
-  -- t_from up to the next step
-  steps AS (
-    SELECT r, p.1 AS t_from, p.2 AS below
-    FROM (SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-                 groupArray((t_from, t_min, (access = 'auth', skipped), at)) AS rows
-          FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r)
-    ARRAY JOIN arrayMap(t -> (t, arrayMap(o -> (o.1, o.2, arrayMax(arrayMap(x -> if(x.3 = o AND x.1 <= t AND t < x.2, x.4, never),
-                                                                            rows))),
-                                          arrayDistinct(rows.3))),
-                        arraySort(arrayDistinct(arrayConcat(rows.1, rows.2)))) AS p),
   audits AS (
     SELECT r, groupArray((t_from, t_to, skipped, last, auth)) AS rows
     FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(ended) AS last
@@ -48,10 +36,9 @@ WITH
                        arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since AND (w.5 OR p.open)
                                         AND NOT arrayExists(s -> s.1 <= p.k AND p.k <= s.2, w.3), audits.rows),
                        p.since, p.own, p.open,
-                       -- a horizon counts for the kinds that its audit asked, and an anonymous one for no event that only
-                       -- authenticated sessions got
-                       arrayExists(x -> x.3 > p.last_seen AND x.3 >= m.back_at AND (x.1 OR p.open)
-                                        AND NOT arrayExists(k -> k.1 <= p.k AND p.k <= k.2, x.2), s.below),
+                       -- the newest horizon above it: an anonymous one counts for no event that only authenticated
+                       -- sessions got
+                       if(p.open, s.last, s.last_auth) > p.last_seen AND if(p.open, s.last, s.last_auth) >= m.back_at,
                        m.gone_at > p.last_seen AND m.gone_at >= m.back_at,
                        m.gone_at)) AS copies
     FROM (
@@ -69,7 +56,10 @@ WITH
       GROUP BY created_at, id, r) AS p
     LEFT JOIN moved AS m ON m.created_at = p.created_at AND m.id = p.id AND m.r = p.r
     LEFT JOIN audits ON audits.r = p.r
-    ASOF LEFT JOIN steps AS s ON s.r = p.r AND s.t_from <= p.created_at
+    -- one row each, however many horizons and kinds a relay has
+    ASOF LEFT JOIN horizon_kinds(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS q ON q.r = p.r AND q.k_from <= p.k
+    ASOF LEFT JOIN horizon_steps(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS s
+      ON s.r = p.r AND s.k_from = q.k_from AND s.t_from <= p.created_at
     GROUP BY p.created_at, p.id)
 SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, c.restricted,
        e.superseded OR e.unplaced AND c.created_at > toUInt64(toUnixTimestamp(c.first)) + 86400 AS is_superseded,

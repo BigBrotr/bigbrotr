@@ -1346,6 +1346,49 @@ async fn the_first_month_has_its_answer() {
     }
 }
 
+// Property (`web::held_at_the_last_audit_is_said`): the count of the relays that still held each event is one of the links,
+// and its page says what it counts and never "seen at any time": a relay that removed the event is out, and the events that
+// every relay removed have a column, so the shares end at 100 %. Source of truth: the rows written here,
+// docs/spec/statistics.md#replication-month.
+#[tokio::test]
+async fn held_at_the_last_audit_is_said() {
+    let db = a_year().await;
+    let rows_of = "(202611, 1, 'held_at_last_audit', 0, 30, 20796), (202611, 1, 'held_at_last_audit', 1, 50, 20796), \
+                   (202611, 1, 'held_at_last_audit', 2, 20, 20796)";
+    let insert = "INSERT INTO replication_month (month, kind, count_by, k, n, as_of) VALUES";
+    ch(&db, &format!("{insert} {rows_of}")).await;
+    let addr = open(&db).await;
+    let target = "/stats/replication?count_by=held_at_last_audit";
+    let seen = page(addr, "/stats/replication").await;
+    assert!(links(&seen).contains(&target));
+
+    let held = page(addr, target).await;
+    let text = words(&held);
+    let answer =
+        "50.0 % of the notes of November 2026 were held by one relay only at its last audit";
+    assert!(text.contains(answer), "{text}");
+    assert!(
+        text.contains("less those where an audit found it gone"),
+        "{text}"
+    );
+    assert!(!text.contains("removed it later still counts"), "{text}");
+    let histogram = rows(&held, "nums-relays");
+    let of = |k: usize| {
+        histogram
+            .iter()
+            .map(|row| row[k].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (of(0), of(1)),
+        (
+            vec!["0".into(), "1".into(), "2".into()],
+            vec!["30".into(), "50".into(), "20".into()]
+        )
+    );
+    assert_eq!(histogram.last().unwrap()[3], "100.0 %");
+}
+
 // Property (`web::a_period_says_its_state`): only a counted 0 reads as "none seen": a kind that the question leaves out, one
 // that is not collected and a month that is counted after its end each say so on the chart, in the table and in the place
 // of the answer; and a running month is a ring beside a line, with "so far". Source of truth: docs/spec/web.md

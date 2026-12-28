@@ -130,7 +130,8 @@ async fn documents_with_vocabulary_names() {
     assert_eq!(
         doc["presence"],
         json!({ "at_ms": NOW, "relays": relays_at, "served": served, "announced": announced, "absent": 0,
-            "gone": null, "unknown": unknown, "gone_by_cause": null,
+            "gone": 0, "unknown": unknown,
+            "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
             "unknown_by_reason": { "not_asked": unknown - silent, "refused": 0, "not_provable": silent, "restricted_kind": 0,
                 "removed": 0 } })
     );

@@ -2,8 +2,8 @@
 //! part of `bigbrotr.relay/1`. A value that is not there says why in the word of `missing`, never as a 0.
 
 use bigbrotr_core::doc::{
-    Asks, CheckStatus, DmWithoutAuth, Limitation, Missing, MissingWord, RelayAccess, RelayDoc,
-    RelayItem, RelayWrites, Written,
+    Asks, CheckStatus, DmWithoutAuth, KindKept, Limitation, Missing, MissingWord, RelayAccess,
+    RelayDoc, RelayItem, RelayWrites, Written,
 };
 
 use crate::cli::Style;
@@ -163,10 +163,17 @@ fn keeps(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
     measured.extend(k.audited_ms.map(|at| format!("audited {}", day(at))));
     let nip11 = doc.latest.nip11.as_ref();
     let codes = nip11.map_or(&[][..], |n| &n.conformance_errors);
-    vec![
-        measured,
-        vec![checked::retention(style, k.declared.as_deref(), codes)],
-    ]
+    let mut groups = vec![measured];
+    // the label names one kind, and of more only their number
+    if k.kinds.len() > 1 {
+        groups.push(k.kinds.iter().map(KindKept::label).collect());
+    }
+    groups.push(vec![checked::retention(
+        style,
+        k.declared.as_deref(),
+        codes,
+    )]);
+    groups
 }
 
 fn access(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {

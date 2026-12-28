@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, Last,
     MaintainStatus, RankSurface, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
 };
-use bigbrotr_query::status::{PRUNE, ScreenLine};
+use bigbrotr_query::status::{PRUNE, ScreenLine, stages};
 use serde::Serialize;
 
 use super::blocks::Source;
@@ -399,6 +399,12 @@ impl StatusPage<'_> {
 
     fn is_refreshing(&self) -> bool {
         self.refresh
+    }
+
+    /// The limit that all relays share, when it sets the end: then the days are the least that history takes
+    /// (docs/spec/flow.md#history-days).
+    fn shared_limit(&self, c: &CollectStatus) -> Option<&'static str> {
+        (c.history.end.as_deref()).and_then(stages::shared_limit)
     }
 
     fn share(&self, ratio: &f64) -> Html {
