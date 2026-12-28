@@ -976,7 +976,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .find button { height: var(--control); padding: 0 var(--s-3); font: 400 var(--text-sm)/1 var(--font-text); color: var(--bar-ink); background: transparent; border: var(--hair) solid var(--bar-muted); border-radius: var(--radius); cursor: pointer; }
 .find button:hover { border-color: var(--bar-ink); }
 @media (max-width: 900px) {
-  .bar > .in { flex-wrap: wrap; row-gap: 0; padding-top: var(--s-2); }
+  .bar > .in { flex-wrap: wrap; row-gap: var(--s-2); padding-top: var(--s-2); }
   .bar .brand { order: 1; }
   .find, .bar .end { order: 2; flex: 1; justify-content: flex-end; text-align: right; }
   .find .field { width: auto; flex: 1; max-width: 360px; }

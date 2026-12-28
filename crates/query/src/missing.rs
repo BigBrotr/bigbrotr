@@ -60,6 +60,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::NotMeasured, Part::Census) => {
             ("the census has not come to it yet".to_owned(), None)
         }
+        (MissingWord::NotMeasured, Part::Record) if !runs(CollectionRole::Collect) => (
+            "an import does not say whether it brought every event that this needs".to_owned(),
+            None,
+        ),
         (MissingWord::NotMeasured, Part::Record) => (
             "a kind that it needs is stored without its tags, at the level meta".to_owned(),
             None,
