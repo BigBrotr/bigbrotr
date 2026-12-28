@@ -1,7 +1,7 @@
 $ bigbrotr status
 verdict   ok · first start: collecting for 2 min
 collect   ● running   412 of 1,812 relays answer
-                      1,380 wait for their first connection, about 1 min
+                      1,380 wait for their first connection, about 30 min
                       20 have no new connection left
                       61.2 events/s stored
 census    ● running   no round has ended yet
@@ -11,8 +11,8 @@ stored    7,204 events on 398 relays · since 2027-02-02 10:12 UTC
 history   0 of 1,812 relays done
 network   takes no new connection beside 320 open ones !
           set [resources] connections = 288 · or use a network that holds more
-          opens 1 connection/s, set to 20 · 20/s broke it 6 min ago
-          it rises by itself, to 20/s in 23 h 54 min
+          opens 1 connection/s, set to 20 · 20/s broke it 1 min ago
+          it rises by itself, to 20/s in 23 h 59 min
 disk      0.1 GB used · 3.6 TB free
 bigbrotr 0.3.0 · up 2 min · 2027-02-02 10:14 UTC
 setup     backup none · notify off · heartbeat off
