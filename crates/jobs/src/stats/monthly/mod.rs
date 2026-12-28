@@ -511,7 +511,7 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
     let pass = Pass {
         d,
-        slices: slices(&counts, k),
+        slices: slices(&counts.cells(k), k),
     };
     let params = [("d", d.into()), restricted()];
     let target = Target::Working(EVENTS);

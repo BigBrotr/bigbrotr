@@ -146,6 +146,15 @@ const WINDOWS: [&str; 6] = [
     "horizon_steps(a = {a:UInt64}, b = {b:UInt64}",
 ];
 
+/// The set of the hours of a slice, which needs no ids: it writes no row, and the hour of a cut second is the same in each
+/// part. Only as `HOURS_READ`, beside a range with ids: read in any other way its rows would be written once for each part.
+const HOURS: &str = "hours AS ( \
+    SELECT intDiv(created_at, 3600) AS hour FROM day_bodies WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} \
+    UNION ALL \
+    SELECT intDiv(created_at, 3600) FROM sightings \
+    WHERE {pairs:Bool} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64})";
+const HOURS_READ: &str = "AND intDiv(created_at, 3600) IN (SELECT hour FROM hours)";
+
 /// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the
 /// rows of the whole second in each part. `count_rows.sql` fills nothing.
 fn ranges_without_ids(dir: &Path) -> Vec<String> {
@@ -157,7 +166,11 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
-        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let reads = text.replace(HOURS_READ, "").matches("FROM hours").count();
+        if reads == 0 {
+            text = text.replace(HOURS, "");
+        }
         let ends = |end: &str| text.matches(end).count();
         let windows: usize = WINDOWS.into_iter().map(ends).sum();
         if ends("{b:UInt64}") > ends("{j:String}") + windows {
@@ -170,8 +183,10 @@ fn ranges_without_ids(dir: &Path) -> Vec<String> {
 
 // Property: each range of `created_at` that a file of `crates/jobs/sql/` reads names a range of ids too. The scan finds a
 // planted file with no ids, and one with the ids on one of its two reads; it passes a file with both ranges, a file with
-// no slice, and `count_rows.sql`. A range of windows needs no ids, in each of its three forms, and does not hide a range
-// of `created_at` beside it. Source of truth: docs/spec/statistics.md#slice-cut, and the files planted here.
+// no slice, and `count_rows.sql`. A range of windows needs no ids, in each of its three forms, nor does the set of the
+// hours of a slice, and neither hides a range of `created_at` beside it; that set read for its rows is found. Source of
+// truth: docs/spec/statistics.md#slice-cut, and the files planted here. That the parts of a second hold its rows once is
+// `parts_of_a_second_make_it_whole`.
 #[test]
 fn sliced_files_name_the_ids() {
     let sql = Path::new(env!("CARGO_MANIFEST_DIR")).join("sql");
@@ -209,13 +224,37 @@ fn sliced_files_name_the_ids() {
         let beside = format!("{window} AND 1 IN (SELECT 1 FROM t WHERE {time})");
         std::fs::write(root.join(format!("beside_{n}.sql")), beside).unwrap();
     }
+    let set = format!("WITH {HOURS} SELECT 1 FROM t WHERE {time} AND {ids} {HOURS_READ}");
+    for (name, text) in [
+        ("hours.sql", set.clone()),
+        (
+            "hours_beside.sql",
+            format!("{set} AND 1 IN (SELECT 1 FROM t WHERE {time})"),
+        ),
+        (
+            "hours_no_ids.sql",
+            format!("WITH {HOURS} SELECT 1 FROM t WHERE {time} {HOURS_READ}"),
+        ),
+        (
+            "hours_rows.sql",
+            format!("{set} UNION ALL SELECT hour FROM hours"),
+        ),
+    ] {
+        std::fs::write(root.join(name), text).unwrap();
+    }
     let found = ranges_without_ids(&root);
     std::fs::remove_dir_all(&root).unwrap();
-    let beside = ["beside_0.sql", "beside_1.sql", "beside_2.sql"];
-    assert_eq!(
-        found,
-        [&beside[..], &["none.sql", "one_of_two.sql"]].concat()
-    );
+    let expected = [
+        "beside_0.sql",
+        "beside_1.sql",
+        "beside_2.sql",
+        "hours_beside.sql",
+        "hours_no_ids.sql",
+        "hours_rows.sql",
+        "none.sql",
+        "one_of_two.sql",
+    ];
+    assert_eq!(found, expected);
 }
 
 /// The file of `crates/jobs/sql/` that names a kind of one-time keys, and what it reads of it, which is no author: NIP-59

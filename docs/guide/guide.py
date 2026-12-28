@@ -19,8 +19,11 @@ from pathlib import Path
 
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
-# The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
-SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md"}
+# The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version. An installation signs
+# the addresses of the last three into its events, so they never move.
+SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md",
+              "nip66.md": "nip66/index.md", "nip66-bigbrotr-1.md": "nip66/bigbrotr-1/index.md",
+              "nip85-1.md": "nip85/1/index.md"}
 # The address of the site: every text of the project names it.
 URL = "https://bigbrotr.com/"
 # Not pages: the theme and the fixtures of docs/guide/test.
@@ -358,7 +361,7 @@ def tables_html(tables, text, row_id):
     parts = []
     for heading, head, rows in tables:
         if heading:
-            parts += ["## " + html.escape(heading), ""]
+            parts += ["## " + html.escape(heading, quote=False), ""]
         tds = ['<td class="w">%s</td>' if h in text else "<td>%s</td>" for h in head]
         body = "\n".join('<tr id="%s">%s</tr>' % (
             html.escape(row_id(heading, r), quote=True), "".join(td % cell(c) for td, c in zip(tds, r))) for r in rows)
@@ -511,6 +514,65 @@ def reference_schemas(binary, out_dir):
     return "\n".join(parts)
 
 
+def takes(schema, defs):
+    """What a parameter takes: a type or the words of a list, the pattern, the limits and the default."""
+    of = schema["items"] if schema.get("type") == "array" else schema
+    out = ("" if of is schema else "list of ") + " or ".join(kind(of, defs))
+    if "pattern" in of:
+        out += " `%s`" % of["pattern"]
+    for word, key in ((" from ", "minimum"), (" to ", "maximum")):
+        if key in of:
+            out += word + str(of[key])
+    return out + (", default `%s`" % schema["default"] if "default" in schema else "")
+
+
+def reference_api(binary, out_dir):
+    """One section per address of the HTTP API: what it takes, what it answers with and one answer, all from the OpenAPI
+    document of the binary, which is also a file beside the page."""
+    text = run(binary, "schema", "openapi")
+    (out_dir / "openapi.json").write_text(text, encoding="utf-8")
+    document = json.loads(text)
+    defs = document["components"]["schemas"]
+    routes = [("%s %s" % (method.upper(), path), operation)
+              for path, methods in document["paths"].items() for method, operation in methods.items()]
+    parts = ["# HTTP API", "",
+             "Generated from `bigbrotr schema openapi` by the binary of this version. That document is also a file, "
+             "[openapi.json](openapi.json), and an installation gives it at `/openapi.json`.", "",
+             "<p>%s %s</p>" % (cell(document["info"]["description"]),
+                               cell(document["components"]["securitySchemes"]["bearer"]["description"])), "",
+             "A program sends the token in the header `Authorization: Bearer <token>`. `bigbrotr token new <name>` makes one, "
+             "and [Operate](../operate.md#pages) says at which address an installation answers.", "",
+             *("- [%s](#%s)" % (html.escape(name), slug(name)) for name, _ in routes), ""]
+    for name, operation in routes:
+        answers = operation["responses"]
+        # {} among its ways to ask: with no token.
+        scopes = [] if {} in operation["security"] else [s for way in operation["security"] for s in way["bearer"]]
+        parts += ["## %s { #%s }" % (html.escape(name), slug(name)), "",
+                  "<p>%s.%s</p>" % (cell(squash(operation["summary"])), "".join(
+                      " It answers only to a token with the scope <code>%s</code>." % html.escape(s) for s in scopes)), ""]
+        rows = [["`%s`" % p["name"], p["in"] + (", required" if p["required"] else ""), takes(p["schema"], defs),
+                 p["description"]] for p in operation.get("parameters", [])]
+        if "requestBody" in operation:
+            body = operation["requestBody"]
+            schema = body["content"]["application/json"]["schema"]
+            parts += ["<p>Its body: %s</p>" % cell(body["description"]), ""]
+            rows += [["`%s`" % key, "body", takes(field, defs), field["description"]]
+                     for key, field in schema["properties"].items()]
+        if rows:
+            parts.append(tables_html([(None, ["Parameter", "In", "Takes", "Meaning"], rows)], {"Takes", "Meaning"},
+                                     lambda _, r: "%s.%s" % (slug(name), r[0].strip("`"))))
+        # A document has its fields in the data dictionary, under its name; the anchor is the one that mdBook makes of it.
+        named = " or ".join("[%s](dictionary.md#%s)" % (d, re.sub(r"[^a-z0-9_]", "", d.partition("/")[0]))
+                            for d in answers["200"]["description"].split(" or "))
+        refused = "; ".join("`%s` %s" % (status, answer["description"])
+                            for status, answer in answers.items() if status >= "400")
+        parts += ["It answers with %s. It refuses with %s." % (named, refused), "",
+                  '<details class="fold"><summary>One answer</summary>', "",
+                  pre(json.dumps(answers["200"]["content"]["application/json"]["example"], indent=2, ensure_ascii=False)),
+                  "", "</details>", ""]
+    return "\n".join(parts)
+
+
 def ordinary(name, command):
     """The sort key of the screens of one command, the ordinary one first: the one with the name of the command, else the
     shortest name."""
@@ -580,9 +642,9 @@ def text_hbs(text):
     return html.escape(text).replace("{", "&#123;").replace("}", "&#125;")
 
 
-def nav(summary):
-    """The list of pages of a book from its SUMMARY.md: a group per part title, a link per chapter. The links start
-    at {{ path_to_root }} and the current page gets aria-current, both per page by mdBook."""
+def chapters(summary):
+    """The pages of a book from its SUMMARY.md: a group (title or None, its pages) per part title, each page a (title,
+    path)."""
     groups = [(None, [])]
     for line in summary.split("\n"):
         part = re.match(r"^# (.+)$", line.strip())
@@ -590,24 +652,30 @@ def nav(summary):
         if part and part.group(1) != "Summary":
             groups.append((part.group(1), []))
         elif link:
-            name, path = link.groups()
-            groups[-1][1].append('<li><a href="{{ path_to_root }}%s"{{#if (eq path "%s")}} aria-current="page"{{/if}}>%s</a></li>' % (
-                html.escape(path[:-3] + ".html", quote=True), text_hbs(path), text_hbs(name)))
-    out = ["<div>%s<ul>%s</ul></div>" % ('<p class="grp">%s</p>' % text_hbs(title) if title else "", "".join(items))
-           for title, items in groups if items]
+            groups[-1][1].append(link.groups())
+    return [group for group in groups if group[1]]
+
+
+def nav(summary):
+    """The list of pages of a book. The links start at {{ path_to_root }} and the current page gets aria-current, both per
+    page by mdBook."""
+    item = lambda name, path: '<li><a href="{{ path_to_root }}%s"{{#if (eq path "%s")}} aria-current="page"{{/if}}>%s</a></li>' % (
+        html.escape(path[:-3] + ".html", quote=True), text_hbs(path), text_hbs(name))
+    out = ["<div>%s<ul>%s</ul></div>" % ('<p class="grp">%s</p>' % text_hbs(title) if title else "",
+                                         "".join(item(*page) for page in found)) for title, found in chapters(summary)]
     return '<div class="cols">%s</div>' % "".join(out)
 
 
-def theme(guide, dst, up, label, commit, summary=None):
-    """The theme of one book, with the path from the book to the site root, the version label, the commit and the
-    list of pages. A book with no summary holds single pages: no list, no page before or after. The menu names the blog
-    when docs/blog/ of the same tree has a post."""
+def theme(guide, dst, up, docs, label, commit, summary=None):
+    """The theme of one book, with the paths from the book to the site root and to the documents, the version label, the
+    commit and the list of pages. A book with no summary holds single pages: no list, no page before or after. The menu
+    names the blog when docs/blog/ of the same tree has a post."""
     dst.mkdir(parents=True)
     text = (guide / "theme/index.hbs").read_text(encoding="utf-8")
     for part, there in (("book", summary is not None), ("blog", any((guide.parent / "blog").glob("*.md")))):
         if not there:
             text = re.sub(r"\{\{!-- %s --\}\}.*?\{\{!-- end --\}\}\n?" % part, "", text, flags=re.S)
-    for key, value in (("@UP@", up), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
+    for key, value in (("@UP@", up), ("@DOCS@", docs), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
                        ("@SHAPE@", "front" if summary is None else "dsite"), ("@NAV@", nav(summary or ""))):
         text = text.replace(key, value)
     (dst / "index.hbs").write_text(text, encoding="utf-8")
@@ -643,6 +711,9 @@ def mdbook(src, out, title, mdbook_bin):
                 p.is_file() and p.suffix in (".js", ".css", ".png") and p.parent == out) or (
                 p.is_file() and p.name.startswith("favicon")):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
+    # It leaves every file .md out, and one of them is the licence of a font.
+    for p in (src / "assets").rglob("*.md"):
+        shutil.copy2(p, out / p.relative_to(src))
     # What its own stylesheet and a looser policy would need: a control around each picture that shows it a second time,
     # and a style on each cell of an aligned column.
     for p in out.rglob("*.html"):
@@ -651,6 +722,43 @@ def mdbook(src, out, title, mdbook_bin):
                       r"\1", text)
         text = re.sub(r'(<t[hd]) style="text-align: ?(\w+);?"', r'\1 class="to-\2"', text)
         p.write_text(text, encoding="utf-8")
+
+
+# What a page has beside plain Markdown: a comment, the place of a heading, and the HTML that the references write. A
+# fenced block is matched first, so nothing inside one is changed.
+NOT_PLAIN = re.compile(
+    r"^ *(?P<fence>`{3,}|~{3,}).*?^ *(?P=fence)[^\n]*$|<!--.*?-->\n?|^(?P<head>#+ [^\n]*?) *\{ *#(?P<place>[^\s}]+) *\}$"
+    r"|<pre class=\"code\">(?P<code>.*?)</pre>|<div class=\"scroll-x\">(?P<table>.*?)</div>|<p>(?P<text>.*?)</p>"
+    r"|<details class=\"fold\"><summary>(?P<fold>.*?)</summary>|</details>\n*", re.M | re.S)
+
+
+def plain(text):
+    """A page as plain Markdown, each place that a link can name kept as an <a id>."""
+
+    def words(cell):
+        cell = re.sub(r"<code>(.*?)</code>", lambda m: "`%s`" % html.unescape(m.group(1)), cell)
+        return re.sub(r'<a href="([^"]*)">(.*?)</a>', r"[\2](\1)", cell)
+
+    def row(cells):
+        return "| %s |" % " | ".join(words(c).replace("|", "\\|") for c in cells)
+
+    def part(m):
+        if m["fence"]:
+            return m[0]
+        if m["head"]:
+            return '%s <a id="%s"></a>' % (m["head"], m["place"])
+        if m["code"] is not None:
+            mark = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", m["code"]))])
+            return "%s\n%s\n%s" % (mark, html.unescape(m["code"]), mark)
+        if m["table"]:
+            head = re.findall(r"<th>(.*?)</th>", m["table"])
+            rows = [['<a id="%s"></a>%s' % (place, cells[0]), *cells[1:]] for place, cells in (
+                (place, re.findall(r"<td[^>]*>(.*?)</td>", tds, re.S))
+                for place, tds in re.findall(r'<tr id="([^"]*)">(.*?)</tr>', m["table"], re.S))]
+            return "\n".join([row(head), "|" + "---|" * len(head), *map(row, rows)])
+        return words(m["text"]) if m["text"] else m["fold"] + ":" if m["fold"] else ""
+
+    return NOT_PLAIN.sub(part, text)
 
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
@@ -672,6 +780,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
     (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
+    (ref / "api.md").write_text(reference_api(binary, ref), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
     (ref / "changes.md").write_text(reference_changes(binary, before, work), encoding="utf-8")
@@ -679,9 +788,14 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     (ref / "screens.md").write_text(reference_screens(root, ref), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)
-    theme(guide, work / "theme", "../../", "documents for " + label, commit,
-          (guide / "SUMMARY.md").read_text(encoding="utf-8"))
+    # /docs/ lists the versions, and there is more than one from the first tag on.
+    theme(guide, work / "theme", "../../", "index.html" if label == "dev" and before is None else "../../docs/index.html",
+          "documents for " + label, commit, (guide / "SUMMARY.md").read_text(encoding="utf-8"))
     mdbook(src, out, "BigBrotr %s documents" % label, mdbook_bin)
+    for page in src.rglob("*.md"):
+        path = page.relative_to(src)
+        if path.parts[0] != "assets":
+            (out / path).write_text(plain(page.read_text(encoding="utf-8")), encoding="utf-8")
 
 
 def git(root, *args):
@@ -780,6 +894,8 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL):
         coming = workspace_version(root).rpartition(".")[0]
         if coming not in versions:
             shutil.copytree(site / "docs/dev", site / "docs" / coming)
+        # A page that the newest release lacks counts in the version that brings it.
+        front.for_machines(root, site, url, [*versions[:1], coming])
         dead = front.dead_links(site, url)
         if dead:
             raise SystemExit("build: links to nothing:\n" + "\n".join(dead))

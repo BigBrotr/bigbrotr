@@ -11,11 +11,17 @@ WITH touched AS (
   UNION ALL
   SELECT created_at, reinterpretAsUInt64(id) FROM sightings
   WHERE {pairs:Bool} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
-    AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}))
+    AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
+-- of every id of the range: the ids are most of the bytes of a row, and this set needs none
+hours AS (
+  SELECT intDiv(created_at, 3600) AS hour FROM day_bodies WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64}
+  UNION ALL
+  SELECT intDiv(created_at, 3600) FROM sightings
+  WHERE {pairs:Bool} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16} AND created_at BETWEEN {a:UInt64} AND {b:UInt64})
 SELECT kind, pubkey, created_at, id, ins
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND ins < {d1:UInt16}
   -- the hours first: an id takes 32 bytes and does not compress, and most months of most days have a few events
-  AND intDiv(created_at, 3600) IN (SELECT intDiv(created_at, 3600) FROM touched)
+  AND intDiv(created_at, 3600) IN (SELECT hour FROM hours)
   AND reinterpretAsUInt64(id) IN (SELECT id8 FROM touched)

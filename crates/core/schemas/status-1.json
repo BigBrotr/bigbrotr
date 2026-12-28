@@ -1308,7 +1308,7 @@
       "properties": {
         "for": {
           "title": "For",
-          "description": "`live`: the live lag is past its target; else the name of the job that runs now.",
+          "description": "`live`: the live lag was past three times its target, and is not back at it; else the name of the job that runs now.",
           "type": "string"
         },
         "job": {
