@@ -18,7 +18,7 @@ import guide
 POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
-PART = re.compile(r"^<!-- (example|picture|screen|posts)(?:: (.+?))? -->$", re.M)
+PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
 DEMO = re.compile(r"<!-- with a demo -->\n(.*?)<!-- with no demo -->\n(.*?)<!-- end of the demo -->\n", re.S)
 BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
 # The list of a landing page has this many posts.
@@ -169,7 +169,7 @@ def picture(guide_dir, said):
 
 def landing(root, text, found, demo):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
-    the example, a picture, a reference screen of the terminal (its own test), the posts."""
+    the example, a picture, the posts."""
     guide_dir = root / "docs/guide"
     text = DEMO.sub(lambda m: m.group(1 if demo else 2), text)
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
@@ -180,10 +180,7 @@ def landing(root, text, found, demo):
             return example(guide_dir)
         if what == "picture":
             return picture(guide_dir, said or "")
-        if what == "posts":
-            return post_list(found[:NEWEST], "blog/")
-        screen = root / "crates/bigbrotr/screens" / (said + ".txt")
-        return '<pre class="term">%s</pre>' % html.escape(screen.read_text(encoding="utf-8").rstrip("\n"))
+        return post_list(found[:NEWEST], "blog/")
 
     return PART.sub(part, text)
 

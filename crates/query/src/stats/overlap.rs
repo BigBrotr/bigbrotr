@@ -14,7 +14,7 @@ use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{Filter, LAST_MONTH, Paging, Range, Since, first_day, next_month};
-use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_months};
+use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::place::{Place, places, urls};
 use super::relay::is_collected;
 use crate::cost::answered;
@@ -27,7 +27,7 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["overlap"],
     daily: &[],
     monthly: &[],
-    by_run: Some("month"),
+    by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
 
@@ -200,7 +200,7 @@ pub async fn overlap(
                 months,
             },
             items: if not_stored.is_empty() {
-                frame.known(q, items, ("items", &[]), &mut missing)
+                frame.known(q, items, ("items", &[]), &mut missing)?
             } else {
                 Some(items)
             },

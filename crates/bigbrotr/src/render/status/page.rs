@@ -30,13 +30,16 @@ fn page(doc: &StatusDoc, refresh: bool) -> Vec<Tag> {
     tags(status::page(context, doc, &lines(doc), &shown).as_str())
 }
 
-/// `text` without its layout: spaces, the dot between two facts, the head `fix:`, the lens of a state. A sign that the
+/// `text` without its layout: spaces, the dot between two facts, the heads `fix:` and `more:`, the lens of a state. A sign that the
 /// page draws has its word there.
 fn bare(text: &str) -> String {
     let text = text
         .replace("past its threshold", "!")
         .replace("failed", "✗✗");
-    let text = text.replace("✗✗", "failed").replace("fix:", "");
+    let text = text
+        .replace("✗✗", "failed")
+        .replace("fix:", "")
+        .replace("more:", "");
     let layout = |c: char| c.is_whitespace() || "·●○◐◌".contains(c);
     text.chars().filter(|c| !layout(*c)).collect()
 }

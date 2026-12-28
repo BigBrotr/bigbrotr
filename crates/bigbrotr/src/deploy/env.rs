@@ -28,7 +28,7 @@ use super::dotenv::{Broken, DotEnv};
 use super::owner::{self, Owner};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
-use crate::caller::{NOT_WITH, READS, ROLE_HASHES};
+use crate::caller::{NOT_WITH, OWN, ROLE_HASHES};
 use crate::cli::{Class, Failure};
 use crate::config::{
     BACKUP_URL, Checked, Config, Cpus, GB, Given, IDENTITY_NPUB, INSTANCE, Service, Split,
@@ -1052,15 +1052,14 @@ fn wrapper(input: &Input, project: &str) -> String {
         (OVERRIDE, input.own_compose),
     ];
     let there = there.map(|(path, is)| format!("[ {}-e {path} ]", if is { "" } else { "! " }));
+    let own = OWN.iter().flat_map(|(_, commands)| *commands);
+    let own: Vec<String> = own.map(|command| format!("'{command} '*")).collect();
     include_str!("bigbrotr.sh")
         .replace("@version@", env!("CARGO_PKG_VERSION"))
         .replace("@project@", project)
         .replace("@generated@", GENERATED)
         .replace("@not_with@", &not_with.join("|"))
-        .replace(
-            "@reads@",
-            &READS.map(|read| format!("'{read} '*")).join("|"),
-        )
+        .replace("@own@", &own.join("|"))
         .replace("@there@", &there.join(" && "))
         .replace("@placeholder@", crate::init::files::PLACEHOLDER)
 }

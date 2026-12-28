@@ -4,13 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now,
+    Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now, Period,
     Question, QuestionLinks, Reference, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
     questions_of_the_build,
 };
-use bigbrotr_core::{Kind, Level};
 
-use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
+use super::ask::Range;
+use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
@@ -61,19 +61,21 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         states.extend(self::states(r, &[&tables], is_off).await?.0);
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
-    // why there is no number of `kinds` from `source`, as `Frame::known` says it; `None`: it is known that none exists
-    let cause = |source: &Source, kinds: &[u16]| {
-        let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
+    // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
+    // known that none exists
+    let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>| {
         if source.tables.origin == Origin::Census {
             (!has_census).then_some(MissingWord::NotMeasured)
-        } else if !q.collect.runs || !kinds.is_empty() && kinds.iter().all(is_skipped) {
+        } else if q.skips(kinds) || !q.collect.runs && wait.is_none() {
             Some(MissingWord::NotCollected)
         } else {
             let can_lack = source.tables.origin == Origin::Sightings && !source.names_the_month;
-            (can_lack && !written.is_empty()).then_some(MissingWord::NotRecorded)
+            let lacks = can_lack && !written.is_empty();
+            lacks.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
-    let can_be_empty = |(_, _, source): &&(_, _, Source)| cause(source, source.kinds).is_some();
+    let can_be_empty =
+        |(_, _, source): &&(_, _, Source)| cause(source, source.kinds, None).is_some();
     let mut can_have = Vec::new();
     for (_, built, source) in of.iter().filter(can_be_empty) {
         let newest = source.tables.newest(built.question, written, done);
@@ -81,6 +83,22 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         can_have.push((built.question.word(), source.item.replace("{off}", &months)));
     }
     let with_items = with_items(r, &can_have).await?;
+    // a question with no parameter asks for the recent months
+    let mut uncounted = BTreeMap::new();
+    for (_, built, source) in &of {
+        let table = source.tables.needed[0];
+        let Some((by, state)) = source.tables.by_run.zip(states.get(table)) else {
+            continue;
+        };
+        let day = state.done_ins;
+        let asked = Range::default().with_its_start(Period::Month, day);
+        let asked = asked.months(day);
+        if day == 0 || !runs(r, (table, by.month), asked).await?.is_empty() {
+            continue;
+        }
+        let why = r.uncounted((table, by), asked, state).await?;
+        uncounted.extend(why.map(|why| (built.question.word(), why.word())));
+    }
     let log = Log::read(r, u16::MAX).await?;
     let not_yet: BTreeMap<_, _> = log.not_yet(r).await?.into_iter().collect();
 
@@ -108,13 +126,13 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         } else if with_items.contains(word) && !of_census {
             None
         } else {
-            cause(source, source.kinds)
+            cause(source, source.kinds, uncounted.get(word).copied())
         };
         let now = now(&log, built);
         // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
         let no_now = no_now.and_then(|(name, args)| {
-            let word = cause(source, &kinds_of(args)).or(not_yet.get(&name).copied())?;
+            let word = cause(source, &kinds_of(args), None).or(not_yet.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {
@@ -139,7 +157,9 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             },
             views: built.views.iter().map(|view| (*view).to_owned()).collect(),
             available: why.is_none(),
-            complete_to: newest.map(|day| date(day.into())),
+            complete_to: newest
+                .filter(|_| why != Some(MissingWord::NotYet))
+                .map(|day| date(day.into())),
             now: now.map(|(now, _)| now),
             links,
         });
@@ -259,7 +279,7 @@ async fn not_recorded(
     }
     let mut months = first_off(r, off, EVERY, newest).await?;
     let tables = source.tables;
-    if let Some(month) = tables.by_run {
+    if let Some(ByRun { month, .. }) = tables.by_run {
         // a run has the events of its month up to its own day
         let runs = runs(r, (tables.needed[0], month), EVERY).await?;
         months.retain(|month, day| *day <= *runs.get(month).unwrap_or(&newest));

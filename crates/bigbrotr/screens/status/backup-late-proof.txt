@@ -4,8 +4,8 @@ verdict   warn
           days
 The check of the backup is late: a part of it did not pass one for 34 d. The
 newest good one is 7 h old.
-fix: bigbrotr status disk
-     bigbrotr backup verify
+fix: bigbrotr backup verify
+more: bigbrotr status disk
 target    s3
 room      1.20 TB used · about 1.31 TB in 30 days · each kept 90 days
 last ok   7 h ago · 2027-05-12 01:54 UTC · 2027-05-12T0140Z

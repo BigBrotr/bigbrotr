@@ -109,6 +109,12 @@ async fn record(private: bool) -> TempDb {
         format!("INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{A3}'), '', {T0})", id(2)),
         "INSERT INTO kind_day SELECT toDate(created_at), kind, ins, count(), sum(content_len), 0 FROM events GROUP BY ALL"
             .to_owned(),
+        // the run of their month
+        format!(
+            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+             SELECT toStartOfMonth(toDate(created_at)), 'kind', kind, '', 0, uniqExact(pubkey), count(), 0, [count()], {INS} \
+             FROM events GROUP BY ALL"
+        ),
     ] {
         run(&db, &sql).await;
     }

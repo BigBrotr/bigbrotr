@@ -1847,8 +1847,8 @@ fn default_file() -> String {
     block(&spec("config.md"), "example-default", "```toml")
 }
 
-/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` it has the values
-/// that the file sets, with it every value. `-q` prints nothing. Source of truth: the default file
+/// Property: the default file passes `--strict` with no warning. The text says so first; with no `-v` a terminal has none
+/// of the values, with it every one. `-q` prints nothing. Source of truth: the default file
 /// of docs/spec/config.md#example-default, which sets `relays` and `memory`, and docs/spec/config.md#config-check.
 #[test]
 fn default_example() {
@@ -1879,7 +1879,11 @@ fn default_example() {
         text.starts_with("0 errors, 0 warnings in bigbrotr.toml. The file needs no change.\n"),
         "{text}"
     );
-    assert_eq!(short, ["relays", "memory"], "{text}");
+    assert!(short.is_empty(), "{text}");
+    assert!(
+        text.ends_with("\nmore: bigbrotr config check -v\n"),
+        "{text}"
+    );
     for tty in [true, false] {
         let (text, whole) = keys(Style {
             tty,

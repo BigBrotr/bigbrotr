@@ -37,7 +37,7 @@ use bigbrotr_query::status::roles::{
     POSTGRES_RESTARTS, role_name,
 };
 pub(crate) use bigbrotr_query::status::roles::{
-    LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
+    COLLECT, LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
 };
 pub(crate) use eval::{Change, Evaluation, Previous, evaluate};
 pub(crate) use reference::{AlertRule, AlertRulesDoc};
@@ -350,6 +350,13 @@ pub(crate) fn by_id(value: &str) -> String {
     out + rest
 }
 
+/// For a rule on the values of collect. Its operator stopped a collect that ended cleanly and did not start again in the
+/// time in which one that hangs is down: no value of it comes.
+fn while_collect_runs(i: &Inputs) -> bool {
+    let is_stopped = |r: &RoleRow| r.role == COLLECT && r.stopped && r.age_ms > LATE_MS;
+    i.collects && !i.roles.iter().any(is_stopped)
+}
+
 fn with_collect(i: &Inputs) -> bool {
     i.collects
 }
@@ -369,7 +376,7 @@ fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
 }
 
 /// How many relays a value names: a list can hold every relay, and an import can break any number of aliases.
-const RELAYS_NAMED: usize = 3;
+pub(crate) const RELAYS_NAMED: usize = 3;
 /// How many users `ClickHouseBusy` names.
 const USERS_NAMED: usize = 5;
 /// How many tables `DerivedLag` names: after a restore each of them waits.
@@ -478,29 +485,11 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 10 * 60,
         at_once: None,
-        exists: with_collect,
+        exists: while_collect_runs,
         because: &[COLLECTION_PAUSED],
         read: |i, _| i.live.is_some(),
         says: "no relay has a live subscription: what the relays send now is not read",
         fix: "`bigbrotr status relays` gives the reason of each relay; if connections fail, check the network and the DNS of this host first",
-    },
-    Rule {
-        name: "LiveStopped",
-        severity: Severity::Critical,
-        sends: true,
-        when: "live lag above 30 min for 5 min",
-        condition: |i| {
-            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
-            Some(format!("live {} behind", age(whole(lag * 1_000.0))))
-        },
-        hold_s: 5 * 60,
-        at_once: None,
-        exists: with_collect,
-        because: &CAUSES,
-        read: |i, _| i.live_lag_p95_s.is_some(),
-        says: "live stands still: what the relays send now is not stored",
-        fix: "`docker compose logs collect --tail 50` has the error of the write that is sent again; `bigbrotr status \
-              collect` names the stage that holds it",
     },
     Rule {
         name: "LiveLagHigh",
@@ -513,7 +502,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 5 * 60,
         at_once: None,
-        exists: with_collect,
+        exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.live_lag_p95_s.is_some(),
         says: "the chain of live or the engine cannot keep up",
@@ -527,7 +516,7 @@ pub(crate) const RULES: &[Rule] = &[
         condition: |i| (i.credit? == 0).then(|| "history speed 0 %".to_owned()),
         hold_s: 30 * 60,
         at_once: None,
-        exists: with_collect,
+        exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.credit.is_some(),
         says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
@@ -551,6 +540,31 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
         fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
+    },
+    Rule {
+        name: "LiveStopped",
+        severity: Severity::Critical,
+        sends: true,
+        when: "live lag above 30 min for 5 min",
+        condition: |i| {
+            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
+            Some(format!("live {} behind", age(whole(lag * 1_000.0))))
+        },
+        hold_s: 5 * 60,
+        at_once: None,
+        exists: while_collect_runs,
+        because: &[
+            COLLECTION_PAUSED,
+            ENGINE_DOWN,
+            POSTGRES_RESTARTS,
+            CLICKHOUSE_RESTARTS,
+            CLICKHOUSE_BUSY,
+            INSERT_REJECTED,
+        ],
+        read: |i, _| i.live_lag_p95_s.is_some(),
+        says: "live stands still: what the relays send now is not stored",
+        fix: "`docker compose logs collect --tail 50` has the error of the write that is sent again; `bigbrotr status \
+              collect` names the stage that holds it",
     },
     // The hold is for the first hour after a pause of the host: the days of the pause close at once and are counted then.
     Rule {
@@ -660,7 +674,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 0,
         at_once: None,
-        exists: with_collect,
+        exists: while_collect_runs,
         because: &[],
         // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
         read: |i, w| {
@@ -921,7 +935,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 10 * 60,
         at_once: None,
-        exists: always,
+        exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.chain.is_some(),
         says: "the chain of history uses more than half of each epoch: the engine or the disk slows the writer",
@@ -1089,10 +1103,11 @@ pub(crate) fn inputs(
         busy: beside.busy.clone(),
         live,
         paused,
-        // With a live relay 0 says that no copy waits; with none it says nothing.
+        // 0 says that no copy waits: with a live relay, or in a process that had the time to have one.
         live_lag_p95_s: collect.and_then(|c| {
             let lag = view.as_ref().and_then(|v| v.doc.lag.live_p95_s);
-            lag.or((c.relays.live > 0).then_some(0.0))
+            let is_young = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
+            lag.or((c.relays.live > 0 || !is_young).then_some(0.0))
         }),
         credit: collect.and(g).map(|g| g.credit),
         rejected_total: rows

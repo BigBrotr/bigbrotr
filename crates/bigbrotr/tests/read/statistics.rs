@@ -1,5 +1,8 @@
 //! `author`, `coverage` and `stats` of the binary on real engines (docs/spec/cli.md#author-coverage-query, #stats).
 
+use std::io::Read;
+use std::process::{Command, Stdio};
+
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -67,6 +70,12 @@ async fn installed() -> (TempDb, Env, Ev) {
         ),
         format!(
             "INSERT INTO author_kind SELECT {key}, arrayJoin([1, 7]) AS kind, if(kind = 1, 2, 1), {AT} + 1, {AT} + 3, {day}"
+        ),
+        format!(
+            "INSERT INTO author_volume_month VALUES ('2026-11-01', 'all', 0, '', 0, 1, 3, 1, [3], {day}), \
+             ('2026-11-01', 'all', 0, '', 2, 1, 3, 1, [], {day}), \
+             ('2026-11-01', 'family', 0, 'note', 0, 1, 2, 0, [2], {day}), \
+             ('2026-11-01', 'family', 0, 'note', 2, 1, 2, 0, [], {day})"
         ),
         format!("INSERT INTO arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
         format!("INSERT INTO id_checks VALUES (1, 202611, 'announced', {day}, 8, 2, 1)"),
@@ -295,6 +304,61 @@ async fn analytics_as_of_exit() {
         assert_eq!(cut, plain, "{question}");
         assert!(plain.starts_with("2026-11\t"), "{question}: {plain}");
     }
+}
+
+// Property: the notes of a walk in a pipe are on stderr also when it does not come to its end: a reader that closes the
+// pipe ends it with exit 0, and a page that fails, here for a month that was counted again, comes after the rows of the
+// pages before it, whole, with its problem. Source of truth: docs/spec/cli.md#output, and the 4,000 rows written here,
+// more than a pipe holds.
+#[tokio::test]
+async fn notes_of_a_walk_that_ends_early() {
+    let (db, env, e) = installed().await;
+    let day = e.ins();
+    let kinds = format!(
+        "INSERT INTO no_holder_left SELECT 202611, number, 9, 3, 1, 2, {day} FROM numbers(10000, 4000)"
+    );
+    record::ch(&db, &kinds).await;
+    let walk = || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+            .args(["stats", "no-holder-left", "--all", "--limit", "50"])
+            .envs(env.iter().map(|(k, v)| (*k, v)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // the first page is there, and the last one finds the pipe full
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0];
+        stdout.read_exact(&mut first).unwrap();
+        (child, stdout)
+    };
+    let notes = |said: &str| said.contains("complete\t") && said.contains("period\t");
+
+    let (child, stdout) = walk();
+    drop(stdout);
+    let out = child.wait_with_output().unwrap();
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{said}");
+    assert!(notes(&said), "{said}");
+
+    let (child, mut stdout) = walk();
+    let again = format!(
+        "INSERT INTO no_holder_left VALUES (202611, 2, 9, 3, 1, 2, {})",
+        day + 1
+    );
+    record::ch(&db, &again).await;
+    let mut rows = String::new();
+    stdout.read_to_string(&mut rows).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{said}");
+    assert!(notes(&said) && said.contains("cursor"), "{said}");
+    let n = rows.lines().count();
+    assert!(
+        rows.ends_with('\n') && n.is_multiple_of(50) && n < 4_000,
+        "{n}"
+    );
 }
 
 // Property (`read::analytics_flags_exit`): a flag of another question exits 2 on its name with no engine known, so no

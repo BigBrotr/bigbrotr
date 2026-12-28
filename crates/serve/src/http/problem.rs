@@ -46,6 +46,12 @@ impl Problem {
         Problem::not_found(Sought::Route, detail)
     }
 
+    /// This problem with a way forward, where there is one.
+    pub(crate) fn with_fix(mut self, fix: Option<String>) -> Problem {
+        self.doc.fix.extend(fix);
+        self
+    }
+
     /// `401 token-required`: one text for no token and for one that opens nothing.
     pub fn token_required() -> Problem {
         Problem::new(

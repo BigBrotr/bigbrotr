@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage, Verdict};
 use bigbrotr_core::pace::OPEN_READ_S;
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::day::{Life, Writes};
@@ -15,7 +16,7 @@ use bigbrotr_store::census::{CensusStatus, RelayCount};
 use bigbrotr_store::lookup::{
     AddressCount, LimitedCount, LookupError, Relays, address_counts, limited_rounds,
 };
-use bigbrotr_store::pg::rows::own_events::Counts;
+use bigbrotr_store::pg::rows::own_events::{Counts, RelaySends};
 use bigbrotr_store::writer::Families;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -67,6 +68,8 @@ pub struct Beside {
     pub writes: Option<Writes>,
     /// `None` when publication is off, also with events of a time when it was on.
     pub own_events: Option<Counts>,
+    /// Empty when publication is off.
+    pub own_sends: Vec<RelaySends>,
 }
 
 /// Reads the `Beside` of the document of `s` at `as_of_ms`: the relays of `Store::census_relays` by state and by
@@ -110,6 +113,10 @@ pub async fn beside(
         true => Some(store.own_events(now).await?),
         false => None,
     };
+    let own_sends = match outward.publish {
+        true => store.own_sends(now).await?,
+        false => Vec::new(),
+    };
     Ok(Beside {
         addresses: Addresses {
             active: counts.first().copied().flatten().unwrap_or_default(),
@@ -125,6 +132,7 @@ pub async fn beside(
             .await?,
         writes,
         own_events,
+        own_sends,
     })
 }
 
@@ -181,6 +189,7 @@ pub fn document(
         no_relay,
         writes,
         own_events,
+        own_sends,
     } = beside;
     let sum = |alias: bool| {
         s.relays
@@ -317,6 +326,7 @@ pub fn document(
             events: own_events.map(|c| c.events),
             acknowledged: own_events.map(|c| c.acknowledged),
             waiting: own_events.map(|c| c.waiting),
+            relays: own_sends.iter().map(sends).collect(),
         },
     }
 }
@@ -509,7 +519,7 @@ pub struct Probe {
 /// The publication of NIP-66 events: `[census.publish] enabled`, and the events kept now, which are not those of a
 /// time: a newer event replaces the one of its address, and the event of a relay leaves 3 h after it was made. Each
 /// count is null while it is off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Publish {
     /// The publication is on.
     pub on: bool,
@@ -519,6 +529,36 @@ pub struct Publish {
     pub acknowledged: Option<u64>,
     /// Their sends that wait for a first try or a retry.
     pub waiting: Option<u64>,
+    /// Their sends by relay, the most refused first; `[]` while it is off.
+    pub relays: Vec<PublishRelay>,
+}
+
+/// What one relay did with the events that this installation sends to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PublishRelay {
+    /// The URL; `/…` stands for a secret path.
+    pub relay: String,
+    /// The events that it took, with `OK true`.
+    pub taken: u64,
+    /// The events that were sent and that it did not take. Each is sent again.
+    pub refused: u64,
+    /// The events that wait for their first try.
+    pub untried: u64,
+    /// The last answer to the most of the refused events: the words of the relay, or why no answer came. Null with none.
+    pub answer: Option<String>,
+    /// Unix milliseconds: the next try of a refused event. Null with none.
+    pub next_try_ms: Option<i64>,
+}
+
+fn sends(of: &RelaySends) -> PublishRelay {
+    PublishRelay {
+        relay: canonical(&of.relay_url).map_or_else(|_| of.relay_url.clone(), |url| url.shown()),
+        taken: of.taken,
+        refused: of.refused,
+        untried: of.untried,
+        answer: of.answer.clone(),
+        next_try_ms: of.next_try_at.map(unix_ms),
+    }
 }
 
 /// The `checks` line.

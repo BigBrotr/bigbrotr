@@ -124,15 +124,15 @@ fn pipe_is_tab_separated_words() {
         "{relay_pipe}"
     );
     assert!(
-        status_pipe.contains("\nnotify\ton\tlast alert sent 09:12 UTC\theartbeat off\n"),
+        status_pipe.contains("\nnotify\ton\tlast alert sent 09:12 UTC\n"),
         "{status_pipe}"
     );
     // A state without its mark, a value past its threshold with the word of its mark, and each way forward a record.
     for line in [
-        "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB",
-        "fix\tbigbrotr status disk",
+        "verdict\tfail\tCollectionPaused: 41 GB free, live stops below 41 GB\tsince 09:12 UTC",
+        "more\tbigbrotr status disk",
         "collect\tpaused\tlive subscriptions closed\twhat live misses now is fetched again when it goes on",
-        "stored\t859347126 events on 1702 relays\ttoday 401220\tyesterday 1104871\t8301557004 sightings up to 2027-05-17",
+        "stored\t859347126 events\t857204118 from 1702 relays\ttoday 401220\tyesterday 1104871\t8301557004 sightings up to 2027-05-17",
         "backup\ts3\tlast ok 31 h ago warning:\tlast proven 12 d ago",
         "alerts\tDiskLow\twarn\tsince 2027-07-06 11:20 UTC\t41 GB free, below 62 GB",
     ] {
@@ -224,7 +224,7 @@ fn dumb_terminal_is_ascii() {
     }
     let status_ascii = ascii(&status(&golden("status"), &TTY));
     assert!(
-        status_ascii.contains("\nnotify    on | last alert sent 09:12 UTC | heartbeat off\n"),
+        status_ascii.contains("\nnotify    on | last alert sent 09:12 UTC\n"),
         "{status_ascii}"
     );
 }

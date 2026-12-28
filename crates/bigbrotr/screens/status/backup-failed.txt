@@ -2,7 +2,7 @@ $ bigbrotr status backup
 verdict   warn · BackupLate: last backup 31 h ago
 The last backup failed. The newest good one is 31 h old.
 fix: bigbrotr backup run
-     bigbrotr status disk
+more: bigbrotr status disk
 target    s3
 room      1.20 TB used · about 1.31 TB in 30 days · each kept 90 days
 last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
