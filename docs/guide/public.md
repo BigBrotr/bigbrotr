@@ -22,10 +22,11 @@ changed.
 
 ## A token for each reader { #token }
 
-`./bigbrotr token new alice` prints a secret once. Alice opens the pages, types it at `/login`, and stays logged in for 12
-hours. A program sends it as [a header](http.md#the-first-request). It reads everything but the status and the configuration of
-the host, and the secret part in the address of a paid relay: only a token made with `--ops` opens these.
-`./bigbrotr token remove alice` ends it, and its open sessions, within 10 seconds. `./bigbrotr token list` names them all.
+`./bigbrotr token new alice` prints a secret, and `./bigbrotr open --token alice` prints it again, in a link. Alice opens the
+pages, types it at `/login`, and stays logged in for 12 hours. A program sends it as [a header](http.md#the-first-request). It
+reads everything but the status and the configuration of the host, and the secret part in the address of a paid relay: only a
+token made with `--ops` opens these. `./bigbrotr token remove alice` ends it, and its open sessions, within 10 seconds.
+`./bigbrotr token list` names them all.
 
 A token goes over the network, so it needs HTTPS: the next part.
 
@@ -54,8 +55,10 @@ sed -i 's|^#* *access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbro
 
 The part `exposed` of the check says what a stranger gets then: the events as they are stored, also those that their author
 deleted later. A stranger never gets the status, the configuration or SQL, and none of the private messages and application data
-of others (kinds 4, 78, 1059 and 30078). Read it before you go on. To take the content of deleted events out of the record,
-there is `./bigbrotr prune --marked --to meta`.
+of others (kinds 4, 78, 1059 and 30078). Read it before you go on.
+
+`./bigbrotr prune --marked --to lean` takes the content of the deleted events out of the record. That is for good. An event that
+its author deletes later stays whole until you run it again.
 
 **3. Start it:**
 
@@ -89,11 +92,20 @@ cannot stop the collection. A search or a count that is too large gets an error 
 
 ## Behind a proxy that you have { #own-proxy }
 
-You run nginx, Traefik or Caddy already? Then leave the profile `proxy` off, and send your name to `http://127.0.0.1:7070`. The
-proxy has to do two things: send the address of the visitor in `X-Forwarded-For`, and let WebSockets through for `/relay`.
+You run nginx, Traefik or Caddy already? Then leave the profile `proxy` off, and send your name, with HTTPS, to
+`http://127.0.0.1:7070`. The proxy has to do four things:
 
-Then name the proxy. Without this, **all visitors count as one address**: when more than four ask at once, the others get `429`. A
-proxy on this host arrives inside the installation with one of two addresses that Docker chose:
+- keep in `Host` the name that the visitor asked for
+- send the address of the visitor in `X-Forwarded-For`
+- send `X-Forwarded-Proto: https`: without it the cookie of a login is not marked `Secure`, and a browser sends it over plain HTTP
+  too
+- let WebSockets through for `/relay`
+
+Caddy and Traefik do all this by themselves. nginx does none of it until you write it.
+
+Then name the proxy. Without this, what it says in the two `X-Forwarded` headers counts for nothing: the cookie is not `Secure`, and
+**all visitors count as one address**, so when more than four ask at once, the others get `429`. A proxy on this host arrives
+inside the installation with one of two addresses that Docker chose:
 
 <!-- test: run:install -->
 ```sh

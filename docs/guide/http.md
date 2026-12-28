@@ -13,8 +13,11 @@ TOKEN=$(./bigbrotr token new script | sed -n 's/^secret  //p')
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/meta
 ```
 
-A new token works within 10 seconds. Keep it in a place of your own (`echo "$TOKEN"`): no command of BigBrotr shows it again.
-`./bigbrotr token remove script` ends it. Without a token the answer is an error, unless the installation is [open to everybody](public.md):
+A new token works within 10 seconds. `echo "$TOKEN"` shows it, and `./bigbrotr open --token script` prints it again, in a link.
+`./bigbrotr token remove script` ends it. While `curl` runs, the other users of this host can read the token in the list of
+processes (`ps`): there, let a program send the header.
+
+Without a token the answer is an error, unless the installation is [open to everybody](public.md):
 
 <!-- test: run:install -->
 ```sh
