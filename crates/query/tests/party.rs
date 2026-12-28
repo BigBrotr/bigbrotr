@@ -214,6 +214,16 @@ async fn a_visitor_pays_the_same_for_the_only_one() {
     Box::pin(pays_the_same(&others)).await;
 }
 
+/// The rows of the estimate of a refusal, and the refusal without them.
+fn estimate_of(mut refused: Value) -> (u64, Value) {
+    let rows = refused["estimate"]["rows"].as_u64().unwrap();
+    let detail = refused["detail"].as_str().unwrap();
+    let detail = detail.replace(&format!(" {rows} rows"), " n rows");
+    refused["detail"] = json!(detail);
+    refused["estimate"]["rows"] = json!("n");
+    (rows, refused)
+}
+
 /// The two tests above, beside `others`: so many events of each kind, by 500 other people.
 async fn pays_the_same(others: &[(&str, u64)]) {
     const B1: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -286,20 +296,24 @@ async fn pays_the_same(others: &[(&str, u64)]) {
         format!(r#"{{"authors": ["{A1}"], "kinds": [1, 4]}}"#),
     ];
     let asked = async || {
-        let mut said: Vec<(String, u64, Value)> = Vec::new();
+        // each with whether it reads `events`, its rows and its answer
+        let mut said: Vec<(String, bool, u64, Value)> = Vec::new();
         for json in &aims {
             let f = filter(&with_limit(json, 100));
-            let small = budget(500);
+            // less than a granule
+            let small = budget(250);
             for by in [None, Some(GroupBy::Kind)] {
                 let rows = RowCount::new(u64::MAX);
                 let doc = Box::pin(rows.over(q.count(&f, by, ANSWER))).await.unwrap();
                 let doc = serde_json::to_value(doc).unwrap();
+                let is_by_key = doc["plan"] == "events_key";
                 let kept = json!([doc["count"], doc["plan"], doc["items"]]);
-                said.push((format!("count {by:?} {json}"), rows.rows(), kept));
+                said.push((format!("count {by:?} {json}"), is_by_key, rows.rows(), kept));
                 let refused = q.count(&f, by, small).await.unwrap_err();
                 let refused = serde_json::to_value(refused.problem()).unwrap();
                 assert_eq!(refused["type"], "/docs/problems#query-too-broad", "{json}");
-                said.push((format!("refused {by:?} {json}"), 0, refused));
+                let (rows, refused) = estimate_of(refused);
+                said.push((format!("refused {by:?} {json}"), is_by_key, rows, refused));
             }
             let rows = RowCount::new(u64::MAX);
             let page = rows
@@ -307,18 +321,22 @@ async fn pays_the_same(others: &[(&str, u64)]) {
                 .await
                 .unwrap();
             let kept = json!([common::ids_of(&page), page.page.plan]);
-            said.push((format!("list {json}"), rows.rows(), kept));
+            let is_by_key = page.page.plan == "events_key";
+            said.push((format!("list {json}"), true, rows.rows(), kept));
             // a small budget ends the page early, or refuses it
-            let short = match q.events(&f, Newest::OfAnyDate, None, small).await {
-                Ok(page) => json!([
-                    common::ids_of(&page),
-                    page.page.plan,
-                    page.read_to,
-                    page.page.next
-                ]),
-                Err(e) => serde_json::to_value(e.problem()).unwrap(),
+            let (rows, short) = match q.events(&f, Newest::OfAnyDate, None, small).await {
+                Ok(page) => (
+                    0,
+                    json!([
+                        common::ids_of(&page),
+                        page.page.plan,
+                        page.read_to,
+                        page.page.next
+                    ]),
+                ),
+                Err(e) => estimate_of(serde_json::to_value(e.problem()).unwrap()),
             };
-            said.push((format!("short list {json}"), 0, short));
+            said.push((format!("short list {json}"), is_by_key, rows, short));
         }
         said
     };
@@ -344,8 +362,8 @@ async fn pays_the_same(others: &[(&str, u64)]) {
     let many = Box::pin(asked()).await;
     let (last, is) = document(A1).await;
     let (last_of_other, _) = document(B1).await;
-    // a count reads a locator alone; a page and the document of an author read rows of `events` by their whole key, whose
-    // granule ends where the rows of other keys do
+    // a count reads a locator alone, or `events` (`events_key`); a page and the document of an author read rows of `events`
+    // by their whole key, whose granule ends where the rows of other keys do
     const GRANULES: u64 = 2 * 256;
     let said = [was, is].map(|mut doc| {
         doc.as_object_mut().unwrap().remove("as_of_ms");
@@ -359,13 +377,9 @@ async fn pays_the_same(others: &[(&str, u64)]) {
         more.abs_diff(more_of_other) <= GRANULES,
         "author: {first} rows, then {last}; of another one {first_of_other}, then {last_of_other}"
     );
-    for ((what, before, was), (_, after, is)) in none.iter().zip(&many) {
+    for ((what, is_of_events, before, was), (_, _, after, is)) in none.iter().zip(&many) {
         assert_eq!(was, is, "{what}");
-        let most = if what.starts_with("count") {
-            0
-        } else {
-            GRANULES
-        };
+        let most = if *is_of_events { GRANULES } else { 0 };
         assert!(
             before.abs_diff(*after) <= most,
             "{what}: {before} rows, then {after}"

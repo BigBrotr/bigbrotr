@@ -634,7 +634,8 @@ async fn a_filter_of_the_help_reads_its_key() {
 // 1,210,121 (older events; 200,000 more by the author of the newest event; an author with the 4-byte prefix of author
 // 60, with an event at its created_at that has no locator row; 100,000 newer events of kind 7), the feed is the same
 // 100 events, it reads at most the rows of feed_bound, and its memory at most doubles; bb.event_by_id of the newest
-// event (of the author with 200,000 events) reads at most 4 granules. Then the locator rows of the head events are
+// event (of the author with 200,000 events) reads at most 4 granules, and one of each part of `id_index`. Then the
+// locator rows of the head events are
 // in 50 unmerged parts: the same 100 events, and feed_bound grows by the rows of the copies only; and a caller that
 // sets the five settings of the view to their other values gets the same 100 events under the same bound. The views
 // of the first review read every event of the kind twice (6,006,144 rows at 3 M, 180 B of memory per event) and every
@@ -760,7 +761,19 @@ async fn lookups_do_not_grow_with_the_kind() {
     )
     .await;
     assert_eq!(one, &expected[..1]);
-    assert!(read_one <= 4 * 256, "bb.event_by_id read {read_one} rows");
+    let places: u64 = db
+        .clickhouse()
+        .query(
+            "SELECT count() FROM system.parts WHERE database = ? AND table = 'id_index' AND active",
+        )
+        .bind(db.name())
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(
+        read_one <= (4 + places) * 256,
+        "bb.event_by_id read {read_one} rows, {places} parts of id_index"
+    );
     let bound = feed_bound(&db).await;
     assert!(
         read_small <= bound_small && read_large <= bound,

@@ -1791,12 +1791,12 @@ async fn new_events_open_no_older_part() {
     let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
     assert_eq!(items, stored(&db, "1").await);
     let read = rows(&reads.of(&db, "events").await);
-    assert!(read < 20 * 1_024, "{read} rows by the walk");
+    assert!(read < 20 * 256, "{read} rows by the walk");
 }
 
 // Property: a walk reads an event of the last hour by its key where its time is in many granules: an event 11 minutes old
 // is in a large part that was merged just now. Source of truth: docs/spec/api.md#arrival ("For whom the walk is"), and the
-// rows of `new_events_beside_large_parts`: by its time the page reads 160,000 of them, by its key a granule of each part.
+// rows of `new_events_beside_large_parts`: by its time the page reads 40,000 of them, by its key a granule of each part.
 #[tokio::test]
 async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
     let db = database().await;
@@ -1808,24 +1808,24 @@ async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
     assert_eq!(items, stored(&db, "1").await);
     assert_eq!(items.len(), 1);
     let read = rows(&reads.of(&db, "events").await);
-    assert!((1..10 * 1_024).contains(&read), "{read} rows");
+    assert!((1..10 * 256).contains(&read), "{read} rows");
 }
 
 // Property: a page of new and old events is inside its budget also where the new ones cost more by their times than by
-// their keys, and it moves the cursor: 40 new events whose times are in each granule of 81,920 rows, and 40 old ones in
-// granules of their own. By the keys the first half takes 95,232 rows; by the times of the new ones and the keys of the
-// old ones the page is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and
-// `system.query_log`, as admin.
+// their keys, and it moves the cursor: 40 new events whose times are in each granule of 20,480 rows, and 40 old ones in
+// granules of their own. By the keys a part of the page fits; by the times of the new ones and the keys of the old ones it
+// is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and `system.query_log`, as
+// admin.
 #[tokio::test]
 async fn new_and_old_events_fit_the_budget_together() {
     let db = database().await;
     let now = E0 / 1_000;
     run(&db, "SYSTEM STOP MERGES events").await;
-    // 40 authors with 2,048 events each, of the last hour and of the same hour a year before
+    // 40 authors with 512 events each, of the last hour and of the same hour a year before
     let mut of_page = Vec::new();
     for (ids, start) in [("new", now - 3_000), ("old", now - 31_536_000)] {
         let time = format!("{start} + number % 2999");
-        write_of_40(&db, ids, &time, 40 * 2_048).await;
+        write_of_40(&db, ids, &time, 40 * 512).await;
         of_page.push(format!(
             "id IN (SELECT SHA256(concat('{ids} ', toString(number * 41))) FROM numbers(40))"
         ));
@@ -1834,7 +1834,7 @@ async fn new_and_old_events_fit_the_budget_together() {
     let q = query(&db).await;
     let expected = stored(&db, "1").await;
     assert_eq!(expected.len(), 80);
-    for max in [110_000, 130_000] {
+    for max in [23_000, 25_000] {
         let got = walk(&db, &q, &by_arrival("", 80), None, max).await;
         assert_eq!(got.items, expected, "{max}");
     }
@@ -1870,7 +1870,7 @@ async fn since_keeps_a_follower_off_the_history() {
         bodies.iter().map(|read| read.gives).collect::<Vec<_>>(),
         [40]
     );
-    assert!(rows(&bodies) < 5 * 1_024, "{} rows", rows(&bodies));
+    assert!(rows(&bodies) < 5 * 256, "{} rows", rows(&bodies));
 }
 
 // Property: when an event of the last hour is in a large part, the page is refused once and then read whole, that event by
