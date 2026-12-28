@@ -20,6 +20,7 @@ mod own;
 mod seen;
 mod served;
 pub(crate) use count::Counted;
+pub(crate) use estimate::SIGHTING_ROWS;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;

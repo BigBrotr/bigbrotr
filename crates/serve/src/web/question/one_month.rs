@@ -100,13 +100,24 @@ impl<D> Found<D> {
 }
 
 /// The document of one month; none while the month waits for its count.
-async fn if_counted<D>(
+pub(super) async fn if_counted<D>(
     read: impl Future<Output = Result<D, ReadError>>,
 ) -> Result<Option<D>, ReadError> {
     match read.await {
         Err(ReadError::NoStatistics(_)) => Ok(None),
         doc => doc.map(Some),
     }
+}
+
+/// Both documents of one month; none while the month waits for its count. A table with a month after its end alone is then
+/// counted to the last day of that month.
+pub(super) async fn both_if_counted<D>(
+    visit: &Visit,
+    total: impl Future<Output = Result<D, ReadError>>,
+    parts: impl Future<Output = Result<D, ReadError>>,
+) -> Option<(Result<D, ReadError>, Result<D, ReadError>)> {
+    let (total, parts) = visit.both(if_counted(total), if_counted(parts)).await;
+    total.transpose().zip(parts.transpose())
 }
 
 /// The document of the month of the page. `read` gives that of a range, `true`: a range of one month. The last month that

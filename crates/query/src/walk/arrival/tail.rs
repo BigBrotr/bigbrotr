@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::iter;
 use std::time::Instant;
 
+use super::super::estimate::PARTS;
 use super::super::marks::winners;
 use super::super::{Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, of_keys, one_of};
 use super::{Arrival, At, Conditions, decided, is_one, whole_groups};
@@ -104,20 +105,24 @@ fn fewer(rows: &[Arrival], n: usize, e: &ReadError) -> Option<usize> {
 
 impl Reads<'_> {
     /// The border of the new ones of `rows` (`full`) with which a walk reads them by their times: the first one whose estimate
-    /// is few rows for each. `None`: it reads all by their keys.
+    /// is few rows for each, and fits beside the reads by keys of `rows`, which take `by_keys` rows of one part. `None`: it
+    /// reads all by their keys, also after a refusal (`makes_again`).
     pub(super) async fn border(
         &self,
         f: &Filter,
         rows: &[Arrival],
+        by_keys: u64,
     ) -> Result<Option<u64>, ReadError> {
         let mut next = Some(NEW_S);
         while let Some(new_s) = next {
             let new: Vec<&Arrival> = rows.iter().filter(|r| is_new(r, new_s)).collect();
-            if new.is_empty() {
+            if new.is_empty() || !self.is_small(by_keys) {
                 return Ok(None);
             }
             let sql = bodies_of::<Body>(iter::once(run(&new, By::Time)), "1", None, 0);
-            let few = |rows: u64| rows <= of_keys(new.len(), OF_NEW) && self.has_room(rows);
+            let few = |rows: u64| {
+                rows <= of_keys(new.len(), OF_NEW) && self.is_small(by_keys + rows.div_ceil(PARTS))
+            };
             if self.estimated(&sql, f).await?.is_some_and(few) {
                 return Ok(next);
             }

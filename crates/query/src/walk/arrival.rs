@@ -477,23 +477,19 @@ impl Reads<'_> {
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let of_seen = if f.relay.is_some() { OF_SEEN } else { 0 };
+        let by_keys = |n: usize| of_keys(n, OF_BODY + of_seen);
         let room = self.room();
         let (n, run) = self
-            .fitting(
-                f,
-                &groups,
-                (RUN, of_keys(rows.len(), OF_BODY + of_seen)),
-                |n, run| {
-                    let bodies = c.bodies(&rows[..n], None, run, room);
-                    iter::once(bodies).chain(seen(n)).collect()
-                },
-            )
+            .fitting(f, &groups, (RUN, by_keys(rows.len())), |n, run| {
+                let bodies = c.bodies(&rows[..n], None, run, room);
+                iter::once(bodies).chain(seen(n)).collect()
+            })
             .await?;
         let is_all = n == rows.len();
         // the versions of the coordinates are known by their whole ids
         let new_s = match c.current {
             Some(_) => None,
-            None => self.border(f, &rows[..n]).await?,
+            None => self.border(f, &rows[..n], by_keys(n)).await?,
         };
         let sql = c.bodies(&rows[..n], new_s, run, room);
         let found: Vec<Body> = self.read(&sql, f).await?;
