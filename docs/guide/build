@@ -3,8 +3,7 @@
 
 OUT gets the pages of no version (docs/guide/front.py: the landing page, the blog from its first post on), docs/dev/ (this
 tree and its binary), docs/X.Y/ for each --tag (the tree of the tag from the local repository and the binary of the tag),
-demo/ from DIR, and design/ until URL is at bigbrotr.com (docs/spec/product.md#site). A link to nothing fails
-the build. No network, no secret."""
+and demo/ from DIR (docs/spec/product.md#site). A link to nothing fails the build. No network, no secret."""
 import sys
 from pathlib import Path
 
