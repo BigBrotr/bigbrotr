@@ -404,7 +404,7 @@ Where the file names no relay (`relays = []`, [config.md#which-relays](config.md
 
 <a id="first-start"></a>The first hour has its own form: the verdict says `first start`, `stored` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `stored    nothing yet`) or its first epoch is younger than 1 hour. Its words stand beside `ok` alone: an installation that collects nothing gets its `NothingLive` after 10 minutes, at the first start too.
 
-Screens: [status/first-start.txt](../../crates/bigbrotr/screens/status/first-start.txt), [status/first-minute.txt](../../crates/bigbrotr/screens/status/first-minute.txt).
+Screens: [status/first-start.txt](../../crates/bigbrotr/screens/status/first-start.txt), [status/first-minute.txt](../../crates/bigbrotr/screens/status/first-minute.txt), [status/first-hours.txt](../../crates/bigbrotr/screens/status/first-hours.txt).
 
 **Parts.** `status <part>` gives the detail of one part of the first screen, and `--watch` redraws the first screen or a part every 2 s until Ctrl-C (exit 130) or until the reader closes the pipe: on a terminal in the place of the last one; outside a terminal each read after the one before, with no control code, and with `--json` one document for each read. A read that fails prints its problem and the next one is tried; when the first one fails the command exits with its code. One idiom, so a part is found by its name:
 
@@ -452,8 +452,8 @@ $ bigbrotr status --json
   "stored": 857204118,
   "seen": { "events": 857204118, "relays": 1688, "since_ms": 1801563120000,
             "events_today": 1204113, "events_yesterday": 3011870 },
-  "sightings": { "count": 8301557004, "relays": 1688, "first_seen_ms": 1810113101000,
-                 "last_seen_ms": 1810598289000, "span_s": 485188, "as_of": "2027-05-17", "so_far_ms": null, "is_about": false,
+  "sightings": { "count": 8301557004, "count_at_most": null, "relays": 1688, "first_seen_ms": 1810113101000,
+                 "last_seen_ms": 1810598289000, "span_s": 485188, "as_of": "2027-05-17", "so_far_ms": null,
                  "missing": {} },
   "imported": null,
   "traffic": null,
@@ -993,7 +993,7 @@ Release: v0.4
 
 The first line is the answer: how many checks passed, or how many found a problem. Each finding follows with its ways forward, then one line for each group of checks, which starts with the mark of the group: `✓` when all of them passed, `!` with a warning, `✗` with a problem; a line of facts with no check (`census`, `data`, `disk`) has none ([the first screen](#first-screen)). `census` says when its newest round of checks ended, or `no round has ended yet`: a fact of the first minutes ([deploy.md#ready](deploy.md#ready)), and no line with no census that runs. `-q` prints the answer and the findings. In a pipe each check is a line of its own, `ok` or `error:`, then the group, the check and its value (test `render::doctor_in_a_pipe`). `doctor` answers in seconds at any size ([its bound](#doctor-bound)). The one exception is its wait for an epoch of collect in flight: seconds beside a healthy collect, at most 300 s (below). The invariants of the record (sightings without event, sessions beyond data, and the others below) are checked by maintain's daily job for each closed insert day, which reads each insert day anyway for the statistics, and stored per day. `doctor` reads the stored results and checks only the open insert days. A closed day that no pass has reached yet is read neither here nor there: `doctor` names the days in `invariants_not_checked`, on the invariants line ("not checked insert day 2027-05-17") and in its answer, which then does not say that the record is whole, with a warning from the second one on, because one waits for minutes after each midnight. With no checked day at all they start at the insert day of the first epoch in `batch`: no row of the record is read for it. `doctor --full` sweeps every partition again, with a progress bar and the time it takes; the field names of `doctor/1` are the same either way.
 
-Screens: [doctor/doctor.txt](../../crates/bigbrotr/screens/doctor/doctor.txt), [doctor/first.txt](../../crates/bigbrotr/screens/doctor/first.txt), [doctor/problem.txt](../../crates/bigbrotr/screens/doctor/problem.txt), [doctor/sample.txt](../../crates/bigbrotr/screens/doctor/sample.txt), [doctor/wrong-folder.txt](../../crates/bigbrotr/screens/doctor/wrong-folder.txt), [doctor/not-applied.txt](../../crates/bigbrotr/screens/doctor/not-applied.txt).
+Screens: [doctor/doctor.txt](../../crates/bigbrotr/screens/doctor/doctor.txt), [doctor/first.txt](../../crates/bigbrotr/screens/doctor/first.txt), [doctor/first-hours.txt](../../crates/bigbrotr/screens/doctor/first-hours.txt), [doctor/problem.txt](../../crates/bigbrotr/screens/doctor/problem.txt), [doctor/sample.txt](../../crates/bigbrotr/screens/doctor/sample.txt), [doctor/wrong-folder.txt](../../crates/bigbrotr/screens/doctor/wrong-folder.txt), [doctor/not-applied.txt](../../crates/bigbrotr/screens/doctor/not-applied.txt).
 
 What stands still or goes wrong while the installation runs is judged by `status`, whose verdict `doctor` prints first: the clock of the host (`ClockOffset`), the memory of the engines (`ClickHouseRestarts`, `PostgresRestarts`), statistics that lag (`DerivedLag`), a role that is down. `key show` prints the keys, and `notify test` proves the way of the alerts.
 
@@ -1008,9 +1008,9 @@ $ ./bigbrotr doctor --json
   "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
               "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
   "data": { "exact": true, "events": 857204118, 
-            "sightings": { "count": 8301557004, "relays": 1688, "first_seen_ms": 1810113101000,
+            "sightings": { "count": 8301557004, "count_at_most": null, "relays": 1688, "first_seen_ms": 1810113101000,
                            "last_seen_ms": 1810598289000, "span_s": 485188, "as_of": "2027-05-17",
-                           "so_far_ms": null, "is_about": false, "missing": {} } },
+                           "so_far_ms": null, "missing": {} } },
   "invariants": { "sightings_without_event": 0, "events_without_sighting": 0, "sessions_beyond_data": 0,
                   "cursors_beyond_acknowledged": 0, "relays_missing_in_clickhouse": 0, "identity_sequences_behind_data": 0 },
   "invariants_checked_to": "2027-05-17", "detached_parts": 0,

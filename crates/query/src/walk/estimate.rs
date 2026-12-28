@@ -1,7 +1,7 @@
 //! What a read costs before it runs, held against the budget of its request (docs/spec/api.md#budget), and which path
 //! reads a range for the least (docs/spec/api.md#read-paths, "The cheapest path"). Each number is of rows, and a row that
 //! a merge has not replaced yet is one of them: it says what a read takes, and an answer gives it only as an upper bound,
-//! named as one (`matching_at_most`). So this is the one place that may count with a plain `count()`
+//! named as one (`matching_at_most`, `count_at_most`). So this is the one place that may count with a plain `count()`
 //! (docs/spec/data.md#exact-counts).
 
 use std::collections::HashMap;
@@ -22,6 +22,11 @@ const PARTS: u64 = 16;
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
+
+/// The rows of `sightings`, which the engine knows with no read, and the relays that stand for an import. The pairs of an
+/// event and a relay are no more than these rows (`Sightings::count_at_most`).
+pub(crate) const SIGHTING_ROWS: &str = "SELECT assumeNotNull((SELECT count() FROM sightings)), \
+     assumeNotNull((SELECT count() FROM relays WHERE network = 'import'))";
 
 /// What a way costs for a range of `created_at`.
 #[derive(Clone, Copy)]

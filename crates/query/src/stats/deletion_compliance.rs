@@ -174,7 +174,7 @@ async fn targets(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Targets
                     FROM (SELECT relay, min(ins) AS first FROM bigbrotr.id_checks WHERE claim = 'deleted_target' \
                           GROUP BY relay) AS i \
                     INNER JOIN {ADDRESSES} AS a ON a.id = i.relay GROUP BY a.canonical) AS c ON c.canonical = t.relay \
-         {condition} ORDER BY t.month, u.place, t.kind LIMIT {limit} SETTINGS join_use_nulls = 0",
+         {condition} ORDER BY t.month, u.place, t.kind LIMIT {limit}",
         recorded = frame.recorded("month"),
         urls = urls(),
         condition = after.condition,

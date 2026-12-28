@@ -1084,6 +1084,16 @@
           "format": "uint64",
           "minimum": 0
         },
+        "count_at_most": {
+          "title": "Count at most",
+          "description": "The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is null then, and never above it. An event that came again from the same relay, by another method or in another session, can be in it twice. Null else.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "first_seen_ms": {
           "title": "First seen",
           "description": "When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.",
@@ -1092,11 +1102,6 @@
             "null"
           ],
           "format": "int64"
-        },
-        "is_about": {
-          "title": "Is about",
-          "description": "The count is that of the rows: an event that came again from the same relay, by another method or in another session, can count twice. Only before the first closed day.",
-          "type": "boolean"
         },
         "last_seen_ms": {
           "title": "Last seen",
@@ -1144,13 +1149,13 @@
       },
       "required": [
         "count",
+        "count_at_most",
         "relays",
         "first_seen_ms",
         "last_seen_ms",
         "span_s",
         "as_of",
         "so_far_ms",
-        "is_about",
         "missing"
       ]
     },

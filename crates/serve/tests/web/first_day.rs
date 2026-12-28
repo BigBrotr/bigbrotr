@@ -1,13 +1,16 @@
 //! An installation in its first hour (docs/spec/web.md#first-day): events of today, no closed day, a census that has
 //! checked some relays, and what each page says of it, over a socket.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::RouteAccess;
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{KindRuns, Level, unix_ms};
 use bigbrotr_serve::http::{self, App};
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::web;
 use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::ops::{Hooks, repair};
@@ -15,12 +18,14 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lane;
+use serde_json::Value;
 
 use crate::common::{
-    HOUR, OPS, access, app, asked, get, installation, private, query, query_storing, start, tick,
-    visitor,
+    Answer, HOUR, OPS, READ, access, app, asked, get, installation, private, query, query_storing,
+    start, tick, visitor,
 };
 use crate::markup::{Tag, said, tags, within};
+use crate::public::open;
 use crate::recorded::{self, AUTHOR, D};
 use crate::status::{ROLES, collect};
 use crate::world::{R, candidates, ch, registry};
@@ -243,6 +248,184 @@ async fn author_of_today_has_a_name() {
     let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
     assert_eq!(doc["missing"]["kinds"], "not_yet", "{doc}");
     assert_eq!(doc["relay_list"][0]["reason"], "not_yet", "{doc}");
+}
+
+/// What `doc` says that it lacks: the path of each null and of each empty list, and each word of `missing`.
+fn lacks(doc: &Value) -> BTreeSet<String> {
+    fn add(value: &Value, at: &str, out: &mut BTreeSet<String>) {
+        match value {
+            Value::Null => {
+                out.insert(at.to_owned());
+            }
+            Value::String(word) if at.contains("/missing/") => {
+                out.insert(format!("{at}: {word}"));
+            }
+            Value::Array(items) if items.is_empty() => {
+                out.insert(format!("{at}[]"));
+            }
+            Value::Array(items) => {
+                let at = format!("{at}[]");
+                items.iter().for_each(|item| add(item, &at, out));
+            }
+            Value::Object(fields) => {
+                let of = |(name, value)| add(value, &format!("{at}/{name}"), out);
+                fields.iter().for_each(of);
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    add(doc, "", &mut out);
+    out
+}
+
+/// The texts of the page that have a number, each with how many times it is there. Each number is `#`: two reads of one
+/// page are some moments apart.
+fn numbers(answer: &Answer) -> BTreeMap<String, usize> {
+    let page = tags(answer.text());
+    let mut out = BTreeMap::new();
+    for tag in within(&page, "main") {
+        let has_digit = |part: &&str| part.contains(|c: char| c.is_ascii_digit());
+        let parts = tag
+            .text
+            .split(|c: char| !c.is_ascii_digit() && !",.:-".contains(c));
+        let mut text = tag.text.clone();
+        for number in parts.filter(has_digit) {
+            text = text.replacen(number, "#", 1);
+        }
+        if text.contains('#') {
+            *out.entry(text.trim().to_owned()).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// What the answer without a token lacks and the one with it has: of a page the texts with a number, of a document the
+/// values. The rows that an answer cost are no fact of it, and never told to a visitor (docs/spec/api.md#cost). A refusal
+/// has no fact but its status, and the id of its request is another each time.
+fn missed(read: &Answer, visitor: &Answer) -> Vec<String> {
+    if read.status != 200 {
+        return Vec::new();
+    }
+    let kind = read.header("content-type").unwrap_or_default();
+    if kind.starts_with("text/html") {
+        let has = numbers(visitor);
+        let of = |text: &String| has.get(text).copied().unwrap_or(0);
+        let read = numbers(read).into_iter();
+        return read
+            .filter(|(text, n)| of(text) < *n)
+            .map(|(text, _)| text)
+            .collect();
+    }
+    if !kind.contains("json") {
+        return Vec::new();
+    }
+    let mut lacks_too = lacks(&read.json());
+    lacks_too.insert("/cost/rows".to_owned());
+    lacks(&visitor.json())
+        .difference(&lacks_too)
+        .cloned()
+        .collect()
+}
+
+// Property (`web::a_visitor_misses_no_number`): before the first closed day each page and each resource of the build has for
+// a reader without a token, who reads as `reader_public`, what it has with a token of the scope `read`: the same status,
+// 200 for a page, each text with a number, and no field that lacks its value for the visitor alone. The number of the
+// sightings is the same, those of the restricted kinds with it, also where it is the most that it can be. The engine
+// refuses no statement of that reader for a setting or a grant, also where the answer hides it. Source of truth: the
+// routes that the build mounts, the answers with a token, the rows written here, and `system.query_log`.
+#[tokio::test]
+async fn a_visitor_misses_no_number() {
+    let db = first_hour().await;
+    let sighted =
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind)";
+    let message = format!(
+        "{sighted} VALUES ({}, unhex('{}'), 1, 'live', 0, now64(3), {D}, 4)",
+        ago(1),
+        recorded::id(9)
+    );
+    ch(&db, &message).await;
+    let addr = open(&db).await;
+    let both_say = async |line: &str| {
+        for token in [Some(READ), None] {
+            let mut said = String::new();
+            // a stall of the shared engine takes a number that has seconds to come: the next read has it
+            for _ in 0..5 {
+                let home = match token {
+                    Some(token) => asked(addr, "/", token).await,
+                    None => get(addr, "/").await,
+                };
+                said = words(within(&tags(home.text()), "main"));
+                if said.contains(line) {
+                    break;
+                }
+            }
+            assert!(said.contains(line), "{token:?} {line}: {said}");
+        }
+    };
+    both_say("on relays: 8 sightings").await;
+    let home = asked(addr, "/", READ).await;
+    let home = tags(home.text());
+    let mut files = home.iter().filter_map(|t| t.get("href"));
+    let file = files.find(|href| href.starts_with("/static/")).unwrap();
+
+    let (mut pages, mut differ) = (0, Vec::new());
+    for (path, access) in bigbrotr_serve::marks(&[Surface::Api, Surface::Web]) {
+        if access == RouteAccess::Ops {
+            continue;
+        }
+        let mut target = path
+            .replace("{relay}", "wss/r1.example")
+            .replace("{pubkey}", AUTHOR)
+            .replace("{id}", &recorded::id(3))
+            .replace("{sha256}", &recorded::id(3))
+            .replace("/static/{build}/{*file}", file);
+        // the one page that opens on another view without a token (docs/spec/web.md#relay-list)
+        if target == "/relays" {
+            target += "?view=collection";
+        }
+        assert!(!target.contains('{'), "a value for a part of {path}");
+        let ask = async |target: &str| (asked(addr, target, READ).await, get(addr, target).await);
+        let (mut read, mut visitor) = ask(&target).await;
+        // the page of a key stands at its npub
+        let place = read.header("location").filter(|to| to.starts_with('/'));
+        if let Some(place) = place.map(str::to_owned) {
+            target = place;
+            (read, visitor) = ask(&target).await;
+        }
+        for _ in 0..5 {
+            if missed(&read, &visitor).is_empty() {
+                break;
+            }
+            (read, visitor) = ask(&target).await;
+        }
+        // a route that takes a form alone has no page of its own
+        let is_page =
+            read.status != 405 && web::pages().marks().iter().any(|(page, _)| *page == path);
+        let is_same = visitor.status == read.status && (!is_page || read.status == 200);
+        let missed = missed(&read, &visitor);
+        if !is_same || !missed.is_empty() {
+            let statuses = (read.status, visitor.status);
+            differ.push(format!(
+                "{target}: {statuses:?}, not without a token: {missed:?}"
+            ));
+        }
+        pages += usize::from(is_page);
+    }
+    assert!(pages > 10, "{pages}");
+    assert!(differ.is_empty(), "{differ:#?}");
+    // more rows than a read of each pair takes
+    let many = "SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, now64(3), 1, 1 \
+                FROM numbers(2000000)";
+    ch(&db, &format!("{sighted} {many}")).await;
+    both_say("on relays: at most 2,000,008 sightings").await;
+
+    let visitor = db.reader_public().await;
+    let sql = format!(
+        "SELECT concat(exception, query) FROM system.query_log WHERE event_date >= today() - 1 \
+         AND current_database = ? AND user = '{visitor}' AND exception_code IN (164, 497)"
+    );
+    assert_eq!(db.query_log::<String>(&sql, 0).await, [""; 0]);
 }
 
 /// The ids of the rows of a list.

@@ -7,11 +7,13 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::{Missing, MissingWord, Sightings};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::client::Client;
+use bigbrotr_store::reading::{Read, Reading};
 use clickhouse::error::Error;
 use tokio::time::{Instant, timeout_at};
 
 use crate::Query;
 use crate::error::date;
+use crate::walk::SIGHTING_ROWS;
 
 /// How long a screen waits for all of it (start value): it is one line of many, and a slow engine holds none of the
 /// others. The read of a closed day takes some milliseconds, and on a loaded host a few of them over 1 s.
@@ -22,16 +24,24 @@ const SCAN: Duration = Duration::from_secs(1);
 /// threads on the loaded development host, 4 M took 1.9 s.
 const FIRST_DAY: u64 = 2_000_000;
 
+trait Limited: Fn(&str, Duration, Option<u64>) -> Read {}
+impl<F: Fn(&str, Duration, Option<u64>) -> Read> Limited for F {}
+
 /// The relays, and the ms of the first and the last arrival.
 type Arrivals = (u64, Option<i64>, Option<i64>);
 
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, of the
 /// record as it is. `ch`: the client of a user that takes a setting, as `reader` does and `reader_public` does not.
 pub async fn sightings(ch: &Client) -> Sightings {
+    read(|sql, left, rows| Reading::from(ch.clone()).limited(left, rows).query(sql)).await
+}
+
+/// `sightings` by the statements that `limited` makes of a text, with the time and the rows that it may take.
+async fn read(limited: impl Limited) -> Sightings {
     let read = async {
-        match closed(ch).await? {
+        match closed(&limited).await? {
             Some(found) => Ok(found),
-            None => first_day(ch).await,
+            None => first_day(&limited).await,
         }
     };
     let read: Result<Result<Sightings, Error>, _> = timeout_at(Instant::now() + WITHIN, read).await;
@@ -41,27 +51,20 @@ pub async fn sightings(ch: &Client) -> Sightings {
     }
 }
 
-/// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on the
-/// rows of the table, which the engine knows with no read.
-async fn first_day(ch: &Client) -> Result<Sightings, Error> {
+/// Before the first closed day: each pair once while a read of `FIRST_DAY` rows holds them all, and from there on no
+/// count, but the most that it can be.
+async fn first_day(limited: &impl Limited) -> Result<Sightings, Error> {
     let now = unix_ms(SystemTime::now());
-    // the user of a visitor takes no setting, so it gets no number here (docs/spec/web.md#home)
-    let sql = format!(
-        "SELECT assumeNotNull((SELECT count() FROM sightings)), \
-           assumeNotNull((SELECT count() FROM relays WHERE network = 'import')) \
-         SETTINGS max_execution_time = {}",
-        WITHIN.as_secs()
-    );
-    let (rows, imports): (u64, u64) = ch.query(&sql).fetch_one().await?;
+    let (rows, imports): (u64, u64) = limited(SIGHTING_ROWS, WITHIN, None).fetch_one().await?;
     if rows <= FIRST_DAY
-        && let Ok(Ok(found)) = timeout_at(Instant::now() + SCAN, so_far(ch)).await
+        && let Ok(Ok(found)) = timeout_at(Instant::now() + SCAN, so_far(limited)).await
     {
         return Ok(found);
     }
     Ok(match (rows, imports) {
         // 0 is a number only of a record that keeps its sightings, and the scan did not say that it does
         (0, _) => Sightings::none(MissingWord::NotRead),
-        (_, 0) => Sightings::about(rows, now),
+        (_, 0) => Sightings::at_most(rows, now),
         // only a read of each row knows those that name no relay
         _ => Sightings::none(MissingWord::NotYet),
     })
@@ -75,7 +78,7 @@ fn arrivals(relay: &str, first: &str, last: &str) -> String {
 }
 
 /// `None` before the first closed day.
-async fn closed(ch: &Client) -> Result<Option<Sightings>, Error> {
+async fn closed(limited: &impl Limited) -> Result<Option<Sightings>, Error> {
     // The day job adds a day to `seen_day` first, so what `relay_span` holds is up to `day`; it is ahead only while the
     // step of `seen_day` fails. Two rows of a relay that no merge has joined change no minimum, no maximum and no set.
     let sql = format!(
@@ -87,7 +90,7 @@ async fn closed(ch: &Client) -> Result<Option<Sightings>, Error> {
         arrivals("relay", "first_seen", "last_seen")
     );
     type Row = (u16, u8, u64, u64, u64, Option<i64>, Option<i64>);
-    let row: Row = ch.query(&sql).fetch_one().await?;
+    let row: Row = limited(&sql, WITHIN, None).fetch_one().await?;
     let (day, ahead, events, count, relays, first, last) = row;
     if day == 0 {
         return Ok(None);
@@ -103,20 +106,18 @@ async fn closed(ch: &Client) -> Result<Option<Sightings>, Error> {
 
 /// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
 /// none of this installation.
-async fn so_far(ch: &Client) -> Result<Sightings, Error> {
+async fn so_far(limited: &impl Limited) -> Result<Sightings, Error> {
     let sql = format!(
         "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
            SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon, \
              minOrNullIf(first_seen, src = 0) AS at \
            FROM sightings WHERE relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
-           GROUP BY created_at, id, canon) \
-         SETTINGS max_rows_to_read = {FIRST_DAY}, max_execution_time = {}",
-        arrivals("canon", "at", "at"),
-        SCAN.as_secs()
+           GROUP BY created_at, id, canon)",
+        arrivals("canon", "at", "at")
     );
     let now = unix_ms(SystemTime::now());
     type Row = (u64, u64, u64, Option<i64>, Option<i64>);
-    let row: Row = ch.query(&sql).fetch_one().await?;
+    let row: Row = limited(&sql, SCAN, Some(FIRST_DAY)).fetch_one().await?;
     let (events, count, relays, first, last) = row;
     let found = counted(events > 0, count, (relays, first, last));
     let so_far_ms = found.count.map(|_| now);
@@ -131,6 +132,7 @@ fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arri
     }
     Sightings {
         count: Some(count),
+        count_at_most: None,
         relays: Some(relays),
         first_seen_ms,
         last_seen_ms,
@@ -139,14 +141,15 @@ fn counted(events: bool, count: u64, (relays, first_seen_ms, last_seen_ms): Arri
             .map(|(first, last)| first.abs_diff(last) / 1000),
         as_of: None,
         so_far_ms: None,
-        is_about: false,
         missing: Missing::default(),
     }
 }
 
 impl Query {
-    /// `sightings` of this record.
+    /// `sightings` of this record, the same for every caller: it counts the rows that the engine hides from a visitor too,
+    /// and names nobody.
     pub async fn sightings(&self) -> Sightings {
-        sightings(self.store.clickhouse()).await
+        let q = self.whole();
+        read(|sql, left, rows| q.statement(sql, left, rows, "query sightings".to_owned())).await
     }
 }

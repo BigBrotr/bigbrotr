@@ -149,7 +149,7 @@ What changed
 
   | What | From |
   |---|---|
-  | Events stored, with the new events a second while collect runs, and under it `on relays: 8,301,557,004 sightings up to 2027-05-17`, the [one count](statistics.md#sighting-count); before the first closed day it has no day, says `about` when the document does (`sightings.is_about`), and only an operator sees it, because that read needs a limit that the user of a visitor cannot set | `stored`, `seen.since_ms`, `roles.collect.ingest.events_per_s`; `sightings.count`, `sightings.as_of` |
+  | Events stored, with the new events a second while collect runs, and under it `on relays: 8,301,557,004 sightings up to 2027-05-17`, the [one count](statistics.md#sighting-count); before the first closed day it has no day, and with many rows it says `at most` (`sightings.count_at_most`) | `stored`, `seen.since_ms`, `roles.collect.ingest.events_per_s`; `sightings.count`, `sightings.as_of` |
   | Relays up, now, as above | `/v1/relays/count?by=health` |
   | The largest kinds, five of them, each with its events | a count of every kind while at most 500,000 rows are stored (start value), in `events` itself: on the first day the lookup tables still wait for maintain ([api.md#read-paths](api.md#read-paths)), and the home has its numbers; above that the primary index of `events`, whose key starts with the kind: right to about 1 in 100, and the line says "about". A visitor gets none of the restricted kinds in it ([api.md#without-a-token](api.md#without-a-token)) |
   | The past: how many relays are done, which is that nothing is left to ask them: a relay can have refused a part, so the page never says that it gave everything | `roles.collect.relays.history_done`, `history` |
