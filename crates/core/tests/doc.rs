@@ -551,7 +551,21 @@ const NO_RANGE: [&str; 2] = ["cited", "relay_reach"];
 /// that section.
 #[test]
 fn statistics_keys_in_order() {
-    let covered = ["events", "replication", "authors", "author_volume"];
+    let covered = [
+        "events",
+        "replication",
+        "authors",
+        "author_volume",
+        "deletions",
+    ];
+    let of_kinds = [
+        "events",
+        "replication",
+        "author_volume",
+        "delay",
+        "deletions",
+    ];
+    let with_left_out = ["replication", "author_volume"];
     let monthly = [
         "replication",
         "author_volume",
@@ -600,6 +614,12 @@ fn statistics_keys_in_order() {
         if question != "relay" {
             want.push("items");
         }
+        want.extend(of_kinds.contains(&question).then_some("skipped_kinds"));
+        want.extend(
+            with_left_out
+                .contains(&question)
+                .then_some("left_out_kinds"),
+        );
         if covered.contains(&question) {
             want.push("coverage");
         }
@@ -614,7 +634,7 @@ fn statistics_keys_in_order() {
         want.extend(["plan", "cost", "links"]);
         let printed = printed(doc.name, &golden(doc.name), true).unwrap();
         assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
-        // The schema has the same keys, each required, a null is written; and no other but one that a request asks for.
+        // The schema has the same keys, each required, a null is written; and no other.
         let schema = (doc.schema)().to_value();
         let keys: BTreeSet<&str> = schema["properties"]
             .as_object()
@@ -623,14 +643,7 @@ fn statistics_keys_in_order() {
             .map(String::as_str)
             .collect();
         let written: BTreeSet<&str> = want.iter().copied().collect();
-        // with `compare` alone
-        let asked: &[&str] = if question == "deletions" {
-            &["coverage"]
-        } else {
-            &[]
-        };
-        let all = written.iter().chain(asked).copied().collect();
-        assert_eq!(keys, all, "{}", doc.name);
+        assert_eq!(keys, written, "{}", doc.name);
         let required: BTreeSet<&str> = schema["required"]
             .as_array()
             .unwrap()
@@ -2792,7 +2805,10 @@ fn cite_format() {
                 filter: "2026-11",
                 args: "--month 2026-11",
                 oldest_run: None,
-                denominator: Denominator::None,
+                denominator: Denominator::Covered {
+                    covered: 1294,
+                    collected: 1482,
+                },
             },
         ),
         (
@@ -3408,7 +3424,10 @@ fn unknown_is_never_zero() {
             filter: "2026-11",
             args: "--month 2026-11",
             oldest_run: None,
-            denominator: Denominator::None,
+            denominator: Denominator::Covered {
+                covered: 1294,
+                collected: 1482,
+            },
         },
         &["/targets", "/marked"],
         r#"{"targets": "not_kept_per_insert_day", "marked": "not_kept_per_insert_day"}"#,
@@ -5123,7 +5142,7 @@ fn v08_keys_of_api_md() {
             .chain(&fields)
             .chain(after.iter().filter(|k| match k.as_str() {
                 "kept" => kept.contains(&word),
-                "coverage" => keys.contains(k),
+                "coverage" | "skipped_kinds" | "left_out_kinds" => keys.contains(k),
                 // One object, no page.
                 "items" | "next" => word != "relay",
                 _ => true,

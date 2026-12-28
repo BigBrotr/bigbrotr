@@ -6,7 +6,7 @@ of the last 30 days beside the families of the month, "What changed", the entry 
 document; the page computes nothing.
 
 Files: home-public.html (an anonymous reader, public mode), index.html (a token holder), home-low-coverage.html (the
-month is flagged low coverage), home-demo.html (the demo snapshot), home-store-down.html (ClickHouse does not answer),
+month is flagged low coverage), home-store-down.html (ClickHouse does not answer),
 home-monitor-only.html (the census without collect), home-first-start.html (before the first complete month).
 """
 import random
@@ -55,8 +55,6 @@ CHARTS = {
     "home-small-up": {"form": "small", "data": {"what": "Relays that answered by day", "col_label": "Day", "none": "not recorded", "values": UP30,
                                                 "labels": [f"{day:%Y-%m-%d}" for day in DAYS["days"]]}},
 }
-CHARTS["home-events-day-demo"] = dict(CHARTS["home-events-day"], asof=datetime(2026, 12, 9, 0, 45, 3, tzinfo=UTC),
-                                     snapshot=True, api="home-events-day")
 CHARTS["home-events-day-stale"] = dict(CHARTS["home-events-day"], asof=datetime(2026, 12, 9, 10, 36, 39, tzinfo=UTC),
                                       stale=True, api="home-events-day")
 API = {
@@ -80,12 +78,12 @@ MONITOR_COUNTS = "/v1/relays/count?by=health&scope=known"
 TITLE = "The Nostr network as this installation sees it"
 
 
-def box_head(snapshot=False, only=None, off=None):
+def box_head(only=None, off=None):
     """The title of the page and the box with its own label. only: what the box can still open in this state, said
     under it (no collect). off: why the box opens nothing."""
-    hint = only or ("" if snapshot or off else "Never paste a secret key (<code>nsec</code>).")
+    hint = only or ("" if off else "Never paste a secret key (<code>nsec</code>).")
     return (W.title(TITLE)
-            + W.ubox(disabled="Search needs a running installation." if snapshot else off,
+            + W.ubox(disabled=off,
                      label="Open an event, an author, a relay or a kind")
             + (f'<p class="hint">{hint}</p>' if hint else ""))
 
@@ -133,8 +131,8 @@ def families(span=6):
                                     "GROUP BY kind\nORDER BY events DESC;\n-- the family of each kind: GET /v1/kinds"))
 
 
-def per_day(snapshot=False, stale=False, span=6):
-    chart = "home-events-day" + ("-demo" if snapshot else "-stale" if stale else "")
+def per_day(stale=False, span=6):
+    chart = "home-events-day" + ("-stale" if stale else "")
     return W.block("days", "Events seen by day", W.chart(chart), span=span)
 
 
@@ -144,19 +142,16 @@ METHOD = W.how([
     "A month with low coverage: under 80 % of the relays collected in it were read for the whole of it, so no change is printed against it."])
 
 
-def overview(snapshot=False, stale=False, low=False):
+def overview(stale=False, low=False):
     """The home under the box. stale: ClickHouse does not answer; every number is the last value that serve read,
-    and no number links to a page that would answer 503 (web.md#states). snapshot: static files, so an address
-    with a query is no link."""
-    first = (tiles(low) + "\n" + W.grid(per_day(snapshot, stale), families()) + "\n" + changed() + "\n")
+    and no number links to a page that would answer 503 (web.md#states)."""
+    first = (tiles(low) + "\n" + W.grid(per_day(stale), families()) + "\n" + changed() + "\n")
     rest = '<div class="home-more">' + entry_points() + "</div>" + SUMMARY + METHOD
     body = first + rest
     if stale:
         body = body.replace(f"as of {W.asof()}", f"last known, as of {W.at(STALE)}")
         # a last known number is not a door to a live answer: only the status page and About stay links
         body = re.sub(r'<a href="(?!/status|status\.html|about\.html|/v1/|https://)[^"]*">(.*?)</a>', r"\1", body, flags=re.S)
-    if snapshot:                    # static files: an address with a query has no file, so it is no link
-        body = re.sub(r'<a href="(?!/v1/)[^"?]*\?[^"]*">(.*?)</a>', r"\1", body, flags=re.S)
     return body
 
 
@@ -202,10 +197,6 @@ def pages():
         W.Page("home-low-coverage.html", "/", "Home", box_head() + "\n" + overview(low=True), home=True, operator=False,
                json=HOME_JSON, public=True, state="the last complete month is flagged low coverage: no change is printed across it", **share),
     ]
-    out.append(W.Page("home-demo.html", "/", "Home", box_head(snapshot=True) + "\n" + overview(snapshot=True), home=True,
-                      operator=False, snapshot="2026-12-09",
-                      disabled={"Events": "not in the snapshot: the event list needs a running installation"},
-                      as_of=W.at("2026-12-09 00:45"), state="the demo snapshot on the project site (web.md#demo)"))
     down = (box_head(off="Opens nothing while ClickHouse does not answer: every page it would open answers 503.") + "\n"
             + W.notice("warn", "ClickHouse does not answer",
                        f"These are the last numbers read, at {d('10:36:39Z')}: they are not current. Since "

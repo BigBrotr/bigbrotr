@@ -269,9 +269,8 @@ fn program(target: &str, rest: &str) -> Vec<u8> {
 /// each wrong release: a file that is missing or that SHA256SUMS does not name, one byte of a binary changed, also when
 /// SHA256SUMS was written again after it, a program of the other machine, a crate that an SBOM lacks or has at another
 /// version, an SBOM without the toolchain, another image; and, with a commit, a file and an image that release.yml did
-/// not sign for it. The demo, attached by hand after the run, changes nothing. Sources of truth:
-/// docs/spec/deploy.md#signed-releases and the Cargo.lock and the Dockerfile of this checkout, which release-verify reads
-/// by itself. GitHub is a program of the test, `gh` on the PATH of the script.
+/// not sign for it. Sources of truth: docs/spec/deploy.md#signed-releases and the Cargo.lock and the Dockerfile of this
+/// checkout, which release-verify reads by itself. GitHub is a program of the test, `gh` on the PATH of the script.
 #[test]
 fn release_verify_names_each_fault() {
     const COMMIT: &str = "8ecf9941e561488f8b8ace105184317f44249643";
@@ -343,13 +342,6 @@ fn release_verify_names_each_fault() {
     };
     text(&verify(&whole, "", &[]), "the files of a release");
     text(&verify(&whole, "", &[COMMIT]), "a signed release");
-    let demo = whole.join("demo.tar.gz");
-    fs::write(&demo, "pages").unwrap();
-    text(
-        &verify(&whole, "demo.tar.gz", &[COMMIT]),
-        "a release with its demo, which nobody signed",
-    );
-    fs::remove_file(demo).unwrap();
 
     let first = format!("bigbrotr-{VERSION}-{}.tar.gz", TARGETS[0]);
     let of_first = format!("bigbrotr-{VERSION}-{}.spdx.json", TARGETS[0]);

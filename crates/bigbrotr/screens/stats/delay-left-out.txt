@@ -1,0 +1,11 @@
+$ bigbrotr stats delay --month 2026-11 --kinds 1,20001
+MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
+2026-11     1  9,918,932  5,989,067  < 2.0 s  < 2 h 17 min  433,992
+
+delay      early: 18,204 · < 1.0 s: 2,210,417 · < 2.0 s: 1,904,332
+           < 4.0 s: 1,102,008 · < 8.0 s: 320,114 · < 2 h 17 min: 402,118
+           < 4 h 33 min: 31,874
+late       402,118 sent in bulk by a relay · 22,004 backdated
+           9,870 of no class
+missing    kind 20001: not collected
+complete   to 2026-12-09

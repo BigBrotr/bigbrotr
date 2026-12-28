@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.delay/1",
-  "meaning": "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
+  "meaning": "Published events by kind and by the month that their author wrote in them, by the time from that date to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
   "params": {},
   "range": {
     "since": "2026-11",
@@ -74,6 +74,7 @@
       ]
     }
   ],
+  "skipped_kinds": [],
   "missing": {},
   "complete_to": "2026-12-09",
   "rebuilding": null,

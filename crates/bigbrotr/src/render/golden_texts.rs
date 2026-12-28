@@ -1299,8 +1299,8 @@ fn relay_list_pipe_has_every_field() {
     bare.events_30d = None;
     page.items.push(bare);
     let want = format!(
-        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, 365 d declared\t41207\n\
-         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen\t1\n\
+        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, kind 7: 30 d, 365 d declared\t41207\n\
+         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen, 2 kinds sooner\t1\n\
          wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured by this installation\tnot tested\tnot audited\t—\n"
     );
     for width in [80, 200] {

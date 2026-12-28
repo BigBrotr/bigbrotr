@@ -1160,20 +1160,25 @@ async fn facts_of_a_choice() {
         assert_eq!(*word == "not_audited", keeps[0].is_null(), "{of}");
     }
     // the core reads by number what the view of the SQL readers has by URL: one rule
-    let view = "SELECT relay, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay";
+    let view = "SELECT relay, kind, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay, kind";
     let target = Target {
         database: db.name().to_owned(),
         reads_threads: 1,
     };
     let view = db.clickhouse().query(&target.statement(view));
-    let mut view: Vec<(String, i64)> = view.fetch_all().await.unwrap();
+    let mut view: Vec<(String, Option<u16>, i64)> = view.fetch_all().await.unwrap();
     view.sort();
-    let horizon = |i: &RelayItem| Some((i.url.clone(), i.keeps.as_ref()?.horizon_s?));
-    let mut listed_here: Vec<(String, i64)> = items
-        .iter()
-        .filter_map(horizon)
-        .map(|(url, s)| (url, i64::try_from(s).unwrap()))
-        .collect();
+    let horizons = |i: &RelayItem| {
+        let keeps = i.keeps.as_ref();
+        let whole = keeps.and_then(|k| k.horizon_s).map(|s| (None, s));
+        let kinds = keeps.map_or(&[][..], |k| &k.kinds);
+        let all = kinds.iter().map(|k| (Some(k.kind), k.horizon_s));
+        let all = all
+            .chain(whole)
+            .map(|(kind, s)| (i.url.clone(), kind, i64::try_from(s).unwrap()));
+        all.collect::<Vec<_>>()
+    };
+    let mut listed_here: Vec<_> = items.iter().flat_map(horizons).collect();
     listed_here.sort();
     assert_eq!(listed_here, view);
     assert!(!view.is_empty());

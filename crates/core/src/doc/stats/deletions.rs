@@ -28,10 +28,11 @@ pub struct DeletionsDoc {
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<Deletions>>,
-    /// Only with `compare`: one item per month of the answer, kind-less.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(with = "Vec<MonthCoverage>")]
-    pub coverage: Option<Vec<MonthCoverage>>,
+    /// Which of the kinds 5 and 62 `[collect.kinds]` stores at `skip` now, so a month with no item of
+    /// it says nothing; `[]` when none.
+    pub skipped_kinds: Vec<u16>,
+    /// One item per month of the answer, kind-less.
+    pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,

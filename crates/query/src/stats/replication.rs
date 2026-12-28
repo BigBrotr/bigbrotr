@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
     ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, ShownCoverage,
 };
 
+use bigbrotr_core::kinds::RESTRICTED;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -17,6 +18,7 @@ use super::events::{Which, of_kinds};
 use super::frame::{
     Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months, of_months_and_kinds,
 };
+use super::groups::among;
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -189,6 +191,8 @@ pub async fn replication(
             count_by: ask.count_by,
             not_recorded: frame.months_not_recorded(),
             items: frame.known(q, items.collect(), ("items", &kinds), &mut missing)?,
+            skipped_kinds: q.skipped_of(&kinds),
+            left_out_kinds: among(&RESTRICTED, &kinds),
             coverage: coverage.months,
             missing,
             complete: frame.complete(),
