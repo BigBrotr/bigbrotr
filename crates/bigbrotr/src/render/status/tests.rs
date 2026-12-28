@@ -2,14 +2,15 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, Publish, PublishRelay, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RoleState, Sightings, StatusDoc,
+    Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::pg::rows::job::TargetRoom;
+use bigbrotr_store::pg::rows::seen::Seen;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -91,6 +92,31 @@ fn paused() -> StatusDoc {
     });
     doc.traffic = None;
     doc.alerts_ended = Some(Vec::new());
+    doc
+}
+
+/// A refetch that runs, with two kinds behind it, and one that ended two days ago.
+fn refetching() -> StatusDoc {
+    let mut doc = first_screen();
+    let maintain = doc.roles.maintain.as_mut().unwrap();
+    maintain.refetch = Some(Refetches {
+        open: Some(RefetchOpen {
+            kind: 30_023,
+            started_ms: Some(doc.as_of_ms - 86_400_000),
+            events: Some(481_220),
+            done: 120_000,
+            no_holder: 2_317,
+        }),
+        behind: vec![1, 0],
+        ended: Some(RefetchEnded {
+            kind: 7,
+            ended_ms: doc.as_of_ms - 2 * 86_400_000,
+            events: 9_012,
+            raised: 9_000,
+            not_served: 10,
+            no_holder: 2,
+        }),
+    });
     doc
 }
 
@@ -419,6 +445,14 @@ fn first_history() -> HistoryDoc {
     doc
 }
 
+/// History in the first minute, before the first probe of a relay.
+fn no_relay_asked() -> HistoryDoc {
+    let mut doc = first_history();
+    doc.collect.as_mut().unwrap().relays.history = 0;
+    (doc.months, doc.months_done) = (Some(0), Some(0));
+    doc
+}
+
 /// History under way: the credit is half its cap and no input holds it.
 fn history_with_credit() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
@@ -704,6 +738,7 @@ fn census_refused() -> CensusStatusDoc {
         events: Some(41),
         acknowledged: Some(39),
         waiting: Some(43),
+        not_announced: Some(0),
         relays,
     };
     doc
@@ -782,6 +817,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
+        first("status/refetch", &refetching()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
@@ -827,6 +863,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, typed, doc) in [
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
+        ("status/history-no-relay", "", no_relay_asked()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -883,13 +920,75 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census-stopped", "", census_now(false)),
         ("status/census-refused", "", census_refused()),
         ("status/census-largest", "", largest_census()),
-        ("status/census-detail", " -v", census_doc()),
+        ("status/census-detail", " -v", publishing_census()),
         ("status/census-detail-largest", " -v", largest_census()),
     ] {
         let typed = format!("bigbrotr status census{typed}");
         all.push(Reference::new(name, typed, &doc, census::status));
     }
     all
+}
+
+/// The census of an installation that has the write probe and publication on, with a host of more relays than it can
+/// announce.
+fn publishing_census() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let p = &mut doc.probe;
+    p.on = true;
+    (p.relays_24h, p.ok_24h) = (Some(412), Some(388));
+    (p.fail_24h, p.skip_24h, p.unknown_24h) = (Some(20), Some(3), Some(1));
+    let p = &mut doc.publish;
+    p.on = true;
+    (p.events, p.acknowledged, p.waiting) = (Some(2_115), Some(4_230), Some(12));
+    p.not_announced = Some(68);
+    let took = |relay: &str| PublishRelay {
+        relay: relay.to_owned(),
+        taken: 2_115,
+        refused: 0,
+        untried: 6,
+        answer: None,
+        next_try_ms: None,
+    };
+    p.relays = ["wss://relay.damus.io", "wss://relay.primal.net"]
+        .map(took)
+        .to_vec();
+    let url = |reason: &str, urls| NoRelay {
+        reason: reason.to_owned(),
+        urls,
+    };
+    doc.no_relay_30d = vec![
+        url("no-name", 812),
+        url("timeout", 240),
+        url("http", 96),
+        url("tls", 56),
+    ];
+    doc
+}
+
+// status::census_not_announced. Property: the screen says how many relays get no event, with `-v` beside the counts of
+// the publication, and is silent when each of them gets one, as when publication is off. Source of truth:
+// docs/spec/nip66.md#cadence.
+#[test]
+fn census_not_announced() {
+    let text = |doc: &CensusStatusDoc, detail: bool| {
+        let text = census::status(doc, &Style { detail, ..TTY });
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ")
+    };
+    let why = "68 active relays not announced: checked less often than every 2 h, no live socket";
+    let mut doc = publishing_census();
+    let counts = "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting";
+    assert!(text(&doc, true).contains(&format!("{counts} {why} publish wss://")));
+    assert!(text(&doc, false).contains(&format!("publish {why} publish wss://")));
+    doc.publish.not_announced = Some(1);
+    assert!(text(&doc, false).contains(" 1 active relay not announced: "));
+    doc.publish.not_announced = Some(0);
+    for detail in [false, true] {
+        assert!(!text(&doc, detail).contains("announced"));
+    }
+    let off = "publish off ([census.publish] enabled = false)";
+    assert!(text(&census_doc(), true).contains(off));
+    assert!(!text(&census_doc(), false).contains("publish"));
 }
 
 // render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
@@ -1136,6 +1235,7 @@ fn largest_census() -> CensusStatusDoc {
     let p = &mut doc.publish;
     p.on = true;
     (p.events, p.acknowledged, p.waiting) = (most, most, most);
+    p.not_announced = most;
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
@@ -1449,6 +1549,45 @@ fn text_index_on_the_maintain_line() {
     );
 }
 
+// render::refetch_on_the_maintain_line. Property: a refetch that waits or runs is on the line of maintain with its kind,
+// the events below the level at its start, those done, those with no known holder and the kinds behind it; one that ended
+// is there for a week with the rows made richer, those that no relay gave and those with no holder. Source of truth: the line
+// `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn refetch_on_the_maintain_line() {
+    let as_of = cli_status()["as_of_ms"].as_i64().unwrap();
+    let with = |refetch: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["refetch"] = refetch;
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let day = 86_400_000;
+    let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 9_003, "raised": 9_000, "not_served": 2, "no_holder": 1 });
+    let runs = with(json!({
+        "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "done": 120_000, "no_holder": 2_317 },
+        "behind": [1, 0], "ended": ended(2 * day),
+    }));
+    for fact in [
+        "refetch of kind 30023: 120,000 of 481,220 events done",
+        "started 24 h ago · 2,317 with no known holder",
+        "behind it: kind 1, 0",
+        "refetch of kind 1 ended 2 d ago: 9,000 richer",
+        "2 that no relay gave · 1 with no known holder",
+    ] {
+        assert!(runs.contains(fact), "{runs}");
+    }
+    let waits = json!({ "kind": 7, "started_ms": null, "events": null, "done": 0, "no_holder": 0 });
+    let waits = with(json!({ "open": waits, "behind": [], "ended": null }));
+    assert!(waits.contains("refetch of kind 7 waits"), "{waits}");
+    assert!(
+        !waits.contains("behind it") && !waits.contains("holder"),
+        "{waits}"
+    );
+    let old = with(json!({ "open": null, "behind": [], "ended": ended(7 * day) }));
+    assert_eq!(old, with(json!(null)));
+}
+
 // Property: a run that the disk has no room for is a fact of the line of maintain, with its table, the space that it needs
 // and what is missing; with no such run the line is as it was. A name with control characters prints inert. Source of
 // truth: the line `maintain` of the table of docs/spec/cli.md#status.
@@ -1666,6 +1805,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
 /// The first screen of an installation that names no relay, an hour after its third import.
 fn only_imports() -> StatusDoc {
     let (mut doc, ..) = monitor(false);
+    (doc.runs_census, doc.roles.census) = (false, None);
     doc.imported = Some(Imported {
         import_id: 3,
         source: "export:Alice \u{202e}archive".to_owned(),
@@ -1785,6 +1925,44 @@ fn no_collect_is_to_run() {
     }
 }
 
+// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of
+// relays, and never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the
+// row written here.
+#[test]
+fn stored_with_no_relay_written_down() {
+    let of = |provenance: bool, relays: i32| {
+        let mut limits = derived().limits();
+        limits.records_relays = provenance;
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.seen = Some(Seen {
+            events: 38_151,
+            relays,
+            since: at(NOW - 3_600_000),
+            ins: i32::try_from(NOW / 86_400_000).unwrap(),
+            events_ins: 38_151,
+            events_before: 0,
+        });
+        rows.stored = Some(38_151);
+        let doc = build(&rows, &limits, NOW).unwrap().doc;
+        (status(&doc, &PIPE), doc.seen.unwrap().relays)
+    };
+    let (text, relays) = of(false, 0);
+    assert_eq!(relays, None);
+    let stored = lines_of(&text, "stored\t");
+    assert!(
+        !stored.is_empty() && !stored.concat().contains("relay"),
+        "{text}"
+    );
+    let (text, relays) = of(true, 5);
+    assert_eq!(relays, Some(5));
+    assert!(
+        lines_of(&text, "stored\t")
+            .concat()
+            .contains("events on 5 relays"),
+        "{text}"
+    );
+}
+
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.
 // Source of truth: the counts of the documents, and the nouns written here.
 #[test]
@@ -1812,7 +1990,7 @@ fn a_record_of_one_relay() {
         text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
-    assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");
+    assert!(text.contains("\nhistory   no relay asked\n"), "{text}");
 
     let mut none = census_doc();
     let r = &mut none.registry;
@@ -1885,6 +2063,32 @@ fn each_hold_has_its_fix() {
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
             "{row:?}"
         );
+    }
+}
+
+// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
+// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
+// docs/spec/cli.md#status, the first minute.
+#[test]
+fn history_of_no_relay_says_why() {
+    let mut doc = no_relay_asked();
+    for (asks, sentence) in [
+        (
+            true,
+            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        for style in [&PIPE, &TTY] {
+            let text = history(&doc, style);
+            let says = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(says.contains(sentence), "{text}");
+            assert!(!says.contains("fix:"), "{text}");
+        }
     }
 }
 

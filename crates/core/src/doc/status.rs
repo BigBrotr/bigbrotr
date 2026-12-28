@@ -68,6 +68,9 @@ pub struct StatusDoc {
     /// The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and
     /// `roles.collect` is null.
     pub collects: bool,
+    /// The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is
+    /// to run, and `roles.census` is null.
+    pub runs_census: bool,
     pub roles: Roles,
     /// The events that the record has got: what collect has written and what the imports brought. The count with no
     /// condition gives the same number. A later removal does not lower it. Null before the first of either.
@@ -474,7 +477,7 @@ pub struct MaintainStatus {
     pub keep: Option<KeepNext>,
     /// The build of the text index; null while the search is off and was not stopped.
     pub text_index: Option<TextIndex>,
-    /// Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.
+    /// Where the ranking stands; null with no `[rank] seeds`, and while maintain has not read the runs.
     pub rank: Option<RankStatus>,
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
@@ -485,6 +488,52 @@ pub struct MaintainStatus {
     pub waits_for_space: Option<SpaceWait>,
     /// `prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.
     pub statistics_held_by: Option<String>,
+    /// What `bigbrotr refetch` asks again of the relays; null when none waits or runs and none has ended.
+    pub refetch: Option<Refetches>,
+}
+
+// docs/spec/collect.md#refetch.
+/// The refetches: the one that runs, the kinds behind it, and the last one that ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Refetches {
+    /// The first one that is not done; null when there is none.
+    pub open: Option<RefetchOpen>,
+    /// The kinds that wait behind it, in the order in which they run.
+    pub behind: Vec<u16>,
+    /// The last one that ended by itself, not by a cancel; null before the first.
+    pub ended: Option<RefetchEnded>,
+}
+
+/// A refetch that waits or runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefetchOpen {
+    /// The kind number.
+    pub kind: u16,
+    /// When its first step ran; null while it waits.
+    pub started_ms: Option<i64>,
+    /// The events below the level at its start; null while it waits.
+    pub events: Option<u64>,
+    /// Those of them that are done: a relay gave the event, those that hold it were asked for it in vain, or none of them
+    /// could be asked for an hour.
+    pub done: u64,
+    /// Those with no known relay to ask, so far.
+    pub no_holder: u64,
+}
+
+/// A refetch that ended.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefetchEnded {
+    /// The kind number.
+    pub kind: u16,
+    pub ended_ms: i64,
+    /// The events below the level at its start.
+    pub events: u64,
+    /// The rows that got richer.
+    pub raised: u64,
+    /// The events that no relay gave: those that hold them were asked in vain, or none could be asked for an hour.
+    pub not_served: u64,
+    /// Those with no known relay to ask.
+    pub no_holder: u64,
 }
 
 // docs/spec/flow.md#jobs-wait.
@@ -493,7 +542,8 @@ pub struct MaintainStatus {
 pub struct JobWait {
     /// Its name, as in `next`.
     pub job: String,
-    /// `live`: the live lag is past its target; else the name of the job that runs now.
+    /// `live`: the live lag was past three times its target, and is not back at it; else the name of the job that runs
+    /// now.
     #[serde(rename = "for")]
     pub of: String,
 }

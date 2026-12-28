@@ -11,10 +11,12 @@ use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coverage::{HISTORY, REVISIT};
 use bigbrotr_store::lookup::{Collections, Part};
+use bigbrotr_store::periods::{Of, Periods};
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{first_day, next_month};
+use super::deletions::KINDS as REQUESTS;
 use super::frame::{Closed, Reads};
 use super::place::of_relays;
 use super::relay::{NoOther, and_relay, no_other};
@@ -28,10 +30,12 @@ use crate::{Query, ReadError, Rest};
 const DAYS: u16 = 30;
 /// The table of `seen_on_no_other`, which the job of a month fills.
 const NO_OTHER: &str = "seen_only_here";
+/// The table of `removals`.
+const REMOVALS: &str = "relay_removal_month";
 /// The daily tables of the values.
 const TABLES: [&str; 5] = [
     "relay_day",
-    "relay_removal_month",
+    REMOVALS,
     "relay_first",
     "relay_list_stats",
     "restricted_served",
@@ -40,6 +44,7 @@ const TABLES: [&str; 5] = [
 const DIRECT: [u16; 2] = [4, 1059];
 /// The relay list of an author (NIP-65).
 const RELAY_LIST: u16 = 10_002;
+const DAY_MS: i64 = 86_400_000;
 
 /// The relays whose values a document asks for.
 #[derive(Clone, Copy, Debug)]
@@ -74,23 +79,30 @@ pub(crate) async fn collections(
         },
         ..Collections::default()
     };
-    let Some(closed) = closed else {
+    let Some((closed, periods)) = closed else {
         return Ok(all);
     };
     let (history, audited) = history(r, relay).await?;
     all.keeps = keeps(r, relay, &audited).await?;
-    if q.never_collects(&[RELAY_LIST]) {
-        all.declared_by = Err(MissingWord::NotCollected);
-    } else if let Some(day) = closed.day("relay_list_stats") {
-        all.declared_by = Ok(declared_by(r, relay, day).await?);
-        all.no_author = Some(DeclaredBy {
-            authors: 0,
-            events_share: None,
-            as_of: date(day.into()),
-        });
-    } else {
-        all.declared_by = Err(MissingWord::NotYet);
-    }
+    all.declared_by = match closed.day("relay_list_stats") {
+        _ if q.never_collects(&[RELAY_LIST]) => Err(MissingWord::NotCollected),
+        None => Err(MissingWord::NotYet),
+        Some(day) => {
+            // the job of a day counts the lists as they stand after its end
+            let counted = (i64::from(day) + 1) * DAY_MS;
+            match periods.known(&q.kinds, RELAY_LIST, Of::EventsAt(counted)) {
+                Err(word) => Err(word),
+                Ok(()) => {
+                    all.no_author = Some(DeclaredBy {
+                        authors: 0,
+                        events_share: None,
+                        as_of: date(day.into()),
+                    });
+                    Ok(declared_by(r, relay, day).await?)
+                }
+            }
+        }
+    };
     if !is_collected {
         // its document shows them when collect began to read it meanwhile
         let fields = [
@@ -117,7 +129,8 @@ pub(crate) async fn collections(
             )
         }
     };
-    let removals = removals(r, relay, closed.day("relay_removal_month"), &mut all.other).await?;
+    let classed_to = closed.day(REMOVALS);
+    let removals = removals(r, relay, classed_to, &mut all.other).await?;
     match &days {
         Ok(_) => {
             all.other.events_30d = Some(0);
@@ -129,9 +142,23 @@ pub(crate) async fn collections(
     if let Err(word) = &no_other {
         all.missing.push(("seen_on_no_other", *word));
     }
-    if let Err(word) = &removals {
-        all.missing.push(("removals", *word));
-    }
+    let lacks = classed_to.and_then(|day| without_requests(q, &periods, day));
+    let removals = match (removals, lacks) {
+        (Err(word), _) => {
+            all.missing.push(("removals", word));
+            HashMap::new()
+        }
+        (Ok(known), None) => known,
+        (Ok(known), Some(word)) => {
+            all.missing.push(("removals.deleted", word));
+            let other = &mut all.other.removals;
+            *other = other.take().map(Removals::without_requests);
+            let known = known.into_iter();
+            known
+                .map(|(relay, r)| (relay, r.without_requests()))
+                .collect()
+        }
+    };
     let other = all.other.clone();
     let of = &mut all.of;
     for (relay, days) in days.unwrap_or_default() {
@@ -142,7 +169,7 @@ pub(crate) async fn collections(
     for (relay, no_other) in no_other.unwrap_or_default() {
         entry(of, relay, &other).seen_on_no_other = Some(no_other);
     }
-    for (relay, removals) in removals.unwrap_or_default() {
+    for (relay, removals) in removals {
         entry(of, relay, &other).removals = Some(removals);
     }
     for (relay, history) in history {
@@ -304,6 +331,20 @@ async fn removals(
         .into_iter()
         .map(|(relay, n)| (relay, object(n)))
         .collect()))
+}
+
+/// Why the removals of the last complete month at `day` have no number of `deleted`: the job classes those of a day by
+/// the requests that the record has then (docs/spec/statistics.md#not-known).
+fn without_requests(q: &Query, periods: &Periods, day: u16) -> Option<MissingWord> {
+    let month = last_month(day);
+    let mut days = first_day(month)..first_day(next_month(month));
+    days.find_map(|day| {
+        let mut kinds = REQUESTS.iter();
+        kinds.find_map(|kind| {
+            let known = periods.known_by_requests(&q.kinds, *kind, day, REMOVALS);
+            known.err()
+        })
+    })
 }
 
 /// The live events of the last complete month on `relay`, and those that came from it first; no value for a relay that
@@ -468,7 +509,8 @@ async fn history(
                 maxIf((toUnixTimestamp64Milli(ended), id, toUInt8(status)), {HISTORY} AND NOT {REVISIT}) AS last, \
                 maxIf(toUnixTimestamp64Milli(ended), method = 'neg' AND status = 'ok' AND compared > 0) AS audited \
          FROM bigbrotr.sessions FINAL \
-         WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until'){one} \
+         WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until') \
+           AND NOT JSONExtractBool(filter, 'present'){one} \
          GROUP BY canonical, access, method",
         none = u64::MAX
     );

@@ -8,16 +8,15 @@
 //! its way and lets no later one through.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::thousands;
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::doc::{RefetchEnded, RefetchOpen, Refetches, thousands};
+use bigbrotr_core::{Kind, KindPolicy, Level, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::config_log::policy;
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::prune::KindList;
-use bigbrotr_store::pg::rows::job::State;
+use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::pg::rows::refetch::{self, Row};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -68,14 +67,14 @@ pub struct Run<'s> {
     pub now: SystemTime,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RefetchFormat {
     #[serde(rename = "bigbrotr.refetch/1")]
     V1,
 }
 
 /// What the command did. A closed list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     /// `--dry-run`: nothing is written.
@@ -85,7 +84,7 @@ pub enum Action {
 }
 
 /// `bigbrotr.refetch/1`: what `refetch` planned, started or stopped.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RefetchDoc {
     pub format: RefetchFormat,
     pub ok: bool,
@@ -98,49 +97,25 @@ pub struct RefetchDoc {
 }
 
 /// One kind of a refetch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindPlan {
     /// The kind number.
     pub kind: u16,
     /// The level of the kind in the file, to which its rows go: `full`, `lean` or `meta`.
-    pub level: &'static str,
+    pub level: String,
+    /// The levels that these events are stored at now, the richest first: of `lean` and `meta`. Not for a refetch that
+    /// is cancelled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<Vec<String>>,
     /// The events stored below it, those with no known relay among them. Not for a refetch that is cancelled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events: Option<u64>,
     /// Those of them that no relay of the registry in state `active` is known to hold: they stay as they are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_holder: Option<u64>,
-}
-
-impl fmt::Display for RefetchDoc {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for k in &self.kinds {
-            let (Some(events), Some(no_holder)) = (k.events, k.no_holder) else {
-                writeln!(f, "stopped  kind {}", k.kind)?;
-                continue;
-            };
-            writeln!(
-                f,
-                "plan     kind {} → {} · {} events stored below it · {} have no known holder and stay as they are",
-                k.kind,
-                k.level,
-                thousands(events),
-                thousands(no_holder)
-            )?;
-        }
-        match self.action {
-            Action::Started if self.kinds.is_empty() => {
-                writeln!(f, "nothing is started: no event of these kinds is stored")
-            }
-            Action::Planned => writeln!(f, "nothing is started (--dry-run)"),
-            Action::Started => writeln!(
-                f,
-                "started · progress: bigbrotr status · stop: bigbrotr refetch --cancel"
-            ),
-            Action::Cancelled if self.kinds.is_empty() => writeln!(f, "no refetch runs or waits"),
-            Action::Cancelled => writeln!(f, "the rows made richer so far stay"),
-        }
-    }
+    /// The bytes of content that those with a known holder had when they came: an estimate from the mean of them all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_bytes: Option<u64>,
 }
 
 /// The `args` of the job row.
@@ -192,7 +167,7 @@ struct Progress {
     parts: Vec<String>,
     /// The key of the last event read in the first of `parts`: `pubkey`, `created_at`, `id`.
     after: Option<(String, u64, String)>,
-    /// The events with a relay to ask, so far.
+    /// The events with a relay to ask in the pages written so far: collect asks them.
     asked: u64,
     no_holder: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -205,7 +180,7 @@ pub struct End {
     /// The asked events that are not below the level any more: their rows are richer, but for a few that a prune or a
     /// mark took meanwhile.
     pub raised: u64,
-    /// The asked events that are still below it: no relay served them.
+    /// The events with a relay to ask that are still below it: those asked did not give them, or none could be asked.
     pub not_served: u64,
     /// Every event of the kind that is still below the level, by its stored level, those before `since` too, but none
     /// that a mark lowered. With no `meta` here, every other stored event of the kind has its tags.
@@ -239,16 +214,24 @@ impl RefetchCmd {
         let mut plans = Vec::with_capacity(targets.len());
         for target in &targets {
             let months = months(run.job, target, since).await?;
-            let events = months.iter().map(|(_, n)| n).sum();
+            let events: u64 = months.iter().map(|m| m.events).sum();
             let mut held = 0;
-            for (part, n) in &months {
-                held += held_in(run.job, target, since, (part, *n), &relays).await?;
+            for m in &months {
+                held += held_in(run.job, target, since, (&m.part, m.events), &relays).await?;
             }
+            let bytes = months.iter().map(|m| u128::from(m.bytes)).sum::<u128>();
+            let of_held = (bytes * u128::from(held)).checked_div(events.into());
+            let from = [Level::Lean, Level::Meta].into_iter().filter(|level| {
+                let stored = months.iter().flat_map(|m| &m.levels);
+                stored.into_iter().any(|l| stored_level(*l) == *level)
+            });
             plans.push(KindPlan {
                 kind: target.kind.0,
-                level: target.level.as_str(),
+                level: target.level.as_str().to_owned(),
+                from: Some(from.map(|l| l.as_str().to_owned()).collect()),
                 events: Some(events),
                 no_holder: Some(events.saturating_sub(held)),
+                content_bytes: Some(u64::try_from(of_held.unwrap_or(0)).unwrap_or(u64::MAX)),
             });
         }
         if !self.dry_run {
@@ -349,9 +332,11 @@ impl RefetchCmd {
             let target = read_job(&job, &args)?.0;
             let plan = KindPlan {
                 kind: target.kind.0,
-                level: target.level.as_str(),
+                level: target.level.as_str().to_owned(),
+                from: None,
                 events: None,
                 no_holder: None,
+                content_bytes: None,
             };
             ended.push((id, plan));
         }
@@ -378,12 +363,15 @@ impl Args {
     }
 }
 
+/// The kind of the job row `job`.
+fn kind_of(job: &str) -> Result<u16, crate::Error> {
+    let kind = job.strip_prefix(PREFIX).and_then(|k| k.parse().ok());
+    kind.ok_or_else(|| crate::Error::Json(serde::de::Error::custom(format!("{job} names no kind"))))
+}
+
 /// The target and the `since` of the job row `job` with its `args`.
 fn read_job(job: &str, args: &str) -> Result<(Target, u64), crate::Error> {
-    let kind = job.strip_prefix(PREFIX).and_then(|k| k.parse().ok());
-    let kind = kind.ok_or_else(|| {
-        crate::Error::Json(serde::de::Error::custom(format!("{job} names no kind")))
-    })?;
+    let kind = kind_of(job)?;
     let args: Args = serde_json::from_str(args).map_err(crate::Error::Json)?;
     let target = Target {
         kind: Kind(kind),
@@ -410,12 +398,26 @@ fn value(level: Level) -> Value {
     }
 }
 
-/// The partitions with an event below `target`, each with their number.
-async fn months(
-    job: Job<'_>,
-    target: &Target,
-    since: u64,
-) -> Result<Vec<(String, u64)>, crate::Error> {
+/// The level of a stored event that is below another one, from its value in `events.level`.
+fn stored_level(value: i8) -> Level {
+    match value {
+        10 => Level::Meta,
+        _ => Level::Lean,
+    }
+}
+
+/// The events below a level in one partition.
+#[derive(clickhouse::Row, Deserialize)]
+struct Month {
+    part: String,
+    events: u64,
+    /// The sum of their `content_len`.
+    bytes: u64,
+    levels: Vec<i8>,
+}
+
+/// The partitions with an event below `target`.
+async fn months(job: Job<'_>, target: &Target, since: u64) -> Result<Vec<Month>, crate::Error> {
     const FILE: &str = "refetch_months";
     run::read(job, sql::load(FILE)?, &target.params(since), FILE).await
 }
@@ -513,9 +515,47 @@ async fn queue(session: &Session, targets: &[Target], since: u64) -> Result<(), 
     Ok(())
 }
 
-/// Whether a refetch waits or runs, so `maintain` has a step to take.
-pub async fn waits(store: &Store) -> Result<bool, crate::Error> {
-    Ok(bigbrotr_store::pg::rows::job::open_named(store, PREFIX).await?)
+/// Where the refetches stand, for `bigbrotr status`; `None` with none that waits or runs and none that ended. While one
+/// is open, `maintain` has a step to take.
+pub async fn standing(store: &Store) -> Result<Option<Refetches>, crate::Error> {
+    let mut all = Refetches {
+        open: None,
+        behind: Vec::new(),
+        ended: None,
+    };
+    for row in job::standing(store, PREFIX).await? {
+        let kind = kind_of(&row.name)?;
+        let progress = row.checkpoint.map(serde_json::from_value::<Progress>);
+        let progress = progress.transpose().map_err(crate::Error::Json)?;
+        if row.state == State::Done {
+            let progress = progress.unwrap_or_default();
+            let end = progress.end.unwrap_or_default();
+            all.ended = Some(RefetchEnded {
+                kind,
+                ended_ms: row.ended.map_or(0, unix_ms),
+                events: progress.events,
+                raised: end.raised,
+                not_served: end.not_served,
+                no_holder: progress.no_holder,
+            });
+        } else if all.open.is_some() {
+            all.behind.push(kind);
+        } else {
+            let of = |n: fn(&Progress) -> u64| progress.as_ref().map(n);
+            // Those of a page wait for collect as long as they have a row.
+            let written = of(|p| p.asked).unwrap_or(0);
+            let left = refetch::left(store, row.id).await?;
+            all.open = Some(RefetchOpen {
+                kind,
+                started_ms: row.started.map(unix_ms),
+                events: of(|p| p.events),
+                done: written.saturating_sub(left),
+                no_holder: of(|p| p.no_holder).unwrap_or(0),
+            });
+        }
+    }
+    let some = all.open.is_some() || all.ended.is_some();
+    Ok(some.then_some(all))
 }
 
 /// What a step did.
@@ -572,8 +612,8 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
         None => {
             let months = months(job, &target, since).await?;
             let first = Progress {
-                events: months.iter().map(|(_, n)| n).sum(),
-                parts: months.into_iter().map(|(part, _)| part).collect(),
+                events: months.iter().map(|m| m.events).sum(),
+                parts: months.into_iter().map(|m| m.part).collect(),
                 ..Progress::default()
             };
             if !write(&mut session, id, &first, State::Running, now, &[]).await? {
@@ -725,19 +765,12 @@ async fn end(
     let scope: u64 = rows.iter().map(|(_, _, scope)| scope).sum();
     // The events with no holder are still below the level.
     let not_served = scope.saturating_sub(progress.no_holder).min(progress.asked);
-    let level = |stored: i8| {
-        if stored == 10 {
-            Level::Meta
-        } else {
-            Level::Lean
-        }
-    };
     Ok(End {
         raised: progress.asked - not_served,
         not_served,
         left: rows
             .iter()
-            .map(|(l, n, _)| (level(*l).as_str().to_owned(), *n))
+            .map(|(l, n, _)| (stored_level(*l).as_str().to_owned(), *n))
             .collect(),
     })
 }

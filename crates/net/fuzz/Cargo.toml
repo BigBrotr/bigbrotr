@@ -44,3 +44,10 @@ path = "fuzz_targets/nip11_redirect.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "site_docs"
+path = "fuzz_targets/site_docs.rs"
+test = false
+doc = false
+bench = false

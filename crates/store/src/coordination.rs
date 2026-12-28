@@ -100,6 +100,11 @@ impl UrlRow {
         RelayId(u32::try_from(self.relay).unwrap_or(0))
     }
 
+    /// The host of the row.
+    pub fn host(&self) -> u32 {
+        u32::try_from(self.host).unwrap_or(0)
+    }
+
     /// The relay of the row when its URL is `url`: `None` when the row is that of another relay of the host.
     pub fn of(&self, url: &RelayUrl) -> Option<RelayId> {
         (self.url == url.as_str()).then(|| self.relay())
@@ -265,6 +270,18 @@ impl Coordination {
             })
             .await?;
         Ok(row.into())
+    }
+
+    /// As `measured`, of a relay in any state, also an alias or a blocked one: a person asked for the check of it.
+    pub async fn in_any_state(&self, relay: RelayId) -> Result<RelayLookup, Error> {
+        let key = relay_key(relay)?;
+        let row = self
+            .run(Again::Always, |c| async move {
+                let row = relay_status::read(&c, key).await;
+                (c, row)
+            })
+            .await?;
+        Ok(Some(row).into())
     }
 
     /// The URL of the relay with the number `relay`, for a command that names a relay by the number that logs and

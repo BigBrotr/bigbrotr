@@ -32,4 +32,6 @@ pub(crate) mod unserved;
 pub(crate) mod ways;
 
 #[cfg(test)]
+mod made;
+#[cfg(test)]
 mod tests;

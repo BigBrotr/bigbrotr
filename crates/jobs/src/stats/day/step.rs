@@ -15,8 +15,8 @@ use crate::stats::health;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
 use crate::stats::run::{
-    self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
-    each_sliced, in_parts, place, sliced, slices,
+    self, Cell, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement,
+    count, each_sliced, in_parts, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -263,8 +263,8 @@ pub(in crate::stats) struct Rows<'a> {
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
     pub(in crate::stats) without: &'a [u32],
     pub(in crate::stats) limits: Limits,
-    /// The slices of the working tables.
-    pub(in crate::stats) slices: &'a [Slice],
+    /// The counted rows of the working tables.
+    pub(in crate::stats) cells: &'a [Cell],
     pub(in crate::stats) source: Source,
 }
 
@@ -633,7 +633,7 @@ pub(in crate::stats) async fn last_census_day(
     Ok(ended.map(|day| day.min(written)).filter(|&day| day > 0))
 }
 
-/// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last
+/// Runs `step` for the insert days `days`, whose working tables have the rows of `cells`, and writes its checkpoint with the last
 /// one. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
 /// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once). A step that ended at the history
 /// guard, in a rebuild, is no failure.
@@ -642,10 +642,10 @@ pub(super) async fn run(
     session: &Session,
     step: &Step,
     days: (u16, u16),
-    slices: &[Slice],
+    cells: &[Cell],
     limits: Limits,
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, days, slices, limits).await else {
+    let Err(error) = in_place(job, session, step, days, cells, limits).await else {
         return Ok(());
     };
     if step.place != Place::Once && !matches!(error, Error::HistoryGuard) {
@@ -663,10 +663,10 @@ async fn in_place(
     session: &Session,
     step: &Step,
     days: (u16, u16),
-    slices: &[Slice],
+    cells: &[Cell],
     limits: Limits,
 ) -> Result<(), Error> {
-    let next = made(job, session, step, days, slices, limits, Source::RECORD).await?;
+    let next = made(job, session, step, days, cells, limits, Source::RECORD).await?;
     if step.relays {
         // Another map loaded meanwhile: some of these rows can count by it.
         let row = derived::get(&session.pg, step.table).await?;
@@ -709,13 +709,13 @@ async fn in_place(
         .await
 }
 
-/// Makes `<table>_next` of `step` new, with its rows for the insert days `days`, whose working tables have `slices`.
+/// Makes `<table>_next` of `step` new, with its rows for the insert days `days`, whose working tables have the rows of `cells`.
 pub(in crate::stats) async fn made(
     job: Job<'_>,
     session: &Session,
     step: &Step,
     days: (u16, u16),
-    slices: &[Slice],
+    cells: &[Cell],
     limits: Limits,
     source: Source,
 ) -> Result<Next, Error> {
@@ -726,7 +726,7 @@ pub(in crate::stats) async fn made(
         asked: (0, u32::MAX),
         without: &[],
         limits,
-        slices,
+        cells,
         source,
     };
     match (step.fill, step.part()) {
@@ -778,7 +778,7 @@ pub(in crate::stats) async fn fill(
             };
             let k = rows.limits.k;
             let counts = count(job, fill.tables, fill.days, a..=b, k).await?;
-            for mut slice in slices(&counts, k) {
+            for mut slice in slices(&counts.cells(k), k) {
                 // A cell at an end of the seconds can begin before it or end after it.
                 (slice.a, slice.b) = (slice.a.max(a), slice.b.min(b));
                 sliced(job, session, fill, slice).await?;
@@ -802,7 +802,8 @@ pub(in crate::stats) async fn fill(
                 tables: &rows.source.counted(),
                 days: rows.days,
             };
-            each_sliced(job, session, &[fill], rows.slices, rows.limits.k).await
+            let k = rows.limits.k;
+            each_sliced(job, session, fill, rows.cells, (k, k)).await
         }
         Fill::Cut(file) => {
             let fill = Sliced {
@@ -1021,8 +1022,8 @@ async fn cited(
         params,
     };
     let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
-    let cuts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
-    if cuts > 0 {
+    let went = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+    if went.cuts > 0 {
         send(job, session, "cited_day_places", params).await?;
     }
     Ok(())

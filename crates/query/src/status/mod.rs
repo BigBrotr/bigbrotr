@@ -48,9 +48,9 @@ use roles::{
 };
 use stages::{Collect, Inputs, LIVE_LAG_S};
 
-/// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions
-/// of one read. While a `migrate` lives they wait for it.
-pub fn not_running(rows: &Rows, collects: bool) -> Vec<Service> {
+/// The roles that the file of an installation runs (`runs`) and whose process does not live, by the sessions of one read.
+/// While a `migrate` lives they wait for it.
+pub fn not_running(rows: &Rows, runs: Runs) -> Vec<Service> {
     let lives = |name: &str| rows.sessions.live.contains_key(name);
     let roles = [
         Service::Collect,
@@ -60,7 +60,8 @@ pub fn not_running(rows: &Rows, collects: bool) -> Vec<Service> {
     ];
     roles
         .into_iter()
-        .filter(|role| collects || *role != Service::Collect)
+        .filter(|role| runs.collect || *role != Service::Collect)
+        .filter(|role| runs.census || *role != Service::Census)
         .filter(|role| !lives(role.name()) && !lives("migrate"))
         .collect()
 }
@@ -160,6 +161,8 @@ pub const MIGRATION: &str = "migration";
 pub const WAITING: &str = "waiting";
 /// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
 pub const WAITS_FOR_SPACE: &str = "waits_for_space";
+/// The field with the refetches.
+pub const REFETCH: &str = "refetch";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
@@ -313,6 +316,7 @@ fn maintain(
             .live
             .contains_key(REMOVAL)
             .then(|| PRUNE.to_owned()),
+        refetch: field(row, REFETCH),
     }
 }
 
@@ -725,6 +729,10 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
+    /// The file names a relay to check, or one to send the ranking to, so a census is to run.
+    pub runs_census: bool,
+    /// The file stores a kind that history asks for: an ephemeral one comes live only.
+    pub asks_history: bool,
     /// The file has a sighting written for each event (`provenance`).
     pub records_relays: bool,
     /// The relays that the census measures.
@@ -736,11 +744,31 @@ pub struct Limits {
     pub rules: &'static [Rule],
 }
 
+/// The roles that the file of an installation runs; `maintain` and `serve` always do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Runs {
+    pub collect: bool,
+    pub census: bool,
+    /// The census has a relay to check.
+    pub measures: bool,
+}
+
+impl Runs {
+    pub const EVERY: Runs = Runs {
+        collect: true,
+        census: true,
+        measures: true,
+    };
+}
+
 impl Limits {
-    /// Whether the file has collect run, and whether it gives the census a relay to check.
-    pub fn runs(&self) -> (bool, bool) {
+    pub fn runs(&self) -> Runs {
         let none = matches!(&self.relays, Relays::List(list) if list.is_empty());
-        (self.collects, !none)
+        Runs {
+            collect: self.collects,
+            census: self.runs_census,
+            measures: !none,
+        }
     }
 }
 
@@ -1122,7 +1150,9 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let (notify, heartbeat) = (target(SetupId::Notify), target(SetupId::Heartbeat));
     let roles = Roles {
         collect: role,
-        census: own(Role::Census).map(|r| census(r, judge("census"), now_ms)),
+        census: own(Role::Census)
+            .filter(|_| limits.runs_census || rows.sessions.live.contains_key("census"))
+            .map(|r| census(r, judge("census"), now_ms)),
         serve: own(Role::Serve).and_then(|r| serve(r, judge("serve"), now_ms)),
         maintain: maintain_row.map(|r| maintain(r, judge("maintain"), &rows.sessions, now_ms)),
     };
@@ -1178,6 +1208,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             postgres: rows.ledger.version.and_then(|v| u32::try_from(v).ok()),
         },
         collects: limits.collects,
+        runs_census: limits.runs_census,
         roles,
         stored: rows.stored,
         seen: rows

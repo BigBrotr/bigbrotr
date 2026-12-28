@@ -1,7 +1,32 @@
 //! The headline numbers over time, `bigbrotr.stats.summary/1` (docs/spec/api.md#res-stats-summary). The rows of the log
 //! are written by hand, each at the insert day that showed it.
 
+use bigbrotr_query::RowCount;
+
 use super::*;
+
+// Property: an answer from memory costs its reader no row, also the one who looks at the state of the tables for it, and
+// the first reader pays for the answer. Source of truth: docs/spec/api.md#kept, and the count that the quota of a reader
+// takes.
+#[tokio::test]
+async fn an_answer_from_memory_costs_no_row() {
+    let db = world().await;
+    // each question looks at the state of the tables
+    let q = query(&db).await.keeping(Duration::ZERO);
+    let ask = SummaryAsk::default();
+    let cost = async || {
+        let count = RowCount::new(u64::MAX);
+        let doc = count
+            .over(stats::summary(&q, &ask, WHOLE, ANSWER))
+            .await
+            .unwrap();
+        (count.rows(), doc.page.cost.rows.unwrap())
+    };
+    let (paid, told) = cost().await;
+    assert!(paid > 0);
+    assert_eq!(told, paid);
+    assert_eq!(cost().await, (0, 0));
+}
 
 /// A row of the log: the insert day, the headline, the first day of its period, the value, and the relays that covered
 /// the month of those collected.
@@ -391,6 +416,69 @@ async fn summary_names_what_is_to_come() {
         doc["missing"],
         json!({"relays_p50": "not_collected", "relays_answered": "not_yet"})
     );
+}
+
+// Property: a headline that had its turn and got no number has the reason of this installation for a word, and is no 0:
+// the kind that it counts is at `skip`, or no arrival was recorded on some day that it reads. A number of an earlier
+// day that stands keeps the word, for no job brings a newer one. Source of truth: docs/spec/statistics.md#not-known;
+// the kinds, the starts of collect and the marks of the job written here.
+#[tokio::test]
+async fn summary_says_why_a_headline_has_no_number() {
+    let db = world().await;
+    turns(&db, &Headline::ALL).await;
+    let words = async |q: &Query| summary_of(q, &SummaryAsk::default()).await["missing"].clone();
+    let full = query(&db).await;
+    let unrecorded = json!({"events_on_relays_total": "not_recorded"});
+    assert_eq!(words(&full).await, unrecorded, "no event came from a relay");
+
+    let kinds = KindPolicy::new(&[(Selector::Kind(Kind(1)), Level::Skip)], Level::Full).unwrap();
+    let notes = query_storing(&db, kinds).await;
+    let mut of_notes = unrecorded.clone();
+    for name in ["authors_note_month", "one_relay_share", "relays_p50"] {
+        of_notes[name] = json!("not_collected");
+    }
+    assert_eq!(words(&notes).await, of_notes);
+    let (day, before) = ("2026-12-09", "2026-12-08");
+    shown(
+        &db,
+        &[
+            (before, "authors_note_month", "2026-11-01", 3.0, NONE),
+            (day, "events_total", ALL_TIME, 31.0, NONE),
+            (day, "events_on_relays_total", ALL_TIME, 30.0, NONE),
+        ],
+    )
+    .await;
+    of_notes
+        .as_object_mut()
+        .unwrap()
+        .remove("events_on_relays_total");
+    assert_eq!(words(&notes).await, of_notes);
+    assert_eq!(words(&full).await, json!({}));
+
+    let off = format!(
+        "{}, unhex('{}'), 'off', '{{\"default\":\"full\"}}', 0",
+        u64::from(D - 40) * DAY,
+        "ab".repeat(32)
+    );
+    insert(
+        &db,
+        "config_log",
+        "at, config_hash, provenance, levels, since",
+        &[&off],
+    )
+    .await;
+    let arrivals = [
+        "one_relay_share",
+        "relays_90",
+        "relays_half",
+        "relays_month",
+        "relays_p50",
+    ];
+    let of_arrivals: BTreeMap<&str, &str> = arrivals
+        .iter()
+        .map(|name| (*name, "not_recorded"))
+        .collect();
+    assert_eq!(words(&query(&db).await).await, json!(of_arrivals));
 }
 
 // Property: the pages of a walk hold each item of the whole answer once, by headline in the order of the list and then

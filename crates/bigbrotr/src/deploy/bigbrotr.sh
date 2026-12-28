@@ -103,7 +103,7 @@ fi
 exec 5<&0
 in_own() {
   own=$project-cli-run-$$-$(date +%s)
-  docker compose --progress quiet run --rm --name "$own" -e BIGBROTR_NAME cli "$@" <&5 5<&- &
+  docker compose --progress quiet run --rm --name "$own" -e BIGBROTR_NAME -e BIGBROTR_COMPOSE cli "$@" <&5 5<&- &
   started=$!
   wait "$started"
 }
@@ -115,6 +115,8 @@ case $words in
       docker compose --progress quiet up -d --wait clickhouse postgres || exit 1
     fi
     ;;
+  # No container sees which Compose made it: doctor warns of one that is too old.
+  'doctor '*) BIGBROTR_COMPOSE=$(docker compose version --short 2>/dev/null); export BIGBROTR_COMPOSE ;;
   'upgrade '*) before=$(cksum <compose.yaml) ;;
 esac
 in_own "$@"

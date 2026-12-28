@@ -96,13 +96,16 @@ pub use replication::{
 pub use selective_absence::{
     AuthorCell, AuthorCellFields, Explanation, Explanations, SelectiveAbsence, SelectiveAbsenceDoc,
     SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceParams,
-    StatedLimit, StatedLimitFields,
+    StatedLimit, StatedLimitFields, known_removed, known_share, not_audited,
 };
 pub use spot_checks::{
     AnnouncedAnswers, ClaimedAbsentAnswers, SpotCheckCounts, SpotChecks, SpotChecksDoc,
     SpotChecksDocFields, SpotChecksFormat, SpotChecksParams,
 };
 pub use zaps::{Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat};
+
+/// The words of a kind that a question never counts, on every surface (docs/spec/web.md#states).
+pub const LEFT_OUT: &str = "left out of this question";
 
 /// The coverage of one month in the kind-less form: the denominator of the counts of that month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -5,7 +5,8 @@
 //! reads the registry, the probe fields and the coverage, stops the actor of each relay that is no longer `active`
 //! (`registry::stops`), gives the live places (`relays::place`), starts an actor for each relay that has none, also at
 //! the start of the role, probes each relay with no class, and runs `plan::next`. Each `plan::Start` becomes
-//! `Handle::history`; a NIP-77 session first gets its local set, on a task of its own (`Runner::prepare`).
+//! `Handle::history`; a NIP-77 session first gets its local set, on a task of its own (`Runner::prepare`). `AGAIN` after the
+//! end of a session or of a probe the plan alone runs, on what the last step read (`Runner::plan_again`).
 //!
 //! A session starts only when its lists fit the memory of history (`memory::Account`), and while the memory of collect
 //! is short (`memory::Guard`) none starts. The local set of a NIP-77 session is one read, newest first, of at most as many
@@ -84,7 +85,7 @@ use bigbrotr_store::pg;
 use bigbrotr_store::writer::{Acked, SessionMethod};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{Instant, MissedTickBehavior, sleep_until};
 
 use super::admit::{self, Hub, NegCheck, SpotCheck, Toward};
 use super::elsewhere::Elsewhere;
@@ -111,6 +112,11 @@ use crate::probe;
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
+/// The plan runs again this long after the end of a session or of a probe, on what the last read gave: the pace of the
+/// fastest host is one request a second (docs/spec/flow.md#history-start, start value).
+pub(super) const AGAIN: Duration = Duration::from_secs(1);
+/// The time between two such plans is at least this many times what the last one took.
+const PLAN_SHARE: u32 = 20;
 /// The shortest span of one read of a relay's known ids (`relay_set`): one day of the record.
 const KNOWN_READ_S: u64 = 86_400;
 /// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
@@ -171,6 +177,8 @@ pub(super) struct Setup {
     pub(super) since: Option<u64>,
     /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
     pub(super) keep: Keep,
+    /// The policy keeps a kind of the present state of people (docs/spec/collect.md#present-state).
+    pub(super) present: bool,
     /// The `config_log` row of the file, but its time and its bottom (`Setup::log`).
     pub(super) logged: ConfigStart,
     pub(super) provenance: bool,
@@ -178,6 +186,8 @@ pub(super) struct Setup {
     pub(super) auth: bool,
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
+    /// `AGAIN` in the role; `None`: an end of a session gives no plan of its own.
+    pub(super) again: Option<Duration>,
     pub(super) clock: Clock,
 }
 
@@ -264,6 +274,8 @@ struct Run {
     stopped: bool,
     /// The session is a revisit, no session of the plan.
     revisit: Option<Revisit>,
+    /// `Start::present`.
+    present: bool,
 }
 
 /// An `ok` audit whose rows of what is gone are read: its final row waits for them.
@@ -303,6 +315,8 @@ struct Coming {
     of: Class,
     /// `None`: a session of the plan.
     revisit: Option<Revisit>,
+    /// `Start::present`.
+    present: bool,
     /// The bytes that it takes for its local set before the read, which gives back what the set does not need.
     set: u64,
 }
@@ -356,6 +370,12 @@ pub(super) struct Runner {
     ended_rx: mpsc::UnboundedReceiver<RelayId>,
     looked_tx: mpsc::UnboundedSender<(RelayId, Vec<IpAddr>)>,
     looked_rx: mpsc::UnboundedReceiver<(RelayId, Vec<IpAddr>)>,
+    /// The probe fields of the last step and of the probes since, for the plans before the next one.
+    probes: BTreeMap<RelayId, pg::Probed>,
+    /// When the plan runs again for the sessions that ended since the last one.
+    again_at: Option<Instant>,
+    /// What the last plan took, and whether it left a relay with history to ask.
+    planned: (Duration, bool),
     /// The methods whose sessions found no memory at the last step.
     lacks: HashSet<Class>,
     runs: BTreeMap<SessionId, Run>,
@@ -414,7 +434,7 @@ pub(super) struct Runner {
     gave: (Option<SystemTime>, HashMap<RelayId, u64>),
     /// When this run read the first second that history asks, and that second (`bottom`).
     bottom: (Option<SystemTime>, Option<u64>),
-    /// The clock at the last step.
+    /// The clock at the last plan.
     now: SystemTime,
     spread: RandomState,
 }
@@ -439,6 +459,9 @@ impl Runner {
             looked_tx,
             looked_rx,
             ranges: Ranges::default(),
+            probes: BTreeMap::new(),
+            again_at: None,
+            planned: (Duration::ZERO, false),
             lacks: HashSet::new(),
             runs: BTreeMap::new(),
             refetch: Refetch::default(),
@@ -504,11 +527,16 @@ impl Runner {
         // With `since = "none"` a credit lets history start nothing.
         let history = self.setup.since.is_some();
         loop {
+            let again = self.again_at.filter(|_| history && stop.is_empty());
             tokio::select! {
                 _ = &mut stop => break,
                 // No step once the stop came: its reads can take seconds.
                 _ = tick.tick(), if stop.is_empty() => self.step().await,
                 Ok(()) = self.parts.wake.changed(), if history && stop.is_empty() => self.step().await,
+                () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
+                    self.now = (self.setup.clock)();
+                    self.plan_again().await;
+                }
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
                 Some((session, proved)) = self.gone_rx.recv() => self.proved(session, proved).await,
@@ -557,21 +585,42 @@ impl Runner {
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
         }
-        let mut probes = match self.probes(now).await {
+        self.probes = match self.probes(now).await {
             Ok(p) => p,
             Err(e) => {
                 tracing::warn!(error = %e, "probe fields not read; no history in this step");
                 return;
             }
         };
+        self.plan_again().await;
+        self.refetch().await;
+    }
+
+    /// One plan at `now`, on the probe fields of the last step: a relay whose session ended goes on with no wait for the
+    /// next step (docs/spec/flow.md#history-start).
+    async fn plan_again(&mut self) {
+        self.again_at = None;
+        let first = Instant::now();
+        // Before the sessions, or they take each place that comes free between two steps.
+        self.probe_next(self.now);
+        let mut probes = std::mem::take(&mut self.probes);
         self.judge(&mut probes).await;
         self.expire(&probes);
         if let Some(since) = self.bottom().await
-            && let Err(e) = self.plan(now, since, &probes).await
+            && let Err(e) = self.plan(self.now, since, &probes).await
         {
             tracing::warn!(error = %e, "the plan did not run in this step");
         }
-        self.refetch().await;
+        self.probes = probes;
+        self.planned.0 = first.elapsed();
+    }
+
+    /// The plan runs again soon, once for all that ends until then.
+    fn soon(&mut self) {
+        if let Some(again) = self.setup.again {
+            let wait = again.max(self.planned.0 * PLAN_SHARE);
+            self.again_at.get_or_insert_with(|| Instant::now() + wait);
+        }
     }
 
     /// What the stopped sessions left leaves when no session goes on with it soon (docs/spec/collect.md#nip77, "An open
@@ -1144,8 +1193,8 @@ impl Runner {
         self.setup.sockets.split(relays).history
     }
 
-    /// The probe fields of the running relays; probes each relay with no class, an old probe, a run of NIP-77 errors,
-    /// or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
+    /// The probe fields of the running relays; a probe waits (`unprobed`) for each relay with no class, an old probe, a run
+    /// of NIP-77 errors, or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
     async fn probes(
         &mut self,
         now: SystemTime,
@@ -1188,7 +1237,6 @@ impl Runner {
                     .insert((self.unreached.failures(relay), relay));
             }
         }
-        self.probe_next(now);
         Ok(probes)
     }
 
@@ -1324,6 +1372,15 @@ impl Runner {
                 self.neg_errors.remove(&relay);
                 self.ranges.probed(relay);
                 tracing::debug!(relay_id = relay.0, class = ?p.probe.class, "relay probed");
+                // Its new class holds from the next plan on, and that plan comes soon.
+                match self.parts.store.probes(&[relay]).await {
+                    Ok(read) => self.probes.extend(read.into_iter().map(|p| (p.relay, p))),
+                    Err(e) => {
+                        self.probes.remove(&relay);
+                        tracing::warn!(error = %e, relay_id = relay.0, "probe fields not read; read again at the next step");
+                    }
+                }
+                self.soon();
             }
             Err(e) => {
                 tracing::warn!(error = %e, relay_id = relay.0, "probe not written; probed again")
@@ -1400,6 +1457,7 @@ impl Runner {
                 served: self.served.get(&relay).copied().unwrap_or(0),
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: of.covered(probed_at),
+                present: of.present(probed_at),
                 revisited: of.revisited,
                 broad_filters: p.probe.broad_filters_refused == Some(true),
                 probed_at,
@@ -1414,6 +1472,7 @@ impl Runner {
         let mut inputs = Inputs {
             clock,
             since,
+            present: self.setup.present,
             relays,
             busy: (self.runs.values().map(|r| r.relay))
                 .chain(self.coming.keys().copied())
@@ -1431,6 +1490,7 @@ impl Runner {
             .keys()
             .filter_map(|r| held_hosts.get(r).cloned())
             .collect();
+        self.planned.1 = !left.is_empty();
         let mut months = plan::Months::default();
         for relay in &inputs.relays {
             months += plan::months(relay, &inputs);
@@ -1523,6 +1583,7 @@ impl Runner {
             relay,
             window,
             class,
+            present,
         } = start;
         let alone = self.alone(class, false);
         let Some((charge, most)) = self.charge(relay, class, alone) else {
@@ -1533,11 +1594,13 @@ impl Runner {
                 window,
                 of,
                 revisit: None,
+                present,
                 set: 0,
             };
             self.prepare(relay, coming, charge, most);
         } else {
-            self.launch(relay, (window, window), (class, of), None, charge, None)
+            let of = (class, of, present);
+            self.launch(relay, (window, window), of, None, charge, None)
                 .await;
         }
         true
@@ -1584,13 +1647,13 @@ impl Runner {
     }
 
     /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the
-    /// first class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge`
-    /// counts. `false`: the relay has no actor; a later step starts it.
+    /// first class; the second is that of the relay. `present`: it is `Start::present`. `local` is the local set of a
+    /// NIP-77 session, which `charge` counts. `false`: the relay has no actor; a later step starts it.
     async fn launch(
         &mut self,
         relay: RelayId,
         (window, range): (Window, Window),
-        (class, of): (Class, Class),
+        (class, of, present): (Class, Class, bool),
         local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
@@ -1615,6 +1678,7 @@ impl Runner {
             .map(|h| match &revisit {
                 Some(r) if r.audit => h.audit(window, session, local.unwrap_or_default()),
                 Some(r) => h.recent(window, class, session, local, r.pages),
+                None if present => h.present(window, class, session, local),
                 None => h.history(window, class, session, local),
             });
         if sent.is_none() {
@@ -1628,6 +1692,7 @@ impl Runner {
             t_to = window.t_to,
             session = session.0,
             revisit = revisit.is_some(),
+            present,
             "history session starts"
         );
         self.runs.insert(
@@ -1641,6 +1706,7 @@ impl Runner {
                 own_close: false,
                 stopped: false,
                 revisit,
+                present,
             },
         );
         true
@@ -1774,6 +1840,7 @@ impl Runner {
                 window,
                 of: class,
                 revisit: Some(revisit),
+                present: false,
                 set: 0,
             };
             self.prepare(r.id, coming, charge, most);
@@ -1841,7 +1908,10 @@ impl Runner {
         let provenance = self.setup.provenance;
         let asks = read_actors(&self.parts.actors)
             .get(&relay)
-            .map(|h| h.asks());
+            .map(|h| match coming.present {
+                true => h.asks_present(),
+                false => h.asks(),
+            });
         tokio::spawn(async move {
             let Some(asks) = asks else {
                 let _ = tx.send((relay, coming, Ready::Nothing, charge));
@@ -1884,17 +1954,21 @@ impl Runner {
             return false;
         }
         self.coming.remove(&relay);
+        if coming.neg() && matches!(ready, Ready::Nothing) {
+            self.rest(relay);
+        }
         let paused = |u| self.parts.table.paused(&u).is_some();
         let may = self.parts.credit.get() > 0 && !self.parts.board.url(relay).is_some_and(paused);
         let Coming {
             window,
             of,
             revisit,
+            present,
             ..
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set, asks), revisit) if may => {
-                let class = (Class::Nip77, of);
+                let class = (Class::Nip77, of, present);
                 let local = Some((set, asks));
                 self.launch(relay, (part, window), class, local, charge, revisit)
                     .await
@@ -1956,7 +2030,7 @@ impl Runner {
             // What the quarter cut stays unknown: no walk asks it.
             revisit.window = part;
         }
-        let class = (Class::Paged, Class::Paged);
+        let class = (Class::Paged, Class::Paged, false);
         self.launch(relay, (part, part), class, None, charge, Some(revisit))
             .await;
     }
@@ -2061,7 +2135,11 @@ impl Runner {
         let Some(run) = self.runs.remove(&session) else {
             return;
         };
-        self.parts.hub.cut_unproved(&mut e);
+        // While no relay has history left, the steps alone plan.
+        if self.planned.1 {
+            self.soon();
+        }
+        let unproved = self.parts.hub.cut_unproved(&mut e);
         let audited = self.parts.hub.take_audited(session);
         let covered = !e.window.is_empty();
         let history = run.revisit.is_none();
@@ -2076,6 +2154,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                present: run.present,
                 retry: e.retry.is_some(),
                 since: Some(e.asked_from),
                 window: e.window,
@@ -2140,7 +2219,7 @@ impl Runner {
             && status != Status::Violation
             && retry.is_none()
             && in_the_end.spans_months();
-        if history && e.method == Method::Neg {
+        if history && !run.present && e.method == Method::Neg {
             let started = u64::try_from(e.started_ms.div_euclid(1_000)).unwrap_or(0);
             match status {
                 Status::Ok => self.compared(run.relay, written, started),
@@ -2198,6 +2277,17 @@ impl Runner {
             };
             self.ladder_end(run.relay, status, of, (covered, run.own_close));
         }
+        if unproved {
+            self.rest(run.relay);
+        }
+    }
+
+    /// Our own store did not give what a session of `relay` needs: the next one waits as long as a step, as its read can
+    /// fail too.
+    fn rest(&mut self, relay: RelayId) {
+        // The clock of now: the last plan can be up to a step ago.
+        let until = unix_ms((self.setup.clock)() + self.setup.every);
+        self.ladder.rest(relay, u64::try_from(until).unwrap_or(0));
     }
 
     /// The final row of `session` goes to the stage.
@@ -2562,7 +2652,8 @@ impl Checker {
         if !back.is_empty() {
             self.hub.proves(check.session, |p| p.back.extend(back));
         }
-        if window.is_empty() {
+        // A pool that holds no id to ask is read on over its whole month.
+        if window.is_empty() || !check.stretch.kinds.has_checked() {
             return Ok((known, Vec::new()));
         }
         let stretch = (&check.stretch, window);

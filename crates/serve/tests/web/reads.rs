@@ -55,6 +55,17 @@ async fn no_chart_reads_raw_events() {
         ("/stats/events", 22),
         ("/stats/events?period=month", 22),
         ("/stats/events?kinds=1", 22),
+        ("/stats/events?kinds=1,7&compare=previous", 23),
+        // five of them are the runs of the questions that a job counts by the month, and three say why a question has no
+        // number: the levels of the periods, the first start of collect, and which of these questions have an item
+        ("/stats", 12),
+        ("/stats/summary", 4),
+        ("/stats/authors", 17),
+        ("/stats/authors?period=month&compare=year", 18),
+        ("/stats/author-volume?compare=previous", 26),
+        ("/stats/replication?compare=previous", 26),
+        ("/stats/delay", 10),
+        ("/stats/deletions?compare=previous", 20),
         (author.as_str(), 11),
         (document.as_str(), 7),
         (latest.as_str(), 4),

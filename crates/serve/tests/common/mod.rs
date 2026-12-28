@@ -59,6 +59,18 @@ pub(crate) async fn seeded(db: &TempDb) -> Arc<App> {
     Arc::new(open(db, &reader, true).await)
 }
 
+/// `app` with the memory of an installed serve, which looks at the state of the tables again after `look`.
+#[allow(dead_code)]
+pub(crate) async fn keeping(db: &TempDb, look: Duration) -> Arc<App> {
+    let reader = db.reader().await;
+    let core = async || Box::pin(query(db, &reader)).await.keeping(look);
+    let (operator, visitor) = (core().await, core().await);
+    let mut installation = Box::pin(installation(&db.postgres_url())).await;
+    installation.about.access_mode = AccessMode::Public;
+    let app = App::public(access(), operator, visitor, installation);
+    Arc::new(app.limited(HOUR))
+}
+
 /// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
     Arc::new(open_to_all(db, "bigbrotr").await)
@@ -182,6 +194,8 @@ pub(crate) fn shown() -> Shown {
         clickhouse_memory: 5_000_000_000,
         postgres_memory: 300_000_000,
         collects: true,
+        runs_census: true,
+        asks_history: true,
         records_relays: true,
         rules: &[],
         disk: || None,

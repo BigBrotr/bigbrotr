@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Debug;
 use std::future::pending;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,7 +18,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 
 use crate::doors::{USE_SQL, refused};
-use crate::{Budget, Query, ReadError, Rest};
+use crate::{Budget, Query, ReadError, Rest, RowCount};
 
 /// The JSON of all answers that one memory holds, with their questions (start value). In memory an answer takes about
 /// twice that, and `serve` has one memory for each class of callers (docs/spec/config.md#shares).
@@ -266,9 +267,10 @@ impl Query {
 
     /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
     /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
-    /// after a state has at least the rows of that state. The headline log has no state and gets its rows after those of
-    /// the tables, those of one day in several inserts: its last day and the number of its rows stand for it. An answer
-    /// about a role that is off and never counted ends yesterday, so the day is of the state too.
+    /// after a state has at least the rows of that state. The headline log has no state: the turns of its names stand for
+    /// it, which the job marks after their rows, also for a name that got none. An answer about a role that is off and
+    /// never counted ends yesterday, so the day is of the state too. Whoever asks next makes the look, for all: its rows
+    /// are in the count of no request.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -276,12 +278,19 @@ impl Query {
         }
         let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
                    ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
-                   assumeNotNull((SELECT sipHash64(max(insert_day), count()) FROM bigbrotr.headline_log)), \
                    intDiv(toUnixTimestamp(now()), 86400)) \
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
-        let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));
-        let state = read.await.ok()?.pop()?;
+        let rest = Rest::of(budget);
+        let read = self.read::<u64>(sql, "state of every table", rest);
+        let own = RowCount::new(budget.max_rows_to_read);
+        let tables = own.over(read).await.ok()?.pop()?;
+        let turns = rest.within(async { Ok(self.coordination.lock().await.headlines().await?) });
+        // with PostgreSQL down no summary is read, and every other answer stays good
+        let turns = turns.await.ok().map(|turns| (turns.day, turns.written));
+        let mut hash = DefaultHasher::new();
+        (tables, turns).hash(&mut hash);
+        let state = hash.finish();
         *look = Some((at, state));
         Some(state)
     }

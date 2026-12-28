@@ -13,14 +13,19 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     Collection, DayEvents, History, Missing, MissingWord, RelayDoc, RelayItem,
 };
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
 use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{ANSWER, Reads, budget, database, done, now, query, query_of, run, too_broad};
+use common::{
+    ANSWER, Reads, budget, database, done, now, query, query_of, query_storing, run, too_broad,
+};
 use world::{R, url};
 
 /// The last closed insert day, 2026-12-09.
@@ -1035,6 +1040,24 @@ async fn facts_of_a_choice() {
         let word = &item["missing"]["keeps.audited_ms"];
         assert_eq!(*word == "not_audited", keeps[0].is_null(), "{of}");
     }
+    // the core reads by number what the view of the SQL readers has by URL: one rule
+    let view = "SELECT relay, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay";
+    let target = Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    let view = db.clickhouse().query(&target.statement(view));
+    let mut view: Vec<(String, i64)> = view.fetch_all().await.unwrap();
+    view.sort();
+    let horizon = |i: &RelayItem| Some((i.url.clone(), i.keeps.as_ref()?.horizon_s?));
+    let mut listed_here: Vec<(String, i64)> = items
+        .iter()
+        .filter_map(horizon)
+        .map(|(url, s)| (url, i64::try_from(s).unwrap()))
+        .collect();
+    listed_here.sort();
+    assert_eq!(listed_here, view);
+    assert!(!view.is_empty());
     let first = async |of| value(&collection(&q, of).await.arrived_first);
     let want = json!({"month": "2026-11", "as_of": day, "events": 20, "first": 5, "share": 0.25});
     assert_eq!((first(C).await, first(B).await), (want, Value::Null));
@@ -1046,6 +1069,52 @@ async fn facts_of_a_choice() {
     let page = q.relays(&sorted, 100, None, ANSWER).await.unwrap();
     // 0.02, then 0 of 100, then those that no audit compared, by their URL
     assert_eq!(urls(&page.items), [C, B, A, DORMANT, OLD_C]);
+
+    // A relay list at `meta` names no relay, and one at `skip` never comes: no relay has 0 authors then.
+    for (level, word) in [
+        (Level::Meta, MissingWord::NotMeasured),
+        (Level::Skip, MissingWord::NotCollected),
+    ] {
+        let lists = [(Selector::Kind(Kind(10_002)), level)];
+        let q = query_storing(&db, KindPolicy::new(&lists, Level::Full).unwrap()).await;
+        for of in [A, C] {
+            let doc = relay(&q, of).await;
+            assert!(doc.declared_by.is_none(), "{of} {level:?}");
+            assert_eq!(value(&doc.missing)["declared_by"], value(&word), "{of}");
+        }
+    }
+
+    // The requests of one day of the month did not come, or came without their tags: the relay can have deleted on one of
+    // them, so the month has no number of `deleted`, and the events with no cause stay. A relay that no audit compared
+    // says it too. The levels of today do not matter.
+    let start = async |hours: u64, levels: &str| {
+        let row = format!(
+            "{}, 'all', '{levels}', {SINCE}",
+            NOVEMBER + 9 * DAY + hours * 3_600
+        );
+        insert(&db, "config_log", "at, provenance, levels, since", &[&row]).await;
+    };
+    let full = r#"{"default":"full"}"#;
+    for (hours, levels, word) in [
+        (0, r#"{"default":"full","62":"meta"}"#, "not_measured"),
+        (2, r#"{"default":"full","5":"skip"}"#, "not_collected"),
+    ] {
+        start(hours, levels).await;
+        start(hours + 1, full).await;
+        let items = list(&q).await;
+        for of in [A, C] {
+            let item = value(items.iter().find(|i| i.url == of).unwrap());
+            let doc = value(&relay(&q, of).await);
+            let removals = &item["removals"];
+            assert_eq!(*removals, doc["collection"]["removals"], "{of}");
+            assert_eq!(removals["deleted"], Value::Null, "{of}");
+            assert_eq!(removals["unexplained"], if of == C { 3 } else { 0 }, "{of}");
+            assert_eq!(item["missing"]["removals.deleted"], word, "{of}");
+            assert_eq!(doc["missing"]["collection.removals.deleted"], word, "{of}");
+        }
+        let far = value(items.iter().find(|i| i.url == DORMANT).unwrap());
+        assert_eq!(far["missing"]["removals.deleted"], Value::Null);
+    }
 
     // before the first run of the statistics, and with no collect, each says which
     run(&db, "TRUNCATE TABLE derived_state").await;

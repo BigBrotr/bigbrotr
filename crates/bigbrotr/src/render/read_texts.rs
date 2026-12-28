@@ -3,8 +3,8 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
-    OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
+    NoHolderLeftDoc, OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
     SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
     StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
@@ -15,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::examples::golden;
-use super::form::Listing;
+use super::form::{DASH, Listing};
 use super::screen::{WIDTH, width};
 use super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::stats::Paged;
@@ -56,6 +56,14 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
     serde_json::from_value(doc).unwrap()
 }
 
+/// The arrival spread in the first week of an installation.
+fn first_spread() -> ArrivalSpreadDoc {
+    changed("stats.arrival_spread", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
+        doc["first_day"] = "2026-12-17".into();
+    })
+}
+
 /// A page of a client that reads an hour behind.
 fn page_by_arrival() -> EventsDoc {
     let mut page = events_page();
@@ -81,7 +89,7 @@ fn events_page() -> EventsDoc {
             item(1_810_278_729, 7, "full", "+"),
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
-        "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_810_285_200_000_i64,
         "links": { "self": null }
     }))
@@ -380,6 +388,24 @@ fn change_beside_its_number() {
     );
 }
 
+/// The document `name` for a request that has `kinds` beside those of its rows: these are stored at `skip`, and those of
+/// `left_out` are never counted by the question.
+fn with_kinds<D: Serialize + DeserializeOwned>(
+    name: &str,
+    kinds: &str,
+    skipped: &[u16],
+    left_out: &[u16],
+) -> D {
+    changed(name, |doc| {
+        doc["skipped_kinds"] = json!(skipped);
+        if !left_out.is_empty() {
+            doc["left_out_kinds"] = json!(left_out);
+        }
+        let cite = doc["cite"].as_str().unwrap().replace("kinds 1", kinds);
+        doc["cite"] = cite.into();
+    })
+}
+
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.
 pub(crate) fn references() -> Vec<Reference> {
     fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
@@ -518,6 +544,8 @@ pub(crate) fn references() -> Vec<Reference> {
     short.read_to = Some(1_810_200_000);
     let mut skipped = events_page();
     (skipped.items, skipped.page.next, skipped.skipped_kinds) = (None, None, vec![1059, 1060]);
+    let mut untagged = events_page();
+    untagged.untagged_kinds = vec![KindRange::One(7), KindRange::Range([30_000, 30_099])];
     let rebuilding: ReplicationDoc = changed("stats.replication", |doc| {
         doc["rebuilding"] =
             json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
@@ -576,6 +604,18 @@ pub(crate) fn references() -> Vec<Reference> {
         let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
         doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
     });
+    let asked = "kinds 1,445,20001";
+    let events: StatsEventsDoc = with_kinds("stats.events", "kinds 1,20001", &[20_001], &[]);
+    let replication: ReplicationDoc = with_kinds("stats.replication", asked, &[20_001], &[445]);
+    let volume: AuthorVolumeDoc = with_kinds("stats.author_volume", asked, &[20_001], &[445]);
+    let delay: StatsDelayDoc = with_kinds("stats.delay", "kinds 1,20001", &[20_001], &[]);
+    let vanish: DeletionsDoc = changed("stats.deletions", |doc| {
+        doc["skipped_kinds"] = json!([62]);
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["kind"] == 5);
+        doc["targets"]["vanish"] = 0.into();
+        doc["marked"]["vanish_requested"] = 0.into();
+    });
     // an installation that runs no census
     let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["next"]) = (Value::Null, Value::Null);
@@ -599,6 +639,36 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/rebuilding",
             "bigbrotr stats replication --since 2026-09 --until 2026-11",
             &rebuilding,
+            page,
+        ),
+        Reference::new(
+            "stats/events-left-out",
+            "bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1,20001",
+            &events,
+            page,
+        ),
+        Reference::new(
+            "stats/replication-left-out",
+            "bigbrotr stats replication --month 2026-11 --kinds 1,445,20001",
+            &replication,
+            page,
+        ),
+        Reference::new(
+            "stats/author-volume-left-out",
+            "bigbrotr stats author-volume --month 2026-11 --kinds 1,445,20001",
+            &volume,
+            page,
+        ),
+        Reference::new(
+            "stats/delay-left-out",
+            "bigbrotr stats delay --month 2026-11 --kinds 1,20001",
+            &delay,
+            page,
+        ),
+        Reference::new(
+            "stats/deletions-left-out",
+            "bigbrotr stats deletions --month 2026-11",
+            &vanish,
             page,
         ),
         Reference::new(
@@ -644,6 +714,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "query/skipped",
             "bigbrotr query --kinds 1059,1060",
             &skipped,
+            of_events,
+        ),
+        Reference::new(
+            "query/untagged",
+            "bigbrotr query '{\"#t\":[\"relay\"]}' --limit 3",
+            &untagged,
             of_events,
         ),
         Reference::new(
@@ -772,6 +848,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/arrival-spread",
             "stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1",
             "stats.arrival_spread",
+        ),
+        Reference::new(
+            "stats/arrival-spread-first",
+            "bigbrotr stats arrival-spread",
+            &first_spread(),
+            page,
         ),
         Reference::new(
             "stats/arrival-spread-one",
@@ -1133,13 +1215,44 @@ fn reach_with_no_census() {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
     });
     let shown = page(&doc, &TTY);
-    assert!(
-        shown.contains("items: not measured by this installation"),
-        "{shown}"
-    );
     let rows = shown.split("cite\n").next().unwrap();
     assert!(!rows.contains('%'), "{shown}");
     assert_eq!(page(&doc, &PIPE), "");
+}
+
+// Property: an answer with no row says why in the place of the rows on a terminal, and beside the empty output of a pipe:
+// its word, the day of the first rows, or the set that lacks the pair. It says "no rows" only where it is known that none
+// exists. Source of truth: docs/spec/statistics.md#not-known.
+#[test]
+fn an_answer_with_no_row_says_why() {
+    fn says<D: Paged>(doc: &D, why: &str) {
+        let shown = page(doc, &TTY);
+        // its lines are cut at the width
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(&format!("{DASH} {why}")), "{shown}");
+        assert!(!shown.contains("no rows"), "{shown}");
+        fits(why, &shown);
+        assert_eq!(page(doc, &PIPE), "");
+    }
+    fn beside<D: Paged>(doc: &D, why: &str) {
+        let notes = stats::notes(doc, &PIPE);
+        assert!(notes.contains(&format!("missing\t{why}")), "{notes:?}");
+    }
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
+    });
+    says(&doc, "not measured by this installation");
+    beside(&doc, "items: not measured by this installation");
+    let doc = first_spread();
+    let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
+    says(&doc, first);
+    beside(&doc, &format!("items: {first}"));
+    let doc: OverlapDoc = changed("stats.overlap", |doc| {
+        doc["items"] = json!([]);
+        doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    says(&doc, "not in the stored set");
+    beside(&doc, "2026-11: not in the stored set (SQL recipe 13)");
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
@@ -1364,7 +1477,13 @@ fn first_screen_fits() {
         for field in ["refused_or_never", "removed"] {
             item[field] = 49_995_000_u64.into();
         }
-        item["missing_share"] = json!(1.0);
+        (item["missing_share"], item["missing"]) = (json!(1.0), json!({}));
+        let item = &mut doc["items"][1];
+        (item["expected"], item["authors_standing_out"]) = (99_990_000_u64.into(), 0.into());
+        (item["refused_or_never"], item["audited"]) = (0.into(), 0.into());
+        (item["removed"], item["missing_share"]) = (Value::Null, Value::Null);
+        item["missing"] = json!({ "removed": "not_audited", "missing_share": "not_audited" });
+        doc["authors"] = json!([]);
     });
     fits("stats selective-absence", &page(&doc, &TTY));
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {

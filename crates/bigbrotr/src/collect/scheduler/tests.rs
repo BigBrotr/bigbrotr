@@ -97,6 +97,7 @@ async fn overflow_window_covers() {
                 served: 0,
                 depth_limit: None,
                 covered,
+                present: Vec::new(),
                 revisited: None,
                 broad_filters: false,
                 probed_at: None,
@@ -110,6 +111,7 @@ async fn overflow_window_covers() {
         let starts = plan::next(&Inputs {
             clock,
             since: 0,
+            present: false,
             relays: state,
             busy: HashSet::new(),
             credit: 1,
@@ -122,6 +124,7 @@ async fn overflow_window_covers() {
             relay,
             window,
             class,
+            ..
         } in starts
         {
             let i = relays.iter().position(|(id, _)| *id == relay).unwrap();

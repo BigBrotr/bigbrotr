@@ -7,13 +7,13 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::view;
+use bigbrotr_store::periods::{Of, Periods};
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::{Author, FOLLOWS};
 use crate::ReadError;
 use crate::error::date;
-use crate::presence::Periods;
 use crate::rank::Run;
 
 /// The kinds that the counts read, beside `FOLLOWS`.
@@ -114,7 +114,7 @@ impl Author<'_> {
         let state = match (run, &ranked) {
             (Some(_), _) => RankState::NotInTheGraph,
             (None, _) if !self.q.ranks => RankState::NoSeeds,
-            (None, _) => match self.q.unranked().await? {
+            (None, _) => match self.q.unranked(self.rest).await? {
                 RankSurface::OverTheMemoryBound => RankState::OverTheMemoryBound,
                 RankSurface::ComputedAnew => RankState::ComputedAnew,
                 _ => RankState::NoConvergedRun,
@@ -125,7 +125,8 @@ impl Author<'_> {
         let counts = match run.map(|run| run.as_of).or(day) {
             _ if doc.one_time_key => Err(MissingWord::NotMeasured),
             Some(cut) => {
-                let from = ranked.as_ref().map(|(_, counted)| *counted);
+                let of_run = ranked.as_ref().map(|(_, counted)| *counted);
+                let from = of_run.zip(run.map(|run| run.started_ms));
                 let counts = self.counts(cut, run.is_some(), from, doc.events.is_some(), periods);
                 self.fitting(counts).await.map_err(&failed)?
             }
@@ -212,19 +213,20 @@ impl Author<'_> {
     }
 
     /// The counts at the end of the insert day `cut`, and the word of each that is not known. `ranked` has them for a
-    /// key of the graph; a key that the run left out can have followers when it was a one-time key at the cut. With
-    /// `has_events` false every event of the key came after the last closed day, so none of its own is counted yet.
+    /// key of the graph, with the start of the run that read them; a key that the run left out can have followers when it
+    /// was a one-time key at the cut. With `has_events` false every event of the key came after the last closed day, so
+    /// none of its own is counted yet.
     async fn counts(
         &self,
         cut: u16,
         is_of_a_run: bool,
-        ranked: Option<Counted>,
+        ranked: Option<(Counted, i64)>,
         has_events: bool,
         periods: &Periods,
     ) -> Result<(AuthorCounts, Vec<(&'static str, MissingWord)>), LookupError> {
         let key = &self.key;
         let counted = match ranked {
-            Some(counted) => counted,
+            Some((counted, _)) => counted,
             None => {
                 let followers = if is_of_a_run {
                     format!("assumeNotNull(({}))", self.naming(FOLLOWS, cut))
@@ -256,22 +258,35 @@ impl Author<'_> {
 
         let mut words = Vec::new();
         // One list or event with no tags can name the key, so a count over them would be too low.
-        let mut known = |field, kind, n| {
-            let is_known = self.q.has_tags(kind, periods);
-            if !is_known {
-                words.push((field, self.q.not_known(kind)));
-            }
-            is_known.then_some(n)
+        let counts = |table| match ranked {
+            Some((_, at)) => Of::TableAt(table, at),
+            None => Of::Table(table),
+        };
+        let (lists, events) = (counts("list_span"), counts("author_counts"));
+        let mut known = |field, kind, of, n| {
+            let is_known = periods.known(&self.q.kinds, kind, of);
+            is_known.map_err(|word| words.push((field, word))).ok()?;
+            Some(n)
         };
         let mut counts = AuthorCounts {
             as_of: date(cut.into()),
-            followers: known("counts.followers", FOLLOWS, counted.followers),
-            muted_by: known("counts.muted_by", MUTES, muted_by),
-            reports_recd: known("counts.reports_recd", REPORT, counted.reports_recd),
-            reports_sent: known("counts.reports_sent", REPORT, counted.reports_sent),
-            notes: known("counts.notes", NOTE, counted.posts + counted.replies),
-            replies: known("counts.replies", NOTE, counted.replies),
-            reactions_recd: known("counts.reactions_recd", REACTION, counted.reactions_recd),
+            followers: known("counts.followers", FOLLOWS, lists, counted.followers),
+            muted_by: known("counts.muted_by", MUTES, Of::Table("list_span"), muted_by),
+            reports_recd: known("counts.reports_recd", REPORT, events, counted.reports_recd),
+            reports_sent: known("counts.reports_sent", REPORT, events, counted.reports_sent),
+            notes: known(
+                "counts.notes",
+                NOTE,
+                events,
+                counted.posts + counted.replies,
+            ),
+            replies: known("counts.replies", NOTE, events, counted.replies),
+            reactions_recd: known(
+                "counts.reactions_recd",
+                REACTION,
+                events,
+                counted.reactions_recd,
+            ),
             first_created_at: Some(counted.first_ca).filter(|first| *first != NONE),
         };
         if !has_events {
@@ -294,8 +309,8 @@ impl Author<'_> {
         day: u16,
         periods: &Periods,
     ) -> Result<Result<FollowsChange, MissingWord>, LookupError> {
-        if !self.q.has_tags(FOLLOWS, periods) {
-            return Ok(Err(self.q.not_known(FOLLOWS)));
+        if let Err(word) = periods.known(&self.q.kinds, FOLLOWS, Of::Table("list_span")) {
+            return Ok(Err(word));
         }
         let since = day.saturating_sub(CHANGE_DAYS);
         let end = |day: u16| (u64::from(day) + 1) * 86_400;

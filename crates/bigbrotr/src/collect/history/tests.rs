@@ -200,6 +200,8 @@ struct Wiring {
     step_s: u64,
     /// The real time between two steps.
     every: Duration,
+    /// `Setup::again`: with `None` the steps alone plan, so a test can count them.
+    again: Option<Duration>,
     /// `Limits::visit` and `Limits::piece_first` of the actors.
     visit: Duration,
     piece_first: u64,
@@ -219,6 +221,8 @@ struct Wiring {
     fail_walk: Vec<(RelayId, Status)>,
     /// The key `keep` of the file.
     keep: Keep,
+    /// `Setup::present`: history asks the present state of people below `since`. Most tests look at the range above.
+    present: bool,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
     /// The history credit of each step of the plan, set at its read of the clock: a step reads the credit after that.
@@ -276,6 +280,9 @@ fn acting(
     }
 }
 
+/// `since = "none"`.
+const NO_HISTORY: u64 = u64::MAX;
+
 /// Room for every list that a test does not bound.
 const ROOM: u64 = 1 << 30;
 
@@ -297,6 +304,7 @@ impl Default for Wiring {
         Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
+            again: None,
             visit: Duration::from_secs(900),
             piece_first: 2_000,
             own_hosts: OwnHosts::default(),
@@ -307,6 +315,7 @@ impl Default for Wiring {
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
             keep: Keep::default(),
+            present: false,
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
@@ -927,12 +936,14 @@ impl Role {
                         .collect(),
                 ),
                 sockets: wiring.sockets,
-                since: Some(since),
+                since: (since != NO_HISTORY).then_some(since),
                 keep: wiring.keep,
+                present: wiring.present,
                 logged: no_file(),
                 provenance: wiring.provenance,
                 auth: wiring.auth.is_some(),
                 every: wiring.every,
+                again: wiring.again,
                 clock: plan_clock,
             },
         );
@@ -2189,6 +2200,7 @@ mod counts;
 mod credit;
 mod endpoints;
 mod failed;
+mod idle;
 mod keep;
 mod neg;
 mod own;
@@ -2203,6 +2215,7 @@ mod retry;
 mod revisit;
 mod room;
 mod samples;
+mod since;
 mod spot;
 mod stages;
 mod walk;

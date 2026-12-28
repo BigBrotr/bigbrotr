@@ -510,6 +510,7 @@ WITH if(JSONHas(filter, 'kept'),
 SELECT ins AS day, relay, access, method,
        groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
+  AND NOT JSONExtractBool(filter, 'present')
 GROUP BY day, relay, access, method;
 
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
@@ -663,7 +664,8 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 -- (docs/spec/data.md#codec-rule).
 
 -- The working tables of the day pass, made new at the start of each pass (docs/spec/statistics.md#day-job): no fsync,
--- because a crash runs the pass again, and no merge of a few parts (docs/spec/statistics.md#working-merges).
+-- because a crash runs the pass again, and no merge of a few parts (docs/spec/statistics.md#working-merges). The granules
+-- of those that a slice reads by its key are small: it reads the ones at its two ends whole, in each part.
 
 -- The body rows of the insert days of the pass, copied once, so that no slice reads events; and of the events that these
 -- days touch the body rows of the days before them, with the key, the author and ins alone
@@ -685,7 +687,8 @@ CREATE TABLE IF NOT EXISTS day_bodies (
               ))                                           COMMENT 'What a zap receipt (kind 9735) states, one element (docs/spec/statistics.md#zap-month); [] for every other event, at meta, and when no table asks for it.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, storage_policy = 'derived',
+  min_parts_to_merge_at_once = 50;
 
 -- The events that can break an invariant of the insert days of the pass (docs/spec/data.md#write-chain): most days, none
 CREATE TABLE IF NOT EXISTS day_faults (
@@ -693,7 +696,8 @@ CREATE TABLE IF NOT EXISTS day_faults (
   id         FixedString(32) COMMENT 'Event id.',
   has_body   UInt8           COMMENT '1: a body with no sighting on the days; 0: a sighting with no body.',
   ins        UInt16          COMMENT 'The first insert day of that row in the pass.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, storage_policy = 'derived',
+  min_parts_to_merge_at_once = 50;
 
 CREATE TABLE IF NOT EXISTS day_pairs (
   created_at UInt64                  COMMENT 'created_at of the event.',
@@ -709,7 +713,8 @@ CREATE TABLE IF NOT EXISTS day_pairs (
   ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
   la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
   readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
-) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
+) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS index_granularity = 1024, storage_policy = 'derived',
+  min_parts_to_merge_at_once = 50;
 
 -- One row per event of day_pairs and insert day x on which a pair of the event is new
 CREATE TABLE IF NOT EXISTS day_events (
@@ -726,7 +731,8 @@ CREATE TABLE IF NOT EXISTS day_events (
   lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.',
   fa         Nullable(DateTime64(3)) COMMENT 'First local live arrival on the first insert day with one, up to x; NULL: none.',
   fa_address UInt32                  COMMENT 'The address of that arrival; 0: none.'
-) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
+) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS index_granularity = 1024, storage_policy = 'derived',
+  min_parts_to_merge_at_once = 50;
 
 -- The events whose first body row has an insert day of the pass
 CREATE TABLE IF NOT EXISTS day_new (
@@ -748,7 +754,8 @@ CREATE TABLE IF NOT EXISTS day_new (
                 invoice FixedString(16),
                 targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))
               ))                                           COMMENT 'What a zap receipt states, as in day_bodies.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS index_granularity = 1024, storage_policy = 'derived',
+  min_parts_to_merge_at_once = 50;
 
 -- The new events of each key with each facet value, per day of created_at and kind: no event id
 CREATE TABLE IF NOT EXISTS day_tags (
@@ -2158,12 +2165,14 @@ WITH
                                                    arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
              JSONExtract(note, 'skipped', 'Array(Tuple(Int64, Int64))'))
    FROM (SELECT any(filter) AS note, JSONExtract(note, 'kept', 'Array(Tuple(Int64, Int64))') AS kept
-         FROM (SELECT filter FROM bigbrotr.sessions WHERE method IN ('req', 'neg') AND started < cut
+         FROM (SELECT filter FROM bigbrotr.sessions
+               WHERE method IN ('req', 'neg') AND started < cut AND NOT JSONExtractBool(filter, 'present')
                ORDER BY started DESC, id DESC LIMIT 1))) AS skipped,
   -- the canonical relays that collect read up to the cut, each with the last time
   (SELECT groupArray((r, last)) FROM (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
-     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
+     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions
+           WHERE started < cut AND NOT JSONExtractBool(filter, 'lost') GROUP BY relay
            UNION ALL
            SELECT relay, max(at) FROM bigbrotr.checks
            WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
@@ -2506,7 +2515,7 @@ SELECT c.kind AS kind, lower(hex(c.pubkey)) AS pubkey, c.d AS d, c.w.1 AS create
        toUInt64(c.versions) AS versions,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current') AS as_of
 FROM bigbrotr.current AS c FINAL
-COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild.';
+COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.';
 
 -- The rows of the current versions of one replaceable kind, for the three views below. Not a view of bb.
 CREATE OR REPLACE VIEW current_rows AS
@@ -2709,7 +2718,7 @@ SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS 
        if(t.run = 0, NULL, t.ranked) AS ranked, t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions,
        t.reposts AS reposts, t.zaps AS zaps, nullIf(t.run, 0) AS rank_run, toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
-COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. An event stored at meta names no other and is not counted. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -3231,7 +3240,7 @@ FROM bigbrotr.deletion_compliance AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.';
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
@@ -3256,15 +3265,16 @@ CREATE OR REPLACE VIEW bb.selective_absence (
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, t.kind AS kind, sum(t.expected) AS expected, sum(t.refused_or_never) AS refused_or_never,
-       sum(t.removed) AS removed, sum(t.audited) AS audited,
-       (refused_or_never + removed) / nullIf(expected, 0) AS missing_share, toDate(any(t.as_of)) AS as_of
+       if(audited = 0 AND expected > 0, NULL, sum(t.removed)) AS removed, sum(t.audited) AS audited,
+       if(isNull(removed) AND refused_or_never = 0, NULL, (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0)) AS missing_share,
+       toDate(any(t.as_of)) AS as_of
 FROM bigbrotr.selective_absence AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence GROUP BY month)
@@ -3279,20 +3289,23 @@ CREATE OR REPLACE VIEW bb.selective_absence_author (
   expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
   days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 -- one row per key, never summed: the days of two slices do not add
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, lower(hex(t.author)) AS author, t.kind AS kind, t.expected AS expected, t.days AS days,
-       t.refused_or_never AS refused_or_never, t.removed AS removed, t.audited AS audited,
-       (t.refused_or_never + t.removed) / nullIf(t.expected, 0) AS missing_share, toDate(t.as_of) AS as_of
+       t.refused_or_never AS refused_or_never, if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
+       if(t.audited = 0 AND t.refused_or_never = 0, NULL, (t.refused_or_never + t.removed) / nullIf(t.expected, 0)) AS missing_share,
+       toDate(t.as_of) AS as_of
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence_author GROUP BY month)
-COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
+  -- the table holds the cells of an author whom prune --author removed until it is built again
+  AND concat('"', lower(hex(t.author)), '"') NOT IN (SELECT arg FROM bigbrotr.prune_log WHERE what = 'author')
+COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more, without those that prune --author removed. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
 
 -- v0.10: the graph.
 
@@ -3801,7 +3814,7 @@ WITH
    FROM bigbrotr.sessions FINAL
    WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}
      AND method IN ('req', 'neg') AND status != 'open' AND t_from < t_to AND JSONHas(filter, 'until')
-     AND ins <= last_day) AS own,
+     AND NOT JSONExtractBool(filter, 'present') AND ins <= last_day) AS own,
   -- the removed months as created_at windows, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1. The step cuts
   -- them out of the spans too, on the insert day of the removal.
   (SELECT groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),

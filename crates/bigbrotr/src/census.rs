@@ -56,6 +56,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             Ok((start, keys)) => (start.config, start.loaded, keys),
             Err(code) => return code,
         };
+    if !config.runs_census() {
+        tracing::info!(
+            "census does not run: [collect] relays names none, and no ranking is sent to a relay"
+        );
+        return 0;
+    }
     let list = first_relays(seeds.as_ref(), &config.relays);
     let probe = keys.take(KeyFile::Probe);
     let monitor = monitor(&config, &mut keys);
@@ -178,7 +184,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 places,
                 discovery,
                 Canary::new(&config.census.canary, &list, Box::new(Resolver::new))
-                    .off(matches!(&config.relays, Relays::Listed(list) if list.is_empty())),
+                    .off(!config.names_relays()),
                 &Wall,
                 &handles.census,
                 Every::new(),
@@ -240,7 +246,7 @@ pub(crate) fn publish(config: &Config) -> Publish {
 }
 
 /// The address databases of the file and the place that the rounds are measured from.
-fn places(config: &Config) -> Places {
+pub(crate) fn places(config: &Config) -> Places {
     let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
     Places::new(
         path(&config.census.geo_database),
@@ -251,7 +257,10 @@ fn places(config: &Config) -> Places {
 
 /// The relays that a new census starts from and proves its own network with: the seed list, whose lines are canonical in
 /// a file that passed `config check`, else the relays that the file names, which it does in a build with no list.
-fn first_relays(seeds: Option<&Result<Seeds, String>>, relays: &Relays) -> Vec<RelayUrl> {
+pub(crate) fn first_relays(
+    seeds: Option<&Result<Seeds, String>>,
+    relays: &Relays,
+) -> Vec<RelayUrl> {
     match seeds {
         Some(Ok(list)) => list
             .lines
@@ -290,6 +299,8 @@ pub(crate) fn outward(config: &config::Config) -> status::Outward {
     status::Outward {
         probe: config.census.write_probe,
         publish: config.publish.enabled,
+        collects: config.collects(),
+        own_hosts: config.own_hosts.clone(),
     }
 }
 
@@ -307,8 +318,9 @@ pub(crate) async fn document(
         .census_status(measured, SystemTime::now(), false)
         .await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, outward, as_of).await?;
-    Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
+    let beside = status::beside(&store, &read, pools, &outward, as_of).await?;
+    let measures = !matches!(measured, lookup::Relays::List(list) if list.is_empty());
+    Ok(move |verdict| status::document(&read, &beside, measures, verdict, as_of))
 }
 
 #[cfg(test)]

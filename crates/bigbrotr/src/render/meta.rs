@@ -3,7 +3,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CollectPeriod, CollectionOf, CollectionRole, MetaDoc};
+use bigbrotr_core::doc::{CollectPeriod, CollectionOf, CollectionRole, MetaDoc, Vantage};
 
 use super::form::{DASH, DOT, counted, day, or_dash, word};
 use super::inert::inert_line;
@@ -25,6 +25,9 @@ pub(crate) fn meta(doc: &MetaDoc, style: &Style) -> String {
     if let Some(contact) = &doc.identity.contact {
         line("contact", contact.clone());
     }
+    if let Some(vantage) = &doc.vantage {
+        line("measures from", measures_from(vantage));
+    }
     line("runs", runs(doc, style));
     line("record", record(doc));
     line("surfaces", surfaces(doc));
@@ -43,6 +46,18 @@ pub(crate) fn meta(doc: &MetaDoc, style: &Style) -> String {
         line("", "ClickHouse does not answer: the record, the configuration periods and the imports are not read".to_owned());
     }
     s
+}
+
+/// `AS 24940 · area u0 · IPv4 and IPv6`: the place of which every latency and every "does not answer" is a fact.
+fn measures_from(v: &Vantage) -> String {
+    let families: Vec<String> = v.families.iter().map(|f| f.replace('v', "IPv")).collect();
+    let parts = [
+        v.asn.map(|asn| format!("AS {asn}")),
+        v.geohash.as_ref().map(|area| format!("area {area}")),
+        (!families.is_empty()).then(|| families.join(" and ")),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    inert_line(&parts.join(DOT))
 }
 
 /// `collect, census · every relay of the registry`.

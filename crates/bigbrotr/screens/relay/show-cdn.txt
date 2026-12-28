@@ -1,0 +1,52 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay is up, and is read live.
+relay       wss://relay.example.com
+            204 · clearnet · class nip77 · at most 500 events an answer
+state       ● active    it answers
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
+twin        same host also as ws://relay.example.com
+live        socket connected · sockets live 1, history 1
+            session 4,118,022 open since 2026-12-09 04:20:00 UTC
+            412 events/s now
+            asks the known kinds
+            0.4 % of the new events of the last 24 h came from no other relay
+received    544,918 in the sessions that ended in the last 24 h · 0 announced
+            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
+            1 session is open, not counted yet
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+collection  seen in 30 d 38,204,117 events · on no other relay in 2026-11: 0.4 %
+            beside 1,294 relays that covered it · 66.2 % declared by the author
+            34.1 % of its live events came here from it first in 2026-11
+removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
+            unexplained 112 (under 0.1 % of 1,220,400 audited) · back 12
+keeps       90 d measured · audited 2026-12-08
+            states that it keeps kinds 1 7: 90 d, 365 d
+access      asks for a login and a payment · its document states a payment
+            its answers asked for a login
+            serves direct-message kinds without AUTH: 12 events in 30d
+writes      stored, gone after 24 h · 2026-12-09 09:42 UTC
+declared    by 41,200 authors in their relay lists
+            62.0 % of its events are theirs
+reach       reachable 99.2 % of the time measured · 29 days measured
+            place 214 of 19,804 on clearnet
+nip11       strfry 1.0.4 · fetched 2026-12-09 14:00 UTC
+            declared NIPs not readable · tested 11 77
+            at most 500 events an answer · messages up to 131,072 B
+            errors of NIP-11: cors, type:supported_nips
+ssl         failed: tls · verify expired · Let's Encrypt · expired 2026-11-30
+dns · http  A 203.0.113.45 · AAAA 2001:db8::45 · behind CDN cloudflare
+            http 101 · server nginx/1.26.2
+net · geo   edge network AS13335 · Cloudflare
+checks      14:05 UTC · open 187 ms ok · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 79 ok · 2 limited · 0 refused · 3 unknown of 84
+asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals
+alerts      none
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

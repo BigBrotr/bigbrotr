@@ -1,10 +1,11 @@
-//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): two stacks of the release
-//! Compose, one with an object store beside it; each case makes an edit and runs the commands of an operator.
+//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): three stacks of the
+//! release Compose, one with an object store beside it; each case makes an edit and runs the commands of an operator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use serde_json::{Value, json};
@@ -23,8 +24,16 @@ const SERVICES: [&str; 7] = [
 ];
 const ROLES: [&str; 4] = ["collect", "census", "maintain", "serve"];
 
+/// The container of each service, by one look at the project: `docker compose ps` for each is a program that starts.
 fn containers(release: &Release) -> BTreeMap<&'static str, String> {
-    SERVICES.map(|s| (s, release.container(s))).into()
+    let of_project = format!("label=com.docker.compose.project={}", release.project);
+    let service = "{{.Label \"com.docker.compose.service\"}} {{.ID}}";
+    let no_run = "label=com.docker.compose.oneoff=False";
+    let filters = ["--filter", &of_project, "--filter", no_run];
+    let args = ["ps", "--all", "--no-trunc", "--format", service];
+    let list = docker(&[&args[..], &filters].concat());
+    let ids: BTreeMap<&str, &str> = list.lines().filter_map(|l| l.split_once(' ')).collect();
+    SERVICES.map(|s| (s, ids[s].to_owned())).into()
 }
 
 /// The services whose container `act` made again.
@@ -48,21 +57,27 @@ fn up_alone(release: &Release) {
 
 /// Starts the roles again, as after a crash or a reboot, and waits until each one is healthy.
 fn restart(release: &Release) {
+    let containers = containers(release);
     text(
         &release.compose(&[&["restart"], &ROLES[..]].concat()),
         "restart",
     );
-    for role in ROLES {
-        until(&format!("{role} is healthy again"), || {
-            release.inspect(role)["State"]["Health"]["Status"] == "healthy"
-        });
-    }
+    let ids = ROLES.map(|role| containers[role].as_str());
+    let health = ["inspect", "--format", "{{.State.Health.Status}}"];
+    until("each role is healthy again", || {
+        let health = docker(&[&health[..], &ids].concat());
+        health.lines().filter(|l| *l == "healthy").count() == ROLES.len()
+    });
 }
 
 /// The file on the host that `service` has as its configuration.
 fn file_of(release: &Release, service: &str) -> String {
-    let of = release.inspect(service);
-    let mounts = of["Mounts"].as_array().unwrap();
+    file_in(&release.inspect(service))
+}
+
+/// The file on the host that a container has as its configuration, by its `docker inspect`.
+fn file_in(container: &Value) -> String {
+    let mounts = container["Mounts"].as_array().unwrap();
     let file = mounts
         .iter()
         .find(|m| m["Destination"] == "/etc/bigbrotr/bigbrotr.toml");
@@ -190,10 +205,16 @@ fn up_recreates_only_changed_roles(release: &Release) {
 
 /// The file that each role has as its configuration.
 fn files_of_roles(release: &Release) -> [String; ROLES.len()] {
-    ROLES.map(|role| file_of(release, role))
+    let containers = containers(release);
+    let ids = ROLES.map(|role| containers[role].as_str());
+    let roles = docker(&[&["inspect"], &ids[..]].concat());
+    let roles: Vec<Value> = serde_json::from_str(&roles).unwrap();
+    std::array::from_fn(|n| file_in(&roles[n]))
 }
 
-fn role_files_stay(release: &Release) {
+/// At the restart two changes that no role runs yet stand beside its files: the files of three runs of `config env`, and an
+/// edit that no `config env` has seen.
+fn restart_keeps_the_applied_file(release: &Release) {
     let (before, applied) = (role_files(release), files_of_roles(release));
     for since in ["\"4 days\"", "\"5 days\"", "\"6 days\""] {
         set(release, "since", since);
@@ -201,30 +222,31 @@ fn role_files_stay(release: &Release) {
     }
     let after = role_files(release);
     assert_eq!(after.len(), before.len() + 3, "those of collect");
-    restart(release);
-    assert_eq!(files_of_roles(release), applied, "config env alone");
     for (name, file) in &before {
         assert_eq!(after.get(name), Some(file), "{name}");
     }
-    assert_eq!(role_files(release), after);
-    one_way(release);
-}
-
-fn restart_keeps_the_applied_file(release: &Release) {
-    let (applied, limit) = (files_of_roles(release), reader_limit(release));
-    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let limit = reader_limit(release);
     let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
-    let nothing_changed = |case: &str| {
-        assert_eq!(files_of_roles(release), applied, "{case}");
-        assert_eq!(reader_limit(release), limit, "{case}");
-    };
-    let edits = [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")];
-    for (key, value) in edits {
+    for (key, value) in EDITS {
         set(release, key, value);
     }
     restart(release);
-    nothing_changed("a restart");
-    for (key, value) in edits {
+    assert_eq!(files_of_roles(release), applied);
+    assert_eq!(reader_limit(release), limit);
+    assert_eq!(role_files(release), after);
+    fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
+    release.up();
+    assert_ne!(files_of_roles(release), applied);
+}
+
+/// Edits of `bigbrotr.toml` that wait for `config env`: a value with an error, and another `memory`.
+const EDITS: [(&str, &str); 2] = [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")];
+
+fn up_alone_keeps_the_applied_file(release: &Release) {
+    let (applied, limit) = (files_of_roles(release), reader_limit(release));
+    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
+    for (key, value) in EDITS {
         fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
         set(release, key, value);
         let made = made_by(release, || up_alone(release));
@@ -232,13 +254,64 @@ fn restart_keeps_the_applied_file(release: &Release) {
         until("migrate ended", || {
             release.inspect("migrate")["State"]["Running"] == false
         });
-        nothing_changed(key);
+        assert_eq!(files_of_roles(release), applied, "{key}");
+        assert_eq!(reader_limit(release), limit, "{key}");
     }
 
+    // The part of PostgreSQL too, so the one way makes both engines again.
+    set(
+        release,
+        "memory",
+        "\"9GB\"\nmemory_parts.postgres = \"1GB\"",
+    );
+    let engines = ["clickhouse", "postgres"];
+    let before = engines.map(|engine| release.container(engine));
+    let [collect, census] = ["collect", "census"].map(|role| release.container(role));
+    // The exit code of the container that goes.
+    let stopped = Command::new("docker")
+        .args(["wait", &collect])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Open during the change: Docker keeps only the last 256 events, 10 s of a busy host.
+    let since = docker(&["info", "--format", "{{.SystemTime}}"]);
+    let project = format!("label=com.docker.compose.project={}", release.project);
+    let what = "{{.Action}} {{index .Actor.Attributes \"com.docker.compose.service\"}}";
+    let mut events = Command::new("docker")
+        .args(["events", "--since", since.trim(), "--filter", &project])
+        .args([
+            "--filter",
+            "event=kill",
+            "--filter",
+            "event=die",
+            "--format",
+            what,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     one_way(release);
+    events.kill().unwrap();
+    let events = String::from_utf8(events.wait_with_output().unwrap().stdout).unwrap();
     assert_ne!(files_of_roles(release), applied);
     assert_ne!(reader_limit(release), limit);
     assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
+    // Both engines are made again. The roles stop before the first of them goes, so collect stores its newest rows, and
+    // start after the new ones, also the census, which has no `memory`.
+    let code = text(&stopped.wait_with_output().unwrap(), "docker wait");
+    assert_eq!(code.trim(), "0", "collect had no clean stop");
+    assert_eq!(release.container("census"), census);
+    let started = |service| release.inspect(service)["State"]["StartedAt"].to_string();
+    for (engine, before) in engines.iter().zip(before) {
+        assert_ne!(release.container(engine), before, "{engine}");
+        assert!(started(engine) < started("census"), "{engine}");
+    }
+    // A role with no relay ends in a second, also beside an engine that goes, so its code alone does not show the order.
+    let at = |event: String| events.lines().position(|line| line == event);
+    let first = engines.map(|e| at(format!("kill {e}")).unwrap());
+    let last = ROLES.map(|role| at(format!("die {role}")).unwrap());
+    assert!(last.iter().max() < first.iter().min(), "{events}");
 }
 
 fn missing_role_file(release: &Release) {
@@ -331,27 +404,37 @@ fn run(release: &Release, all: &[Case]) {
 }
 
 /// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
-/// services that read a change are made again. An edit of BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same
-/// way, and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. A backup, that of maintain
-/// and one by hand in its container, holds the two files that the last `config env` read. After a changed line of
-/// `.env` `status` names maintain until both commands have run. Sources of truth: the ids, the mounts and the variables
-/// that `docker inspect` gives, the files on the host, the objects of the backup, docs/spec/config.md#reload,
-/// docs/spec/deploy.md#install-files.
+/// services that read a change are made again: collect for a key of its own, maintain for BIGBROTR_INSTANCE, whose value
+/// with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. Sources of truth: the ids, the mounts and the
+/// variables that `docker inspect` gives, docs/spec/config.md#reload.
 #[test]
-fn the_one_way_applies_a_change() {
-    let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
+fn only_the_roles_of_a_change_are_made_again() {
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
-    let all: [Case; 5] = [
-        (
-            "nightly_copies_the_install_files",
-            nightly_copies_the_install_files,
-        ),
+    let all: [Case; 2] = [
         (
             "up_recreates_only_changed_roles",
             up_recreates_only_changed_roles,
         ),
-        ("env_lines_through_config_env", env_lines_through_config_env),
         ("env_value_as_written", env_value_as_written),
+    ];
+    run(&release, &all);
+}
+
+/// Property: an edit of BIGBROTR_BACKUP_URL is applied by the same two commands, and `status` names maintain until both
+/// have run. A backup, that of maintain and one by hand in its container, holds the two files that the last `config env`
+/// read. Sources of truth: the ids that `docker inspect` gives, the files on the host, the objects of the backup,
+/// docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
+#[test]
+fn the_one_way_applies_a_change() {
+    let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
+    release.up();
+    let all: [Case; 3] = [
+        (
+            "nightly_copies_the_install_files",
+            nightly_copies_the_install_files,
+        ),
+        ("env_lines_through_config_env", env_lines_through_config_env),
         ("run_copies_the_install_files", run_copies_the_install_files),
     ];
     run(&release, &all);
@@ -366,10 +449,13 @@ fn only_the_one_way_applies_a_change() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
     let all: [Case; 3] = [
-        ("role_files_stay", role_files_stay),
         (
             "restart_keeps_the_applied_file",
             restart_keeps_the_applied_file,
+        ),
+        (
+            "up_alone_keeps_the_applied_file",
+            up_alone_keeps_the_applied_file,
         ),
         ("missing_role_file", missing_role_file),
     ];

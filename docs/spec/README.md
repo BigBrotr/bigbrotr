@@ -19,7 +19,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
-| [web.md](web.md) | the web interface: pages, states, technology, operator view, demo snapshot |
+| [web.md](web.md) | the web interface: pages, states, technology, operator view |
 | [deploy.md](deploy.md) | Compose install, the static binary as the CLI, sizing, disk thresholds, backup, verify and restore, upgrade, hardening, monitoring, staging |
 | [security.md](security.md) | the threat model and its rules with their tests |
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
@@ -151,7 +151,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | the test corpus | The data set that the project measures and tests on: 167,425,709 events (about 167 M) with their relay observations (3,864,316,584 address sightings), 2026-03-15 to 2026-06-15, collected by an earlier crawler written in Python and kept read-only on the development host (`/work/archive/bigbrotr-python-2026`). It is not part of the product and is not distributed. A number marked "measured on the test corpus" comes from it; it is also the data of the studies, bulk data for load tests and the source of fixtures, through the project tool `gates/corpus/` ([code.md#corpus-tool](code.md#corpus-tool)). | — | "measured on the test corpus" | — | D | "the old database", "the Python data" as a product path |
 | export | a folder of files with a manifest, cut by insert day | `bigbrotr.export/1` (`MANIFEST.json`) | — | `export` | X C | "dump", "backup" (it is not one) |
 | import run | one import, with its number | `bigbrotr.import/1`, `import_id` | "import 3" | `import <path>`, `prune --import N` | A C S X | "source" as its number |
-| backup | An incremental save of the record, the statistics tables and the coordination tables to `BIGBROTR_BACKUP_URL`, with a manifest. | `bigbrotr.backup/1`, `bigbrotr.backups/1` | "last ok 3 h ago" | `backup run`, `list`, `verify` | C A | "snapshot" (the demo has one) |
+| backup | An incremental save of the record, the statistics tables and the coordination tables to `BIGBROTR_BACKUP_URL`, with a manifest. | `bigbrotr.backup/1`, `bigbrotr.backups/1` | "last ok 3 h ago" | `backup run`, `list`, `verify` | C A | "snapshot" |
 | proven · proven in part · damaged · not proven yet | What is known of a backup: every part of it passed its last proof · some did · a part failed its proof or lacks a file at the target · none has a proof. "The backup works" is said of a proven one alone ([deploy.md#proofs](deploy.md#proofs)). | `items[].trust`: `proven`, `in_part`, `damaged`, `not_proven`; `bigbrotr.backup.proof/1` | "proven in part: 12 of 112" | `backup list`, `status backup` | C | "ok", "verified" of a whole backup |
 | damaged month | A month of a table that a restore could not bring back as the backup holds it: an older piece stands in its place, or it is empty until collect has asked for it again ([deploy.md#damaged-backup](deploy.md#damaged-backup)). | `damaged[]` of `bigbrotr.restore/1` | "restored, with 1 damaged month" | `restore` | C | "lost partition", "corrupt" |
 | backup target | where backups go: `BIGBROTR_BACKUP_URL` | `backup.target` | "s3" | `status backup` | C A | "destination", "remote" |
@@ -424,7 +424,6 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
 | operator login · log out | the token session | "sign in" (no account exists) |
-| Snapshot of D, not live | the demo | "demo", "sample data" |
 
 <a id="closed-lists"></a>**The closed lists.** A value that is not in its list is a bug. A list has one spelling. "Open" means: a release may add a value, and a
 client accepts a value that it does not know.
@@ -482,7 +481,7 @@ client accepts a value that it does not know.
 | setup id · state | `setup[].id`, `.state` | `backup`, `notify`, `heartbeat` · `none`, `off` | yes |
 | access mode | `access_mode` | `private`, `public` | no |
 | token scope | the fourth field of a line of the tokens file | `read`, `ops` | yes |
-| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
+| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `unknown`, `no_converged_run`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
 | export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
 | problem type | `type` | the list of `api.md#errors`, kebab-case, after `/docs/problems#` | yes |

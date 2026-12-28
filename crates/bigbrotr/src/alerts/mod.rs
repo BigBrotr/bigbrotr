@@ -471,8 +471,8 @@ pub(crate) const RULES: &[Rule] = &[
         read: in_rows,
         says: "ClickHouse runs as many statements as it takes, and those of a role wait: nothing is lost, and nothing new \
                is stored until it takes them",
-        fix: "stop the program whose user the value names; `docker compose restart clickhouse` ends every statement, and \
-              no stored row is lost",
+        fix: "stop the program whose user the value names; `docker compose restart --no-deps clickhouse` ends every \
+              statement, and no stored row is lost",
     },
     Rule {
         name: NOTHING_LIVE,
@@ -505,7 +505,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.live_lag_p95_s.is_some(),
-        says: "the chain of live or the engine cannot keep up",
+        says: "the chain of live or the engine cannot keep up, as on a slow disk while a heavy job runs",
         fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
     },
     Rule {

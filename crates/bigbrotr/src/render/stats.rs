@@ -7,10 +7,10 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::{
     Against, AnswerRange, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy,
-    Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, Late, Missing,
-    MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period, Removals,
-    Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
+    Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, LEFT_OUT, Late,
+    Missing, MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
+    Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc,
+    StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
 use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
@@ -75,6 +75,22 @@ pub(crate) trait Answer {
     fn before(&self) -> Option<Fact> {
         None
     }
+    /// What stands in place of the rows when there is none: that none exists, or why that is not known.
+    fn none(&self) -> String {
+        no_rows(self.frame().missing)
+    }
+}
+
+/// Why the field at `path` is null.
+pub(super) fn why(missing: &Missing, path: &str) -> Option<MissingWord> {
+    let mut words = missing.0.iter();
+    words.find(|(of, _)| of == path).map(|(_, word)| *word)
+}
+
+/// That no row exists, or the words of `items` in `missing`.
+fn no_rows(missing: &Missing) -> String {
+    let why = why(missing, "items");
+    why.map_or("no rows", MissingWord::label).to_owned()
 }
 
 /// An answer of pages.
@@ -142,7 +158,9 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
         return s;
     }
     if listing.first() {
-        let _ = writeln!(s, "{DASH}  no rows");
+        for (i, line) in words(&doc.none(), WIDTH - 3).into_iter().enumerate() {
+            let _ = writeln!(s, "{}  {line}", if i == 0 { DASH } else { " " });
+        }
     }
     end(&mut s, doc, style, &listing.under);
     listing.next(&mut s, style, doc.next());
@@ -184,7 +202,13 @@ fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
     if style.detail {
         facts.insert(0, ("meaning".into(), vec![inert(&frame.meaning)]));
     }
-    facts.extend(missing(frame.missing));
+    let missing = frame.missing.0.iter().cloned();
+    let (items, others): (Vec<_>, Vec<_>) = missing.partition(|(path, _)| path == "items");
+    // on a terminal the line in place of the rows says it of them
+    if !items.is_empty() && !style.tty {
+        facts.push(("missing".into(), vec![format!("items: {}", doc.none())]));
+    }
+    facts.extend(self::missing(&Missing(others)));
     let kept = frame
         .kept
         .iter()
@@ -402,6 +426,17 @@ fn not_recorded(months: &[String]) -> Option<Fact> {
     })
 }
 
+/// The kinds of the filter that have no row for another reason than that none exists.
+fn not_counted(skipped: &[u16], left_out: &[u16]) -> Vec<Fact> {
+    let of = |kinds: &[u16], state: &str| {
+        let kinds: Vec<String> = kinds.iter().map(|kind| format!("kind {kind}")).collect();
+        let fact = vec![format!("{}: {state}", kinds.join(", "))];
+        (!kinds.is_empty()).then(|| ("missing".into(), fact))
+    };
+    let skipped = of(skipped, MissingWord::NotCollected.label());
+    skipped.into_iter().chain(of(left_out, LEFT_OUT)).collect()
+}
+
 fn not_stored(months: &[NotStored]) -> Option<Fact> {
     let month = |m: &NotStored| {
         let month = inert_line(&m.month);
@@ -436,7 +471,7 @@ impl Answer for StatsEventsDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let mut facts = Vec::new();
+        let mut facts = not_counted(&self.skipped_kinds, &[]);
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.start, None, &i.against))));
         facts
@@ -521,6 +556,7 @@ impl Answer for ReplicationDoc {
             facts.extend(some("events on", bucket.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));
+        facts.extend(not_counted(&self.skipped_kinds, &self.left_out_kinds));
         let items = self.items.iter().flatten();
         let items = items.map(|i| (&*i.month, Some(i.kind), &i.against));
         facts.extend(not_alike(items));
@@ -762,6 +798,7 @@ impl Answer for AuthorVolumeDoc {
             });
             facts.extend(some("by events", bucket.collect()));
         }
+        facts.extend(not_counted(&self.skipped_kinds, &self.left_out_kinds));
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
@@ -907,6 +944,7 @@ impl Answer for StatsDelayDoc {
             facts.extend(some("late", late.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));
+        facts.extend(not_counted(&self.skipped_kinds, &[]));
         facts
     }
 }
@@ -971,12 +1009,12 @@ impl Answer for DeletionsDoc {
     }
 
     fn coverage(&self) -> Vec<Covered> {
-        months(self.coverage.as_deref().unwrap_or_default())
+        months(&self.coverage)
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let n = |n: u64| count(style, n);
-        let mut facts = Vec::new();
+        let mut facts = not_counted(&self.skipped_kinds, &[]);
         if let Some(t) = &self.targets {
             facts.push((
                 "targets".into(),
@@ -1035,6 +1073,13 @@ impl Paged for DeletionsDoc {
 impl Answer for OverlapDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
+    }
+
+    fn none(&self) -> String {
+        match self.not_stored.is_empty() {
+            true => no_rows(&self.missing),
+            false => "not in the stored set".to_owned(),
+        }
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
@@ -1609,7 +1654,7 @@ fn removed(r: &Removals, style: &Style) -> Vec<String> {
         inert_line(&r.month),
         n(r.retention),
         n(r.superseded),
-        n(r.deleted),
+        or_dash(r.deleted, n),
         n(r.expired),
         n(r.unexplained),
         n(r.back),

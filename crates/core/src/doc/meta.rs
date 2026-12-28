@@ -7,7 +7,9 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AccessMode, Links, Network, Provenance, Source, every_key_required, thousands};
+use super::{
+    AccessMode, Links, Network, Provenance, Source, Vantage, every_key_required, thousands,
+};
 use crate::policy::KindRuns;
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
@@ -28,6 +30,10 @@ pub struct MetaDoc {
     /// The import runs whose rows are in the record.
     pub imports: Option<Vec<ImportRun>>,
     pub identity: IdentityWords,
+    /// The place that this installation measures the relays from, as its newest census round had it; null while the
+    /// census is off, before its first round, and when neither the area nor the network is known or the file withholds
+    /// them.
+    pub vantage: Option<Vantage>,
     pub surfaces: Surfaces,
     pub collection: CollectionScope,
     pub statistics: Option<StatisticsState>,
@@ -283,6 +289,9 @@ pub enum RankSurface {
     /// `[rank] seeds` is empty.
     #[serde(rename = "no_seeds")]
     NoSeeds,
+    /// Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.
+    #[serde(rename = "unknown")]
+    Unknown,
     #[serde(rename = "no_converged_run")]
     NoConvergedRun,
     /// The graph needs more than `memory` / 16, so the job does not run.

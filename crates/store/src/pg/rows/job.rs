@@ -145,15 +145,39 @@ pub async fn stored_args(store: &Store, name: &str) -> Result<Option<serde_json:
     store.postgres_run(Again::Always, read).await
 }
 
-/// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
-pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
-    let at = "read the open jobs";
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM job WHERE name LIKE $1 AND state IN ('queued', 'running'))";
+/// One row of `standing`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub id: i64,
+    pub name: String,
+    pub state: State,
+    pub started: Option<SystemTime>,
+    pub ended: Option<SystemTime>,
+    pub checkpoint: Option<serde_json::Value>,
+}
+
+/// The jobs whose name starts with `prefix`, which holds no `%` and no `_`: those that wait or run, in the order in which
+/// they were queued, then the last one that is `done`.
+pub async fn standing(store: &Store, prefix: &str) -> Result<Vec<Standing>, Error> {
+    let at = "read where jobs stand";
+    let sql = "SELECT id, name, state, started, ended, checkpoint \
+               FROM (SELECT *, row_number() OVER (PARTITION BY state = 'done' ORDER BY id DESC) AS newest \
+                     FROM job WHERE name LIKE $1 AND state IN ('queued', 'running', 'done')) j \
+               WHERE state <> 'done' OR newest = 1 ORDER BY state = 'done', id";
     let like = format!("{prefix}%");
     let read = async |pg: &tokio_postgres::Client| {
-        let row = pg.query_one(sql, &[&like]).await.map_err(pg_error(at))?;
-        get(&row, 0, at)
+        let rows = pg.query(sql, &[&like]).await.map_err(pg_error(at))?;
+        let standing = rows.iter().map(|r| {
+            Ok(Standing {
+                id: get(r, 0, at)?,
+                name: get(r, 1, at)?,
+                state: get(r, 2, at)?,
+                started: get(r, 3, at)?,
+                ended: get(r, 4, at)?,
+                checkpoint: json(r, 5, at)?,
+            })
+        });
+        standing.collect()
     };
     store.postgres_run(Again::Always, read).await
 }
@@ -894,27 +918,32 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
-/// How far the raises and the imports have come, by the newest `done` row of each job, times in Unix milliseconds.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Raises {
-    /// The start of the refetch of a kind, where it left no event of the kind at `meta`
-    /// (docs/spec/collect.md#refetch).
-    pub served: BTreeMap<u16, i64>,
-    /// The kinds of `served` whose tags `deletion` can have: its last rebuild started after the end of the refetch.
-    pub in_deletion: BTreeSet<u16>,
-    /// The end of an import run; one that runs or has stopped is not here.
-    pub ended: BTreeMap<u16, i64>,
-    /// No rebuild of `deletion` waits or runs, and the last one did not fail.
-    pub is_rebuilt: bool,
-    /// The start of the last rebuild of `deletion` that ended.
-    pub rebuilt: Option<i64>,
+/// The start and the end of a job, in Unix milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Raise {
+    pub started: i64,
+    pub ended: i64,
 }
 
-const REBUILD_OF_DELETION: &str = "rebuild:deletion";
+/// How far the raises and the imports have come, by the newest `done` row of each job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Raises {
+    /// The refetch of a kind, where it left no event of the kind at `meta` (docs/spec/collect.md#refetch).
+    pub served: BTreeMap<u16, Raise>,
+    /// The end of an import run, in Unix milliseconds; one that runs or has stopped is not here.
+    pub ended: BTreeMap<u16, i64>,
+    /// The last rebuild that ended of each table of `RAISED`.
+    pub rebuilt: BTreeMap<String, Raise>,
+    /// Those of them of which a rebuild waits or runs, or the last one failed.
+    pub open: BTreeSet<String>,
+}
+
+/// The tables that keep numbers over the tags of events, which a raise brings only into their next rebuild
+/// (docs/spec/statistics.md#level-raise).
+const RAISED: [&str; 4] = ["deletion", "author_counts", "list_span", "cited_day"];
 
 /// Whether a refetch of one of `kinds`, whose tags `table` reads, has ended since the last rebuild of that table began:
-/// the table can lack tags that it brought. For `deletion` its kind is then not in `Raises::in_deletion`
-/// (docs/spec/statistics.md#level-raise, rule 5).
+/// the table can lack tags that it brought (docs/spec/statistics.md#level-raise, rule 5).
 pub async fn lacks_refetched(
     c: &impl GenericClient,
     table: &str,
@@ -942,54 +971,59 @@ pub struct Headlines {
     pub written: BTreeSet<String>,
 }
 
-async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+/// What the job rows say of the raises and of the import runs `imports`.
+pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, Error> {
     let at = "read the ends of the raises and of the imports";
-    let names: Vec<String> = kinds
-        .iter()
-        .map(|kind| format!("refetch:{kind}"))
-        .chain(imports.iter().map(|run| format!("import:{run}")))
-        .chain([REBUILD_OF_DELETION.to_owned()])
+    let names: Vec<String> = (imports.iter())
+        .map(|run| format!("import:{run}"))
+        .chain(RAISED.map(|table| format!("rebuild:{table}")))
         .collect();
     let rows = c
         .query(
-            "WITH ends AS (SELECT DISTINCT ON (name) name, started, ended, checkpoint -> 'end' -> 'left' AS left_at \
-               FROM job WHERE name = ANY($1) AND state = 'done' ORDER BY name, id DESC) \
-             SELECT name, started, ended, coalesce(NOT left_at ? 'meta', false), \
-               coalesce(ended < (SELECT started FROM ends WHERE name = $2), false) \
-             FROM ends WHERE started IS NOT NULL AND ended IS NOT NULL AND name <> $2",
-            &[&names, &REBUILD_OF_DELETION],
+            "SELECT DISTINCT ON (name) name, started, ended, coalesce(NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
+             FROM job WHERE (name = ANY($1) OR name LIKE 'refetch:%') AND state = 'done' \
+               AND started IS NOT NULL AND ended IS NOT NULL \
+             ORDER BY name, id DESC",
+            &[&names],
         )
         .await
         .map_err(pg_error(at))?;
-    let last = c
-        .query_one(
-            "SELECT coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) = 'done', true), \
-                    (SELECT started FROM job WHERE name = $1 AND state = 'done' ORDER BY id DESC LIMIT 1)",
-            &[&REBUILD_OF_DELETION],
+    let open = c
+        .query(
+            "SELECT name FROM (SELECT DISTINCT ON (name) name, state FROM job WHERE name = ANY($1) ORDER BY name, id DESC) AS j \
+             WHERE name LIKE 'rebuild:%' AND state <> 'done'",
+            &[&names],
         )
         .await
         .map_err(pg_error(at))?;
-    let mut raises = Raises {
-        is_rebuilt: get(&last, 0, at)?,
-        rebuilt: get::<Option<SystemTime>>(&last, 1, at)?.map(unix_ms),
-        ..Raises::default()
-    };
+    let mut raises = Raises::default();
+    for row in open {
+        let name: String = get(&row, 0, at)?;
+        raises
+            .open
+            .extend(name.strip_prefix("rebuild:").map(str::to_owned));
+    }
     for row in rows {
         let name: String = get(&row, 0, at)?;
         let (started, ended): (SystemTime, SystemTime) = (get(&row, 1, at)?, get(&row, 2, at)?);
-        let (is_served, is_rebuilt): (bool, bool) = (get(&row, 3, at)?, get(&row, 4, at)?);
-        match name
-            .split_once(':')
-            .and_then(|(job, n)| Some((job, n.parse().ok()?)))
-        {
+        let raise = Raise {
+            started: unix_ms(started),
+            ended: unix_ms(ended),
+        };
+        let is_served: bool = get(&row, 3, at)?;
+        match name.split_once(':') {
+            Some(("rebuild", table)) => {
+                raises.rebuilt.insert(table.to_owned(), raise);
+            }
             Some(("import", run)) => {
-                raises.ended.insert(run, unix_ms(ended));
+                raises
+                    .ended
+                    .extend(run.parse().ok().map(|run| (run, raise.ended)));
             }
             Some(("refetch", kind)) if is_served => {
-                raises.served.insert(kind, unix_ms(started));
-                if is_rebuilt {
-                    raises.in_deletion.insert(kind);
-                }
+                raises
+                    .served
+                    .extend(kind.parse().ok().map(|kind| (kind, raise)));
             }
             _ => {}
         }
@@ -1327,10 +1361,10 @@ impl Coordination {
             .unwrap_or_default())
     }
 
-    /// What the job rows say of the kinds `kinds` and of the import runs `imports`.
-    pub async fn raises(&self, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+    /// What the job rows say of the raises and of the import runs `imports`.
+    pub async fn raises(&self, imports: &[u16]) -> Result<Raises, Error> {
         self.run(Again::Always, |c| async move {
-            let raises = raises(&c, kinds, imports).await;
+            let raises = raises(&c, imports).await;
             (c, raises)
         })
         .await

@@ -1,0 +1,363 @@
+//! `/stats/summary`: the headline numbers of each month, as they were shown first and as they were shown last
+//! (`bigbrotr.stats.summary/1`, docs/spec/web.md#stats-summary).
+
+use askama::Template;
+use bigbrotr_core::doc::{
+    Grain, Headline, MissingWord, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+};
+use bigbrotr_core::time::Date;
+use bigbrotr_query::ReadError;
+use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
+
+use super::index::{number, with_unit};
+use super::over_time::{Earlier, NEWEST};
+use super::own::Own;
+use super::{Asks, Block, Body, Counted, Question, Words};
+use crate::http::api::stats::range;
+use crate::http::params::{self, Params};
+use crate::web::blocks::{Choices, Source};
+use crate::web::chart::{Axis, Frame, Plot, Series, Value, sparklines};
+use crate::web::fmt;
+use crate::web::head::{Context, Visit};
+use crate::web::home::{all, month_before};
+use crate::web::html::Html;
+use crate::web::state;
+
+const HOW: [&str; 4] = [
+    "After each closed day this installation writes its headline numbers into a log, which is never counted again. So a \
+     number that somebody read here can be read again later.",
+    "First: the first value that was shown for the month, at the end of it. Last: the newest one that was shown for it. The \
+     log follows a month for about two months; the link of a month leads to its number of today.",
+    "The two differ by what arrived between them, mostly events that history brought.",
+    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+];
+
+/// The headlines that have a value for each month, with their words.
+const MONTHLY: [(Headline, &str); 10] = [
+    (Headline::EventsMonth, "Events seen"),
+    (Headline::AuthorsMonth, "Keys that signed an event"),
+    (Headline::AuthorsNewMonth, "Keys seen for the first time"),
+    (
+        Headline::AuthorsTwoDaysMonth,
+        "Keys that signed on two days or more",
+    ),
+    (Headline::AuthorsNoteMonth, "Keys that published a note"),
+    (Headline::RelaysMonth, "Relays with an event of the month"),
+    (Headline::RelaysHalf, "Relays that hold half of the events"),
+    (Headline::Relays90, "Relays that hold 90 % of the events"),
+    (Headline::OneRelayShare, "Notes on one relay only"),
+    (Headline::RelaysP50, "Relays of the median note"),
+];
+
+pub(super) struct Summary {
+    own: Own,
+    ask: SummaryAsk,
+}
+
+/// One headline: its small line, and a cell for each month.
+struct Row {
+    words: &'static str,
+    line: Html,
+    cells: Vec<Option<Month>>,
+    /// In place of the cells where every one is none: why this installation has no such number, or that the log has none.
+    silent: Html,
+}
+
+struct Month {
+    last: Shown,
+    /// Where it is another value than the last one.
+    first: Option<Shown>,
+    /// The page that has the number of today.
+    href: Option<String>,
+    is_low: bool,
+}
+
+struct Shown {
+    value: Html,
+    /// The insert day of its cut: `9 Dec`.
+    day: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense hl"><thead><tr><th>Number</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
+{%- for row in rows -%}
+<tr><td class="w">{{ row.words }}{% if !row.cells.iter().all(Option::is_none) %}<br>{{ row.line }}{% endif %}</td>
+{%- if row.cells.iter().all(Option::is_none) -%}
+<td class="w" colspan="{{ row.cells.len() }}">{{ row.silent }}</td>
+{%- else -%}
+{%- for cell in row.cells -%}
+<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% endif %}{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% else %}{{ silent }}{% endif %}</td>
+{%- endfor -%}
+{%- endif -%}
+</tr>
+{%- endfor -%}
+</tbody></table></div>"#,
+    ext = "html"
+)]
+struct Numbers {
+    months: Vec<Html>,
+    /// In place of a month that the log, or this page of it, does not have.
+    silent: Html,
+    rows: Vec<Row>,
+}
+
+impl Asks for Summary {
+    const NAME: &'static str = "summary";
+    const PATH: &'static str = "/stats/summary";
+    const NUMBERS: &'static str = "The headline numbers";
+    type Read = StatsSummaryDoc;
+
+    fn words() -> Words {
+        Words {
+            asks: "How did the headline numbers change?",
+            theme: Theme::Size,
+            meaning: "The headline numbers as this installation showed them: for each month the first and the last value that \
+                      its log holds, each with the day of its count.",
+            question: Some(Of::Summary),
+        }
+    }
+
+    fn of(own: Own, p: &mut Params) -> Summary {
+        let names: Vec<Headline> = p.list("name", params::word);
+        if names.iter().any(|name| name.grain() != Grain::Month) {
+            p.refuse(
+                "name",
+                "not a number of a month: the document of the API has each one",
+            );
+        }
+        let ask = SummaryAsk {
+            names,
+            range: range(p),
+            as_of: p.one("as_of", insert_day),
+        };
+        Summary { own, ask }
+    }
+
+    fn own(&self) -> &Own {
+        &self.own
+    }
+
+    fn own_mut(&mut self) -> &mut Own {
+        &mut self.own
+    }
+
+    async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
+        let range = self.ask.range;
+        let newest = self.own.newest_months(range, NEWEST);
+        let ask = SummaryAsk {
+            names: self.names(),
+            range: newest.map_or(range, |(_, range)| range),
+            ..self.ask.clone()
+        };
+        let paging = self.own.paging(all().limit);
+        stats::summary(visit.query(), &ask, paging, visit.budget()).await
+    }
+
+    fn question(&self) -> Question {
+        let own = &self.own;
+        let mut fields = own.time_fields(true);
+        fields.push(own.field("name", "Only the numbers", "events_month, authors_month"));
+        Question {
+            choices: Choices {
+                groups: vec![("Period", own.spans(Period::Month))],
+            },
+            fields,
+            ..Question::default()
+        }
+    }
+
+    fn shown<'a>(&'a self, context: &Context, doc: &'a StatsSummaryDoc) -> (Question, Counted<'a>) {
+        let counted = Counted {
+            complete: &doc.complete,
+            citation: &doc.citation,
+        };
+        let limit = self.own.limit(all().limit).to_string();
+        let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
+        let names = names.join(",");
+        let newest = self.own.newest_months(self.ask.range, NEWEST);
+        let first = newest.as_ref().map(|(first, _)| ("since", &**first));
+        let with = [("name", &*names), ("limit", &*limit)];
+        let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();
+        let document = self.own.document(&[], &with);
+        let (table, numbers) = self.table(context, doc);
+        // with a value in the first month that has room there can be others before it
+        let earlier = newest
+            .and_then(|(first, _)| fmt::first_of(&first))
+            .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
+        let earlier = earlier.map(|first| Earlier {
+            most: format!("{NEWEST} months"),
+            first: None,
+            until: super::own::month_of(first - 1),
+        });
+        let mut words = doc.missing.0.iter().map(|(_, word)| *word);
+        let is_not_yet = doc.items.is_empty() && words.clone().any(|w| w == MissingWord::NotYet);
+        let word = words.next().filter(|_| doc.items.is_empty());
+        let question = Question {
+            silent: word.filter(|_| !is_not_yet),
+            // the word is of a month that will come, and of one before the first count, which will not
+            nothing: is_not_yet.then(|| {
+                let why = "The log has a month from its end on, and none of a time before this installation began to count.";
+                ("No headline number of this time".to_owned(), why.to_owned())
+            }),
+            how: HOW.map(fmt::said).into(),
+            next: doc
+                .page
+                .next
+                .as_deref()
+                .map(|next| self.own.to(&[], &[("cursor", next)])),
+            numbers: numbers.into_iter().collect(),
+            parts: vec![Block {
+                id: "months",
+                head: "Each month, as it was shown last and first".to_owned(),
+                body: Body::Html(table),
+                is_wide: true,
+            }],
+            earlier,
+            sources: vec![
+                Source::new(&["bb.headline_log"], counted.as_of_ms())
+                    .of_list(context.json(document)),
+            ],
+            ..self.question()
+        };
+        (question, counted)
+    }
+}
+
+fn month_of(item: &SummaryItem) -> Option<i64> {
+    Some(Date::parse_day(item.start.as_deref()?)?.days())
+}
+
+impl Summary {
+    /// Those of the request, else every one that has a value for each month.
+    fn names(&self) -> Vec<Headline> {
+        if self.ask.names.is_empty() {
+            MONTHLY.map(|(name, _)| name).into()
+        } else {
+            self.ask.names.clone()
+        }
+    }
+
+    /// The table of the page, and the numbers of its small lines.
+    fn table(&self, context: &Context, doc: &StatsSummaryDoc) -> (Html, Option<Html>) {
+        let starts = || doc.items.iter().filter_map(month_of);
+        let Some((first, last)) = starts().min().zip(starts().max()) else {
+            let words = "The log has no month of this time.";
+            return (Html::text(words), None);
+        };
+        let mut months: Vec<i64> = (0..)
+            .map(|back| month_before(last, back))
+            .take_while(|month| *month >= first)
+            .collect();
+        months.reverse();
+        let names = self.names();
+        let silent = match doc.page.next {
+            Some(_) => Html::text("on a later page"),
+            None => state::unknown("not in the log"),
+        };
+        let why = |name: &Headline| {
+            let word = state::word(name.as_str(), &doc.missing);
+            let word = word.filter(|word| doc.page.next.is_none() && *word != MissingWord::NotYet);
+            word.map_or_else(|| silent.clone(), |word| state::unknown(word.label()))
+        };
+        let of: Vec<(&str, Html, Vec<Option<&SummaryItem>>)> = MONTHLY
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, words)| {
+                let own = || doc.items.iter().filter(|item| item.name == *name);
+                let item = |month: &i64| own().find(|item| month_of(item) == Some(*month));
+                (*words, why(name), months.iter().map(item).collect())
+            })
+            .collect();
+        let heads: Vec<String> = MONTHLY
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, words)| with_unit(words, name.unit()))
+            .collect();
+        let series: Vec<Series<'_>> = of
+            .iter()
+            .zip(&heads)
+            .map(|((.., items), name)| Series {
+                name,
+                values: items.iter().map(|item| value(*item)).collect(),
+            })
+            .collect();
+        let (year, month, _) = fmt::civil(first);
+        let frame = Frame {
+            id: "headlines",
+            what: "The headline numbers by month",
+            is_narrow: true,
+        };
+        let plot = Plot {
+            x: Axis::Months { year, month },
+            period: "Month",
+            unit: "",
+        };
+        let lines = sparklines(&frame, &plot, &series);
+        let rows = of
+            .into_iter()
+            .zip(lines.lines)
+            .map(|((words, silent, items), line)| Row {
+                words: MONTHLY
+                    .iter()
+                    .map(|(_, of)| *of)
+                    .find(|of| *of == words)
+                    .unwrap_or_default(),
+                line,
+                cells: items
+                    .into_iter()
+                    .map(|item| Some(shown(context, item?)))
+                    .collect(),
+                silent,
+            });
+        let table = Numbers {
+            months: months
+                .iter()
+                .map(|month| {
+                    let (year, month, _) = fmt::civil(*month);
+                    fmt::said(&fmt::month_said(year, month))
+                })
+                .collect(),
+            silent: silent.clone(),
+            rows: rows.collect(),
+        };
+        (Html::of(&table), Some(lines.numbers))
+    }
+}
+
+/// A value of the log as a chart draws it.
+fn value(item: Option<&SummaryItem>) -> Value {
+    let Some(item) = item else {
+        return Value::None("not shown");
+    };
+    let last = item.last.value.0;
+    let last = if item.unit == bigbrotr_core::doc::Unit::Share {
+        last * 100.0
+    } else {
+        last
+    };
+    if item.coverage.as_ref().is_some_and(|of| of.low_coverage) {
+        Value::Low(last)
+    } else {
+        Value::Whole(last)
+    }
+}
+
+fn shown(context: &Context, item: &SummaryItem) -> Month {
+    let of = |shown: &bigbrotr_core::doc::Shown| Shown {
+        value: number(item.unit, shown.value.0),
+        day: Date::parse_day(&shown.as_of)
+            .map_or(shown.as_of.clone(), |day| fmt::day_short(day.days())),
+    };
+    let href = item.links.now.as_deref().and_then(|now| {
+        let page = now.strip_prefix("/v1")?;
+        let (path, query) = page.split_once('?').unwrap_or((page, ""));
+        context.to(path, &format!("?{query}"))
+    });
+    Month {
+        first: (item.first != item.last).then(|| of(&item.first)),
+        last: of(&item.last),
+        href,
+        is_low: item.coverage.as_ref().is_some_and(|of| of.low_coverage),
+    }
+}

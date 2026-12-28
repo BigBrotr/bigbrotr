@@ -15,6 +15,18 @@
 @media (max-width: 860px) {
   .docs .dsite { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "body"; }
 }
+/* the heads of the page at its right, where the window holds them beside a text of the same width */
+.docs .otp { display: none; }
+@media (min-width: 1360px) {
+  .docs:has(.dsite) { --page: 1372px; }
+  .docs .dsite { grid-template-columns: 224px minmax(0, 800px) 188px; grid-template-areas: "nav body toc"; column-gap: 56px; }
+  .docs .dsite > .otp { display: block; max-height: calc(100vh - 2 * var(--s-5)); overflow-y: auto; overflow-wrap: anywhere; }
+}
+.docs .dbody > .edit { margin-top: var(--s-6); font-size: var(--text-md); }
+
+/* the foot */
+.docs .foot-web nav { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+.docs .foot-web nav a { padding: var(--s-1) 0; }
 @media (max-width: 560px) {
   .docs .dbody { font-size: var(--text-lg); line-height: var(--lh-read); }
   .docs .dbody pre { font-size: var(--text-sm); line-height: var(--lh-md); }
@@ -73,11 +85,15 @@
 .docs .land .steps3 { counter-reset: s; }
 .docs .land .steps3 h3::before { counter-increment: s; content: counter(s) ". "; color: var(--accent); }
 
+/* a table of a reference that is so narrow that its cells stack needs no width of its own */
+@container (max-width: 479px) { .docs .scroll-x > .tbl.rows { min-width: 0; } }
+
 /* the example: a row per relay, a dot at its time */
 .docs .example { margin: 0; background: var(--surface); border-top: var(--rule) solid var(--rule-ink); padding: var(--s-4) var(--s-5) var(--s-5); }
 .docs .example figcaption { font-weight: 650; }
 .docs .example > p { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-1); }
 .docs .example > p code { overflow-wrap: anywhere; white-space: normal; background: none; padding: 0; }
+.docs .example > p code span { white-space: nowrap; }   /* a flag stays whole */
 .docs .example table { border-collapse: collapse; width: 100%; margin-top: var(--s-3); font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
 .docs .example thead th { font-family: var(--font-text); color: var(--muted); }
 .docs .example th { font-weight: 400; text-align: left; padding: 5px var(--s-3) 5px 0; white-space: nowrap; }

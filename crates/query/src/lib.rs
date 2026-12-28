@@ -35,6 +35,7 @@ mod slice;
 mod so_far;
 pub mod stats;
 pub mod status;
+mod untagged;
 mod walk;
 mod windows;
 
@@ -70,7 +71,7 @@ pub use complete::Beside;
 pub use count::Number;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::{Rest, country_code};
+pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation, Shown};
@@ -336,6 +337,7 @@ impl Query {
                 matching_at_most: None,
                 searched_from,
                 skipped_kinds: self.skipped(f),
+                untagged_kinds: Vec::new(),
                 restricted_kinds: self.left_out(&f.kinds),
                 not_found: None,
                 restricted: None,
@@ -356,6 +358,7 @@ impl Query {
                 doc.missing = Missing(vec![("items".to_owned(), word)]);
                 return Ok(doc);
             }
+            doc.untagged_kinds = self.untagged(f, Rest::of(budget)).await?;
             let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
             let page = match fixed {
                 Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
@@ -383,7 +386,14 @@ impl Query {
                 doc.marks_to = (marked.to > 0).then(|| date(i32::from(marked.to)));
                 doc.missing = self.unknown_of(&page.items, marked);
             }
-            doc.items = Some(page.items);
+            let is_empty = after.is_none() && page.items.is_empty() && page.next.is_none();
+            match is_empty && !doc.untagged_kinds.is_empty() {
+                true => {
+                    let word = MissingWord::NotMeasured;
+                    doc.missing.0.push(("items".to_owned(), word));
+                }
+                false => doc.items = Some(page.items),
+            }
             doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
             Ok(self.give(doc))
         })
@@ -575,8 +585,13 @@ impl Query {
 
     /// The kinds of `f` that the installation stores at `skip`.
     fn skipped(&self, f: &Filter) -> Vec<u16> {
+        self.skipped_of(&f.kinds)
+    }
+
+    /// Those of `kinds` that the installation stores at `skip`.
+    pub(crate) fn skipped_of(&self, kinds: &[u16]) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
-        f.kinds.iter().copied().filter(is_skipped).collect()
+        kinds.iter().copied().filter(is_skipped).collect()
     }
 
     /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,
@@ -621,8 +636,7 @@ impl Query {
 
     /// Whether a prune has ever removed events: what the writers have counted then has more than the record.
     async fn has_pruned(&self, left: Duration) -> Result<bool, ReadError> {
-        let sql =
-            "SELECT count() > 0 FROM bigbrotr.prune_log WHERE what NOT IN ('provenance', 'level')";
+        let sql = "SELECT count() > 0 FROM bigbrotr.prune_log FINAL WHERE what != 'level' AND has(tables, 'events')";
         let reading = self.store.reading().within(left);
         let found = reading.query(&self.target.statement(sql));
         found.fetch_one().await.map_err(|source| {

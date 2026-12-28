@@ -2399,6 +2399,44 @@ fn seed(seed: usize) -> View {
     }
 }
 
+// maintain::the_last_word_on_the_ranking_stands. Property: until this maintain has read the runs, as while a `migrate`
+// holds the schema lock, the status row keeps what the last one said of the ranking, a run in force too; then it says what
+// the runs say. With no seeds it says nothing. Source of truth: docs/spec/api.md#res-meta; the row written here, and a
+// record with no run.
+#[tokio::test]
+async fn the_last_word_on_the_ranking_stands() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let last = json!({ "run": 412, "as_of": "2027-06-01", "passes": 84, "converged": true });
+    let said =
+        json!({ "state": "ready", "in_force": 412, "last": last, "over": null, "due_ms": null });
+    let before = RoleStatus {
+        role: Role::Maintain,
+        at: at(NOW - TICK_MS),
+        state: State::Idle,
+        since: at(NOW - DAY_MS),
+        fields: [("rank".to_owned(), said.clone())].into_iter().collect(),
+    };
+    role_status::upsert(db.postgres(), &before).await.unwrap();
+    let migrate = "SELECT pg_advisory_lock(x'62626d6967726174'::bigint); \
+                   INSERT INTO migration_announce (id, version, at) VALUES (1, '9999_next', now())";
+    db.postgres().batch_execute(migrate).await.unwrap();
+    let mut m = with_table(&db, &no_target(), &[], 1).await;
+    let shown = async |m: &mut Maintain<'_>, seeds: Option<View>, now: i64| {
+        Arc::get_mut(&mut m.jobs.with).unwrap().rank = seeds;
+        m.tick(at(now)).await;
+        status(&db).await.fields["rank"].clone()
+    };
+    assert_eq!(shown(&mut m, Some(seed(0)), NOW).await, said);
+    assert_eq!(shown(&mut m, None, NOW + TICK_MS).await, Value::Null);
+    let done =
+        "DELETE FROM migration_announce; SELECT pg_advisory_unlock(x'62626d6967726174'::bigint)";
+    db.postgres().batch_execute(done).await.unwrap();
+    let read = json!({ "state": "no_converged_run", "in_force": null, "last": null, "over": null, "due_ms": null });
+    let now = NOW + 2 * TICK_MS;
+    assert_eq!(shown(&mut m, Some(seed(0)), now).await, read);
+}
+
 /// `working` at `now` with the day job, the ranking and its signing alone, and with only the two tables that a run of the
 /// ranking reads, whole up to the last closed insert day: the other tables would cost the test most of its time.
 async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
@@ -3076,6 +3114,7 @@ async fn nip85_after_converged_run_only() {
                 relays: vec![canonical("wss://out.example.com").unwrap()],
                 controller: None,
                 name: None,
+                kinds: KindPolicy::all(Level::Full),
             }),
             bound: 1 << 30,
             threads: NonZeroUsize::MIN,

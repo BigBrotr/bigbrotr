@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::page::costed;
-use super::{Links, Page};
+use super::{Links, Missing, Page};
 
 format_word!(RankFormat, "bigbrotr.rank/1");
 costed!(RankDoc: page.cost);
@@ -55,6 +55,7 @@ pub struct RankDoc {
     pub service_key: Option<String>,
     /// By `position`.
     pub items: Vec<RankedKey>,
+    pub missing: Missing,
     #[serde(flatten)]
     pub page: Page,
 }
@@ -70,8 +71,9 @@ pub struct RankedKey {
     pub rank: u8,
     /// The share of the ranking mass that the key holds, 0 to 1.
     pub score: f64,
-    /// The in-edges of the key in the graph of the run.
-    pub followers: u32,
+    /// The in-edges of the key in the graph of the run; null in every item when a follow list can be stored without its
+    /// tags, with the word of `items.followers` in `missing`.
+    pub followers: Option<u32>,
 }
 
 /// The personalized PageRank from the one key `from` over the graph of the newest converged run, estimated by seeded

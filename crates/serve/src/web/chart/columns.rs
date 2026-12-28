@@ -2,9 +2,9 @@
 
 use super::axis::{centre, index};
 use super::draw::{
-    Across, Anchor, Drawing, Hatch, Mark, Part, Path, Pc, Px, Scale, Text, block, width,
+    Across, Anchor, Drawing, Hatch, Mark, OVER, Part, Path, Pc, Px, Scale, Text, block, width,
 };
-use super::hit::{draw_hits, has_targets};
+use super::hit::draw_hits;
 use super::{
     Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
     silent,
@@ -29,7 +29,7 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
 fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
     let [(_, values)] = column;
     let known = known(values);
-    let top = top(column, n, narrow);
+    let top = top(column, n, narrow || !plot.x.marks().is_empty());
     let scale = Scale::over(
         known.iter().map(|(_, v)| *v),
         3.0,
@@ -40,6 +40,7 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     let right = match &last {
         Some((k, _, label)) if !narrow && k + 1 == n => (width(label) + 12.0).max(112.0),
         _ if narrow => 0.0,
+        None if !plot.x.has_newest() => 0.0,
         _ => 136.0,
     };
     let left = scale.room().max(if narrow { 40.0 } else { 44.0 });
@@ -48,12 +49,15 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    draw_gaps(&mut drawing, column, n, (top, scale.height));
     bars(&mut drawing, &scale, values, BAR);
+    let newest = last.as_ref().map(|(_, v, _)| *v);
     if let Some(last) = last {
         label_last(&mut drawing, &scale, top, n, narrow, last);
     }
-    label_largest(&mut drawing, &scale, &known, n);
+    // the words of a gap that find that label in their place stand in the key
+    draw_gaps(&mut drawing, column, n, (top, scale.height));
+    label_marks(&mut drawing, &scale, plot, values);
+    label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());
     let lit = lit(&scale, values, BAR);
     draw_hits(&mut drawing, plot, (column, n), (top, scale.floor()), lit);
@@ -104,16 +108,44 @@ pub(super) fn label_last(
     }
 }
 
-/// The largest value stands over its column, where it is not the last one too.
+/// The words of the marked buckets over the plot, each with a line down to its column: beside a column they would cover the
+/// next one. Two buckets near each other have their words in two rows.
+pub(super) fn label_marks(drawing: &mut Drawing, scale: &Scale, plot: &Plot<'_>, values: &[Value]) {
+    const ROW: f64 = 15.0;
+    let top = scale.floor() - scale.height;
+    for (k, words) in plot.x.marks() {
+        let x = Pc(centre(*k, values.len()));
+        let label = [("", (*words).to_owned())];
+        let rows = [top - OVER, top - OVER + ROW];
+        let Some(y) = rows
+            .into_iter()
+            .find(|y| drawing.beside(x, *y, "note", &label))
+        else {
+            continue;
+        };
+        let value = values.get(*k).and_then(Value::number).unwrap_or(0.0);
+        let column = scale.y(value) - 2.0;
+        if y + 4.0 < column {
+            drawing.marks.push(Mark::Vertical {
+                x,
+                y0: Px(y + 4.0),
+                y1: Px(column),
+                class: "axis",
+            });
+        }
+    }
+}
+
+/// The largest value stands over its column, where the label of the newest one does not say it.
 pub(super) fn label_largest(
     drawing: &mut Drawing,
     scale: &Scale,
     known: &[(usize, f64)],
+    newest: Option<f64>,
     n: usize,
 ) {
     let largest = known.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-    let last = known.last().map(|(_, v)| *v);
-    if let Some((k, most)) = largest.filter(|(_, most)| Some(*most) != last) {
+    if let Some((k, most)) = largest.filter(|(_, most)| Some(*most) != newest) {
         let label = [("val", number(*most))];
         drawing.beside(Pc(centre(*k, n)), scale.y(*most) - 4.0, "halo", &label);
     }
@@ -144,10 +176,9 @@ pub(super) fn slot(k: usize, n: usize, wide: f64) -> Across {
     )
 }
 
-/// One column for each value, `wide` of its period. Where no pointer chooses a period, the whole ones are one path, and
-/// those of low coverage one group: the page keeps its bytes (docs/spec/web.md#speed).
+/// One column for each value, `wide` of its period. The whole ones are one path, and those of low coverage one group: the
+/// page keeps its bytes (docs/spec/web.md#speed).
 pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide: f64) {
-    let is_one_path = !has_targets(drawing, values.len());
     let (mut path, mut low) = (String::new(), Vec::new());
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
@@ -155,13 +186,12 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
         let height = scale.height_of(v);
         let y = scale.floor() - height;
         match value {
-            Value::Low(_) if is_one_path => low.push(Hatch {
+            Value::Low(_) => low.push(Hatch {
                 x,
                 y: Px(y),
                 height: Px(height),
                 title: String::new(),
             }),
-            Value::Low(v) => drawing.low(x, scale, *v),
             // the outline stands half a pixel inside, on whole pixels
             Value::Part(..) => drawing.marks.push(Mark::Rect {
                 x,
@@ -169,23 +199,17 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
                 height: Px((height - 0.5).max(0.0)),
                 class: "bar-part",
             }),
-            _ if is_one_path => {
+            _ => {
                 let middle = centre(k, values.len());
                 let half = wide / 2.0 / index(values.len());
                 let top = 1.0 - height / scale.height;
                 path.push_str(&block((middle - half, middle + half), (top, 1.0)));
             }
-            _ => drawing.marks.push(Mark::Rect {
-                x,
-                y: Px(y),
-                height: Px(height),
-                class: "bar",
-            }),
         }
     }
     if !low.is_empty() {
         drawing.unnamed.push(LOW);
-        drawing.marks.push(Mark::Hatches(low));
+        drawing.marks.push(Mark::Hatches("hatchbox lowbar", low));
     }
     let field = (scale.floor() - scale.height, scale.height);
     drawing.push_paths(field, [Path::line("bar".to_owned(), path)]);
@@ -194,7 +218,7 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
 /// The last value: "so far" or "in part" for a part of a period, its period when a gap follows it. Before a gap there is
 /// no room for "low coverage" too: the key names the hatch.
 pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> {
-    let (k, v) = known(values).pop()?;
+    let (k, v) = known(values).pop().filter(|_| plot.x.has_newest())?;
     let mut parts = vec![("val", number(v))];
     let value = values.get(k);
     if let Some(words) = value.and_then(Value::of_part) {
