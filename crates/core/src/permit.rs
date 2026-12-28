@@ -157,6 +157,22 @@ impl Pool {
         })
     }
 
+    /// A permit for `bytes` from the room of the history pool, whatever its credit: for the spot check of what a walk read
+    /// before the credit stopped it (docs/spec/collect.md#spot-checks). The cap of the pool holds for it, so the credit
+    /// moves no byte of the memory. `None` when the pool has no room now: no one waits for such a permit.
+    pub fn try_take_past_credit(&self, bytes: u64) -> Option<Permit> {
+        let kind = PoolKind::History;
+        let mut state = self.lock();
+        let room = state.room(kind);
+        let used = room.used.checked_add(bytes).filter(|u| *u <= room.size)?;
+        room.set_used(used);
+        Some(Permit {
+            pool: self.clone(),
+            kind,
+            bytes,
+        })
+    }
+
     /// As `try_take`, but a caller without room registers its waker and is woken when bytes come back or the
     /// credit changes. `Ready(None)`: the request is larger than the whole pool (for history: its cap) and never fits.
     pub fn poll_take(
