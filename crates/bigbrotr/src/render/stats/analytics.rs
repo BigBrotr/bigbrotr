@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadItem, AuthorCell, CensusFact, CensusScope,
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand,
+    Common, DeletionCompliance, DeletionComplianceDoc, DeletionComplianceItem, Explanation, KBand,
     MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, OneGroup, OneGroupDoc,
     OneGroupItem, RelayCensus, RelayCensusDoc, RelayReach, RelayReachDoc, SelectiveAbsence,
     SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotCheckCounts, SpotChecks, SpotChecksDoc,
