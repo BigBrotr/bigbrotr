@@ -4000,9 +4000,11 @@ fn events_of(bytes: usize, n: u64) -> Vec<bigbrotr_core::Event> {
 async fn parts_of_the_quota_move_each_walk() {
     let small = fixtures::synthetic(20_000);
     let (middle, large) = (events_of(2_500, 6_000), events_of(5_000, 4_000));
-    let corpora: Vec<_> = [&small, &middle, &small, &large, &small, &middle, &small, &large]
-        .map(Clone::clone)
-        .to_vec();
+    let corpora: Vec<_> = [
+        &small, &middle, &small, &large, &small, &middle, &small, &large,
+    ]
+    .map(Clone::clone)
+    .to_vec();
     let got = parts_of_the_quota(&corpora, 4, (12, 2_000_000)).await;
     for (n, turns) in got.iter().enumerate() {
         let had: Vec<&Turn> = turns.iter().filter(|t| t.copies > 0).collect();

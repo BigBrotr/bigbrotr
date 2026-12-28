@@ -611,16 +611,16 @@ mod history_dial {
             }
             s.run.pool.credit().set(0);
             s.run.actor.check(session, vec![s.ids[0]]);
-            assert_eq!(
-                ended(&mut s.run).await,
-                Ended::Session(status),
-                "{way:?}"
-            );
+            assert_eq!(ended(&mut s.run).await, Ended::Session(status), "{way:?}");
             let out = usize::from(matches!(way, Way::Open));
             assert_eq!(s.upgrades(), 1 + out, "{way:?}");
             let seen = s.seen.lock().unwrap().clone();
             let asked: Vec<&str> = seen[pages..].iter().map(|f| f.0.as_str()).collect();
-            assert_eq!(asked, vec!["REQ"; out], "{way:?}: the frames after the pages");
+            assert_eq!(
+                asked,
+                vec!["REQ"; out],
+                "{way:?}: the frames after the pages"
+            );
             assert_eq!(s.held(), 0, "{way:?}");
         }
     }

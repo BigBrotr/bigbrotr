@@ -63,10 +63,7 @@ fn checks_past_the_credit_stay_inside_the_cap() {
         .map_while(|_| pool.try_take_past_credit(CHECK))
         .collect();
     assert_eq!(checks.len(), 299, "(60,000,000 - 45,020,000) / 50,000");
-    assert_eq!(
-        pool.in_use(PoolKind::History),
-        pages.bytes() + 299 * CHECK
-    );
+    assert_eq!(pool.in_use(PoolKind::History), pages.bytes() + 299 * CHECK);
     assert!(pool.try_take(PoolKind::History, 1).is_none(), "no credit");
     assert!(pool.try_take_past_credit(CAP).is_none());
     assert!(pool.try_take_past_credit(u64::MAX).is_none());
