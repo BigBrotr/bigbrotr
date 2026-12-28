@@ -23,6 +23,7 @@ use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
 use super::html::Html;
+use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
 use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
@@ -100,7 +101,7 @@ impl List {
 pub(super) enum Read {
     Summary(Option<Box<StatsRelayDoc>>),
     Checks(ChecksDoc),
-    Collection(Option<Box<StatsRelayDoc>>, CoverageDoc),
+    Collection(Option<Box<StatsRelayDoc>>, CoverageDoc, Box<OfRelay>),
     /// Those of the last 7 days, and those of the list.
     Sessions(SessionsDoc, SessionsDoc),
     /// The versions, the current one and the one before it.
@@ -117,11 +118,13 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
             Read::Checks(checks.await?)
         }
         Tab::Collection => {
-            let filter = of_relay(of);
+            let filter = filter_of(of);
             let coverage = q.coverage(By::Relay, &filter, DEFAULT_LIMIT, None, budget);
             let stats = statistics(of, Range::default());
-            let (stats, coverage) = of.visit.both(stats, coverage).await;
-            Read::Collection(stats?.map(Box::new), coverage?)
+            let answered = of_relay::read(of.visit, url, today(of));
+            let both = of.visit.both(coverage, answered);
+            let (stats, (coverage, answered)) = of.visit.both(stats, both).await;
+            Read::Collection(stats?.map(Box::new), coverage?, Box::new(answered))
         }
         Tab::Sessions => {
             let week = SessionFilter {
@@ -148,7 +151,11 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
     })
 }
 
-fn of_relay(of: &Of<'_>) -> CoverageFilter {
+fn today(of: &Of<'_>) -> i64 {
+    of.now_ms.div_euclid(fmt::DAY_MS)
+}
+
+fn filter_of(of: &Of<'_>) -> CoverageFilter {
     CoverageFilter {
         relay: Some(of.url.clone()),
         ..CoverageFilter::default()
@@ -165,7 +172,10 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
             sources: Vec::new(),
         },
         Read::Checks(checks) => of_checks(of, doc, checks, list),
-        Read::Collection(stats, coverage) => of_collection(of, doc, stats.as_deref(), coverage),
+        Read::Collection(stats, coverage, answered) => {
+            let answered = answered.blocks(of.visit.context(), of.url, today(of));
+            of_collection(of, doc, (stats.as_deref(), coverage), answered)
+        }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
     }
@@ -496,6 +506,8 @@ struct Collection {
     /// The part that is covered, or that nothing was asked: in the place of the bands, which come with a closed day.
     history: Html,
     is_asked: bool,
+    /// Its spot checks, the deletion requests that it gave, and the events that it was expected to hold.
+    answered: Vec<Answered>,
 }
 
 /// The events of a month that an audit did not get back, by cause.
@@ -566,9 +578,10 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
 fn of_collection(
     of: &Of<'_>,
     doc: &RelayDoc,
-    stats: Option<&StatsRelayDoc>,
-    coverage: &CoverageDoc,
+    (stats, coverage): (Option<&StatsRelayDoc>, &CoverageDoc),
+    mut answered: [Answered; 3],
 ) -> Part {
+    let more = answered.each_mut().map(|block| block.source.take());
     let collection = doc.collection.as_ref();
     let one = collection.and_then(|c| c.removals.as_ref());
     let months = stats.and_then(|stats| stats.removals.as_deref());
@@ -579,7 +592,7 @@ fn of_collection(
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
-    let filter = of_relay(of);
+    let filter = filter_of(of);
     let bands = match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
             let axis = coverage::axis(items, &filter, to);
@@ -606,6 +619,7 @@ fn of_collection(
         bands,
         history: cells::history(history).unwrap_or_else(|| state::unknown("not yet")),
         is_asked: history.is_some(),
+        answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
     let json = json.to("/v1/coverage", &[], &[]);
@@ -626,6 +640,7 @@ fn of_collection(
             .map(|_| of.source(STATS, doc.as_of_ms, of.stats()))
             .into_iter()
             .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
+            .chain(more.into_iter().flatten().filter(|_| doc.collected))
             .collect(),
     }
 }
@@ -963,6 +978,7 @@ mod tests {
             bands: None,
             history: Html::default(),
             is_asked: false,
+            answered: Vec::new(),
         })
     }
 

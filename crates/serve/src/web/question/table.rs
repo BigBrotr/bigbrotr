@@ -2,6 +2,7 @@
 
 use askama::Template;
 
+use super::over_time::{NEWEST, newest};
 use crate::web::html::Html;
 
 /// The head of a column.
@@ -47,6 +48,35 @@ pub(super) struct Table<'a> {
 impl Table<'_> {
     fn is_number(&self, column: &usize) -> bool {
         matches!(self.heads.get(*column), Some(Head::Number(_)))
+    }
+}
+
+/// The rows of a table of months that a page has room for, with a row for each of 6 kinds (docs/spec/web.md#speed).
+const ROWS: usize = 96;
+
+/// A table whose rows have a month each, the oldest first: of many months the newest ones, and the way to the file `csv`
+/// with all of them.
+pub(super) fn by_month(
+    what: &str,
+    heads: &[Head],
+    mut rows: Vec<(String, Vec<Cell>)>,
+    csv: Option<&str>,
+) -> Html {
+    let mut months: Vec<String> = rows.iter().map(|(month, _)| month.clone()).collect();
+    months.dedup();
+    let all = months.len();
+    let of_one = rows.len().div_ceil(all.max(1)).max(1);
+    let shown = NEWEST.min(ROWS / of_one).max(1);
+    let first = months.into_iter().nth(all.saturating_sub(shown));
+    rows.retain(|(month, _)| first.as_ref().is_none_or(|first| month >= first));
+    let table = Table {
+        what,
+        heads,
+        rows: rows.into_iter().map(|(_, cells)| cells).collect(),
+    };
+    match all > shown {
+        true => newest(table.into(), (shown, all, "months", " of this page"), csv),
+        false => table.into(),
     }
 }
 

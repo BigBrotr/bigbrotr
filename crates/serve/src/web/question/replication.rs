@@ -11,7 +11,7 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
-use super::kinds::{Kinds, NOTE, listed};
+use super::kinds::{Kinds, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -189,7 +189,7 @@ impl Asks for OnRelays {
         let mut question = Question {
             answer: read.month.as_ref().and_then(|of| self.answer(of)),
             nothing: Some((
-                format!("No {}", self.of_things(0)),
+                format!("No {}", self.kinds.things(0)),
                 self.periods(doc).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
@@ -237,14 +237,6 @@ impl OnRelays {
         match self.ask.count_by {
             CountBy::ContentGroups => "distinct content",
             _ => "relay",
-        }
-    }
-
-    /// "note", or "event of kind 7 reaction", the words after the number `n`.
-    fn of_things(&self, n: u64) -> String {
-        match self.kinds.first() {
-            NOTE => fmt::things(n, "note"),
-            kind => format!("{} of {}", fmt::things(n, "event"), kind_said(kind)),
         }
     }
 
@@ -352,7 +344,7 @@ impl OnRelays {
             Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
         };
         let item = self.item(total)?;
-        let events = format!("of the {}", self.of_things(2));
+        let events = format!("of the {}", self.kinds.things(2));
         let is_low =
             coverage_of(&total.coverage, &of.month, item.kind).is_some_and(|c| c.low_coverage);
         let state = self.periods(total).state(&item.month, is_low);

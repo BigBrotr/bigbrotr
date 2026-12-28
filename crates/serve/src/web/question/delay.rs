@@ -9,11 +9,11 @@ use bigbrotr_query::stats::{self, DelayAsk, insert_day};
 
 use super::author_volume::rest;
 use super::count::kind_said;
-use super::kinds::{Kinds, NOTE};
-use super::over_time::{NEWEST, csv_of, newest};
+use super::kinds::Kinds;
+use super::over_time::csv_of;
 use super::own::Own;
 use super::periods::Periods;
-use super::table::{Cell, Head, Table};
+use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::Params;
@@ -166,7 +166,7 @@ impl Asks for Delays {
         };
         question.chart = histogram(&items);
         question.under.extend(first.map(|item| {
-            let kind = self.things(item.events);
+            let kind = self.kinds.things(item.events);
             fmt::said(&format!(
                 "{} of the {} {kind} of {}{} had a live arrival here",
                 fmt::count(item.events_live),
@@ -188,6 +188,20 @@ impl Asks for Delays {
     }
 }
 
+/// `2 to 4 min`: two times in seconds, in one unit.
+pub(super) fn from_to(from: u64, to: u64) -> String {
+    const YEAR: u64 = 31_557_600;
+    let (unit, one) = match from {
+        0..60 => ("s", 1),
+        60..3_600 => ("min", 60),
+        3_600..172_800 => ("h", 3_600),
+        172_800..46_000_000 => ("d", 86_400),
+        _ => ("years", YEAR),
+    };
+    let of = |s: u64| s.saturating_add(one / 2) / one;
+    format!("{} to {} {unit}", of(from), of(to))
+}
+
 /// `under 64 s`: the end of the step.
 fn under(bounds: Option<DelayBounds>) -> Html {
     let Some(bounds) = bounds else {
@@ -207,21 +221,11 @@ fn under(bounds: Option<DelayBounds>) -> Html {
 
 /// `4 to 8 s`, `17 to 34 min`: the two ends in one unit.
 fn step(bounds: DelayBounds) -> String {
-    const YEAR: u64 = 31_557_600;
-    let (from, to) = (bounds.from_s(), bounds.to_s());
-    let Some(from) = from else {
-        return "before its date".to_owned();
-    };
-    let (unit, one) = match from {
-        0 | 1 => return format!("{from} s"),
-        2..60 => ("s", 1),
-        60..3_600 => ("min", 60),
-        3_600..172_800 => ("h", 3_600),
-        172_800..46_000_000 => ("d", 86_400),
-        _ => ("years", YEAR),
-    };
-    let of = |s: u64| s.saturating_add(one / 2) / one;
-    format!("{} to {} {unit}", of(from), of(to))
+    match bounds.from_s() {
+        None => "before its date".to_owned(),
+        Some(from @ (0 | 1)) => format!("{from} s"),
+        Some(from) => from_to(from, bounds.to_s()),
+    }
 }
 
 /// The steps from the first to the last one of `items`, also those with no event.
@@ -315,15 +319,7 @@ fn histogram(items: &[&Delay]) -> Option<Chart> {
 impl Delays {
     /// "the notes", or "the events of kind 7 reaction".
     fn of_things(&self) -> String {
-        format!("the {}", self.things(2))
-    }
-
-    /// "note", or "event of kind 7 reaction".
-    fn things(&self, n: u64) -> String {
-        match self.kinds.first() {
-            NOTE => fmt::things(n, "note"),
-            kind => format!("{} of {}", fmt::things(n, "event"), kind_said(kind)),
-        }
+        format!("the {}", self.kinds.things(2))
     }
 
     /// The kinds of the page in the month of the answer. The document of the month has them where that of the request, which
@@ -416,23 +412,14 @@ impl Delays {
             return None;
         }
         rows.sort_by_key(|(month, kind, _)| (*month, *kind));
-        let mut months: Vec<&str> = rows.iter().map(|(month, ..)| *month).collect();
-        months.dedup();
-        let all = months.len();
-        let first = months[all.saturating_sub(NEWEST)];
-        rows.retain(|(month, ..)| *month >= first);
-        let table = Table {
-            what: "The delay of each month",
-            heads: &heads,
-            rows: rows.into_iter().map(|(_, _, cells)| cells).collect(),
-        };
+        let rows = rows
+            .into_iter()
+            .map(|(month, _, cells)| (month.to_owned(), cells));
+        let table = by_month("The delay of each month", &heads, rows.collect(), csv);
         Some(Block {
             id: "months",
             head: "Month by month".to_owned(),
-            body: Body::Html(match all > NEWEST {
-                true => newest(table.into(), (all, "months", " of this page"), csv),
-                false => table.into(),
-            }),
+            body: Body::Html(table),
             is_wide: true,
         })
     }

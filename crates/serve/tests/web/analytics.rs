@@ -1,0 +1,603 @@
+//! The pages of what the relays give and keep, and of the relays against each other (docs/spec/web.md#stats): their numbers
+//! are those of the documents that they name. Over a socket.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+
+use bigbrotr_core::doc::{QUESTIONS, thousands};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+use crate::common::{OPS, asked};
+use crate::markup::{Tag, within};
+use crate::questions::{a_year, document, documents, links, open, page, rows, words};
+use crate::recorded::{AUTHOR, D};
+use crate::world::{self, R, ch};
+
+/// The rows of these questions for so many `months` that end with 2026-11, over the relays 1 to `relays`. The relays 1 and
+/// 2 have one content; the relay 3 states a limit; nothing looked at what the relay 4 did with the deletion requests.
+pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
+    // the small installation has rows of the same keys
+    for table in [
+        "overlap",
+        "arrival_spread",
+        "id_checks",
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+        "selective_absence_author",
+        "relay_reach",
+    ] {
+        ch(db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    let first = format!("addMonths(toDate('2026-11-01'), -toInt32(number))");
+    let month = format!("toYYYYMM({first})");
+    let numbers = format!("numbers({months}) ARRAY JOIN range(1, {relays} + 1) AS relay");
+    let kinds = "ARRAY JOIN [1, 3, 6, 7, 10002, 30023] AS kind";
+    // the events of a relay; the relay 2 has almost those of the relay 1
+    let events = |relay: &str| {
+        format!(
+            "(if({relay} = 2, 991500, 1000000 - {relay} * 8000 * 20 / {relays}) + number * 100)"
+        )
+    };
+    for sql in [
+        // each pair in both directions; the shared events are a part of those of the smaller relay
+        format!(
+            "INSERT INTO overlap (r1, month, r2, n, as_of) \
+             SELECT r1, {month}, r2, toUInt64(multiIf(r1 = r2, {}, r1 + r2 = 3, 990000, \
+                    least({}, {}) * (90 - abs(toInt32(r1) - r2) * 60 / {relays}) / 100)), {D} \
+             FROM numbers({months}) ARRAY JOIN range(1, least({relays}, 40) + 1) AS r1 \
+             ARRAY JOIN range(1, least({relays}, 40) + 1) AS r2",
+            events("r1"),
+            events("r1"),
+            events("r2")
+        ),
+        format!(
+            "INSERT INTO arrival_spread (month, kind, kb, b, ins, n) \
+             SELECT {month}, kind, band, b, {D}, intDiv(400000 / band, 1 + abs(b - 6 - band / 5)) \
+             FROM numbers({months}) {kinds} ARRAY JOIN [2, 3, 5, 10, 20, 50] AS band ARRAY JOIN range(30) AS b"
+        ),
+        format!(
+            "INSERT INTO id_checks (relay, month, claim, ins, served, not_served, not_checkable) \
+             SELECT relay, {month}, c.1, {D}, c.2, c.3 + relay % 7, relay % 4 FROM {numbers} \
+             ARRAY JOIN [('announced', 118, 2), ('known', 3, 80)] AS c WHERE relay != 5"
+        ),
+        // too few answers for a share, and none that says either
+        format!(
+            "INSERT INTO id_checks (relay, month, claim, ins, served, not_served, not_checkable) \
+             SELECT 5, {month}, c.1, {D}, c.2, 0, 3 FROM numbers({months}) \
+             ARRAY JOIN [('announced', 7), ('known', 0)] AS c"
+        ),
+        format!(
+            "INSERT INTO deletion_compliance (month, relay, kind, told, still_served, still_announced, removed, as_of) \
+             SELECT {month}, relay, kind, 9000 - relay * 10, 0, if(relay = 4, 0, 1200), if(relay = 4, 0, 5100 + relay), {D} \
+             FROM {numbers} {kinds}"
+        ),
+        // nobody audited a holder of an event of the kind 6
+        format!(
+            "INSERT INTO no_holder_left (month, kind, events, not_audited, caused, none_left, as_of) \
+             SELECT {month}, kind, 1000000 + number * 1000, if(kind = 6, 1000000 + number * 1000, 52000), \
+                    if(kind = 6, 0, 8100), if(kind = 6, 0, 1200 + number), {D} \
+             FROM numbers({months}) {kinds}"
+        ),
+        format!(
+            "INSERT INTO selective_absence (month, relay, kind, expected, refused_or_never, removed, audited, as_of) \
+             SELECT {month}, relay, kind, 700000 - relay * 900, 6100 + relay, if(relay = 4, 0, 11), if(relay = 4, 0, 500000), {D} \
+             FROM {numbers} {kinds}"
+        ),
+        format!(
+            "INSERT INTO selective_absence_author \
+             (month, relay, author, kind, expected, days, refused_or_never, removed, audited, as_of) \
+             SELECT {month}, relay, unhex('{AUTHOR}'), 1, 40, 6, 38, 1, 39, {D} FROM {numbers}"
+        ),
+        format!(
+            "INSERT INTO relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms) \
+             SELECT relay, toDate({D} - number), 86000 - relay * 90, 400 + relay * 90, 0, 0, 6, [80 + relay, 90], [120 + relay] \
+             FROM numbers(20) ARRAY JOIN range(3, {relays} + 1) AS relay"
+        ),
+    ] {
+        ch(
+            db,
+            &format!("{sql} SETTINGS max_partitions_per_insert_block = 0"),
+        )
+        .await;
+    }
+}
+
+/// So many relays with long names after the twenty of the fixture.
+pub(crate) async fn more_relays(db: &TempDb, to: u32) {
+    let name = "a-relay-of-a-long-and-telling-name.community";
+    let relays: Vec<R> = (21..=to)
+        .map(|n| R::active(n, &format!("wss://r{n}.{name}.example/inbox"), n, "up"))
+        .collect();
+    world::registry(db, &relays).await;
+}
+
+/// The year of the other questions, with the rows of these.
+pub(crate) async fn filled() -> TempDb {
+    let db = a_year().await;
+    fill(&db, 13, 20).await;
+    db
+}
+
+fn count(n: &Value) -> String {
+    thousands(n.as_u64().unwrap())
+}
+
+fn share(n: &Value) -> String {
+    format!("{:.1} %", n.as_f64().unwrap() * 100.0)
+}
+
+fn items(doc: &Value) -> &Vec<Value> {
+    doc["items"].as_array().unwrap()
+}
+
+/// Every page of one of these questions has its question, its document, the cite line of it byte for byte and the command
+/// of the terminal; each link that changes it answers; each field of its form is a parameter of its document; and its SQL
+/// runs over the views.
+async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, target: &str) -> Vec<Tag> {
+    let page = page(addr, target).await;
+    let text = words(&page);
+    let of = QUESTIONS.iter().find(|of| of.name == name).unwrap();
+    assert!(
+        text.contains(of.asks) && text.contains(of.meaning),
+        "{target}: {text}"
+    );
+    let cite = document(addr, &page, 0).await["cite"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let is_shown = page.iter().any(|t| t.name == "code" && t.text == cite);
+    assert!(is_shown, "{target}: {cite}: {text}");
+    let command = cite.rsplit_once(" · ").unwrap().1;
+    let command = format!("in a terminal: {command}");
+    assert!(text.contains(&command), "{target}: {command}: {text}");
+    for of in documents(&page) {
+        let doc = asked(addr, &of, OPS).await;
+        assert_eq!(doc.status, 200, "{target}: {of}: {}", doc.text());
+    }
+    let path = target.split('?').next().unwrap();
+    let own = links(&page)
+        .into_iter()
+        .filter(|href| href.starts_with(path));
+    for href in own.collect::<BTreeSet<_>>() {
+        let answer = asked(addr, href, OPS).await;
+        assert_eq!(answer.status, 200, "{target}: {href}: {}", answer.text());
+    }
+    let is_field = |tag: &&Tag| tag.name == "input" && tag.get("type") == Some("text");
+    for tag in page.iter().filter(is_field) {
+        let field = tag.get("name").filter(|name| *name != "q");
+        let value = match field {
+            None => continue,
+            Some("kinds" | "min_answers" | "min_checks") => "7",
+            Some("relay") => "wss://r1.example",
+            // the two of a pair go together
+            Some("relay_a") => "wss://r1.example&relay_b=wss://r2.example",
+            Some("relay_b") => "wss://r1.example&relay_a=wss://r2.example",
+            Some("days") => "30",
+            Some("network") => "tor",
+            Some("group_containment" | "author_share" | "relay_share") => "0.5",
+            Some("group_min_shared") => "1000",
+            Some("as_of") => "2026-12-09",
+            Some(_) => "2026-11",
+        };
+        let door = format!("/v1{path}?{}={value}", field.unwrap_or_default());
+        let doc = asked(addr, &door, OPS).await;
+        assert_eq!(doc.status, 200, "{door}: {}", doc.text());
+    }
+    let sql = within(&page, "cite").iter().filter(|t| t.name == "pre");
+    for sql in sql {
+        let sql = sql.text.replace("bb.", &format!("{}.bb_", db.name()));
+        let of = format!("SELECT count() FROM ({sql})");
+        let of: u64 = db.clickhouse().query(&of).fetch_one().await.unwrap();
+        assert!(of > 0, "{target}: {sql}");
+    }
+    page
+}
+
+// Property (`web::analytics_pages_from_documents`): the rows of each page are the items of the document that it names, in
+// its order; a share of too few answers, a relay that nobody audited and a relay that states a limit say so in place of a
+// number; and with `relay` the page has the months of that relay. Source of truth: the documents over the same socket,
+// docs/spec/web.md#stats, "The pages".
+#[tokio::test]
+async fn analytics_pages_from_documents() {
+    let db = filled().await;
+    let addr = open(&db).await;
+
+    // the time between the arrivals: a chart for each band
+    let target = "/stats/arrival-spread";
+    let spread = has_the_form(&db, addr, "arrival_spread", target).await;
+    let doc = document(addr, &spread, 0).await;
+    let last: Vec<&Value> = items(&doc)
+        .iter()
+        .filter(|item| item["month"] == "2026-11")
+        .collect();
+    let bands = rows(&spread, "relays");
+    assert_eq!(bands.len(), 6);
+    assert_eq!(
+        bands.iter().map(|row| &*row[0]).collect::<Vec<_>>(),
+        [
+            "2 relays",
+            "3 to 4 relays",
+            "5 to 9 relays",
+            "10 to 19 relays",
+            "20 to 49 relays",
+            "50 relays or more"
+        ]
+    );
+    for (row, item) in bands.iter().zip(&last) {
+        assert_eq!(row[1], count(&item["events"]));
+        let under = item["p50_ms"]["to_ms"].as_u64().unwrap();
+        if under < 1_000 {
+            assert_eq!(row[2], format!("under {under} ms"));
+        }
+    }
+    let text = words(&spread);
+    assert!(text.contains("Live arrivals at this host only"), "{text}");
+    let months = rows(&spread, "months");
+    let wanted: Vec<&str> = months.last().unwrap()[1..].iter().map(|c| &**c).collect();
+    let halves: Vec<&str> = bands.iter().map(|row| &*row[2]).collect();
+    assert_eq!((months.len(), wanted), (11, halves));
+    has_the_form(
+        &db,
+        addr,
+        "arrival_spread",
+        "/stats/arrival-spread?kinds=7&since=2026-08",
+    )
+    .await;
+
+    // the answers to the spot checks, by relay
+    let target = "/stats/spot-checks";
+    let checks = has_the_form(&db, addr, "spot_checks", target).await;
+    let doc = document(addr, &checks, 0).await;
+    let seen = rows(&checks, "relays");
+    assert_eq!(seen.len(), items(&doc).len());
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        let relay = item["relay"].as_str().unwrap();
+        assert_eq!(row[0], relay);
+        let of = |claim: &str, share_at: &str| {
+            let counts = &item[claim];
+            let answers =
+                counts["served"].as_u64().unwrap() + counts["not_served"].as_u64().unwrap();
+            match &counts[share_at] {
+                Value::Null if answers == 0 => "no answer".to_owned(),
+                Value::Null => format!("fewer than 20 answers{answers} answers"),
+                n => format!("{}of {} answers", share(n), thousands(answers)),
+            }
+        };
+        let glued = |cell: &str| cell.replace(' ', "");
+        let listed = of("announced", "not_served_share");
+        assert_eq!(glued(&row[1]), glued(&listed), "{relay}");
+        assert_eq!(row[2], count(&item["announced"]["not_checkable"]));
+        let absent = of("claimed_absent", "served_share");
+        assert_eq!(glued(&row[3]), glued(&absent), "{relay}");
+        assert_eq!(row[4], count(&item["claimed_absent"]["not_checkable"]));
+    }
+    assert!(
+        seen.iter()
+            .any(|row| row[1].contains("fewer than 20 answers"))
+    );
+    assert!(seen.iter().any(|row| row[3] == "no answer"));
+    for sort in ["served_share", "relay"] {
+        let target = format!("{target}?sort={sort}");
+        let page = has_the_form(&db, addr, "spot_checks", &target).await;
+        let doc = document(addr, &page, 0).await;
+        let wanted: Vec<&str> = items(&doc)
+            .iter()
+            .map(|item| item["relay"].as_str().unwrap())
+            .collect();
+        let seen = rows(&page, "relays");
+        let seen: Vec<&str> = seen.iter().map(|row| &*row[0]).collect();
+        assert_eq!(seen, wanted, "{target}");
+    }
+    let one = "/stats/spot-checks?relay=wss%3A%2F%2Fr1.example";
+    let one = has_the_form(&db, addr, "spot_checks", one).await;
+    let doc = document(addr, &one, 0).await;
+    let months = rows(&one, "months");
+    // the months are counted from the running one, which has no answer yet
+    assert_eq!((months.len(), items(&doc).len()), (11, 11));
+    assert_eq!(months.last().unwrap()[0], "2026-11");
+    assert!(
+        words(&one)
+            .contains("in November 2026: the relay had listed the id, and did not give the event")
+    );
+
+    // what the relays did with the deletion requests
+    let target = "/stats/deletion-compliance";
+    let told = has_the_form(&db, addr, "deletion_compliance", target).await;
+    let doc = document(addr, &told, 0).await;
+    let seen = rows(&told, "relays");
+    assert_eq!(seen.len(), 20);
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        let relay = item["relay"].as_str().unwrap();
+        assert_eq!(row[0], relay);
+        assert_eq!(row[1], count(&item["told"]));
+        assert_eq!(row[5], count(&item["unknown"]));
+        let is_known = relay != "wss://r4.example";
+        for (cell, field) in [(&row[3], "still_announced"), (&row[4], "removed")] {
+            let wanted = if is_known {
+                count(&item[field])
+            } else {
+                "not audited".to_owned()
+            };
+            assert_eq!(*cell, wanted, "{relay}: {field}");
+        }
+    }
+    // the relay that was told the most is first
+    assert_eq!(seen[0][0], "wss://r1.example");
+    let one = "/stats/deletion-compliance?relay=wss%3A%2F%2Fr2.example&kinds=1,7";
+    let one = has_the_form(&db, addr, "deletion_compliance", one).await;
+    assert_eq!(rows(&one, "months").len(), 22);
+    let unknown = "/stats/deletion-compliance?relay=wss%3A%2F%2Fr4.example";
+    let unknown = page(addr, unknown).await;
+    let text = words(&unknown);
+    assert!(
+        text.contains("nothing looked at any of the 8,960 notes of November 2026"),
+        "{text}"
+    );
+
+    // the events that no audited holder has, by month
+    let target = "/stats/no-holder-left";
+    let left = has_the_form(&db, addr, "no_holder_left", target).await;
+    let doc = document(addr, &left, 0).await;
+    let seen = rows(&left, "nums-over-time");
+    assert_eq!((seen.len(), items(&doc).len()), (12, 11));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        let wanted = ["none_left", "events", "caused", "not_audited"].map(|of| count(&item[of]));
+        assert_eq!(row[0], item["month"].as_str().unwrap());
+        assert_eq!(row[1..5], wanted);
+    }
+    let text = words(&left);
+    for wanted in [
+        "1,200 notes of November 2026 that no audited holder still has",
+        "Relays outside this installation may still hold these events",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let unknown = "/stats/no-holder-left?kinds=6";
+    let unknown = has_the_form(&db, addr, "no_holder_left", unknown).await;
+    let seen = rows(&unknown, "nums-over-time");
+    assert_eq!(seen[10][1], "not audited", "{:?}", seen[10]);
+    let kinds = rows(&unknown, "kinds");
+    let six = kinds
+        .iter()
+        .find(|row| row[0].starts_with("kind 6 "))
+        .unwrap();
+    assert_eq!(six[2..4], ["not audited", "not audited"], "{six:?}");
+    has_the_form(
+        &db,
+        addr,
+        "no_holder_left",
+        "/stats/no-holder-left?kinds=1,7&since=all",
+    )
+    .await;
+
+    // the expected events, and the authors whose events are missing: the other causes stand before every number
+    let target = "/stats/selective-absence";
+    let absence = has_the_form(&db, addr, "selective_absence", target).await;
+    let doc = document(addr, &absence, 0).await;
+    let seen = rows(&absence, "relays");
+    assert_eq!(seen.len(), items(&doc).len());
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["relay"].as_str().unwrap());
+        assert_eq!(
+            row[1..4],
+            [
+                count(&item["expected"]),
+                share(&item["missing_share"]),
+                count(&item["refused_or_never"])
+            ]
+        );
+        let is_audited = item["audited"] != 0;
+        assert_eq!(row[4] == "not audited", !is_audited, "{row:?}");
+    }
+    let main = words(within(&absence, "main"));
+    let causes = main
+        .find("An event can be missing for other causes")
+        .unwrap();
+    assert!(
+        causes < main.find("Each relay, November 2026").unwrap(),
+        "{main}"
+    );
+    let authors = rows(&absence, "authors");
+    assert_eq!(authors.len(), 20);
+    assert!(authors[0][4].contains("39 of 40"), "{:?}", authors[0]);
+    for word in ["censor", "evidence", "propagation"] {
+        assert!(!main.to_lowercase().contains(word), "{word}: {main}");
+    }
+
+    // how much of the time a relay was reachable, and how fast it answered: two measures
+    let target = "/stats/relay-reach";
+    let reach = has_the_form(&db, addr, "relay_reach", target).await;
+    let doc = document(addr, &reach, 0).await;
+    let seen = rows(&reach, "relays");
+    assert_eq!(seen.len(), items(&doc).len());
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["relay"].as_str().unwrap());
+        let wanted = match &item["reachable_share"] {
+            Value::Null => "not measured".to_owned(),
+            n => share(n),
+        };
+        assert_eq!(row[2], wanted, "{row:?}");
+        assert_eq!(row[6], count(&item["checks"]));
+    }
+    let text = words(&reach);
+    for wanted in ["Open, median", "Read, median", "the 30 ended days to"] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    has_the_form(
+        &db,
+        addr,
+        "relay_reach",
+        "/stats/relay-reach?days=90&network=clearnet",
+    )
+    .await;
+}
+
+// Property (`web::overlap_thresholds_in_url`): the form of the overlap has the two numbers of the groups of one content, a
+// request with others forms the groups again and changes no pair, and the address holds them; the matrix has the relays
+// with the most events and the shares of the document; a stored pair is there month by month, and a pair that is not in
+// the stored set says so with the recipe. Source of truth: the documents over the same socket, docs/spec/web.md#stats.
+#[tokio::test]
+async fn overlap_thresholds_in_url() {
+    let db = filled().await;
+    let addr = open(&db).await;
+    let start = has_the_form(&db, addr, "overlap", "/stats/overlap").await;
+    let of = |page: &[Tag], name: &str| {
+        let field = page.iter().find(|tag| tag.get("name") == Some(name));
+        field.and_then(|tag| tag.get("value")).map(str::to_owned)
+    };
+    assert_eq!(of(&start, "group_containment").as_deref(), Some(""));
+    let doc = document(addr, &start, 0).await;
+    let pairs = rows(&start, "pairs");
+    assert_eq!((pairs.len(), items(&doc).len()), (20, 20));
+    for (row, item) in pairs.iter().zip(items(&doc)) {
+        let wanted = [
+            item["relay_a"].as_str().unwrap().to_owned(),
+            item["relay_b"].as_str().unwrap().to_owned(),
+            count(&item["shared"]),
+            share(&item["a_in_b"]),
+            share(&item["b_in_a"]),
+            share(&item["jaccard"]),
+        ];
+        assert_eq!(row[..6], wanted);
+    }
+    assert_eq!(pairs[0][6], "one content");
+    let groups = words(within(&start, "groups"));
+    assert!(
+        groups.contains("wss://r1.example, wss://r2.example"),
+        "{groups}"
+    );
+    let text = words(&start);
+    assert!(
+        text.contains(
+            "19 different contents on the 20 relays with the most events of November 2026"
+        ),
+        "{text}"
+    );
+
+    // the matrix: a row for each relay, the shares in whole percent
+    let doc = document(addr, &start, 1).await;
+    let numbers = rows(&start, "numbers");
+    assert_eq!(numbers.len(), 20);
+    assert_eq!(numbers[0][0], "1 r1.example", "{:?}", numbers[0]);
+    let pair = items(&doc).iter().find(|item| {
+        item["relay_a"] == "wss://r1.example" && item["relay_b"] == "wss://r3.example"
+    });
+    let wanted = (pair.unwrap()["a_in_b"].as_f64().unwrap() * 100.0).round();
+    let third = numbers
+        .iter()
+        .position(|row| row[0].ends_with(" r3.example"));
+    assert_eq!(numbers[0][2 + third.unwrap()], wanted.to_string());
+    let ranked = words(within(&start, "one"));
+    assert!(ranked.contains("r2.example"), "{ranked}");
+
+    // other numbers in the form: other groups, the same pairs
+    let wide = "/stats/overlap?group_containment=0.8&group_min_shared=1000";
+    let wide = has_the_form(&db, addr, "overlap", wide).await;
+    assert_eq!(of(&wide, "group_containment").as_deref(), Some("0.8"));
+    assert_eq!(of(&wide, "group_min_shared").as_deref(), Some("1000"));
+    let pairs_of = |page: &[Tag]| -> Vec<Vec<String>> {
+        let rows = rows(page, "pairs");
+        rows.into_iter().map(|row| row[..6].to_vec()).collect()
+    };
+    assert_eq!(pairs_of(&wide), pairs_of(&start));
+    let others = words(within(&wide, "groups"));
+    assert_ne!(others, groups);
+    assert!(others.contains("80.0 % or more"), "{others}");
+    let every = links(&wide);
+    let mut months = every
+        .iter()
+        .filter(|href| href.starts_with("/stats/overlap?") && href.contains("month="));
+    assert!(
+        months.all(|href| href.contains("group_containment=0.8")),
+        "{every:?}"
+    );
+
+    // one relay, and one pair month by month
+    has_the_form(
+        &db,
+        addr,
+        "overlap",
+        "/stats/overlap?relay=wss%3A%2F%2Fr7.example",
+    )
+    .await;
+    let pair = "/stats/overlap?relay_a=wss%3A%2F%2Fr1.example&relay_b=wss%3A%2F%2Fr3.example";
+    let pair = has_the_form(&db, addr, "overlap", pair).await;
+    let doc = document(addr, &pair, 0).await;
+    let seen = rows(&pair, "nums-over-time");
+    // the month that runs is counted after its end
+    assert_eq!((seen.len(), items(&doc).len()), (12, 11));
+    for (row, item) in seen.iter().zip(items(&doc)) {
+        assert_eq!(row[0], item["month"].as_str().unwrap());
+        for (cell, field) in [(&row[1], "a_in_b"), (&row[2], "b_in_a")] {
+            let percent = item[field].as_f64().unwrap() * 100.0;
+            let shown: f64 = cell.parse().unwrap();
+            assert!((shown - percent).abs() < 0.05, "{field}: {row:?}");
+        }
+    }
+    ch(
+        &db,
+        "ALTER TABLE overlap DELETE WHERE r1 = 19 OR r2 = 19 SETTINGS mutations_sync = 2",
+    )
+    .await;
+    let out = "/stats/overlap?relay_a=wss%3A%2F%2Fr1.example&relay_b=wss%3A%2F%2Fr19.example";
+    let out = words(&page(addr, out).await);
+    assert!(
+        out.contains("not in the stored set") && out.contains("SQL recipe 13"),
+        "{out}"
+    );
+}
+
+// Property (`web::analytics_as_of_field`): only the questions whose tables have an insert day take the day of the numbers,
+// and at an earlier day their page has the numbers of that day; the page of a question that keeps only its last state has
+// no such field, and says that. Source of truth: `per_insert_day` of the core, docs/spec/statistics.md#v08.
+#[tokio::test]
+async fn analytics_as_of_field() {
+    let db = filled().await;
+    // twenty more answers on the last insert day
+    ch(
+        &db,
+        &format!("INSERT INTO id_checks VALUES (1, 202611, 'announced', {D} - 1, 0, 20, 0)"),
+    )
+    .await;
+    let addr = open(&db).await;
+    for (name, path) in [
+        ("overlap", "/stats/overlap"),
+        ("arrival_spread", "/stats/arrival-spread"),
+        ("spot_checks", "/stats/spot-checks"),
+        ("deletion_compliance", "/stats/deletion-compliance"),
+        ("no_holder_left", "/stats/no-holder-left"),
+        ("selective_absence", "/stats/selective-absence"),
+    ] {
+        let of = QUESTIONS.iter().find(|of| of.name == name).unwrap();
+        let is_kept = of.built.unwrap().question.per_insert_day();
+        let page = page(addr, path).await;
+        let has_field = page.iter().any(|tag| tag.get("name") == Some("as_of"));
+        assert_eq!(has_field, is_kept, "{path}");
+        let words = words(&page);
+        let is_last = words.contains("This table keeps only its last state.");
+        assert_eq!(is_last, !is_kept, "{path}: {words}");
+    }
+    let of_day = async |day: &str| {
+        let target = format!("/stats/spot-checks?month=2026-11&as_of={day}");
+        let page = page(addr, &target).await;
+        let doc = document(addr, &page, 0).await;
+        let at = rows(&page, "relays");
+        let row = at.into_iter().find(|row| row[0] == "wss://r1.example");
+        let item = items(&doc)
+            .iter()
+            .find(|item| item["relay"] == "wss://r1.example");
+        let answers = item.map(|item| {
+            item["announced"]["served"].as_u64().unwrap()
+                + item["announced"]["not_served"].as_u64().unwrap()
+        });
+        (row, answers)
+    };
+    let (row, answers) = of_day("2026-12-09").await;
+    assert_eq!(answers, Some(141));
+    assert!(row.unwrap()[1].contains("of 141 answers"));
+    let (row, answers) = of_day("2026-12-08").await;
+    assert_eq!(answers, Some(20));
+    assert!(row.unwrap()[1].contains("of 20 answers"));
+}

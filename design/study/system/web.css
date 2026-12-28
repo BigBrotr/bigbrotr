@@ -768,6 +768,7 @@ main > .cap { margin-top: var(--s-4); }
 @container (max-width: 619px) { .tbl.rows.mid td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
 @container (max-width: 479px) { .tbl.rows td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
 .block > .notice { max-width: calc(var(--measure) + var(--s-5) + 2 * var(--s-4)); }   /* a notice in a block keeps the measure, as on the page */
+.block > .notice + .scroll-x { margin-top: var(--s-4); }
 .ways > code > .w { font-family: var(--font-text); font-size: var(--text-sm); color: var(--muted); }
 p.hint .id64 > span { display: block; }   /* an id under the box: two lines of 32 */
 .id64.lines { white-space: normal; }

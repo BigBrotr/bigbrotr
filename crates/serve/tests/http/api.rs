@@ -383,6 +383,15 @@ async fn stats_routes_equal_query() {
     let target = "/v1/stats/overlap?month=2026-11&relay_a=wss://r1.example&relay_b=wss://r2.example\
                   &group_containment=0.3&group_min_shared=2";
     same(addr, target, doc, "\"shared\":3").await;
+    let ask = OverlapAsk {
+        range: month,
+        largest: Some(2),
+        sort: stats::Sort::Events,
+        ..OverlapAsk::default()
+    };
+    let doc = stats::overlap(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/overlap?month=2026-11&largest=2&sort=events";
+    same(addr, target, doc, "\"shared\":3").await;
 
     let ask = RelayAsk {
         url: relay(1),
@@ -449,10 +458,12 @@ async fn analytics_routes_equal_query() {
         range,
         relay: Some(relay(1)),
         kinds: vec![1],
+        sort: stats::Sort::Events,
         as_of: None,
     };
     let doc = stats::deletion_compliance(q, &ask, page, ANSWER).await;
-    let target = "/v1/stats/deletion-compliance?month=2026-11&relay=wss://r1.example&kinds=1";
+    let target =
+        "/v1/stats/deletion-compliance?month=2026-11&relay=wss://r1.example&kinds=1&sort=events";
     same(addr, target, doc, "\"still_served\":null").await;
 
     let ask = NoHolderLeftAsk {
@@ -470,11 +481,12 @@ async fn analytics_routes_equal_query() {
         kinds: vec![1],
         author_share: 0.95,
         relay_share: 0.05,
+        sort: stats::Sort::Events,
         as_of: None,
     };
     let doc = stats::selective_absence(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/selective-absence?month=2026-11&relay=wss://r1.example&kinds=1\
-                  &author_share=0.95&relay_share=0.05";
+                  &author_share=0.95&relay_share=0.05&sort=events";
     same(addr, target, doc, "\"authors_standing_out\":1").await;
     let doc = stats::selective_absence(q, &SelectiveAbsenceAsk::default(), page, ANSWER).await;
     same(addr, "/v1/stats/selective-absence", doc, "r2.example").await;
