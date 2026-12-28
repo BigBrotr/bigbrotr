@@ -286,3 +286,107 @@ async fn a_block_fails_alone() {
     let page = asked(addr, "/", OPS).await;
     assert!(page.status >= 500, "{}", page.status);
 }
+
+// Property (`web::home_change_lines`, `web::home_change_low_coverage`): the line under a headline number is its change on the
+// month before with the value of that month, both fields of the document; where one of the two months has low coverage the
+// value of the month before stands alone with the reason, and no percent. Source of truth: the rows written here and the
+// document over the same socket.
+#[tokio::test]
+async fn home_change_lines() {
+    let db = world_with(&[]).await;
+    for (name, start, value) in [
+        ("events_month", "2026-10-01", 56_000_000),
+        ("events_month", "2026-11-01", 58_240_000),
+        ("authors_month", "2026-10-01", 400_000),
+        ("authors_month", "2026-11-01", 392_000),
+    ] {
+        ch(&db, &shown(name, start, value)).await;
+    }
+    let lines = async || {
+        let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+        let doc = "/v1/stats/summary?name=events_month,authors_month";
+        let doc = asked(addr, doc, OPS).await.ok();
+        let page = tags(asked(addr, "/", OPS).await.text());
+        (doc, words(&page))
+    };
+    let (doc, text) = lines().await;
+    let items = doc["items"].as_array().unwrap();
+    let is_newest = |item: &&Value| item["start"] == "2026-11-01";
+    let changes: Vec<f64> = items
+        .iter()
+        .filter(is_newest)
+        .map(|item| item["change"].as_f64().unwrap())
+        .collect();
+    let is_near = |(a, b): (&f64, f64)| (a - b).abs() < 1e-9;
+    assert!(
+        changes.len() == 2 && changes.iter().zip([0.04, -0.02]).all(is_near),
+        "{doc}"
+    );
+    for wanted in [
+        "58.2 M",
+        "up 4.0 % on October (56.0 M)",
+        "392 k",
+        "down 2.0 % on October (400 k)",
+    ] {
+        assert!(
+            text.replace('\u{a0}', " ").contains(wanted),
+            "{wanted}: {text}"
+        );
+    }
+
+    let low = format!(
+        "INSERT INTO headline_log VALUES ({D}, 'events_month', '2026-10-01', 56000000, 1, 2, 1, now64(3) + INTERVAL 1 SECOND)"
+    );
+    ch(&db, &low).await;
+    let (_, text) = lines().await;
+    let line = "October: 56,000,000, low coverage";
+    assert!(
+        text.contains(line) && !text.contains("on October (56.0"),
+        "{text}"
+    );
+}
+
+// Property (`web::home_what_changed`): the sentences are those of the list of the document, in its order, six at most, each
+// with both values and one link to the page of the number; with no change there is no block. Source of truth: `changes` of the
+// document over the same socket, and docs/spec/web.md#home.
+#[tokio::test]
+async fn home_what_changed() {
+    let db = crate::questions::a_year().await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let page = tags(asked(addr, "/", OPS).await.text());
+    let doc = "/v1/stats/summary?name=events_month,authors_month";
+    let doc = asked(addr, doc, OPS).await.ok();
+    let changes: Vec<&Value> = doc["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|change| {
+            let shown = ["events_month", "authors_month", "events_day"];
+            change["what"] == "coverage_fell" || shown.iter().any(|name| change["name"] == *name)
+        })
+        .take(6)
+        .collect();
+    assert!(changes.len() > 1, "{doc}");
+    let list = crate::markup::within(&page, "changes");
+    let told: Vec<&[Tag]> = list.split(|tag| tag.name == "li").skip(1).collect();
+    assert_eq!(told.len(), changes.len());
+    for (told, change) in told.iter().zip(changes) {
+        let text = words(told);
+        for value in ["before", "last"] {
+            let value = change[value]["value"].as_f64().unwrap();
+            let value = match change["what"].as_str() {
+                Some("coverage_fell") => format!("{:.1} %", value * 100.0),
+                _ => bigbrotr_core::doc::thousands(format!("{value:.0}").parse().unwrap()),
+            };
+            assert!(text.contains(&value), "{value}: {text}: {change}");
+        }
+        let links: Vec<&str> = told.iter().filter_map(|tag| tag.get("href")).collect();
+        assert_eq!(links.len(), 1, "{text}");
+        assert_eq!(asked(addr, links[0], OPS).await.status, 200, "{}", links[0]);
+    }
+
+    let calm = world_with(&numbers()).await;
+    let addr = start(app(&calm).await, http::api(), web::with_api(web::pages())).await;
+    let page = tags(asked(addr, "/", OPS).await.text());
+    assert!(!page.iter().any(|tag| tag.get("id") == Some("changes")));
+}

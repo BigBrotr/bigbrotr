@@ -70,7 +70,8 @@ fn plot(doc: &StatusHoursDoc, unit: &'static str) -> Plot<'static> {
     }
 }
 
-fn events(doc: &StatusHoursDoc) -> Moved {
+/// The new events of each period; that of now is not over.
+pub(super) fn events(doc: &StatusHoursDoc) -> Moved {
     let periods = doc.items.len();
     let of_period = u32::try_from(doc.step_ms / HOUR_MS).unwrap_or_default();
     let values = doc.items.iter().enumerate().filter_map(|(k, item)| {
@@ -85,7 +86,7 @@ fn events(doc: &StatusHoursDoc) -> Moved {
             }
             Some(events) => Some(Value::Whole(events)),
             None if periods == 1 => Some(Value::None(NOT_COUNTED)),
-            // the count of the period of now comes with its second row
+            // the period of now has no row yet
             None if is_now => None,
             None => Some(Value::None(MissingWord::NotRecorded.label())),
         }

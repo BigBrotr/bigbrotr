@@ -43,7 +43,7 @@ pub struct StatusHoursDoc {
 #[schemars(transform = every_key_required)]
 pub struct StatusHour {
     /// The new events that collect wrote between the first row of this period and that of the next one; for the period of
-    /// now, up to its newest row. Null also where one of these rows is missing.
+    /// now, up to the time of the answer. Null also where one of these rows is missing.
     pub events: Option<u64>,
     /// The hours between the two rows that `events` is the difference of: fewer than those of the period when a row at one
     /// of its ends is missing, as on the day on which the installation began. Null with `events`.

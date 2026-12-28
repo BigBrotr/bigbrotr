@@ -7,9 +7,9 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    By, Change, CollectionRole, FirstCount, Headline, Health, MissingWord, Moved, Period,
-    RelayCountsDoc, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc, StatsSummaryDoc,
-    StatusDoc, SummaryItem,
+    By, Change, CollectionRole, FirstCount, Headline, Health, Last, MissingWord, Moved, Period,
+    RelayCountsDoc, RelayScope, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc,
+    StatsSummaryDoc, StatusDoc, StatusHoursDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
@@ -19,11 +19,12 @@ use bigbrotr_query::stats::{
 use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
 use super::blocks::{Notice, Source, Tile, Tiles, failed};
-use super::chart::{self, Axis, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
+use super::chart::{self, Axis, Chart, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
 use super::fmt::{self, Reading, To};
 use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
+use super::movement;
 use super::page::Page;
 use super::question;
 use super::state::{self, Lens};
@@ -52,8 +53,17 @@ pub(super) async fn home(
     let now_ms = unix_ms(std::time::SystemTime::now());
     let roles = q.collection().await?.roles;
     let collects = roles.contains(&CollectionRole::Collect);
-    let collected = RelayFilter::default();
-    let up = q.relay_counts(&collected, RelaysBy::Health, budget);
+    let only_checks = !collects && roles.contains(&CollectionRole::Census);
+    let relays = RelayFilter {
+        // with no collect the relays are those that the census checks
+        scope: if only_checks {
+            RelayScope::Known
+        } else {
+            RelayScope::Collected
+        },
+        ..RelayFilter::default()
+    };
+    let up = q.relay_counts(&relays, RelaysBy::Health, budget);
     let months = async {
         let names = [Headline::EventsMonth, Headline::AuthorsMonth];
         match collects {
@@ -68,7 +78,7 @@ pub(super) async fn home(
     let (months, first_count) = months?;
     let mut known = Known {
         collects,
-        only_imports: roles.is_empty(),
+        only_checks,
         months,
         first_count,
         ..Known::default()
@@ -88,10 +98,22 @@ pub(super) async fn home(
         known.days = known.unless_failed("The last 30 days", days);
         known.families = families.and_then(|read| known.unless_failed("Events by family", read));
     }
+    if only_checks {
+        let from = now_ms.div_euclid(fmt::DAY_MS) - DAYS;
+        let days = headlines(&visit, &[Headline::RelaysAnswered], Some(from)).await;
+        known.days = known.unless_failed("The last 30 days", days);
+    }
     if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
-        let (status, sightings) = tokio::join!(app.installation.status(), q.sightings());
-        (known.status, known.sightings) = (status.ok(), Some(sightings));
+        let hours = async {
+            let has_hours = collects && known.day().is_none();
+            has_hours
+                .then_some(app.installation.hours(Last::Day).await.ok())
+                .flatten()
+        };
+        let (status, sightings, hours) =
+            tokio::join!(app.installation.status(), q.sightings(), hours);
+        (known.status, known.sightings, known.hours) = (status.ok(), Some(sightings), hours);
         known.kinds = match q.largest_kinds(KINDS, budget).await {
             Err(ReadError::QueryTooBroad { .. }) => None,
             read => known.unless_failed("The largest kinds", read),
@@ -193,8 +215,8 @@ pub(super) fn last_month(day: &str) -> Option<String> {
 #[derive(Default)]
 struct Known {
     collects: bool,
-    /// No role asks a relay.
-    only_imports: bool,
+    /// The census runs, and no collect: what is here is of the relays alone.
+    only_checks: bool,
     up: Option<RelayCountsDoc>,
     /// The headline numbers of the last months, and of the last days; none before the first closed day.
     months: Option<StatsSummaryDoc>,
@@ -203,8 +225,10 @@ struct Known {
     days: Option<StatsSummaryDoc>,
     /// The events of the last complete month.
     families: Option<StatsEventsDoc>,
-    /// All three only while there is no complete month.
+    /// These only while there is no complete month.
     status: Option<StatusDoc>,
+    /// The new events by hour, only while no day is closed.
+    hours: Option<StatusHoursDoc>,
     sightings: Option<Sightings>,
     kinds: Option<KindsSoFar>,
     /// A notice for each block whose read failed.
@@ -268,9 +292,14 @@ impl Known {
         self.status.as_ref()?.seen.as_ref()
     }
 
-    /// The events that the record has got, from relays and imports.
+    /// The events that the record has got, from relays and imports; none where it has none.
     fn stored(&self) -> Option<u64> {
-        self.status.as_ref()?.stored
+        self.status.as_ref()?.stored.filter(|stored| *stored > 0)
+    }
+
+    /// No role asks a relay.
+    fn only_imports(&self) -> bool {
+        !self.collects && !self.only_checks
     }
 
     /// No event is stored.
@@ -303,11 +332,13 @@ struct HomePage {
     field: Html,
     tiles: Option<Html>,
     so_far: Option<SoFar>,
+    /// The new events by hour, and since when.
+    hours: Option<(Html, Html)>,
     /// The events of the last days.
     days: Option<Html>,
     /// The families of the month, and that month in words.
     families: Option<(Html, String)>,
-    changes: Vec<String>,
+    changes: Vec<Html>,
     notices: Vec<Html>,
 }
 
@@ -335,14 +366,15 @@ impl HomePage {
                 numbers.push(table);
             }
         }
-        if let (Some(status), Some(stored)) = (known.status.as_ref(), known.stored()) {
-            tiles.push(stored_tile(
-                context,
-                status,
-                stored,
-                known.sightings.as_ref(),
-            ));
-        }
+        let stored = known.status.as_ref().zip(known.stored());
+        let stored = stored.map(|(status, stored)| stored_tile(context, known, status, stored));
+        // the first number is that of what the installation does
+        let (first, later) = if known.only_checks {
+            (None, stored)
+        } else {
+            (stored, None)
+        };
+        tiles.extend(first);
         if let Some(mut tile) = known.up.as_ref().and_then(|doc| up_tile(context, doc)) {
             let answered = days(&known.of(Headline::RelaysAnswered));
             if let Some((plot, values)) = answered.filter(|(_, values)| values.len() > 1) {
@@ -364,6 +396,10 @@ impl HomePage {
             }
             tiles.push(tile);
         }
+        tiles.extend(later);
+        let by_hour = known.hours.as_ref().zip(known.seen());
+        let by_hour = by_hour.and_then(|(hours, seen)| by_hour_of(hours, seen));
+        numbers.extend(by_hour.iter().map(|(_, chart)| chart.numbers.clone()));
         let by_day = days(&known.of(Headline::EventsDay)).map(|(plot, values)| {
             let frame = Frame {
                 id: "events-day",
@@ -378,9 +414,15 @@ impl HomePage {
             .and_then(|(doc, month)| Some((ranked(context, doc, &month)?, month_said(&month))));
 
         let as_of_ms = known.up.as_ref().map_or(now_ms, |doc| doc.as_of_ms);
-        let mut json = vec!["/v1/relays/count?by=health".to_owned()];
+        let scope = if known.only_checks {
+            "&scope=known"
+        } else {
+            ""
+        };
+        let mut json = vec![format!("/v1/relays/count?by=health{scope}")];
         if known.status.is_some() && context.reader.is_ops() {
             json.push("/v1/status".to_owned());
+            json.extend(by_hour.as_ref().map(|_| "/v1/status/hours".to_owned()));
         }
         let stats = known.months.iter().chain(&known.days);
         json.extend(stats.map(summary_path));
@@ -404,9 +446,10 @@ impl HomePage {
                 Tiles { what, tiles }.into()
             }),
             so_far,
+            hours: by_hour.map(|(head, chart)| (head, chart.figure)),
             days: by_day.map(|chart| chart.figure),
             families,
-            changes: sentences(changes),
+            changes: sentences(context, changes),
             notices: notice(known, now_ms)
                 .into_iter()
                 .chain(known.failed.iter().cloned())
@@ -440,8 +483,12 @@ fn method(known: &Known) -> Vec<Html> {
         none if none.is_empty() => String::new(),
         some => format!(" Not counted up to that day yet: {}.", some.join(", ")),
     };
+    let line = format!("The numbers are counted once a day, and complete to {day}.{to_come}");
+    if !known.collects {
+        return vec![fmt::said(&line)];
+    }
     let lines = [
-        format!("The numbers are counted once a day, and complete to {day}.{to_come}"),
+        line,
         "Events seen: each event counts once, in the month or the day that its author wrote in it (created_at), however \
          many relays had it."
             .to_owned(),
@@ -611,41 +658,71 @@ fn ranked(context: &Context, doc: &StatsEventsDoc, month: &str) -> Option<Html> 
 }
 
 /// The first changes that the page has a sentence for: those of a number that it does not show take no place.
-fn sentences<'a>(changes: impl Iterator<Item = &'a Change>) -> Vec<String> {
-    changes.filter_map(told).take(CHANGES).collect()
+fn sentences<'a>(context: &Context, changes: impl Iterator<Item = &'a Change>) -> Vec<Html> {
+    let told = changes.filter_map(|change| told(context, change));
+    told.take(CHANGES).collect()
 }
 
-/// A change behind the newest numbers in one sentence.
-fn told(change: &Change) -> Option<String> {
+/// A change behind the newest numbers in one sentence, which leads to the page of the number.
+fn told(context: &Context, change: &Change) -> Option<Html> {
+    #[derive(Template)]
+    #[template(
+        source = r#"{{ lead }} {% if let Some(href) = href %}<a href="{{ href }}">{{ what }}</a>{% else %}{{ what }}{% endif %}{{ rest }}"#,
+        ext = "html"
+    )]
+    struct Told {
+        lead: &'static str,
+        what: Html,
+        href: Option<String>,
+        rest: Html,
+    }
     let day = Date::parse_day(&change.start)?;
     let (year, month, _) = fmt::civil(day.days());
+    let start = change.start.get(..7)?;
     let month = fmt::month_said(year, month);
-    let count = |value: f64| fmt::count(fmt::whole(value));
     let (before, last) = (change.before.value.0, change.last.value.0);
-    let what = match (change.what, change.name) {
+    let of_month = |path: &str| context.to(path, &format!("?period=month&until={start}"));
+    let (what, href) = match (change.what, change.name) {
         (Moved::CoverageFell, _) => {
-            return Some(format!(
-                "Fewer relays gave their events of {month}: {:.1} % covered it, {:.1} % the month before.",
+            let rest = format!(
+                ": {:.1} % covered it, {:.1} % the month before.",
                 last * 100.0,
                 before * 100.0
-            ));
+            );
+            return Some(Html::of(&Told {
+                lead: "Fewer relays gave",
+                what: fmt::said(&format!("their events of {month}")),
+                href: context.to("/coverage", &format!("?month={start}")),
+                rest: fmt::said(&rest),
+            }));
         }
-        (Moved::Revised, Some(Headline::EventsMonth)) => format!("events of {month}"),
-        (Moved::Revised, Some(Headline::AuthorsMonth)) => {
-            format!("keys that signed an event in {month}")
+        (Moved::Revised, Some(Headline::EventsMonth)) => {
+            (format!("events of {month}"), of_month("/stats/events"))
         }
-        (Moved::Revised, Some(Headline::EventsDay)) => {
-            format!("events of {}", fmt::day_said(day.days()))
-        }
+        (Moved::Revised, Some(Headline::AuthorsMonth)) => (
+            format!("keys that signed an event in {month}"),
+            of_month("/stats/authors"),
+        ),
+        (Moved::Revised, Some(Headline::EventsDay)) => (
+            format!("events of {}", fmt::day_said(day.days())),
+            context.to("/stats/events", &format!("?until={}", change.start)),
+        ),
         // the page has no such number
         (Moved::Revised, _) => return None,
     };
     let verb = if last > before { "rose" } else { "fell" };
-    Some(format!(
-        "The {what} {verb} from {} to {} after they were first counted.",
+    let count = |value: f64| fmt::count(fmt::whole(value));
+    let rest = format!(
+        " {verb} from {} to {} after they were first counted.",
         count(before),
         count(last)
-    ))
+    );
+    Some(Html::of(&Told {
+        lead: "The",
+        what: fmt::said(&what),
+        href,
+        rest: fmt::said(&rest),
+    }))
 }
 
 /// The line under a number that is not of the network yet.
@@ -655,16 +732,38 @@ fn since(seen: &Seen, as_of_ms: i64) -> Html {
     struct Since {
         at: Html,
     }
-    let is_today = fmt::day_of(seen.since_ms) == fmt::day_of(as_of_ms);
-    let at = match is_today {
-        true => fmt::said(&format!("{} UTC", fmt::clock(seen.since_ms, To::Minute))),
-        false => fmt::instant(seen.since_ms, To::Minute),
-    };
+    let at = began(seen, as_of_ms);
     Html::of(&Since { at })
 }
 
+/// `08:33 UTC`, with the date from the second day on.
+fn began(seen: &Seen, as_of_ms: i64) -> Html {
+    let is_today = fmt::day_of(seen.since_ms) == fmt::day_of(as_of_ms);
+    match is_today {
+        true => fmt::said(&format!("{} UTC", fmt::clock(seen.since_ms, To::Minute))),
+        false => fmt::instant(seen.since_ms, To::Minute),
+    }
+}
+
+/// The new events by hour with their period in words: since the first start, or the last 24 hours. `None` before the first
+/// row of an hour.
+fn by_hour_of(doc: &StatusHoursDoc, seen: &Seen) -> Option<(Html, Chart)> {
+    #[derive(Template)]
+    #[template(
+        source = "New events by hour, {% if let Some(at) = at %}since {{ at }}{% else %}the last <span class=\"d\">24</span> hours{% endif %}",
+        ext = "html"
+    )]
+    struct ByHour {
+        at: Option<Html>,
+    }
+    doc.items.iter().find(|item| item.events.is_some())?;
+    let is_whole = doc.from_ms <= seen.since_ms;
+    let at = is_whole.then(|| began(seen, doc.as_of_ms));
+    Some((Html::of(&ByHour { at }), movement::events(doc).chart))
+}
+
 /// The events that the record has got, with the one count of their sightings and how fast they come.
-fn stored_tile(context: &Context, status: &StatusDoc, stored: u64, of: Option<&Sightings>) -> Tile {
+fn stored_tile(context: &Context, known: &Known, status: &StatusDoc, stored: u64) -> Tile {
     let collect = status.roles.collect.as_ref();
     let rate = collect
         .filter(|collect| collect.state == RoleState::Running)
@@ -672,12 +771,16 @@ fn stored_tile(context: &Context, status: &StatusDoc, stored: u64, of: Option<&S
             let rate = collect.ingest.events_per_s;
             fmt::said(&format!("{rate:.1} new events a second now"))
         });
-    let on_relays = of.and_then(|of| {
+    let on_relays = known.sightings.as_ref().and_then(|of| {
         let until = of.as_of.as_deref().map(|day| format!(" up to {day}"));
         let until = until.unwrap_or_default();
         let count = fmt::count(of.count?);
         Some(fmt::said(&format!("on relays: {count} sightings{until}")))
     });
+    let label = match status.seen {
+        None if known.only_imports() => "Events imported",
+        _ => "Events stored",
+    };
     Tile {
         href: context.to("/events", ""),
         lines: status
@@ -687,7 +790,7 @@ fn stored_tile(context: &Context, status: &StatusDoc, stored: u64, of: Option<&S
             .chain(on_relays)
             .chain(rate)
             .collect(),
-        ..Tile::of(Html::text("Events stored"), fmt::number(stored))
+        ..Tile::of(Html::text(label), fmt::number(stored))
     }
 }
 
@@ -740,8 +843,13 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
     if up + down == 0 {
         return None;
     }
+    let is_known = doc.scope == RelayScope::Known;
+    let (of_these, rest) = match is_known {
+        true => (" that the census checks", "&scope=known"),
+        false => ("", ""),
+    };
     let words = format!(
-        "of {}, {} down{}",
+        "of {}{of_these}, {} down{}",
         fmt::count(doc.total),
         fmt::count(down),
         match unknown {
@@ -750,7 +858,7 @@ fn up_tile(context: &Context, doc: &RelayCountsDoc) -> Option<Tile> {
         }
     );
     Some(Tile {
-        href: context.to("/relays", "?health=up"),
+        href: context.to("/relays", &format!("?health=up{rest}")),
         lines: vec![fmt::said(&words)],
         ..Tile::of(Html::text("Relays up, now"), fmt::number(up))
     })
@@ -766,7 +874,7 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         }
         .into()
     };
-    if known.only_imports {
+    if known.only_imports() {
         return Some(note(
             "This installation holds imported data and asks no relay",
             vec![state::words(
@@ -846,9 +954,9 @@ mod tests {
     // asks none and holds imported data. Source of truth: docs/spec/web.md#states ("Monitor only", "Import only").
     #[test]
     fn what_an_installation_with_no_collect_is() {
-        let of = |only_imports| {
+        let of = |only_imports: bool| {
             let known = Known {
-                only_imports,
+                only_checks: !only_imports,
                 ..Known::default()
             };
             notice(&known, 0).unwrap().as_str().to_owned()
@@ -862,6 +970,14 @@ mod tests {
         );
     }
 
+    /// The words of `html`, without its tags.
+    fn plain(html: &Html) -> String {
+        let parts = html.as_str().split('<');
+        parts
+            .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
+            .collect()
+    }
+
     // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is
     // none. Source of truth: the sentences written here from docs/spec/web.md#home.
     #[test]
@@ -871,7 +987,11 @@ mod tests {
             let change = json!({
                 "what": what, "name": name, "start": start, "before": shown(before), "last": shown(last),
             });
-            told(&serde_json::from_value(change).unwrap())
+            let told = told(
+                &Context::default(),
+                &serde_json::from_value(change).unwrap(),
+            )?;
+            Some(plain(&told))
         };
         assert_eq!(
             sentence(
@@ -937,11 +1057,15 @@ mod tests {
             .collect();
         changes.push(change("coverage_fell", None, "2027-05-01"));
         changes.push(change("revised", Some("events_month"), "2027-04-01"));
-        let told = sentences(changes.iter());
+        let context = Context::default();
+        let told: Vec<String> = sentences(&context, changes.iter())
+            .iter()
+            .map(plain)
+            .collect();
         assert_eq!(told.len(), 4, "{told:?}");
         assert!(told[2].starts_with("Fewer relays gave their events of May 2027"));
         assert!(told[3].starts_with("The events of April 2027"));
         let many = std::iter::repeat_n(&changes[0], 9);
-        assert_eq!(sentences(many).len(), 6);
+        assert_eq!(sentences(&context, many).len(), 6);
     }
 }
