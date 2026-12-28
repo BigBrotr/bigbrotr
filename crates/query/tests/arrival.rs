@@ -501,16 +501,17 @@ async fn a_page_of_large_events_reads_them_once() {
     let q = query(&db).await;
     let mut epoch = E0;
     let mut after = None;
-    for (n, hundreds, want) in [
+    for (byte, n, hundreds, want) in [
         (
+            "ab",
             250,
             "if(number = 120, 12000, 100)",
             vec![(99, 1), (21, 1), (1, 1), (99, 1), (30, 1)],
         ),
-        (300, "30", vec![(298, 2), (2, 1)]),
+        ("cd", 300, "30", vec![(298, 2), (2, 1)]),
     ] {
         let id =
-            format!("unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('{n:02x}', 28)))");
+            format!("unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('{byte}', 28)))");
         run(
             &db,
             &format!(
