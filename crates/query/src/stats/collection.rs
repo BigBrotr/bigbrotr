@@ -11,12 +11,12 @@ use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coverage::{HISTORY, REVISIT};
 use bigbrotr_store::lookup::{Collections, Part};
-use bigbrotr_store::periods::Of;
+use bigbrotr_store::periods::{Of, Periods};
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{first_day, next_month};
-use super::deletion_compliance::unknown;
+use super::deletions::KINDS as REQUESTS;
 use super::frame::{Closed, Reads};
 use super::place::of_relays;
 use super::relay::{NoOther, and_relay, no_other};
@@ -30,10 +30,12 @@ use crate::{Query, ReadError, Rest};
 const DAYS: u16 = 30;
 /// The table of `seen_on_no_other`, which the job of a month fills.
 const NO_OTHER: &str = "seen_only_here";
+/// The table of `removals`.
+const REMOVALS: &str = "relay_removal_month";
 /// The daily tables of the values.
 const TABLES: [&str; 5] = [
     "relay_day",
-    "relay_removal_month",
+    REMOVALS,
     "relay_first",
     "relay_list_stats",
     "restricted_served",
@@ -127,7 +129,8 @@ pub(crate) async fn collections(
             )
         }
     };
-    let removals = removals(r, relay, closed.day("relay_removal_month"), &mut all.other).await?;
+    let classed_to = closed.day(REMOVALS);
+    let removals = removals(r, relay, classed_to, &mut all.other).await?;
     match &days {
         Ok(_) => {
             all.other.events_30d = Some(0);
@@ -139,13 +142,13 @@ pub(crate) async fn collections(
     if let Err(word) = &no_other {
         all.missing.push(("seen_on_no_other", *word));
     }
-    let removals = match (removals, unknown(q, &periods)) {
+    let lacks = classed_to.and_then(|day| without_requests(q, &periods, day));
+    let removals = match (removals, lacks) {
         (Err(word), _) => {
             all.missing.push(("removals", word));
             HashMap::new()
         }
         (Ok(known), None) => known,
-        // the job classed a removal by the requests that it knew
         (Ok(known), Some(word)) => {
             all.missing.push(("removals.deleted", word));
             let other = &mut all.other.removals;
@@ -328,6 +331,20 @@ async fn removals(
         .into_iter()
         .map(|(relay, n)| (relay, object(n)))
         .collect()))
+}
+
+/// Why the removals of the last complete month at `day` have no number of `deleted`: the job classes those of a day by
+/// the requests that the record has then (docs/spec/statistics.md#not-known).
+fn without_requests(q: &Query, periods: &Periods, day: u16) -> Option<MissingWord> {
+    let month = last_month(day);
+    let mut days = first_day(month)..first_day(next_month(month));
+    days.find_map(|day| {
+        let mut kinds = REQUESTS.iter();
+        kinds.find_map(|kind| {
+            let known = periods.known_by_requests(&q.kinds, *kind, day, REMOVALS);
+            known.err()
+        })
+    })
 }
 
 /// The live events of the last complete month on `relay`, and those that came from it first; no value for a relay that

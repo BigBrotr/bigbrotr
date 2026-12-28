@@ -1084,14 +1084,23 @@ async fn facts_of_a_choice() {
         }
     }
 
-    // A relay deletes on requests that this installation did not take: then no cause is `deleted`, and the events with no
-    // cause stay. A relay that no audit compared says it too.
-    for (kind, level, word) in [
-        (5, Level::Skip, "not_collected"),
-        (62, Level::Meta, "not_measured"),
+    // The requests of one day of the month did not come, or came without their tags: the relay can have deleted on one of
+    // them, so the month has no number of `deleted`, and the events with no cause stay. A relay that no audit compared
+    // says it too. The levels of today do not matter.
+    let start = async |hours: u64, levels: &str| {
+        let row = format!(
+            "{}, 'all', '{levels}', {SINCE}",
+            NOVEMBER + 9 * DAY + hours * 3_600
+        );
+        insert(&db, "config_log", "at, provenance, levels, since", &[&row]).await;
+    };
+    let full = r#"{"default":"full"}"#;
+    for (hours, levels, word) in [
+        (0, r#"{"default":"full","62":"meta"}"#, "not_measured"),
+        (2, r#"{"default":"full","5":"skip"}"#, "not_collected"),
     ] {
-        let requests = [(Selector::Kind(Kind(kind)), level)];
-        let q = query_storing(&db, KindPolicy::new(&requests, Level::Full).unwrap()).await;
+        start(hours, levels).await;
+        start(hours + 1, full).await;
         let items = list(&q).await;
         for of in [A, C] {
             let item = value(items.iter().find(|i| i.url == of).unwrap());

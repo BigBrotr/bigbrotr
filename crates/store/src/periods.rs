@@ -339,6 +339,26 @@ impl Periods {
         }
     }
 
+    /// `known_on`, of what `table` says of the insert day `day` by the requests of `kind` that `deletion` had then,
+    /// whatever day they came on: a period before it that left one with no tags counts too, until a rebuild after a
+    /// refetch.
+    pub fn known_by_requests(
+        &self,
+        now: &KindPolicy,
+        kind: u16,
+        day: u16,
+        table: &str,
+    ) -> Result<(), MissingWord> {
+        self.known_on(now, kind, day, table)?;
+        let to = (i64::from(day) + 1) * DAY_MS;
+        let spans = self.spans.iter().filter(|span| span.from < to);
+        let writers = self.writers.iter().filter(|writer| writer.from < to);
+        match self.left(spans, writers, kind, Of::TableAt(DELETION, to)) {
+            true => Err(MissingWord::NotMeasured),
+            false => Ok(()),
+        }
+    }
+
     /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now, or can
     /// have the requests of an import that was removed: the start of its last rebuild where a writer left a request with
     /// none, or the end of the removal; 0: every count stands.
@@ -533,6 +553,60 @@ mod tests {
                 assert_eq!(known, Err(NotMeasured), "{kind}");
             }
         }
+    }
+
+    // periods::known_by_requests_of_a_day. Property: what a table says of an insert day by the requests that `deletion`
+    // had then is not known on the day at `meta` and on each day after it, until a refetch and a rebuild of `deletion`
+    // that ended before the end of the day; no day before it counts, and the days with the kind at `skip` say that. A
+    // prune to `meta` counts in the same way. Source of truth: docs/spec/statistics.md#not-known, "A number of one
+    // insert day".
+    #[test]
+    fn known_by_requests_of_a_day() {
+        use MissingWord::{NotCollected, NotMeasured};
+        let rows = vec![
+            start(FULL, at(0, 6)),
+            start(META, at(1, 12)),
+            start(FULL, at(2, 12)),
+            start(SKIP, at(4, 0)),
+            start(FULL, at(4, 1)),
+        ];
+        let days = |periods: &Periods, now: Level| {
+            let of = |day| periods.known_by_requests(&at_level(now), 7, day, "removals");
+            (D..D + 7).map(of).collect::<Vec<_>>()
+        };
+        let mut want = [
+            Ok(()),
+            Err(NotMeasured),
+            Err(NotMeasured),
+            Err(NotMeasured),
+            Err(NotCollected),
+            Err(NotMeasured),
+            Err(NotMeasured),
+        ];
+        let periods = Periods::of(rows.clone());
+        for now in [Level::Full, Level::Meta, Level::Skip] {
+            assert_eq!(days(&periods, now), want, "{now:?}");
+        }
+        // the refetch and the rebuild of the day `D + 5`: the removals of the days before it were classed without them
+        let back = Periods::of(rows).raised(raised(&[DELETION]));
+        want[5..].fill(Ok(()));
+        assert_eq!(days(&back, Level::Full), want);
+
+        let prune = row(
+            "level done",
+            r#"{"kinds":[7],"to":"meta"}"#,
+            2,
+            at(3, 2),
+            at(3, 1),
+        );
+        let pruned = Periods::of(vec![start(FULL, at(0, 0)), prune]);
+        let known = days(&pruned, Level::Full)
+            .into_iter()
+            .map(|day| day.is_ok());
+        assert_eq!(
+            known.collect::<Vec<bool>>(),
+            [true, true, true, false, false, false, false]
+        );
     }
 
     // periods::known_on_a_day. Property: a number that `cited_day` has of one insert day follows the levels of that day:
