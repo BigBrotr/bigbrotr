@@ -72,7 +72,7 @@ pub use coverage::{
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, slug, thousands,
+    METHODS, Question, Rebuilding, Source, sats, slug, thousands,
 };
 
 pub use event::{

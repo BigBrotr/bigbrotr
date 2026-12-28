@@ -234,13 +234,7 @@ async fn list_document() {
 }
 
 /// Stores a profile of `author` with this content, whose id is `id` 32 times, and puts it into `current`.
-async fn profile(
-    db: &TempDb,
-    author: [u8; 32],
-    (at, id): (u64, u8),
-    level: &str,
-    content: &str,
-) {
+async fn profile(db: &TempDb, author: [u8; 32], (at, id): (u64, u8), level: &str, content: &str) {
     let (author, id) = (hex::encode(author), hex::encode([id; 32]));
     let content = quote(content);
     for sql in [
@@ -315,10 +309,7 @@ async fn declared_names() {
 
     let walked = q.walked(ANSWER).await.unwrap()[0];
     let graph = q.out_graph(walked).await.unwrap();
-    let source = q
-        .walk_source(walked, PubKey(key(3)), ANSWER)
-        .await
-        .unwrap();
+    let source = q.walk_source(walked, PubKey(key(3)), ANSWER).await.unwrap();
     let walks = walk(graph, walked, source, 100).await.unwrap();
     let doc = q.estimated(&walks, ANSWER).await.unwrap();
     // the walks from 3 reach 1, 2 and 3 (`small`)
@@ -338,14 +329,7 @@ async fn declared_names() {
     );
     run(&db, &removed).await;
     assert_eq!(names(&q).await, (want(None), json!({})));
-    profile(
-        &db,
-        key(6),
-        (T0 + 11, 0x61),
-        "full",
-        r#"{"name":"back"}"#,
-    )
-    .await;
+    profile(&db, key(6), (T0 + 11, 0x61), "full", r#"{"name":"back"}"#).await;
     assert_eq!(names(&q).await, (want(Some("back")), json!({})));
 
     for (level, word) in [

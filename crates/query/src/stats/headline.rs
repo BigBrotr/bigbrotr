@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range};
+use super::ask::{Filter, Paging, Range, first_day};
 use super::compare::other;
 use super::cursor::Cursor;
 use super::frame::{Origin, Reads, cite, cut, links, states};
@@ -131,7 +131,7 @@ pub async fn summary(
             true => log.not_yet(r).await?.into_iter(),
             false => Vec::new().into_iter(),
         };
-        let missing = missing.filter(|(name, _)| is_named(name));
+        let missing = missing.filter(|(name, _)| is_named(name) && comes(*name, (from, to), day));
         let missing = missing.map(|(name, word)| (name.as_str().to_owned(), word));
         let missing = Missing(missing.collect());
         // The log keeps the number of its day, whatever map came later.
@@ -442,6 +442,22 @@ impl Log {
             },
         })
     }
+}
+
+/// Whether the job of the insert day `day` writes `name` for a period of `from..=to`: it writes the last one that has ended
+/// and the one before it (docs/spec/statistics.md#headline-log).
+fn comes(name: Headline, (from, to): (u16, u16), day: u16) -> bool {
+    let grain = name.grain();
+    let last = match grain {
+        Grain::Whole => return true,
+        Grain::Day => Some(day),
+        // 1970-01-01 was a Thursday, and a week begins on Monday
+        Grain::Week => before(grain, day.saturating_sub((day + 3) % 7)),
+        Grain::Month => before(grain, first_day(month_of(day))),
+    };
+    let periods = [last, last.and_then(|last| before(grain, last))];
+    let mut periods = periods.into_iter().flatten();
+    periods.any(|start| (from..=to).contains(&start))
 }
 
 /// The first day of the period before the one that begins on `start`.

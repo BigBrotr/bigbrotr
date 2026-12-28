@@ -14,7 +14,7 @@ use super::count::{Denominator, against, heads, kind_said, then_said};
 use super::kinds::{Kinds, NOTE, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -111,8 +111,8 @@ impl Asks for OnRelays {
         let counted = counted.filter(|item| item.kind == self.kinds.first());
         let counted = counted.map(|item| &*item.month);
         let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let as_of = &over_time.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let as_of = ended_by(&over_time.citation.cut.as_of, self.is_after_end());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
                 month: None,
@@ -248,13 +248,18 @@ impl OnRelays {
         }
     }
 
+    /// The count by content has a month after its end alone.
+    fn is_after_end(&self) -> bool {
+        self.ask.count_by != CountBy::SeenAtAnyTime
+    }
+
     fn periods<'a>(&self, doc: &'a ReplicationDoc) -> Periods<'a> {
         Periods {
             period: Period::Month,
             as_of: &doc.citation.cut.as_of,
             // it is by kind
             coverage: &[],
-            is_after_end: self.ask.count_by != CountBy::SeenAtAnyTime,
+            is_after_end: self.is_after_end(),
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
             none: "no event seen",

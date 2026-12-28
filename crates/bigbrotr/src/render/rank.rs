@@ -165,7 +165,10 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
             vec![vec![of_run(doc.run, &doc.as_of), format!("{end} {passes}")]],
         ),
         ("seeds", seeds),
-        ("named", vec![names.map(|name| named(name.as_ref())).collect()]),
+        (
+            "named",
+            vec![names.map(|name| named(name.as_ref())).collect()],
+        ),
         (
             "opinion",
             vec![vec![

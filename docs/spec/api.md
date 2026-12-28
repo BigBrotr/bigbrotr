@@ -290,7 +290,7 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 
 ```json
 "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
-"cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09"
+"cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 in 2026-11 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09"
 ```
 
 - `cut.as_of` is the last insert day included: the last day that is closed and whose statistics job has ended, never the current day. A request with `as_of=<insert day>` gets the rows as they were with that day as the last one included.
@@ -304,9 +304,9 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 
   | Question | Denominator slot |
   |---|---|
-  | `events`, `authors`, `author-volume`, `deletions` | `relays covered <relays_covered> of <relays_collected>` of the last month of the answer (the kind-less form), the same on every page of the walk |
-  | `replication` | `relays covered <relays_covered> of <relays_collected>` of the last month of the answer and its first kind, the same on every page of the walk |
-  | `relay` (`stats relay <url>`) | `relays covered <relays_covered> of <relays_collected>` of the last month of `seen_on_no_other`; `denominator none` in an answer whose `as_of` is before the current cut, where `seen_on_no_other` is `null` and no other part has a coverage denominator |
+  | `events`, `authors`, `author-volume`, `deletions` | `relays covered <relays_covered> of <relays_collected> in <month>` of the last month of the answer (the kind-less form), the same on every page of the walk |
+  | `replication` | `relays covered <relays_covered> of <relays_collected> in <month>` of the last month of the answer and its first kind, the same on every page of the walk |
+  | `relay` (`stats relay <url>`) | `relays covered <relays_covered> of <relays_collected> in <month>` of the last month of `seen_on_no_other`; `denominator none` in an answer whose `as_of` is before the current cut, where `seen_on_no_other` is `null` and no other part has a coverage denominator |
   | `delay`, `overlap` | `denominator none`: these questions count what was seen, with no coverage denominator |
   | the v0.8 questions, `relay-reach`, `zaps` | the `params` of the answer as `name value` pairs (`min_answers 20`; `days 30 · min_checks 5 · network clearnet`), or `params none` when `params` is `{}` |
   In place of `relays covered …` the slot is `denominator none` in an answer with no item, and when the month that it names has no denominators ([Denominators](#denominators)): history does not ask for it.
@@ -1262,7 +1262,7 @@ $ curl -s 'http://localhost:7070/v1/stats/replication?month=2026-11&kinds=1'
   "coverage": [ { "month": "2026-11", "kind": 1, "relays_covered": 1301, "relays_collected": 1482, "weighted_share": 0.93, "low_coverage": false } ],
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "kept": [],
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 in 2026-11 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
   "next": null, "plan": "stats.replication", "cost": { "rows": 66971, "ms": 195 },
   "links": { "self": "/v1/stats/replication?month=2026-11&kinds=1&as_of=2026-12-09", "methods": "/docs/methods#replication" } }
 $ curl -s 'http://localhost:7070/v1/stats/authors?period=month&since=2026-10&until=2026-11'
@@ -1299,7 +1299,7 @@ $ curl -s 'http://localhost:7070/v1/stats/deletions?month=2026-11'
   "coverage": [ { "month": "2026-11", "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false } ],
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null,
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
-  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 in 2026-11 · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
   "next": null, "plan": "stats.deletions", "cost": { "rows": 59164, "ms": 184 },
   "links": { "self": "/v1/stats/deletions?month=2026-11&as_of=2026-12-09", "methods": "/docs/methods#deletions" } }
 $ curl -s 'http://localhost:7070/v1/stats/overlap?month=2026-11&limit=1'
@@ -1426,7 +1426,7 @@ $ curl -s 'http://localhost:7070/v1/stats/summary?name=events_month&month=2026-1
 - A headline of all time (`events_total`, `authors_total`, …) has one item with `start` `null` (after a removal, the oldest month that a total of authors still covers): `first` is the oldest row of the log, `last` the newest, and `compared` and `change` are `null`.
 - `compared` is the `last` value of the period before, `change` the relative change from it to `last`, and `coverage_changed` as with `compare`; `null` when the log has no such row. `coverage` is that of the row of `last`, `null` for a value with no coverage.
 - `changes` says what moved behind the newest numbers, from the log alone, whatever the parameters: `revised`, an ended period whose `last` value differs by `revised_share` (1%, start value) or more from its value at the cut 7 days before; and `coverage_fell`, the last ended month whose share of covered relays is more than `coverage_fell_share` (5 points, start value) below that of the month before, with `before` and `last` as those shares. Newest first; `[]` when nothing passes.
-- `missing` names each headline that was asked for and that the job of the newest closed day has not counted yet, by its name: `"authors_month": "not_yet"`. It has no item then, or its `last` is of a day before `complete_to`. The job shows each number when the tables of that number are done ([statistics.md#headline-log](statistics.md#headline-log)), so the others are there. `not_collected` and `not_measured` stand for one of a role that does not run. A headline with no word and no item has no event in its last two periods; with an older `as_of` there is no word.
+- `missing` names each headline that was asked for and that the job of the newest closed day has not counted yet, by its name: `"authors_month": "not_yet"`. The log gets the last period that has ended and the one before it, so a request of other periods has no such word: nothing will come for them. It has no item then, or its `last` is of a day before `complete_to`. The job shows each number when the tables of that number are done ([statistics.md#headline-log](statistics.md#headline-log)), so the others are there. `not_collected` and `not_measured` stand for one of a role that does not run. A headline with no word and no item has no event in its last two periods; with an older `as_of` there is no word.
 - `unknown_names` has the names of the log that are no headline of this build, whatever the parameters: a newer or an older build wrote them. This build knows neither their unit nor their period, so their numbers are no items; the view `bb.headline_log` has them. `[]` for none.
 - Parameters: `name` (a list), `since`, `until`, `month` (on `start`), `as_of`, `limit`, `cursor`, `format=csv`. With `as_of` the answer is the log up to that insert day: every day from the first row to the newest one can be asked, because the log is a record and not a rebuilt table; another day is `422 cut-not-kept`. `complete_to` is the day of the newest row. A start or an end leaves out the headlines of all time, which have no period. An empty log gives `items` `[]`; before the first closed day the answer is `503 statistics-unavailable`, as for every question.
 

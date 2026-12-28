@@ -94,6 +94,7 @@ struct Shown {
     ext = "html"
 )]
 struct Numbers {
+    /// The newest first, which stays in sight in a narrow box.
     months: Vec<Html>,
     /// In place of a month that the log, or this page of it, does not have.
     silent: Html,
@@ -207,7 +208,7 @@ impl Asks for Summary {
             numbers: numbers.into_iter().collect(),
             parts: vec![Block {
                 id: "months",
-                head: "Each month, as it was shown last and first".to_owned(),
+                head: "Each month, the newest first, as it was shown last and first".to_owned(),
                 body: Body::Html(table),
                 is_wide: true,
             }],
@@ -295,12 +296,14 @@ impl Summary {
                 line,
                 cells: items
                     .into_iter()
+                    .rev()
                     .map(|item| Some(shown(context, item?)))
                     .collect(),
             });
         let table = Numbers {
             months: months
                 .iter()
+                .rev()
                 .map(|month| {
                     let (year, month, _) = fmt::civil(*month);
                     fmt::said(&fmt::month_said(year, month))

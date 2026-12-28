@@ -5,6 +5,7 @@
 
 mod author_volume;
 mod authors;
+mod cited;
 mod count;
 mod delay;
 mod deletions;
@@ -17,6 +18,7 @@ mod periods;
 mod replication;
 mod summary;
 mod table;
+mod zaps;
 
 use std::time::SystemTime;
 
@@ -64,7 +66,9 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<author_volume::Volume>(pages);
     let pages = of::<replication::OnRelays>(pages);
     let pages = of::<delay::Delays>(pages);
-    of::<deletions::Requests>(pages)
+    let pages = of::<deletions::Requests>(pages);
+    let pages = of::<zaps::Amounts>(pages);
+    of::<cited::Cited>(pages)
 }
 
 fn of<Q: Asks>(pages: Pages) -> Pages {
@@ -615,6 +619,16 @@ fn related(name: &str) -> &'static [Go] {
             Go::Question("deletion_compliance"),
             Go::Question("no_holder_left"),
             Go::Question("events"),
+        ],
+        "zaps" => &[
+            Go::Question("cited"),
+            Go::Question("authors"),
+            Go::Question("events"),
+        ],
+        "cited" => &[
+            Go::Question("zaps"),
+            Go::Question("events"),
+            Go::Page("/rank", "Which keys do the seeds trust?"),
         ],
         _ => &[],
     }

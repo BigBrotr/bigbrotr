@@ -138,6 +138,23 @@ pub(super) fn draw(
         paths,
     });
 
+    for (i, points) in points.iter().enumerate() {
+        for run in points.chunk_by(|a, b| a.k + 1 == b.k) {
+            // the last value has its own dot
+            if let [p] = run
+                && !ends.iter().any(|(of, last, ..)| *of == i && last.k == p.k)
+            {
+                drawing.marks.push(Mark::Dot {
+                    x: Pc(centre(p.k, n)),
+                    y: Px(scale.y(p.v)),
+                    radius: Px(2.5),
+                    class: colour(i, many),
+                    is_ring: false,
+                });
+            }
+        }
+    }
+
     let places: Vec<f64> = ends.iter().map(|(_, last, ..)| scale.y(last.v)).collect();
     let places = spread(&places, 16.0, TOP, scale.floor() + 6.0);
     for ((i, last, words, label), place) in ends.iter().zip(places) {
@@ -234,8 +251,8 @@ fn end_label(
         .unwrap_or_else(|| label(3, false))
 }
 
-/// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point goes to
-/// itself, which the round cap of the stylesheet draws as a dot.
+/// The path of a line: one piece for each run of neighbours. `area`: closed along the axis. A run of one point has none: it
+/// is a dot.
 fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
     let piece = |run: &[Point]| {
         let mut places: Vec<(f64, f64)> = run
@@ -247,8 +264,6 @@ fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
             if area {
                 places.insert(0, (first.0, FIELD));
                 places.push((last.0, FIELD));
-            } else if run.len() == 1 {
-                places.push(last);
             }
         }
         let places: Vec<String> = places
@@ -257,7 +272,8 @@ fn path(points: &[Point], n: usize, top: f64, area: bool) -> String {
             .collect();
         format!("M{}{}", places.join(" L"), if area { "Z" } else { "" })
     };
-    let pieces: Vec<String> = points.chunk_by(|a, b| a.k + 1 == b.k).map(piece).collect();
+    let runs = points.chunk_by(|a, b| a.k + 1 == b.k);
+    let pieces: Vec<String> = runs.filter(|run| run.len() > 1).map(piece).collect();
     pieces.join(" ")
 }
 

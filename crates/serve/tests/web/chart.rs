@@ -556,6 +556,12 @@ fn table_twin_equals_marks() {
             .unwrap();
         let ring = marks.iter().find(|m| m.class.contains("band-out"));
         let ring = ring.unwrap();
+        // the day alone between two gaps is a dot, wider than the line
+        let dots = marks.iter().filter(|m| m.class.starts_with("mk"));
+        let dots: Vec<&Mark> = dots.filter(|m| !m.class.contains("band-out")).collect();
+        let [alone] = dots[..] else {
+            panic!("{form}: {dots:?}")
+        };
         let unit = (floor - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
         let plot = 2.0 * line[0].0 * n;
         let mut points = line.iter();
@@ -564,13 +570,11 @@ fn table_twin_equals_marks() {
             let value = number(&row[1]);
             let (x, y) = match row[2].as_str() {
                 "low coverage" => (f64::midpoint(low.at[0].0, low.at[1].0), low.at[0].1),
+                "" if (k - 4.0).abs() < 0.5 => alone.at[0],
                 "" => *points.next().unwrap(),
                 // the day that runs is a ring beside the line
                 _ => ring.at[0],
             };
-            if (k - 4.0).abs() < 0.5 {
-                points.next(); // a day alone between two gaps goes to itself
-            }
             assert!(near(x, (k + 0.5) / n * plot, 0.02), "{form} {row:?}: {x}");
             assert!(near(floor - y, value * unit, 0.02), "{form} {row:?}: {y}");
         }
@@ -1188,6 +1192,17 @@ fn gap_is_hatched() {
         .iter()
         .filter(|t| t.is("note") && t.text == "not recorded");
     assert_eq!(over.count(), 2);
+
+    // the label of the last value ends before the hatch of the period after it
+    let mut late = whole(&[70.0, 80.0, 90.0, 10_100.0]);
+    late.push(Value::None("not yet"));
+    let found = tags(columns(&frame("n"), &days(20_785), &late).as_str());
+    let hatch = marks(&found, "chart-w", 720.0);
+    let hatch = hatch.iter().find(|m| m.class == "hatchbox").unwrap();
+    let labels = texts(&found, "chart-w", 720.0);
+    let label = labels.iter().find(|(.., text)| text.starts_with("10,100"));
+    let (_, end, text) = label.unwrap();
+    assert!(*end <= hatch.at[0].0 + 0.5, "{text}: {end} over {hatch:?}");
 
     let months = Plot {
         x: Axis::Months {
@@ -1860,8 +1875,7 @@ fn odd_values_are_named() {
         .iter()
         .find(|m| m.class.starts_with("mk") || m.class == "mk")
         .unwrap();
-    let piece = one.iter().find(|m| m.class.starts_with("line")).unwrap();
-    assert!(near(dot.at[0].0, piece.at[0].0, 0.02) && near(dot.at[0].1, piece.at[0].1, 0.02));
+    assert!(one.iter().all(|m| !m.class.starts_with("line")), "{one:?}");
     assert!(dot.at[0].1 > TOP && dot.at[0].1 < TOP + 150.0);
 
     let equal = marks(&line(whole(&[7.0; 5])), "chart-w", 720.0);

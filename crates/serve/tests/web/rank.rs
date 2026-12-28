@@ -1,0 +1,328 @@
+//! `/rank` (docs/spec/web.md#rank): no position without the run over it, each name as text beside its key, and one sentence in
+//! the place of a ranking that is not there. Over a socket.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::{AccessMode, thousands};
+use bigbrotr_core::nip19::{Input, encode};
+use bigbrotr_query::meta::About;
+use bigbrotr_serve::http::App;
+use bigbrotr_serve::{http, web};
+use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
+use serde_json::Value;
+
+use crate::common::{HOUR, OPS, access, asked, get, installation, query, start, visitor};
+use crate::markup::{Tag, tags, within};
+use crate::questions::{links, rows, words};
+use crate::recorded::world_with;
+use crate::story::story;
+use crate::world::ch;
+
+const WIDE: u64 = 1 << 26;
+/// The name that the author of the story gives itself.
+const NAME: &str = "<b>mara</b> \u{202e}aram";
+
+/// The key `n`; 0 is the author of the story.
+fn key(n: u16) -> [u8; 32] {
+    let mut key = [0x11; 32];
+    if n > 0 {
+        key[..2].copy_from_slice(&n.to_be_bytes());
+    }
+    key
+}
+
+fn npub(n: u16) -> String {
+    encode(&Input::Author(PubKey(key(n))))
+}
+
+/// `n` keys with the author as the seed: it follows every other one, and each of them the next.
+fn ranking(run: u32, n: u16) -> Ranking {
+    let keys = (0..n).map(|i| Ranked {
+        pubkey: key(i),
+        score: 1.0 / (f64::from(i) + 2.0) / 4.0,
+        rank: u8::try_from(100_u16.saturating_sub(i * 3)).unwrap(),
+    });
+    let spokes = (1..n).map(|i| (key(0), key(i)));
+    let rim = (1..n - 1).map(|i| (key(i), key(i + 1)));
+    Ranking::of(run, keys.collect(), spokes.chain(rim).collect())
+}
+
+/// A public serve with seeds and `bound` bytes for the walks. Its installation is as `change` leaves it.
+async fn serve(db: &TempDb, bound: u64, change: impl Fn(&mut About)) -> SocketAddr {
+    let operator = Box::pin(query(db, &db.reader().await)).await.ranking(true);
+    let anonymous = Box::pin(query(db, &visitor(db).await)).await.ranking(true);
+    let mut installation = Box::pin(installation(&db.postgres_url())).await;
+    installation.about.access_mode = AccessMode::Public;
+    change(&mut installation.about);
+    let app = App::public(access(), operator, anonymous, installation);
+    let app = Arc::new(app.limited(HOUR).walking(bound));
+    start(app, http::api(), web::with_api(web::pages())).await
+}
+
+async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
+    let answer = asked(addr, target, OPS).await;
+    assert_eq!(answer.status, 200, "{target}: {}", answer.text());
+    let bytes = answer.text().len();
+    assert!(bytes < 100_000, "{target}: {bytes} bytes");
+    tags(answer.text())
+}
+
+fn main(page: &[Tag]) -> String {
+    words(within(page, "main"))
+}
+
+/// The document that the page names.
+async fn document(addr: SocketAddr, page: &[Tag]) -> Value {
+    let cite = links(within(page, "cite"));
+    let json = cite
+        .into_iter()
+        .find(|href| href.starts_with("/v1/rank"))
+        .unwrap();
+    asked(addr, json, OPS).await.ok()
+}
+
+/// The rows of the page are the items of `doc`: the key short, the name as text, the score with three figures.
+fn has_items(page: &[Tag], doc: &Value) {
+    let shown = rows(page, "keys");
+    let items = doc["items"].as_array().unwrap();
+    assert_eq!(shown.len(), items.len());
+    for (row, item) in shown.iter().zip(items) {
+        let n = |field: &str| thousands(item[field].as_u64().unwrap());
+        assert_eq!(row[..2], [n("position"), n("rank")], "{item}");
+        let hex = item["pubkey"].as_str().unwrap();
+        let npub = encode(&Input::Author(PubKey(
+            hex::decode(hex).unwrap().try_into().unwrap(),
+        )));
+        let (head, tail) = row[2].split_once('…').unwrap();
+        assert!(npub.starts_with(head) && npub.ends_with(tail), "{row:?}");
+        let name = item["name"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('\u{202e}', "\\u{202e}");
+        assert_eq!(row[3], name, "{item}");
+        assert_eq!(
+            row[4],
+            format!("{:.2e}", item["score"].as_f64().unwrap()),
+            "{item}"
+        );
+        if !item["followers"].is_null() {
+            assert_eq!(row[5], n("followers"), "{item}");
+        }
+    }
+}
+
+// Property (`web::rank_page`): for a visitor and for a token the run stands before the keys: its cut, its seeds with their
+// names, its graph, and the sentence that it is an opinion; then the keys of the document by position, each with the key and the
+// name that its holder gives it, as text that does nothing; a key with no profile has the key alone. Every link answers. Source
+// of truth: the document that the page names, over the same socket, and docs/spec/web.md#rank.
+#[tokio::test]
+async fn the_run_stands_over_its_keys() {
+    let db = story(NAME, "text").await;
+    ranking(412, 60).write(&db).await;
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let own = page(addr, "/rank").await;
+    let doc = document(addr, &own).await;
+    has_items(&own, &doc);
+    assert_eq!(rows(&own, "keys").len(), 50);
+    assert_eq!(doc["items"][0]["name"], NAME);
+    assert!(
+        own.iter()
+            .all(|tag| tag.name != "b" || !tag.text.contains("mara"))
+    );
+    let visitor = get(addr, "/rank").await;
+    let visitor = tags(visitor.text());
+    assert_eq!(rows(&visitor, "keys"), rows(&own, "keys"));
+
+    let text = main(&own);
+    let n = |field: &str| thousands(doc[field].as_u64().unwrap());
+    let mut from = 0;
+    for part in [
+        "Ranking".to_owned(),
+        "It is an opinion of the seeds.".to_owned(),
+        "Run 412counted to 2026-12-09".to_owned(),
+        format!("seed{} <b>mara</b> \\u{{202e}}aram", npub(0)),
+        format!(
+            "keys in the graph{}{} with a stored follow list, {} that follow nobody",
+            n("nodes"),
+            n("listed"),
+            n("dangling")
+        ),
+        format!("follows{}", n("edges")),
+        "over a key at random".to_owned(),
+        doc["seeds_hash"].as_str().unwrap().to_owned(),
+        "Keys by position".to_owned(),
+        "The place of one key".to_owned(),
+        "The ranking from another key".to_owned(),
+    ] {
+        let at = text[from..].find(&part);
+        from += at.unwrap_or_else(|| panic!("{part}, after {from}: {text}")) + part.len();
+    }
+    assert!(!text.contains("NIP-85 assertions"), "{text}");
+    let ways: Vec<String> = links(within(&own, "main"))
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for href in &ways {
+        let answer = asked(addr, href.split('#').next().unwrap(), OPS).await;
+        assert_eq!(answer.status, 200, "{href}: {}", answer.text());
+    }
+    let next = ways.iter().find(|href| href.contains("cursor=")).unwrap();
+    let last = page(addr, next).await;
+    has_items(&last, &document(addr, &last).await);
+    assert_eq!(rows(&last, "keys").len(), 10);
+    let most = page(addr, "/rank?min_rank=90").await;
+    has_items(&most, &document(addr, &most).await);
+    assert_eq!(rows(&most, "keys").len(), 4);
+
+    let one = page(addr, &format!("/rank?pubkey={}", npub(7))).await;
+    has_items(&one, &document(addr, &one).await);
+    assert_eq!(rows(&one, "keys")[0][0], "8");
+    let gone = page(addr, &format!("/rank?pubkey={}", npub(999))).await;
+    let text = main(&gone);
+    assert!(
+        text.contains("not in the graph of run 412") && text.contains("Keys by position"),
+        "{text}"
+    );
+    let wrong = asked(addr, "/rank?pubkey=mara", OPS).await;
+    assert_eq!(wrong.status, 400);
+    assert!(wrong.text().contains("The place of one key"));
+    // a form sends its empty field
+    let empty = asked(addr, "/rank?pubkey=", OPS).await;
+    assert_eq!(
+        (empty.status, empty.header("location")),
+        (303, Some("/rank"))
+    );
+}
+
+// Property (`web::rank_page`): with NIP-85 on, the page has the service key of the run, where the assertions go, and their
+// number, which is that of the keys over the floor. Source of truth: docs/spec/web.md#rank and docs/spec/nip85.md#signing.
+#[tokio::test]
+async fn a_served_ranking_names_its_service_key() {
+    let db = world_with(&[]).await;
+    ranking(412, 20).write(&db).await;
+    let service = format!(
+        "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, now64(3) AS ended) FROM rank_runs"
+    );
+    ch(&db, &service).await;
+    for ((served, pushed), words) in [
+        ((true, false), "where they goserved"),
+        (
+            (true, true),
+            "where they goserved, and pushed to other relays",
+        ),
+        ((false, true), "where they gopushed to other relays"),
+    ] {
+        let addr = serve(&db, WIDE, |about| {
+            (about.nip85, about.nip85_served, about.nip85_relays) = (true, served, pushed);
+        })
+        .await;
+        let page = page(addr, "/rank").await;
+        let doc = document(addr, &page).await;
+        let text = main(&page);
+        for part in [
+            words.to_owned(),
+            doc["service_key"].as_str().unwrap().to_owned(),
+            format!("stored assertions{}", doc["floor"]),
+        ] {
+            assert!(text.contains(&part), "{part}: {text}");
+        }
+    }
+}
+
+// Property (`web::rank_from_field`): the ranking from another key has the items of its document, says that it is an estimate and
+// of how many walks, and names the run of its graph; a key outside the graph says so over the ranking of the seeds, and a key
+// that cannot be read is written back. Source of truth: the document of `/v1/rank?from=`, and docs/spec/web.md#rank.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_key_has_an_estimate() {
+    let db = story(NAME, "text").await;
+    ranking(412, 20).write(&db).await;
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let own = page(addr, &format!("/rank?from={}", npub(0))).await;
+    has_items(&own, &document(addr, &own).await);
+    let text = main(&own);
+    for part in [
+        "estimate by 1,000,000 walks",
+        "over the graph of run 412: 20 keys",
+        "the ranking of the seeds",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("Keys by position"), "{text}");
+    let gone = page(addr, &format!("/rank?from={}", npub(999))).await;
+    let text = main(&gone);
+    assert!(
+        text.contains("not in the graph of run 412") && text.contains("Keys by position"),
+        "{text}"
+    );
+    for wrong in [
+        "/rank?from=abc",
+        &format!("/rank?from={}&min_rank=5", npub(0)),
+    ] {
+        let answer = asked(addr, wrong, OPS).await;
+        assert_eq!(answer.status, 400, "{wrong}");
+        assert!(
+            answer.text().contains("The ranking from another key"),
+            "{wrong}"
+        );
+    }
+}
+
+// Property (`web::rank_page`): with no ranking one notice says why, with what to do, and there is no table and no position: no
+// seeds, no run yet, a last run that did not converge, and a graph over the bound with its counts, its need and the bound.
+// Source of truth: docs/spec/web.md#rank and #states.
+#[tokio::test]
+async fn no_ranking_says_why() {
+    let db = world_with(&[]).await;
+    let none = crate::questions::open(&db).await;
+    let addr = serve(&db, WIDE, |_| {}).await;
+    let says = async |addr, target: &str, parts: &[&str]| {
+        let page = page(addr, target).await;
+        let text = main(&page);
+        for part in parts {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(rows(&page, "main").is_empty(), "{text}");
+        assert!(
+            !text.contains("Keys by position") && !text.contains("The place of one key"),
+            "{text}"
+        );
+    };
+    says(
+        none,
+        "/rank",
+        &[
+            "No ranking",
+            "no ranking: set [rank] seeds, for example your own key",
+            "Ways forward:",
+        ],
+    )
+    .await;
+    says(addr, "/rank", &["No ranking can be given yet"]).await;
+    let failed = Ranking {
+        converged: false,
+        ..ranking(3, 20)
+    };
+    failed.write(&db).await;
+    let parts = [
+        "No ranking can be given yet",
+        "The last run: 3, of the insert day 2026-12-09",
+        "41 passes, not converged",
+    ];
+    says(addr, "/rank", &parts).await;
+
+    ranking(4, 20).write(&db).await;
+    let small = serve(&db, 100, |_| {}).await;
+    let from = format!("/rank?from={}", npub(0));
+    let parts = [
+        "The follow graph is over the memory bound",
+        "keys20",
+        "follows37",
+        "need552 B",
+        "bound100 B",
+        "larger memory",
+    ];
+    says(small, &from, &parts).await;
+}

@@ -88,9 +88,17 @@ pub(super) fn label_last(
     narrow: bool,
     (k, v, label): Last,
 ) {
-    // before a gap it stands over its own column: beside the plot it would name the hatch
-    let over =
-        !narrow && k + 1 < n && drawing.beside(Pc(centre(k, n)), scale.y(v) - 4.0, "halo", &label);
+    // before a gap it stands over its own column and those before it: beside the plot, or over the hatch, it would name that
+    let over = !narrow
+        && k + 1 < n
+        && drawing.write_if_free(Text {
+            x: Pc(index(k + 1) / index(n)),
+            dx: Px(0.0),
+            y: Px(scale.y(v) - 4.0),
+            anchor: Anchor::End,
+            class: "halo",
+            parts: label.clone(),
+        });
     let (dx, y, anchor) = if narrow {
         (-1.0, top - 8.0, Anchor::End)
     } else {

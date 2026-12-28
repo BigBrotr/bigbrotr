@@ -65,6 +65,11 @@ async fn no_chart_reads_raw_events() {
         ("/stats/replication?compare=previous", 26),
         ("/stats/delay", 10),
         ("/stats/deletions?compare=previous", 20),
+        ("/stats/zaps", 0),
+        ("/stats/zaps?target_type=p", 0),
+        // the event of each row is read by its key, from the table of the events
+        ("/stats/cited", 0),
+        ("/rank", 0),
         (author.as_str(), 11),
         (document.as_str(), 7),
         (latest.as_str(), 4),

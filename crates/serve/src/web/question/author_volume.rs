@@ -13,7 +13,7 @@ use super::count::{
 use super::kinds::{Kinds, NOTE, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, Point, State};
+use super::periods::{Periods, Point, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -125,8 +125,8 @@ impl Asks for Volume {
         let counted = counted.filter(|item| item.group.kind == kind);
         let counted = counted.map(|item| &*item.month);
         let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let as_of = &over_time.complete.complete_to;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let as_of = ended_by(&over_time.complete.complete_to, true);
+        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
                 month: None,
