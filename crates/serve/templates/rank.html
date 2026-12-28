@@ -13,7 +13,7 @@
 {%- endif %}
 {%- if let Some(run) = run %}
 {%- let doc = run.doc %}
-<p class="say">{{ OPINION }}</p>
+<p class="say">{{ OPINION[0] }}{{ page.context.kind_link(FOLLOWS) }}{{ OPINION[1] }}</p>
 <section class="block" id="run" aria-labelledby="h-run">
   <div class="head"><h2 id="h-run">Run {{ fmt::number(doc.run) }}</h2><span class="aside">counted to <span class="d nowrap">{{ doc.as_of }}</span></span></div>
   <dl class="facts"><dt>{% if doc.seeds.len() == 1 %}seed{% else %}{{ fmt::number(doc.seeds.len()) }} seeds{% endif %}</dt><dd><ul>

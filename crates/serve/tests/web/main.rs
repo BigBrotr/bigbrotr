@@ -18,6 +18,7 @@ mod frame;
 mod go;
 mod home;
 mod installation;
+mod kinds;
 mod links;
 mod map;
 mod markup;

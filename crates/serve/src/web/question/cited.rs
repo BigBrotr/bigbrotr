@@ -76,7 +76,8 @@ struct Row {
 
 struct Stored {
     author: Option<Person>,
-    kind: u16,
+    /// The way to its page.
+    kind: Html,
     kind_name: &'static str,
     content: Content,
     marks: Vec<&'static str>,
@@ -199,7 +200,7 @@ impl Asks for Cited {
         question.parts.push(Block {
             id: "events",
             head: format!("The most cited events of {}", said(as_of)),
-            body: Body::Html(list(items())),
+            body: Body::Html(list(context, items())),
             is_wide: true,
         });
         (question, counted)
@@ -236,7 +237,7 @@ fn not_here(missing: &Missing) -> Option<Html> {
     (!of.is_empty()).then(|| Html::text(&format!("Not here: {}.", of.join(", "))))
 }
 
-fn list<'a>(items: impl Iterator<Item = &'a CitedEvent> + Clone) -> Html {
+fn list<'a>(context: &Context, items: impl Iterator<Item = &'a CitedEvent> + Clone) -> Html {
     let has = |(_, _, count): &&Column| items.clone().any(|item| count(item).is_some());
     let columns: Vec<&Column> = COLUMNS.iter().filter(has).collect();
     let row = |item: &CitedEvent| Row {
@@ -250,7 +251,7 @@ fn list<'a>(items: impl Iterator<Item = &'a CitedEvent> + Clone) -> Html {
         id: item.id.clone(),
         stored: item.event.as_ref().map(|event| Stored {
             author: Person::of(&event.pubkey, None),
-            kind: event.kind,
+            kind: context.kind_link(event.kind),
             kind_name: Kind(event.kind).name(),
             content: content(event, item.marks.as_ref(), LINE),
             marks: item.marks.as_ref().map(marks).unwrap_or_default(),

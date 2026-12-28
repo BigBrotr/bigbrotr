@@ -37,8 +37,12 @@ const SEEDS: usize = 20;
 /// The parameters of another page of the keys.
 const PAGED: [&str; 3] = ["cursor", "limit", "from"];
 
-const OPINION: &str = "Personalized PageRank over the kind 3 follows that this installation stored, from the point of view of \
-                       these seeds. It is an opinion of the seeds.";
+const FOLLOWS: u16 = 3;
+/// What stands before and after the kind of the follows.
+const OPINION: [&str; 2] = [
+    "Personalized PageRank over the kind ",
+    " follows that this installation stored, from the point of view of these seeds. It is an opinion of the seeds.",
+];
 const HOW: [&str; 5] = [
     "Each key gives its weight in equal parts to the keys that it follows, and a part of every weight goes back to the seeds. \
      So a key stands high when keys that are close to the seeds follow it.",
@@ -235,7 +239,7 @@ impl RankPage {
                 method: HOW.map(fmt::said).into(),
                 share: Some(Share {
                     path: PATH.to_owned(),
-                    description: OPINION.to_owned(),
+                    description: OPINION.join(&FOLLOWS.to_string()),
                 }),
                 ..base
             },

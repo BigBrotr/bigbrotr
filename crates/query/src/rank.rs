@@ -573,8 +573,10 @@ impl Query {
         } else {
             ""
         };
+        // Not up to a position: that of an author who was removed can have no key any more (docs/spec/data.md#stays-removed).
+        let rows = limit.saturating_add(1 + u32::from(after.is_some()));
         let sql = format!(
-            "{KEY} WHERE run = {}{part} AND position BETWEEN {from} AND {to} AND rank >= {least} ORDER BY position",
+            "{KEY} WHERE run = {}{part} AND position >= {from} AND rank >= {least} ORDER BY position LIMIT {rows}",
             run.run
         );
         let found: Result<Vec<Key>, LookupError> =

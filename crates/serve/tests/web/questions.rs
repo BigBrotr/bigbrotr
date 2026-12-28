@@ -127,7 +127,7 @@ fn note_of(doc: &Value, month: &str) -> &'static str {
     }
 }
 
-fn count(n: &Value) -> String {
+pub(crate) fn count(n: &Value) -> String {
     thousands(n.as_u64().unwrap())
 }
 

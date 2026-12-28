@@ -147,7 +147,7 @@ async fn look_up(job: Job<'_>, session: &Session, d: u16) -> Result<(), Error> {
         return Err(waits());
     }
     session.prove().await?;
-    place::attach(job.store, next).await?;
+    place::attach(job.store, next, d.into()).await?;
     let looked = Looked {
         day: d,
         removal: removal.or(removed).unwrap_or(0),

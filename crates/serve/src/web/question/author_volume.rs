@@ -190,7 +190,7 @@ impl Asks for Volume {
             answer: self.answer(doc, read.month.as_ref()),
             nothing: Some((
                 format!("No {} seen", self.what(0)),
-                Self::periods(doc, &read.counted_to).why_none(&self.own, Some(kind), span),
+                Self::counted(doc, &read.counted_to).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
             how: HOW
@@ -214,15 +214,23 @@ impl Asks for Volume {
 }
 
 impl Volume {
-    fn periods<'a>(doc: &'a AuthorVolumeDoc, as_of: &'a str) -> Periods<'a> {
+    pub(super) fn periods(doc: &AuthorVolumeDoc) -> Periods<'_> {
         Periods {
             period: Period::Month,
-            as_of,
+            as_of: &doc.complete.complete_to,
             coverage: &doc.coverage,
             is_after_end: true,
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
             none: "no key seen",
+        }
+    }
+
+    /// `periods` up to the last month that is counted.
+    fn counted<'a>(doc: &'a AuthorVolumeDoc, counted_to: &'a str) -> Periods<'a> {
+        Periods {
+            as_of: counted_to,
+            ..Self::periods(doc)
         }
     }
 
@@ -240,7 +248,7 @@ impl Volume {
         doc: &'a AuthorVolumeDoc,
         counted_to: &'a str,
     ) -> (OverTime<'a>, Option<String>) {
-        let periods = Self::periods(doc, counted_to);
+        let periods = Self::counted(doc, counted_to);
         let items = || doc.items.iter().flatten();
         let starts = items().map(|item| &*item.month);
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts);
@@ -283,7 +291,7 @@ impl Volume {
         let own = own.filter(|item| item.group.kind == Some(kind));
         let points: Vec<Point> = own
             .filter_map(|item| {
-                let periods = Self::periods(doc, &doc.complete.complete_to);
+                let periods = Self::periods(doc);
                 periods.point(&format!("{}-01", item.month), item.numbers.authors)
             })
             .collect();
@@ -291,7 +299,7 @@ impl Volume {
             month: &of.month,
             now: of.total.as_ref().map(|total| self.now(total)),
             state: of.total.as_ref().map_or(State::Whole, |total| {
-                Self::periods(total, &total.complete.complete_to).state_of_month(&of.month)
+                Self::periods(total).state_of_month(&of.month)
             }),
         });
         let item = of.and_then(|of| self.item(of.total.as_ref().ok()?));
@@ -370,10 +378,12 @@ impl Volume {
         let items = parts.items.as_ref().filter(|items| !items.is_empty())?;
         let row = |item: &AuthorVolume| {
             let n = &item.numbers;
+            let mut keys = Cell::from(fmt::number(n.authors));
             let name = match (item.group.kind, item.group.family, &item.group.nip) {
                 (Some(kind), ..) => {
                     let href = own.to(&["cursor"], &[("kinds", &kind.to_string())]);
-                    Cell::name(&kind_said(kind), Some(href))
+                    keys = Cell::counted(fmt::number(n.authors), href);
+                    Cell::name(&kind_said(kind), context.kind(kind))
                 }
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];
@@ -387,14 +397,14 @@ impl Volume {
                 (None, None, None) => Cell::name("every kind", None),
             };
             let numbers = [
-                fmt::number(n.authors),
                 fmt::number(n.events),
                 fmt::number(n.in_no_other),
                 fmt::share(n.top10_share),
                 fmt::share(n.top100_share),
                 fmt::share(n.top1000_share),
             ];
-            [name].into_iter().chain(numbers.map(Cell::from)).collect()
+            let first = [name, keys].into_iter();
+            first.chain(numbers.map(Cell::from)).collect()
         };
         let table = Table {
             what: "The keys and the events of each kind, NIP or family",
