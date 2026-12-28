@@ -120,7 +120,7 @@ curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/events?limit
 | 400 | `invalid-filter` | reads `errors`: one line for each field that is wrong |
 | 401 | `token-required` | sends a token |
 | 403 | `token-scope` | the status and the configuration need a token made with `--ops` |
-| 404 | `not-found` | it is not here, and the search for it was complete |
+| 404 | `not-found` | it is not here, and the search for it was complete. Without a token it can also be of a kind that only a token opens |
 | 422 | `query-too-broad` | asks for less: `fits` has the oldest `since` that works, when the estimate knows one |
 | 429 | `rate-limited` | waits for `retry_after_s` |
 | 503 | `busy`, `index-incomplete`, `statistics-unavailable` | waits for `retry_after_s` |

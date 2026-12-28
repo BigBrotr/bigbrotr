@@ -1,7 +1,8 @@
 # What this installation sends and serves
 
 Everything that leaves your host, and everything that others can read on it, with the setting that turns it on. Nothing else
-leaves but the DNS questions for these hosts. There is no telemetry: this project never hears of your installation.
+leaves but DNS questions: for these hosts, and for the name of a part that is stopped, as `postgres`. There is no telemetry: this
+project never hears of your installation.
 
 For your own file `./bigbrotr config check` says under `exposed` what others can read, and what is published.
 

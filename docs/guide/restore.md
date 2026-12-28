@@ -24,6 +24,8 @@ docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/big
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init --restore file:///mnt/usb/bigbrotr-backups
 ```
 
+A file of `key_file` whose name does not end with `_key` needs a line of its own.
+
 When you are root on this host, type `chown -R 65532:65532 .` now, and [the same for each file](setup.md#root) that you
 add to `secrets/`.
 

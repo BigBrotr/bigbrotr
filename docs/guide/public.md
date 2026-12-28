@@ -41,12 +41,14 @@ and gets the certificate by itself.
 sed -i 's|^# BIGBROTR_DOMAIN=.*|BIGBROTR_DOMAIN=bigbrotr.example.org|; s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=proxy|' .env
 ```
 
+This replaces the whole line `COMPOSE_PROFILES`. When you have the [graphs](operate.md#graphs) on, write `proxy,observe` there.
+
 **2. Choose who reads.** With no change, only people with a token. To let everybody read, set two keys under `[serve]` in
 `bigbrotr.toml`. `url` is the address for Nostr clients, with your own name in it:
 
 <!-- test: run:install -->
 ```sh
-sed -i 's|^# access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbrotr.example.org/relay"|' bigbrotr.toml
+sed -i 's|^#* *access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbrotr.example.org/relay"|' bigbrotr.toml
 ./bigbrotr config check
 ```
 
@@ -65,7 +67,8 @@ there is `./bigbrotr prune --marked --to meta`.
 When the data is on another disk, `config env` prints a `sudo install` line for the folder of Caddy: type it, then
 `docker compose up -d`.
 
-**4. Look from another network.** The first answer is `200`, and the second one is `401`, because the status is for you alone:
+**4. Look from another network.** The first answer is `200`, or `401` when only people with a token read. The second one is always
+`401`, because the status is for you alone:
 
 <!-- test: run:install -->
 ```sh
@@ -118,4 +121,4 @@ sed -i 's|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|' .env
 ./bigbrotr config env && docker compose up -d
 ```
 
-A visitor may have a copy of what they read.
+With the graphs on, write `COMPOSE_PROFILES=observe` in place of the empty line. A visitor may have a copy of what they read.

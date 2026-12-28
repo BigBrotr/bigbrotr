@@ -16,8 +16,9 @@ needs nothing from you:
 - what other monitors publish (NIP-66), where it is in these events
 - lists of relays on the web, when you name them in `directories` under `[census]`
 
-A new address is tested first. With `relays = "discovered"` one that passes is collected from. With a list of URLs, the others are
-known and checked, and no events are collected from them. `./bigbrotr relay discover` reads the stored events for new addresses now.
+With `relays = "discovered"` a new address is tested, and one that passes is collected from. With a list of URLs only that list is
+tested and collected from: a new address waits, and nothing asks it, until you change to `"discovered"`. `./bigbrotr relay discover`
+reads the stored events for new addresses now.
 
 **Two addresses of one relay.** `wss://relay.example.com` and `wss://relay.example.com/nostr` are often one relay. The census
 compares what both answer, and counts them as one when it is the same. When it is wrong, say so with `./bigbrotr relay alias`:

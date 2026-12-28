@@ -21,12 +21,17 @@ keep them, and **only the key that signed them can ask for them back**. So do it
    `key_file` when you set one, and `secrets/probe_key` for the test events, which went to each relay that was tested.
    `./bigbrotr key show` has their `npub`.
 
+   **Never do this with a key that signed anything else,** as a `key_file` that you had before: the relays would delete all of
+   that too. For such a key take the deletion below.
+
 A relay without NIP-62 ignores the request. Then a deletion (kind 5) with the ids of the events is the way, which more relays know.
 No relay has to do either. Two things help by themselves: a reader takes a NIP-66 event for expired when it is three hours old, and
 the test events have an end date, but on relays that do not know end dates (NIP-40).
 
-The events of the ranking (NIP-85) are signed with a key that never leaves the program, so nobody can ask for these. Their profile
-says of which day they are.
+The events of the ranking (NIP-85) are signed with a key that never leaves the program, so you cannot ask for these yourself.
+BigBrotr asks for them in one case: when the seeds change, the old key sends this request to the relays of `[rank.publish]` after the
+next ranking, and the events of the new seeds follow. When you turn the publication off, it asks for nothing. Their profile says of
+which day they are.
 
 ## Then: the host
 
