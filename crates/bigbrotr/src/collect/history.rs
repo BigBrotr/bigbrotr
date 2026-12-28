@@ -2267,6 +2267,8 @@ impl Runner {
                         // As its row (`net::actor::Handle::recent`): what the quarter cut stays unknown.
                         revisit.window = e.window;
                     }
+                } else if e.status == Status::NoCredit {
+                    self.walks.stopped(host, revisit.at, e.pages);
                 }
             }
             // The session behind the login asks the window once more, and says how it went; and what a fault of this
