@@ -22,7 +22,7 @@ the same factor. In a graph of 6.7 million keys with 10 seeds, where 10 more is 
 | 78,171 | 1 |
 | all others | 0 |
 
-So a rank of 20 is no bad mark: 98 of 100 keys have 0. A key with 0 can be new, or followed only by people far from the
+So a rank of 20 is no bad mark: nearly 99 of 100 keys have 0. A key with 0 can be new, or followed only by people far from the
 seeds.
 
 **The floor** is the number of keys with a score above that of a random key, about 1 in 80 there. Only these keys get an
@@ -44,7 +44,7 @@ Of the first hundred keys 98 are the right ones. A difference of one rank says n
 | Number | It counts | Keep in mind |
 |---|---|---|
 | followers | the authors whose newest follow list names the key | bots and lists that follow everybody count too |
-| gained, lost | the followers that came and went between two lists | see below |
+| gained, lost | the followers that came and went in the last 30 days | see below |
 | mutes | the authors whose public mute list names the key | a private mute is encrypted, and nobody sees it |
 | reports received | the reports (kind 1984) of others that name it | a report is a claim of its author |
 | notes, replies, reactions | what the key signed, and the reactions of others to it | reactions of bots count |

@@ -15,7 +15,7 @@ first sentence of a block is the definition that each answer carries with it, on
 | **published** | every event that was stored, once each, also when it was replaced, deleted or expired later |
 | **standing** | the events that count now: no newer version, no deletion, not expired |
 | **author** | a key, and no person: one person can hold many, and a program signs too. The keys that sign one event and are never used again (group messages, kind 445, and gift wraps, kind 1059) are no authors in any count |
-| **relays covered 1,294 of 1,482** | of the 1,482 relays that were read, 1,294 were asked for the whole month and answered. Under 80 % the number is marked "low coverage": it can be low because less was read |
+| **relays covered 1,294 of 1,482** | of the 1,482 relays that were read, 1,294 answered for at least 90 % of the month. The number is marked "low coverage" when these are under 80 % of the relays, or when they had under 80 % of the events of the three months before: it can be low because less was read |
 
 A number that this installation cannot make is never 0. It is "not known", with the reason: the kind is not collected, the
 month is not counted yet, no relay was asked again.
@@ -49,8 +49,8 @@ relays that this installation reads: another relay can have it too.
 <!-- meaning: stats.authors -->
 
 `./bigbrotr stats authors`. The day, the week and the month are three counts. A month is not the sum of its days: a key that
-signed on ten days counts once. `two_days` counts the keys with events on two days or more, which leaves out the many that
-appear once.
+signed on ten days counts once. For a month that has ended, `two_days` counts the keys with events on two days or more, which
+leaves out the many that appear once.
 
 ## How the events are spread over the authors { #author-volume }
 
@@ -65,7 +65,7 @@ not add up: one key can be in both. A month is counted after its end.
 
 `./bigbrotr stats cited`. A key counts once for an event, a day and a way to refer to it (reply, quote, reaction, repost, zap), so
 10,000 replies of one key are one. It is what the relays gave on that day, and no recommendation. With a
-[ranking](ranking.md), it says beside each event how many of these authors are in it.
+[ranking](ranking.md), it says beside each event how many of these authors are closer to your seeds than a key picked at random.
 
 ## The delay of an arrival { #delay }
 
@@ -96,8 +96,8 @@ anything. A relay whose past was read in part looks smaller than it is: look at 
 
 <!-- meaning: stats.relay -->
 
-`./bigbrotr stats relay wss://nos.lol`. Its events by day and by kind, the oldest and the newest one, the relays with the same events, and
-those that were seen on no other relay: [How many relays could have had it?](coverage.md) says how to read that number.
+`./bigbrotr stats relay wss://nos.lol`. Its events by day and by kind, the month of the oldest one, the relays with
+the same events, and those that were seen on no other relay: [How many relays could have had it?](coverage.md) says how to read that number.
 
 ## How an event spreads { #arrival-spread }
 
@@ -139,9 +139,13 @@ one with a relay that nobody asked again. It never says that an event is gone fr
 
 <!-- meaning: stats.selective_absence -->
 
-`./bigbrotr stats selective-absence`. An event is **expected** on a relay when its author names the relay in its relay list and
-does write to the others there, when three other relays have it, and when the relay was asked for that time. Relays that state a
-payment, an allow list or proof of work stand apart.
+`./bigbrotr stats selective-absence`. An event is **expected** on a relay when three other relays have it, when the relay was
+asked for that time, and when one of these two holds:
+
+- Its author names the relay in a relay list, and does write to the other relays of that list.
+- The relay gave the event to this installation before.
+
+Relays that state a payment, an allow list or proof of work stand apart.
 
 It cannot show censorship. The client may never have sent the event, and the relay may have a rule that it does not state.
 
@@ -177,8 +181,15 @@ harder to find without that country, not that it would be gone. An event on one 
 
 <!-- meaning: stats.zaps -->
 
-`./bigbrotr stats zaps`. A receipt (kind 9735) counts when its invoice has an amount, when the request in it names the same receiver
-and the same amount, and when no other receipt had the same invoice before. The others are counted as `invalid` and `repeated`.
+`./bigbrotr stats zaps`. A receipt (kind 9735) is `invalid` when its invoice has no amount, or when the request in it cannot be read
+or names another receiver or another amount. It is `repeated` when a receipt before it had the same invoice. Three more are counted apart, and are
+in no sum and no median:
+
+| Name | The receipt |
+|---|---|
+| `implausible` | is over 1,000,000 sats |
+| `self` | is of a key that pays itself |
+| `receiver_signed` | is signed by the key that gets the payment |
 
 Anybody can sign a receipt for a payment that never was. BigBrotr does not ask the wallet server, so no amount here is proven to be
 paid. The sender is what the receipt says, and an anonymous zap has none.
