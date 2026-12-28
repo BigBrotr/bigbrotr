@@ -87,6 +87,7 @@ name = "census off"
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE checks",
+  "TRUNCATE TABLE check_day",
   "TRUNCATE TABLE rounds",
   "TRUNCATE TABLE docs",
 ]
@@ -104,6 +105,7 @@ name = "imported"
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
+  "TRUNCATE TABLE check_day",
   "TRUNCATE TABLE rounds",
   "TRUNCATE TABLE docs",
   "TRUNCATE TABLE sessions",
