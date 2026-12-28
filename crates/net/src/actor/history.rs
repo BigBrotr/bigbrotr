@@ -594,7 +594,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let kinds = asks.kinds();
         let mut s = self
-            .open_window(w, (session, retries), Method::Req, asks, (note, false))
+            .open_window(w, (session, retries), Method::Req, asks, (note, None))
             .await;
         let (page, page_max) = (self.ctx.page.load(Ordering::Relaxed), self.ctx.page_max());
         let mut walk = Walk::new(
@@ -797,7 +797,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (session, retries): (SessionId, Option<SessionId>),
         method: Method,
         asks: HistoryAsks,
-        (note, resumes): (Option<Note>, bool),
+        (note, resumes): (Option<Note>, Option<i64>),
     ) -> Running {
         let asked = Filter {
             kinds: asks.kinds(),

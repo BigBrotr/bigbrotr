@@ -337,3 +337,40 @@ async fn removal_table_equals_audit_rows() {
     ];
     assert_eq!(rig.read(view).await, shown);
 }
+
+// Property (#2655): a pass over a month that ends after midnight counts whole: the row of its last day has the ids of all
+// its parts, that of the day before the parts that it had by then, and the view takes the whole pass. Of two passes that
+// have a part on one day the larger one counts, not their sum. A rebuild gives the same rows. Source of truth: the audits
+// written here, three visits of 300,000 ids. Race: midnight comes between two parts of a pass. Hostile: the next pass
+// begins on the day on which this one ends.
+#[tokio::test]
+async fn a_pass_over_midnight_counts_whole() {
+    let rig = Rig::new().await;
+    let last = D + 1;
+    for table in TABLES {
+        rig.checkpoint(table, last, "ok").await;
+    }
+    rig.checkpoint("relay_removal_month", D - 1, "ok").await;
+    let december = 20_788 * DAY;
+    let november = december - 30 * DAY;
+    let part = |of: std::ops::Range<u64>| (november + of.start * DAY, november + of.end * DAY);
+    let midnight = T + DAY;
+    let parts = [
+        (part(20..30), midnight - 40 * 60),
+        (part(10..20), midnight - 20 * 60),
+        (part(0..10), midnight + 60),
+        // The next pass, as far as its first part.
+        (part(15..30), midnight + 12 * HOUR),
+    ];
+    for (window, ended) in parts {
+        audit(&rig, 1, window, ended, "ok", 300_000).await;
+    }
+    rig.run(last).await;
+    let row = |month: u32, day: i32, ids: u32| format!("1 {month} 202611 {day} 0 0 0 0 0 0 {ids}");
+    let expected = [row(202_612, D, 600_000), row(202_612, D + 1, 900_000)];
+    assert_eq!(rig.read(ROWS).await, expected);
+    let view = "SELECT audited FROM bb_relay_removal_month";
+    assert_eq!(rig.read(view).await, ["900000"]);
+    rebuild(&rig, last).await;
+    assert_eq!(rig.read(ROWS).await, expected);
+}

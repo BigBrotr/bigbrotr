@@ -2437,6 +2437,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                audit: run.revisit.as_ref().is_some_and(|r| r.audit),
                 present: run.part == Part::Present,
                 sync: matches!(run.part, Part::Sync(_)),
                 retry: e.retry.is_some(),
@@ -2617,7 +2618,7 @@ impl Runner {
     /// longer lists has its newer one among the events that this audit got.
     fn gone(&mut self, session: SessionId, end: SessionEnd, mut audited: Audited) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
-        let (relay, access, ended_ms) = (end.relay, end.access, end.ended_ms);
+        let (relay, access, at_ms) = (end.relay, end.access, end.started_ms);
         let (window, done) = (end.window, self.gone_tx.clone());
         if !self.parts.hub.checked(session) {
             audited.have = Vec::new();
@@ -2631,7 +2632,7 @@ impl Runner {
             }
             let _read = reads.acquire().await;
             audited.reads();
-            let (have, claims) = (&audited.have, (access, &audited.kinds, ended_ms));
+            let (have, claims) = (&audited.have, (access, &audited.kinds, at_ms));
             let proved = removals::gone(&store, relay, window, have, &audited.held, claims).await;
             let proved = match proved {
                 Ok(p) => Some(audited.proves(p)),

@@ -98,7 +98,7 @@ WITH
     SELECT r, k_from, groupArray((at, t_from, t_min, auth)) AS rows
     FROM horizon_ranges(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}, every = 1) GROUP BY r, k_from),
   audits AS (
-    SELECT relay AS r, groupArray((ended, t_from, t_to, skipped, auth)) AS rows
+    SELECT relay AS r, groupArray((asked_at, t_from, t_to, skipped, auth)) AS rows
     FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)
 SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), countIf(class = 3), {d:UInt16}
 FROM (

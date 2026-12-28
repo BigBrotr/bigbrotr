@@ -117,7 +117,7 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
 -- One row per ok audit (a neg session over a month that history covered) that found a horizon
 CREATE TABLE IF NOT EXISTS retention (
   relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at      DateTime64(3)  COMMENT 'End of the session.' CODEC(ZSTD(3)),
+  at      DateTime64(3)  COMMENT 'Start of the session.' CODEC(ZSTD(3)),
   session UInt64         COMMENT 'sessions.id of the audit session.' CODEC(ZSTD(3)),
   access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
   t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
@@ -137,7 +137,7 @@ CREATE TABLE IF NOT EXISTS transitions (
   created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
   id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
   relay      UInt32                        COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at         DateTime64(3)                 COMMENT 'End of the session that found the change.' CODEC(ZSTD(3)),
+  at         DateTime64(3)                 COMMENT 'Start of the session that found the change.' CODEC(ZSTD(3)),
   state      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.' CODEC(ZSTD(3)),
   session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3)),
   ins        UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
@@ -3027,7 +3027,7 @@ CREATE OR REPLACE VIEW bb.transition (
   created_at  UInt64        COMMENT 'created_at of the event, Unix seconds.',
   relay       String        COMMENT 'The canonical relay (relay map).',
   change      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.',
-  observed_at DateTime64(3) COMMENT 'End of the session that found the change, UTC milliseconds.',
+  observed_at DateTime64(3) COMMENT 'Start of the session that found the change, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).'
 ) AS
 SELECT lower(hex(t.id)) AS id, t.created_at AS created_at, r.url AS relay, t.state AS change, t.at AS observed_at,
@@ -3041,7 +3041,7 @@ COMMENT 'One row per event that a session found gone from inside the retained ra
 CREATE OR REPLACE VIEW bb.retention (
   relay       String        COMMENT 'The canonical relay (relay map).',
   access      String        COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
-  observed_at DateTime64(3) COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
+  observed_at DateTime64(3) COMMENT 'Start of the audit session that found the horizon, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).',
   t_from      UInt64        COMMENT 'Start of the audited window of created_at, Unix seconds.',
   t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped.',
@@ -3177,7 +3177,7 @@ CREATE OR REPLACE VIEW bb.retention_horizon (
   relay       String           COMMENT 'The canonical relay (relay map).',
   access      String           COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
   kind        Nullable(UInt16) COMMENT 'The kind that the relay drops sooner than the rest; NULL: the horizon of every other kind.',
-  observed_at DateTime64(3)    COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
+  observed_at DateTime64(3)    COMMENT 'Start of the audit session that found the horizon, UTC milliseconds.',
   session     UInt64           COMMENT 'That session (bb.session).',
   t_from      UInt64           COMMENT 'Start of the audited window of created_at, Unix seconds.',
   t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped.',
@@ -4059,10 +4059,13 @@ WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restrict
 -- people, which are in no coverage (docs/spec/statistics.md#coverage). `skipped`: the runs of kinds that
 -- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
 -- `auth`: it was authenticated; an anonymous one says nothing of what only such sessions got (docs/spec/data.md#silence).
+-- `asked_at`: its relay was asked at that time or later (docs/spec/data.md#presence).
 CREATE OR REPLACE VIEW ok_windows AS
 WITH JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept
 SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay,
-       method = 'neg' AND compared > 0 AS audit, access = 'auth' AS auth, ended, t_from, t_to,
+       method = 'neg' AND compared > 0 AS audit, access = 'auth' AS auth, t_from, t_to,
+       if(JSONHas(filter, 'lists_ms'), fromUnixTimestamp64Milli(JSONExtractInt(filter, 'lists_ms'), 'UTC'), started)
+         AS asked_at,
        -- with a list of kept kinds, the skipped ones are the kinds between its runs
        if(JSONHas(filter, 'kept'),
           arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
@@ -4235,7 +4238,9 @@ WITH
      (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)) FROM bigbrotr.relays
       WHERE notEmpty(requests.2) AND has(arrayFlatten(arrayMap(x -> splitByChar(' ', x), requests.2)), url))) AS vanished,
   -- the closed history sessions up to the instant that covered created_at or asked for it, each with what it says of it
+  -- `asked_at`: the relay was asked at that time or later, so what it did not have by then it can have got since
   sess AS (SELECT c, id, method, access, t_from, t_to, status, ended,
+                  if(JSONHas(filter, 'lists_ms'), fromUnixTimestamp64Milli(JSONExtractInt(filter, 'lists_ms'), 'UTC'), started) AS asked_at,
                   -- the kind is skipped: inside a run [first, last] of skipped, or inside no run of kept
                   if(JSONHas(filter, 'kept'),
                      NOT arrayExists(r -> r.1 <= k AND k <= r.2,
@@ -4251,7 +4256,7 @@ WITH
                   method = 'neg' AND (arrayExists(u -> u = eid, unserved) OR missing > length(unserved)) AS unserved_e,
                   t_from <= ca AND ca < t_to AND NOT skipped AND NOT saturated AND NOT unserved_e AS proves
            -- the last row of each: a closed session has one end, so no FINAL has to look at the others first
-           FROM (SELECT relay, method, id, access, filter, t_from, t_to, asked_from, asked_to, ended, missing, unserved,
+           FROM (SELECT relay, method, id, access, filter, t_from, t_to, asked_from, asked_to, started, ended, missing, unserved,
                         status, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c
                  FROM bigbrotr.sessions
                  WHERE known = 1 AND ({relay:String} = '' OR relay IN addr) AND method IN ('req', 'neg') AND status != 'open'
@@ -4260,9 +4265,9 @@ WITH
            WHERE ended <= t),
   facts AS (SELECT c,
                    countIf(proves) AS proving,
-                   maxIf(ended, proves) AS absent_at,
+                   maxIf(asked_at, proves) AS absent_at,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
-                                  toUnixTimestamp64Milli(ended)), ended, proves) AS proving_session,
+                                  toUnixTimestamp64Milli(ended)), tuple(asked_at, ended), proves) AS proving_session,
                    groupArrayIf(id, method = 'neg' AND NOT proves) AS silent,
                    countIf(asked AND (status = 'inconsistent' OR skipped OR saturated OR unserved_e)) AS unprovable,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
@@ -4372,7 +4377,7 @@ CREATE OR REPLACE VIEW bb.presence (
   relay        String                  COMMENT 'The canonical relay (relay map).',
   presence     String                  COMMENT 'served, announced (only NIP-77 announcements), absent, or unknown at the instant at.',
   reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
-  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it, or that found the removal; else NULL.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the start of the session that proves it, or that found the removal; else NULL.',
   cause        Nullable(String)        COMMENT 'For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none.'
 ) AS
@@ -4385,7 +4390,7 @@ CREATE OR REPLACE VIEW bb.presence_of (
   relay        String                  COMMENT 'The canonical relay (relay map).',
   presence     String                  COMMENT 'served, announced, absent or unknown at the instant at.',
   reason       Nullable(String)        COMMENT 'For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL.',
-  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the end of the session that proves it, or that found the removal; else NULL.',
+  absent_as_of Nullable(DateTime64(3)) COMMENT 'For absent: the start of the session that proves it, or that found the removal; else NULL.',
   cause        Nullable(String)        COMMENT 'For absent by a removal: its cause, as in bb.presence; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
 ) AS

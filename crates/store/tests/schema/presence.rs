@@ -73,7 +73,7 @@ fn sighting(method: &str, first_seen: i64) -> String {
 
 // Property: bb.presence gives each of the four words and each of the five reasons of unknown by the rule of
 // docs/spec/data.md#presence: served from a live, req or import sighting, announced from neg sightings only, absent
-// from a closed walk over created_at with absent_as_of the end of the latest such session, and unknown with
+// from a closed walk over created_at with absent_as_of the start of the latest such session, and unknown with
 // not_asked, refused, not_provable (a skipped kind, by skipped or kept; a saturated second; an inconsistent session),
 // restricted_kind (kind 4 under an ok session) and removed (a month of a running prune_log row), while a sighting
 // written after the prune day is served. Each answer holds at its instant: earlier, the sessions had not ended and
@@ -101,7 +101,7 @@ async fn presence_view_cases() {
                 "wss://c.example",
                 "absent",
                 "",
-                Some(S0 + 4 * HOUR),
+                Some(S0),
                 &session(21, "req", C1 - 1_000, C1 + 1_000, "ok", 4)
             ),
             answer(
@@ -216,7 +216,7 @@ async fn presence_view_cases() {
             "wss://c.example",
             "absent",
             "",
-            Some(S0 + 4 * HOUR),
+            Some(S0),
             &session(21, "req", C1 - 1_000, C1 + 1_000, "ok", 4)
         )]
     );
@@ -264,6 +264,37 @@ async fn presence_view_cases() {
         presence(&db, "wss://nowhere.example", E1, AT).await,
         Vec::<Answer>::new()
     );
+}
+
+// Property (#2655): an absence is as old as the lists that prove it. A NIP-77 session that ran from hour 5 to hour 6 and
+// goes on with the lists of one that began at hour 1 proves what was there then, and a walk that began at hour 2 is the
+// newer proof, though it ended before. Source of truth: docs/spec/data.md#presence, the hours written here.
+#[tokio::test]
+async fn an_absence_is_as_old_as_its_lists() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let relay = "wss://h.example";
+    let add = |id: u64, method: &'static str, (started, ended): (i64, i64), filter: String| {
+        let sql = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT {id}, id, 'anon', '{method}', '{filter}', {C1} - 100, {C1} + 100, \
+               fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 'ok' FROM relays WHERE url = '{relay}'",
+            S0 + started * HOUR,
+            S0 + ended * HOUR
+        );
+        let db = &db;
+        async move { db.clickhouse().query(&sql).execute().await.unwrap() }
+    };
+    let asked = format!(r#""since":{},"until":{}"#, C1 - 100, C1 + 99);
+    let lists = format!(r#"{{{asked},"lists_ms":{}}}"#, S0 + HOUR);
+    add(901, "neg", (5, 6), lists).await;
+    let of = |hour, id, method, ended| {
+        let proof = session(id, method, C1 - 100, C1 + 100, "ok", ended);
+        [answer(relay, "absent", "", Some(S0 + hour * HOUR), &proof)]
+    };
+    assert_eq!(presence(&db, relay, E1, AT).await, of(1, 901, "neg", 6));
+    add(902, "req", (2, 3), format!("{{{asked}}}")).await;
+    assert_eq!(presence(&db, relay, E1, AT).await, of(2, 902, "req", 3));
 }
 
 // Property: a sighting behind AUTH answers `served` or `announced`, and its proof says `access: auth`, only while no

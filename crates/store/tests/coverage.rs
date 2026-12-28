@@ -1855,6 +1855,7 @@ async fn history_received() {
         method: SessionMethod::Req,
         status: Status::Interrupted,
         revisit: false,
+        audit: false,
         present: false,
         sync: false,
         retry: false,
@@ -1884,7 +1885,7 @@ async fn history_received() {
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
 // Refused, it is no refused session and gives no top of the range, also when its top lies inside the window of a later
 // live recovery; it counts in nothing that history received; what it covers is covered; it is an end of its relay with
-// its mark. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
+// its mark. An audit is a revisit that covers and gives no top of the last revisit. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
 // when it covered a part; an open one, one that ended before the instant and one whose filter names no window are not
 // it. A note that is no `true` marks nothing. A refused session of history that asked two months stops nothing either,
 // and still gives the top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
@@ -1947,6 +1948,16 @@ async fn revisits_apart() {
         },
         // Relay 4: a refused range of two months.
         row(11, 4, "", (900, 90), hour(90), "refused_age"),
+        // An audit of the running month took its newest piece alone (#2655): the seconds down to the last revisit are in
+        // no session.
+        row(
+            13,
+            4,
+            r#","revisit":true,"audit":true"#,
+            (50, 2),
+            hour(20),
+            "ok",
+        ),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -1974,7 +1985,7 @@ async fn revisits_apart() {
             Some(hour(72)),
             Some(hour(12)),
         ),
-        (4, vec![], vec![], None, Some(hour(90))),
+        (4, vec![], vec![window(20, 2)], None, Some(hour(90))),
     ] {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();

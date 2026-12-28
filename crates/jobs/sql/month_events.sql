@@ -14,7 +14,7 @@ WITH
     GROUP BY created_at, id, r),
   audits AS (
     SELECT r, groupArray((t_from, t_to, skipped, last, auth)) AS rows
-    FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(ended) AS last
+    FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(asked_at) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16})
           WHERE audit GROUP BY r, t_from, t_to, skipped, auth)
     GROUP BY r),
@@ -31,7 +31,7 @@ WITH
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
            has({restricted:Array(UInt16)}, kind) AS restricted,
            groupArray((p.r, p.given, p.served,
-                       -- an audit of the event: its window holds it, it asked the kind, it ended after the first
+                       -- an audit of the event: its window holds it, it asked the kind, it began after the first
                        -- sighting, and it was authenticated when only such sessions got the event
                        arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since AND (w.5 OR p.open)
                                         AND NOT arrayExists(s -> s.1 <= p.k AND p.k <= s.2, w.3), audits.rows),

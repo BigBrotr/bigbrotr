@@ -61,7 +61,7 @@ One row per event that a session found gone from inside the retained range of a 
 | `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
 | `change` | VARCHAR | gone: the relay no longer served the event; back: it served it again. |
-| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the session that found the change, UTC milliseconds. |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | Start of the session that found the change, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 
 ## retention
@@ -72,7 +72,7 @@ One row per horizon that an audit session found on a relay: it held nothing olde
 |---|---|---|
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
 | `access` | VARCHAR | anon, or auth when the relay asked for NIP-42 AUTH. |
-| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session, UTC milliseconds. |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | Start of the audit session, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 | `t_from` | UBIGINT | Start of the audited window of created_at, Unix seconds. |
 | `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |

@@ -159,10 +159,11 @@ pub(super) struct Proved {
 }
 
 impl Proved {
-    /// The rows beside the final row `row`, none but of an `ok` session: one at a time, as an item takes seven times the
+    /// The rows beside the final row `row`, none but of an `ok` session, at its start, as the relay listed what it holds
+    /// after that (docs/spec/data.md#transitions): one at a time, as an item takes seven times the
     /// room of its id. With them the room of those that the chain holds until the record has them.
     pub(super) fn rows(self, row: &SessionRow) -> (impl Iterator<Item = Item> + use<>, Charge) {
-        let (session, relay, at_ms, access) = (row.id, row.relay, row.ended_ms, row.access);
+        let (session, relay, at_ms, access) = (row.id, row.relay, row.started_ms, row.access);
         let transition = move |(created_at, id), state| {
             Item::Transition(Transition {
                 created_at,

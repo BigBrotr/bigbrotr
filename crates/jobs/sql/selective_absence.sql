@@ -7,7 +7,7 @@ WITH
   toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
   windows AS (
     SELECT r, groupArray((t_from, t_to, skipped, last, audit)) AS rows
-    FROM (SELECT relay AS r, t_from, t_to, skipped, audit, max(ended) AS last
+    FROM (SELECT relay AS r, t_from, t_to, skipped, audit, max(asked_at) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) GROUP BY r, t_from, t_to, skipped, audit)
     GROUP BY r),
   limits AS (
@@ -34,7 +34,7 @@ LEFT JOIN limits ON limits.r = p.r
 ASOF LEFT JOIN horizon_kinds(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS q ON q.r = p.r AND q.k_from <= p.kind
 ASOF LEFT JOIN horizon_steps(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS s
   ON s.r = p.r AND s.k_from = q.k_from AND s.t_from <= p.created_at
--- the sessions that asked for the event an hour after it was first seen anywhere, or later
+-- the sessions that began to ask for the event an hour after it was first seen anywhere, or later
 WHERE notEmpty(arrayFilter(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 >= p.first + toIntervalHour(1)
                                 AND NOT arrayExists(s -> s.1 <= p.kind AND p.kind <= s.2, w.3), windows.rows) AS asked)
   AND NOT hasAny(p.vanished, [0, p.r]) AND ifNull(limits.most >= p.size, 1)

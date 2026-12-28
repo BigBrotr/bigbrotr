@@ -569,7 +569,7 @@ pub const TABLES: [Table; 9] = [
             col(
                 "observed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "End of the session that found the change, UTC milliseconds.",
+                "Start of the session that found the change, UTC milliseconds.",
             ),
             col("session", "UBIGINT", "That session (sessions.id)."),
         ],
@@ -586,7 +586,7 @@ pub const TABLES: [Table; 9] = [
             col(
                 "observed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "End of the audit session, UTC milliseconds.",
+                "Start of the audit session, UTC milliseconds.",
             ),
             col("session", "UBIGINT", "That session (sessions.id)."),
             col(

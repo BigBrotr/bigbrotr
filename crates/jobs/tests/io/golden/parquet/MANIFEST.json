@@ -547,7 +547,7 @@
         {
           "name": "observed_at",
           "type": "TIMESTAMP WITH TIME ZONE",
-          "meaning": "End of the audit session, UTC milliseconds."
+          "meaning": "Start of the audit session, UTC milliseconds."
         },
         {
           "name": "session",
@@ -1185,7 +1185,7 @@
         {
           "name": "observed_at",
           "type": "TIMESTAMP WITH TIME ZONE",
-          "meaning": "End of the session that found the change, UTC milliseconds."
+          "meaning": "Start of the session that found the change, UTC milliseconds."
         },
         {
           "name": "session",

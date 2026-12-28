@@ -1023,7 +1023,7 @@ SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damu
 | relay | String | The canonical relay (relay map). |
 | presence | String | served, announced (only NIP-77 announcements), absent, or unknown at the instant at. |
 | reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it, or that found the removal; else NULL. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: the start of the session that proves it, or that found the removal; else NULL. |
 | cause | Nullable(String) | For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL. |
 | proof | String | The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none. |
 
@@ -1047,7 +1047,7 @@ SELECT presence, reason, count() AS relays FROM bb.presence_of(id = '9d2dc522bf3
 | relay | String | The canonical relay (relay map). |
 | presence | String | served, announced, absent or unknown at the instant at. |
 | reason | Nullable(String) | For unknown: not_asked, refused, not_provable, restricted_kind or removed; else NULL. |
-| absent_as_of | Nullable(DateTime64(3)) | For absent: the end of the session that proves it, or that found the removal; else NULL. |
+| absent_as_of | Nullable(DateTime64(3)) | For absent: the start of the session that proves it, or that found the removal; else NULL. |
 | cause | Nullable(String) | For absent by a removal: its cause, as in bb.presence; else NULL. |
 | proof | String | The evidence as JSON, as in bb.presence. |
 
@@ -1660,7 +1660,7 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 |---|---|---|
 | relay | String | The canonical relay (relay map). |
 | access | String | anon, or auth for a session after NIP-42 AUTH. |
-| observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
+| observed_at | DateTime64(3) | Start of the audit session that found the horizon, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
 | t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
@@ -1687,7 +1687,7 @@ SELECT relay, kind, horizon_s / 86400 AS days, declared FROM bb.retention_horizo
 | relay | String | The canonical relay (relay map). |
 | access | String | anon, or auth for a session after NIP-42 AUTH. |
 | kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every other kind. |
-| observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
+| observed_at | DateTime64(3) | Start of the audit session that found the horizon, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
 | t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
@@ -1954,7 +1954,7 @@ SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 
 | created_at | UInt64 | created_at of the event, Unix seconds. |
 | relay | String | The canonical relay (relay map). |
 | change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
-| observed_at | DateTime64(3) | End of the session that found the change, UTC milliseconds. |
+| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span
