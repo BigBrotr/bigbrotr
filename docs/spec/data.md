@@ -174,7 +174,16 @@ The column `search_text` (v0.9) is the content of the kinds of the search, and e
 
 **Key.** `(kind, pubkey, created_at, id)`. Measured on bucket 00: 472.5 B per event, 7.0% smaller than the time order `(created_at, id)` at 507.8 B. Reads by id go through `id_index` ([#locators](#locators)); feeds by time and by author through `by_time` and `by_author`.
 
-**Granularity.** 1,024 rows per granule: a lookup reads fewer useless bytes than with 8,192.
+**Granularity.** 256 rows per granule, in blocks of 16 KiB and more (`min_compress_block_size`, by default 64 KiB): a body by its key opens one granule of each part that can hold it, and a page of events far apart in time opens one for each event. Measured (ClickHouse 26.8.73, 2.6 M events in 79 months, means of 6 pages of 500 events from anywhere in the record; CPU and memory: medians):
+
+| Rows of a granule, smallest block | Rows of a page | Compressed bytes | Bytes from the disk | CPU | Memory | CPU to insert all | Disk |
+|---|---|---|---|---|---|---|---|
+| 1,024, 64 KiB | 586,684 | 229 MB | 377 MB | 1.23 s | 197 MB | 32.6 s | 1,284 MB |
+| 256, 64 KiB | 180,602 | 142 MB | 272 MB | 0.90 s | 166 MB | 47.8 s | 1,300 MB |
+| **256, 16 KiB** | 176,036 | 72 MB | 185 MB | 0.85 s | 48 MB | 45.1 s | 1,305 MB |
+| 128, 64 KiB | 100,868 | 124 MB | 245 MB | 0.77 s | 48 MB | 66.9 s | 1,308 MB |
+
+With 128 an insert takes twice the CPU of 1,024 for little less to read. The key in memory takes 38 bytes a granule (measured), so 25 MB at 167 M events, and 6 MB with 1,024 (estimate). A `bloom_filter` on `id` saves 4% of the rows with 6 parts a month and nothing with one, so there is none.
 
 **The index of the times.** `created_at_mm` keeps the least and the greatest `created_at` of each granule. The key alone picks a granule for each author in each part, so a read of new events costs what is stored. The times leave the granules of the older parts out, but for those with an event that is dated in the future. Such a read is that of the live tail ([api.md#archive-relay](api.md#archive-relay)), and the chain's own read of the keys of the live copies. All rows of an id have one `created_at`, for it is in the key and in the id: a condition on it takes all of them or none, so the row that wins stays the same. It is no condition on `ins`, which counts days and can differ between two rows of an id before a merge. Measured (ClickHouse 26.8.73, 30 M rows in 10 parts, 232 new events): 23 granules in place of 1,979, and 0.05 s in place of 5.8 s on a busy disk. The index takes 7 bytes for 1,000 rows, in the file that `ins_mm` has already, so a part has no file more; an insert of 232 rows took 264 ms with it and 267 ms without (medians of 40 in turn).
 

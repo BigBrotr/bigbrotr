@@ -14,6 +14,9 @@ use crate::{ReadError, TooBroad};
 
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
+/// The rows of two granules of the locators with the largest ones: where a key holds one value, only the granule at each
+/// of its ends has rows of others, so with more rows in a part (start value) it leads to many events, and no count says more.
+const ENDS: u64 = 16_384;
 
 /// The parts in which a read by keys is taken to meet its rows (start value). It takes at most a granule of each for each
 /// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
@@ -23,6 +26,13 @@ const PARTS: u64 = 16;
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
 
+/// What a read takes, as the engine says before it.
+#[derive(Clone, Copy)]
+pub(super) struct Estimate {
+    rows: u64,
+    parts: u64,
+}
+
 /// What a way costs for a range of `created_at`.
 #[derive(Clone, Copy)]
 pub(super) struct Cost {
@@ -30,6 +40,8 @@ pub(super) struct Cost {
     /// The rows of its tables, which the budget counts. `None`: the engine refused to estimate one of them, or a set has
     /// more rows than a statement holds.
     pub(super) rows: Option<u64>,
+    /// The parts in which its main table has them.
+    pub(super) parts: u64,
     /// The same with the weight of each (`Path::read`).
     pub(super) read: u64,
     /// With what the open conditions cost (`Path::follow`), to compare the ways.
@@ -37,8 +49,9 @@ pub(super) struct Cost {
 }
 
 impl Cost {
-    /// `rows`: the estimates of its tables, the main one first. `kin`: as in `Walk`.
-    pub(super) fn of(way: usize, w: &Way, rows: &[Option<u64>], kin: u64) -> Cost {
+    /// `estimates`: those of its tables, the main one first. `kin`: as in `Walk`.
+    fn of(way: usize, w: &Way, estimates: &[Option<Estimate>], kin: u64) -> Cost {
+        let rows: Vec<Option<u64>> = estimates.iter().map(|e| e.map(|e| e.rows)).collect();
         let is_held = |(i, rows): (usize, &Option<u64>)| rows.filter(|n| i == 0 || *n <= SET);
         let rows: Option<Vec<u64>> = rows.iter().enumerate().map(is_held).collect();
         let read = rows.as_deref().map_or(u64::MAX, Path::read);
@@ -46,6 +59,7 @@ impl Cost {
         let events = rows.iter().flatten().fold(w.events, |n, rows| n.min(*rows));
         Cost {
             way,
+            parts: estimates.first().copied().flatten().map_or(0, |e| e.parts),
             rows: rows.map(|rows| rows.iter().fold(0, |sum, n| n.saturating_add(sum))),
             read,
             all: read.saturating_add(w.path.follow(events, kin)),
@@ -67,6 +81,11 @@ impl Reads<'_> {
     /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
     /// for the read, refused the estimate itself.
     pub(super) async fn estimated(&self, sql: &str, f: &Filter) -> Result<Option<u64>, ReadError> {
+        Ok(self.estimate_of(sql, f).await?.map(|e| e.rows))
+    }
+
+    /// The same with the parts.
+    async fn estimate_of(&self, sql: &str, f: &Filter) -> Result<Option<Estimate>, ReadError> {
         // the columns of the answer: database, table, parts, rows, marks
         match self
             .fetch_as::<(String, String, u64, u64, u64)>(
@@ -76,7 +95,10 @@ impl Reads<'_> {
             )
             .await
         {
-            Ok((rows, _)) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
+            Ok((tables, _)) => Ok(Some(Estimate {
+                rows: tables.iter().map(|t| t.3).fold(0, u64::saturating_add),
+                parts: tables.iter().map(|t| t.2).fold(0, u64::saturating_add),
+            })),
             Err(ReadError::QueryTooBroad {
                 cause: TooBroad::RowLimit(_),
                 ..
@@ -241,20 +263,20 @@ impl Reads<'_> {
         way: usize,
         slice: &Slice,
         start: &Start,
-        known: &mut HashMap<String, Option<u64>>,
+        known: &mut HashMap<String, Option<Estimate>>,
     ) -> Result<Cost, ReadError> {
         let of = &w.ways[way];
         self.plan = of.path.main.plan();
-        let mut rows = Vec::new();
+        let mut estimates = Vec::new();
         for sql in of.source.reads(slice, start) {
             let estimate = match known.get(&sql) {
                 Some(estimate) => *estimate,
-                None => self.estimated(&sql, w.f).await?,
+                None => self.estimate_of(&sql, w.f).await?,
             };
             known.insert(sql, estimate);
-            rows.push(estimate);
+            estimates.push(estimate);
         }
-        Ok(Cost::of(way, of, &rows, w.kin))
+        Ok(Cost::of(way, of, &estimates, w.kin))
     }
 
     /// The rows of `events` of the kinds of `f`, and of its authors, in `whole`.
@@ -292,6 +314,9 @@ impl Reads<'_> {
             let Some(rows) = cost.rows.filter(|rows| *rows <= left) else {
                 break;
             };
+            if way.source.is_lazy() && rows > cost.parts.saturating_mul(ENDS) {
+                continue;
+            }
             left -= rows;
             self.spent += rows;
             self.plan = way.path.main.plan();
