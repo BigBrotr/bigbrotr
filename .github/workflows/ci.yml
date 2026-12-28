@@ -86,7 +86,7 @@ env:
 
 jobs:
   # What the run has to do. An answer that GitHub does not give means the job runs: never less by doubt.
-  # - run: false for a scheduled run whose commit has a push run that is green or not at its end: it repeats no test.
+  # - tests and release: false for a scheduled run whose commit has a push run that is green or not at its end.
   # - tests: false for a push run whose tree is the tree of a green train run: the jobs tests and checks passed on it.
   # - release: false for a train that changes no file of the list below: what the image is built with, what the job
   #   reads, and the sources of the dial guard, whose rule in a release build no other job checks. The other sources of
@@ -102,7 +102,6 @@ jobs:
       actions: write       # it ends its own run; the job runs no code of the repository
       contents: read
     outputs:
-      run: ${{ steps.check.outputs.run }}
       tests: ${{ steps.check.outputs.tests }}
       release: ${{ steps.check.outputs.release }}
     steps:
@@ -112,12 +111,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          run=true tests=true release=true
+          tests=true release=true
           case "$GITHUB_EVENT_NAME $GITHUB_REF" in
             schedule*)
               push=$(gh run list --workflow ci.yml --branch dev --event push --commit "$GITHUB_SHA" --json status,conclusion \
                 --jq 'any(.[]; .status != "completed" or .conclusion == "success")') || push=
-              [ "$push" != true ] || run=false tests=false release=false ;;
+              [ "$push" != true ] || tests=false release=false ;;
             push*)
               behind=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...dev" --jq .status) || behind=
               if [ "$behind" = ahead ] && gh run cancel "$GITHUB_RUN_ID"; then  # dev is ahead of this commit; an old answer says "behind"
@@ -137,7 +136,7 @@ jobs:
                 -e '^(Dockerfile|\.dockerignore|Cargo\.lock|rust-toolchain\.toml|compose\.yaml|\.github/workflows/ci\.yml)$' \
                 -e '^(\.cargo|config|migrations|deploy|crates/net/src|crates/bigbrotr/(src|tests)/deploy)/' -e '(^|/)(Cargo\.toml|build\.rs)$' || release=false ;;
           esac
-          printf '%s\n' "run=$run" "tests=$tests" "release=$release" | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "tests=$tests" "release=$release" | tee -a "$GITHUB_OUTPUT"
 
   # Shares 1 to N of the test binaries of tools/gate full, each unit in exactly one share (tools/gate tests --list N).
   # nextest stops one test at 240 s, so the timeout of the step stops only a share that hangs outside a test.
@@ -598,7 +597,7 @@ jobs:
 
   long:
     needs: changed
-    if: (needs.changed.outputs.run != 'false' || github.event_name == 'schedule') && !startsWith(github.ref, 'refs/heads/train/')
+    if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
