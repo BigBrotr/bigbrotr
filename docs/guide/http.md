@@ -25,21 +25,21 @@ curl -s http://127.0.0.1:7070/v1/meta  # 401
 
 ## One example of each thing
 
-**What is this?** Any identifier, as a client shows it: an id, a `note1…`, an `npub1…`, the URL of a relay. The answer has the
-address to ask next, in `links.self`:
-
-<!-- test: run:install -->
-```sh
-curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/resolve?q=npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6"
-```
-
-**Relays.** The list, and one relay. The address of a relay is its URL with a `/` in the place of `://`. Take one that your list
-has:
+**Relays.** The list, and one relay. The address of a relay is its URL with a `/` in the place of `://`. Put one of your own
+list in the place of `seed1.example.net`:
 
 <!-- test: run:install -->
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/relays?limit=2"
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/relays/wss/seed1.example.net
+```
+
+**What is this?** Any identifier, as a client shows it: an id, a `note1…`, an `npub1…`, the URL of a relay. The answer has the
+address to ask next, in `links.self`, or it is an error with the status 404: nothing of that name is here.
+
+<!-- test: run:install -->
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/resolve?q=wss://seed1.example.net"
 ```
 
 **Events.** The newest notes, with a filter in the address, or with a filter of NIP-01 in the body:
