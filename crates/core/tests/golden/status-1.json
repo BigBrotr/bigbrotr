@@ -151,6 +151,7 @@
   },
   "sightings": {
     "count": 8301557004,
+    "count_at_most": null,
     "relays": 1688,
     "first_seen_ms": 1810113101000,
     "last_seen_ms": 1810598289000,

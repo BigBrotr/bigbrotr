@@ -396,10 +396,16 @@ fn data(d: &Data) -> Group {
     let mut lines = vec![vec![events, sightings]];
     let of = &d.sightings;
     let mut arrivals: Vec<Item> = Vec::new();
-    // With no count the line of the sightings has said why.
-    let why = of.count.and_then(|_| of.no_relays());
-    arrivals.extend(why.map(|word| {
-        let why = format!("their relays and times {}", word.label());
+    // With no number the line of the sightings has said why.
+    let (what, word) = match of.count_at_most {
+        Some(_) => ("their count, relays and times", of.no_count()),
+        None => {
+            let word = of.count.and_then(|_| of.no_relays());
+            ("their relays and times", word)
+        }
+    };
+    arrivals.extend(word.map(|word| {
+        let why = format!("{what} {}", word.label());
         Item::fact("relays_with_sightings", why.clone(), why)
     }));
     arrivals.extend(of.relays.map(|n| {

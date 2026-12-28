@@ -374,7 +374,7 @@ async fn summary_names_what_is_to_come() {
     let of_days = SummaryAsk {
         names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
         range: Range {
-            since: Since::At(When::Day(D)),
+            since: Since::At(When::Day(D - 9)),
             until: None,
         },
         ..SummaryAsk::default()
@@ -382,6 +382,30 @@ async fn summary_names_what_is_to_come() {
     // a total has no period
     let doc = summary_of(&q, &of_days).await;
     assert_eq!(doc["missing"], json!({"authors_week": "not_yet"}));
+    // the log gets the last period that has ended and the one before it: none of the week that runs, and none of the past
+    for range in [
+        Range {
+            since: Since::At(When::Day(D - 2)),
+            until: None,
+        },
+        Range {
+            since: Since::At(When::Month(202_401)),
+            until: Some(When::Month(202_401)),
+        },
+    ] {
+        let ask = SummaryAsk {
+            names: Vec::new(),
+            range,
+            ..SummaryAsk::default()
+        };
+        let doc = summary_of(&q, &ask).await;
+        let words = doc["missing"].as_object().unwrap();
+        let of_days = words
+            .keys()
+            .all(|name| name.ends_with("_day") || name == "relays_answered");
+        assert!(of_days, "{words:?}");
+        assert_eq!(words.is_empty(), range.until.is_some(), "{words:?}");
+    }
     let past = SummaryAsk {
         as_of: Some(D - 1),
         ..SummaryAsk::default()
