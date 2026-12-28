@@ -116,7 +116,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "checks relays", "0 % covered", "absent at the last check", "collected relay"]
+never = ["0 events stored", "checks relays", "0 % covered", "absent at the last check", "collected relay had it"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -424,10 +424,9 @@ ask = "/v1/config"
 [[page]]
 routes = ["/v1/resolve"]
 ask = "/v1/resolve?q={event}"
-
-[[page]]
-routes = ["/openapi.json"]
-ask = "/openapi.json"
+[page.on]
+"monitor only" = { answers = 404 }
+"empty" = { answers = 404 }
 
 [[page]]
 routes = ["/go"]

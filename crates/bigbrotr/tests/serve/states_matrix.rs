@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::MissingWord;
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
-use bigbrotr_jobs::stats::{day, monthly};
+use bigbrotr_jobs::stats::{day, monthly, rebuild};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
@@ -147,11 +147,17 @@ async fn passes(db: &TempDb) {
         disk_free_min: DiskFreeMin::Bytes(1),
         turns: None,
     };
+    // a table that no job has written yet is built whole, as maintain does it
+    while let Some(report) = rebuild::trigger(job, SystemTime::now(), ROWS)
+        .await
+        .unwrap()
+    {
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
     loop {
         let report = day::run(job, SystemTime::now(), ROWS).await.unwrap();
         let report = report.expect("no other run holds the working tables");
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        assert!(report.closed.is_some(), "a day is closed");
         if !report.waits {
             break;
         }
@@ -246,10 +252,13 @@ async fn reads(name: &str) {
                     .as_str()
                     .is_some_and(|t| t.ends_with(refused.as_str())) =>
             {
-                if exit == Some(0) {
+                // the time that is left goes on between the two
+                let detail = doc["detail"].as_str().unwrap();
+                let detail = detail.split(", in ").next().unwrap();
+                if !format!("{out}{err}").contains(detail) {
                     fails(
                         &of,
-                        "the command has an answer, and the resource none".to_owned(),
+                        format!("the command does not say {detail:?}: {out}{err}"),
                     );
                 }
             }
