@@ -29,6 +29,23 @@ pub fn visible(text: &str) -> String {
     escaped(text, |out, c| write!(out, "\\u{{{:04x}}}", u32::from(c)))
 }
 
+/// `visible`, as much of it as the page writes in `most` bytes, with "…" after a text that is longer. It ends between two
+/// characters of `text`, so never inside an escape.
+pub(super) fn first_bytes(text: &str, most: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let said = visible(c.encode_utf8(&mut [0; 4]));
+        used += Html::text(&said).as_str().len();
+        if used > most {
+            out.push('…');
+            break;
+        }
+        out.push_str(&said);
+    }
+    out
+}
+
 /// The same as a string literal of ClickHouse, quotes included.
 pub(super) fn sql_text(text: &str) -> String {
     let text = text.replace('\\', "\\\\").replace('\'', "\\'");

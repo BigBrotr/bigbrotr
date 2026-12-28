@@ -71,6 +71,7 @@ fn end(net: &[Made], places: usize, bandwidth: u64, every: u64, again: bool) -> 
             recovered: Vec::new(),
             range: Range::default(),
             walks_history: true,
+            sync: None,
         })
         .collect();
     let mut away = vec![0; net.len()];

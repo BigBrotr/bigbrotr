@@ -20,6 +20,7 @@ POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
 PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
+RELEASE = re.compile(r"<!-- before the first release -->\n(.*?)<!-- from the first release on -->\n(.*?)<!-- end of both -->\n", re.S)
 BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
 CANONICAL = '<link rel="canonical" href="%s">'
 # The list of a landing page has this many posts.
@@ -168,9 +169,10 @@ def picture(guide_dir, said):
     return "\n".join(out)
 
 
-def landing(guide_dir, text, found):
+def landing(guide_dir, text, found, released):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
-    the example, a picture, the posts."""
+    the example, a picture, the posts. released: /install is there."""
+    text = RELEASE.sub(lambda m: m.group(2 if released else 1), text)
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
 
     def part(m):
@@ -193,8 +195,9 @@ def versions_page(versions, version):
     return "\n".join(out) + "\n"
 
 
-def build(root, out, commit, work, mdbook_bin, url, versions):
-    """These pages into out. url: the address of the site; versions: the releases with documents, the newest first."""
+def build(root, out, commit, work, mdbook_bin, url, versions, released):
+    """These pages into out. url: the address of the site; versions: the tags with documents, the newest first; released: a
+    release is public."""
     guide_dir, src = root / "docs/guide", work / "src"
     found = posts(root)
     version = guide.workspace_version(root)
@@ -203,7 +206,7 @@ def build(root, out, commit, work, mdbook_bin, url, versions):
         text = (guide_dir / name).read_text(encoding="utf-8")
         title, summary = head_of("docs/guide/" + name, text)
         if name == "landing.md":
-            title, text = "BigBrotr, the Nostr network observatory", landing(guide_dir, text, found)
+            title, text = "BigBrotr, the Nostr network observatory", landing(guide_dir, text, found, released)
         pages[dst] = (title, summary, text, "")
     if found:
         says = "What we find in the Nostr network, and how BigBrotr is made."

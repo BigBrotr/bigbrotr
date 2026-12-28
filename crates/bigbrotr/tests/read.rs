@@ -35,6 +35,8 @@ mod relay;
 mod relay_check;
 #[path = "read/relay_list.rs"]
 mod relay_list;
+#[path = "read/relay_sync.rs"]
+mod relay_sync;
 #[path = "read/restore.rs"]
 mod restore;
 #[path = "read/seeds.rs"]

@@ -18,11 +18,11 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::time::SystemTime;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::{RelayId, Window};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
 use crate::applied::STALE_MS;
@@ -33,6 +33,7 @@ use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
+use crate::pg::rows::job;
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events::{self, Publication};
@@ -346,6 +347,15 @@ impl Coordination {
         rows.iter()
             .map(|row| pg::rows::get(row, 0, "read the relays with a name"))
             .collect()
+    }
+
+    /// Queues `window` of `relay` for collect (`job::queue_sync`).
+    pub async fn queue_sync(&self, relay: RelayId, window: Window) -> Result<(i64, bool), Error> {
+        self.run(Again::Always, |c| async move {
+            let queued = job::queue_sync(&c, relay, window).await;
+            (c, queued)
+        })
+        .await
     }
 
     /// W, in Unix milliseconds: the highest `w` of the live lane, as `Store::w_ms` reads it; `None` before its first

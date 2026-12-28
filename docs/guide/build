@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""docs/guide/build OUT [--bin BIN] [--tag vX.Y.0=BIN ...] [--url URL] [--mdbook MDBOOK]: the site into OUT.
+"""docs/guide/build OUT [--bin BIN] [--tag vX.Y.0=BIN ...] [--released vX.Y.0 ...] [--url URL] [--mdbook MDBOOK]: the site into OUT.
 
 OUT gets the pages of no version (docs/guide/front.py: the landing page, the blog from its first post on), docs/dev/ (this
-tree and its binary) and docs/X.Y/ for each --tag (the tree of the tag from the local repository and the binary of the tag):
-docs/spec/product.md#site. A link to nothing fails the build. No network, no secret."""
+tree and its binary), docs/X.Y/ for each --tag (the tree of the tag from the local repository and the binary of the tag), and
+install from the newest tag that is --released: docs/spec/product.md#site. A link to nothing fails the build. No network, no secret."""
 import sys
 from pathlib import Path
 

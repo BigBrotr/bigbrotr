@@ -97,19 +97,6 @@ impl Failure {
         out.problem(&self.problem, crate::exit_code(self.class))
     }
 
-    /// A command whose arguments this build reads but whose work is not in it yet: nothing done.
-    pub(crate) fn unbuilt(command: &str) -> Failure {
-        Failure::new(
-            Class::Usage,
-            ProblemType::Unbuilt,
-            format!("bigbrotr {command} does not run yet"),
-            format!(
-                "a later version runs it; this one reads the arguments of {command} and does nothing"
-            ),
-            Vec::new(),
-        )
-    }
-
     /// An error of the store: its problem and the class of its exit code.
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
         Failure::exit(e.problem(), e.exit_code())
