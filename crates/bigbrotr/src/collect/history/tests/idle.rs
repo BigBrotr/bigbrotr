@@ -85,9 +85,10 @@ async fn a_probed_relay_starts_at_once() {
 }
 
 // Property: a relay that refuses gets no session for it: while another relay gives its seven months, and the plan runs
-// again after each of its sessions, a relay that asks for a login is asked its newest month once. Source of truth: the
-// sessions that the actors opened, in their order; `AuthRead` of the replay relay, which serves no `REQ` before an
-// `AUTH`; docs/spec/collect.md#history-asks.
+// again after each of its sessions, a paged and a NIP-77 relay that ask for a login are asked their newest month once,
+// and that session ends `refused_auth`. Source of truth: the sessions that the actors opened, in their order;
+// `AuthReadOwn` of the replay relay, which serves no `REQ` and no `NEG-OPEN` before an `AUTH`;
+// docs/spec/collect.md#history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refusal_gives_no_session() {
     let db = TempDb::new().await;
@@ -97,22 +98,27 @@ async fn a_refusal_gives_no_session() {
         corpus: notes.collect(),
         relays: 1,
         rate: Rate::off(),
-        hostile: vec![Hostile::AuthRead],
-        classes: vec![ReplayClass::Paged; 2],
+        hostile: vec![Hostile::AuthReadOwn; 2],
+        classes: vec![
+            ReplayClass::Paged,
+            ReplayClass::Paged,
+            ReplayClass::Nip77(Nip77::default()),
+        ],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let [gives, refuses] = [relays[0].0, relays[1].0];
-    for relay in [gives, refuses] {
-        write_class(&db, relay, Class::Paged).await;
+    let classes = [Class::Paged, Class::Paged, Class::Nip77];
+    for ((relay, _), class) in relays.iter().zip(classes) {
+        write_class(&db, *relay, class).await;
     }
     let wiring = Wiring {
         every: HOUR,
         again: Some(Duration::from_millis(5)),
         ..Wiring::default()
     };
+    let gives = relays[0].0;
     let mut role = Role::start_with(&db, &relays, MAY_1, wiring).await;
     role.until("every month of the relay that gives them", || async {
         let w = written(&db).await;
@@ -121,10 +127,22 @@ async fn a_refusal_gives_no_session() {
     .await;
     let opened = role.tapped.lock().unwrap().opened.clone();
     let of = |relay| opened.iter().filter(move |(r, _)| *r == relay);
-    assert_eq!(of(refuses).count(), 1, "{opened:?}");
-    // The plan ran again after the refusal.
+    // The plan ran again after the refusals.
     assert!(of(gives).any(|(_, plan)| *plan > 2), "{opened:?}");
     role.stop().await;
+    for (relay, _) in &relays[1..] {
+        assert_eq!(of(*relay).count(), 1, "{opened:?}");
+        let ends: Vec<String> = db
+            .clickhouse()
+            .query(
+                "SELECT toString(status) FROM sessions FINAL WHERE relay = ? AND method != 'live'",
+            )
+            .bind(relay.0)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(ends, ["refused_auth"], "{relay:?}");
+    }
 }
 
 /// The one relay of `net` and the runner of `runner_alone` as in the role, on a plan clock of the test at `START_S`, with

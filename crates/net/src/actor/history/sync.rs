@@ -27,6 +27,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
+use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Method, SessionId, Window};
@@ -1431,16 +1432,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     self.keep(socket);
                     return Reconciled::Blocked(max);
                 }
-                // A `NEG-ERR` closes the reconciliation as a `CLOSED` closes a subscription (NIP-77), and with
-                // `rate-limited:` it refuses as one: the host pauses.
+                // A `NEG-ERR` closes the reconciliation as a `CLOSED` closes a subscription (NIP-77), and refuses as
+                // one: with `rate-limited:` the host pauses, and without a key the relay asks for a login in vain. With
+                // a key it counts as an error of NIP-77: a new probe answers the challenge (docs/spec/collect.md#class).
                 Step::Error(NegError::Closed { reason }) => {
                     self.keep(socket);
                     let answer = refused::Answer::Closed {
                         message: &reason,
                         params: None,
                     };
+                    let login = Closed::parse(&reason).status() == Status::RefusedAuth;
                     let status = if self.ctx.refused(&answer).await {
                         Status::Refused
+                    } else if login && self.ctx.shared.auth.is_none() {
+                        Status::RefusedAuth
                     } else {
                         Status::Interrupted
                     };
