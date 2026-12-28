@@ -22,6 +22,29 @@ pub struct Counts {
     pub seconds: BTreeMap<u64, u64>,
 }
 
+/// The counted rows with a `created_at` of `a` to `b`, both in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub a: u64,
+    pub b: u64,
+    pub n: u64,
+}
+
+impl Counts {
+    /// The cells, the oldest first: every hour; in the place of an hour above `k` its minutes, and in that of a minute
+    /// above `k` its seconds.
+    pub fn cells(&self, k: u64) -> Vec<Cell> {
+        let mut found = Vec::new();
+        cells(
+            &[&self.hours, &self.minutes, &self.seconds],
+            0..=u64::MAX,
+            k,
+            &mut found,
+        );
+        found
+    }
+}
+
 /// One slice: the rows with `created_at BETWEEN a AND b` and `id BETWEEN i AND j`: every id, but in a part of one second
 /// (docs/spec/statistics.md#slice-cut). All four ends are in it: a relay can send `created_at` = 2^64 − 1
 /// (docs/spec/data.md#conventions), which no `UInt64` is above.
@@ -55,34 +78,53 @@ impl Slice {
     }
 }
 
-/// Packs the counted cells into slices of at most `k` rows, the oldest first: whole hours; an hour above `k` by its
-/// minutes, a minute above `k` by its seconds; a second above `k` is one slice. The slices do not overlap and hold
-/// every counted row. A cell above `k` whose parts `counts` lacks stays whole: no row is lost, and the slice is wide.
-pub fn slices(counts: &Counts, k: u64) -> Vec<Slice> {
-    let mut packed: Vec<(Slice, u64)> = Vec::new();
-    let levels = [&counts.hours, &counts.minutes, &counts.seconds];
-    cells(
-        &levels,
-        0..=u64::MAX,
-        k,
-        &mut |cell, n| match packed.last_mut() {
-            Some((slice, sum)) if sum.saturating_add(n) <= k => {
-                slice.b = cell.b;
-                *sum += n;
-            }
-            _ => packed.push((cell, n)),
-        },
-    );
-    packed.into_iter().map(|(slice, _)| slice).collect()
+/// The slices of at most `k` rows that hold every row of `cells`, the oldest first, as `next_slice` gives them.
+pub fn slices(cells: &[Cell], k: u64) -> Vec<Slice> {
+    let mut left = cells.iter().copied().rev().collect();
+    std::iter::from_fn(|| next_slice(&mut left, k))
+        .map(|(slice, _)| slice)
+        .collect()
 }
 
-/// Gives each cell of `levels[0]` that begins in `range` to `each`, in order, and in the place of a cell above `k` the
+/// Takes the next slice of at most `rows` rows from `left`, whose last cell is the oldest, and says how many rows it has.
+/// It is whole cells. A cell above `rows` gives as many of its seconds as would hold them if its rows lay evenly in its
+/// time; one second is never cut, so a slice above `rows` is one second, or a part of a cell with more rows than its time
+/// says.
+pub(super) fn next_slice(left: &mut Vec<Cell>, rows: u64) -> Option<(Slice, u64)> {
+    let mut cell = left.pop()?;
+    if cell.n > rows && cell.a < cell.b {
+        let seconds = u128::from(cell.b - cell.a) + 1;
+        let share = |of: u64, whole: u128, by: u128| {
+            u64::try_from(u128::from(of) * by / whole).unwrap_or(u64::MAX)
+        };
+        // Fewer than all of them, because `rows` is below `cell.n`.
+        let part = share(rows, u128::from(cell.n), seconds).max(1);
+        let n = share(cell.n, seconds, u128::from(part));
+        let b = cell.a + (part - 1);
+        left.push(Cell {
+            a: b + 1,
+            b: cell.b,
+            n: cell.n - n,
+        });
+        return Some((Slice::new(cell.a, b), n));
+    }
+    while let Some(next) = left.pop_if(|next| cell.n.saturating_add(next.n) <= rows) {
+        cell = Cell {
+            a: cell.a,
+            b: next.b,
+            n: cell.n + next.n,
+        };
+    }
+    Some((Slice::new(cell.a, cell.b), cell.n))
+}
+
+/// Puts each cell of `levels[0]` that begins in `range` in `found`, in order, and in the place of a cell above `k` the
 /// cells of the next level inside it.
 fn cells(
     levels: &[&BTreeMap<u64, u64>],
     range: RangeInclusive<u64>,
     k: u64,
-    each: &mut impl FnMut(Slice, u64),
+    found: &mut Vec<Cell>,
 ) {
     let Some((level, finer)) = levels.split_first() else {
         return;
@@ -92,14 +134,14 @@ fn cells(
         let b = a.saturating_add(width - 1);
         match finer.first() {
             Some(parts) if n > k && parts.range(a..=b).next().is_some() => {
-                cells(finer, a..=b, k, each);
+                cells(finer, a..=b, k, found);
             }
-            _ => each(Slice::new(a, b), n),
+            _ => found.push(Cell { a, b, n }),
         }
     }
 }
 
-/// Counts the rows of a fill for `slices`: the rows of the record tables `tables` that the fill reads, with an insert
+/// Counts the rows of a fill for its slices: the rows of the record tables `tables` that the fill reads, with an insert
 /// day of `d1` to `d2` and `created_at` in `range`. One statement per table and range counts the hours, then each hour
 /// above `k` by minute and each minute above `k` by second.
 pub async fn count(
