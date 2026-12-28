@@ -123,22 +123,25 @@ impl MonthCount {
 
     /// `cap` has no bytes left for the rest of the month: collect holds no live socket until the next one.
     pub fn is_used(&self, cap: u64) -> bool {
-        self.used >= cap - cap / OF_LIVE
+        is_used(self.used, cap)
     }
 
-    /// The history quota of `day` under `cap`: from the bytes used before that day.
+    /// The history quota of `day` under `cap`: from the bytes used before that day, and never more than the month has
+    /// left now, so history waits too when the cap is used.
     pub fn quota(&self, cap: u64) -> u64 {
         let (y, m, d) = calendar::civil(self.day);
         let before = self
             .used
             .saturating_sub(self.live_today)
             .saturating_sub(self.history_today);
-        day_quota(
+        let day = day_quota(
             cap - cap / OF_HISTORY,
             before,
             self.live_last_day,
             calendar::days_in_month(y, m) - d + 1,
-        )
+        );
+        let left = (cap - cap / OF_LIVE).saturating_sub(self.used);
+        day.min(self.history_today.saturating_add(left))
     }
 
     /// The next UTC day, in days since 1970-01-01, that starts with a history quota under `cap` when live goes on as on
@@ -166,6 +169,11 @@ impl MonthCount {
     pub fn spent(&self, cap: u64) -> bool {
         cap > 0 && self.history_today >= self.quota(cap)
     }
+}
+
+/// A month that used `used` bytes has none left of `cap`.
+pub fn is_used(used: u64, cap: u64) -> bool {
+    used >= cap - cap / OF_LIVE
 }
 
 fn day_of(at: SystemTime) -> u64 {

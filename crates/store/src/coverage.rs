@@ -181,7 +181,9 @@ impl Store {
     }
 
     /// The bytes that each relay sends live in a day (docs/spec/flow.md#live-cap): the mean of the last 7 days in which it
-    /// was live, of its closed live sessions of the last 90 days. A relay that was live for less than an hour is not here.
+    /// was live, of its closed live sessions of the last 90 days. A session that a kill cut has no count, so it says
+    /// nothing: every other one has the bytes of its `EOSE` at least. A relay that was live for less than an hour is not
+    /// here.
     pub async fn live_day_bytes(&self) -> Result<HashMap<RelayId, u64>, Error> {
         let rows: Vec<(u32, u64)> = self
             .clickhouse()
@@ -190,7 +192,7 @@ impl Store {
                    SELECT relay, bytes, ended, dateDiff('second', started, ended) AS s, \
                      max(ended) OVER (PARTITION BY relay) AS last \
                    FROM sessions FINAL \
-                   WHERE method = 'live' AND status != 'open' AND started >= now() - INTERVAL 90 DAY) \
+                   WHERE method = 'live' AND status != 'open' AND bytes > 0 AND started >= now() - INTERVAL 90 DAY) \
                  WHERE ended > last - INTERVAL 7 DAY GROUP BY relay HAVING sum(s) >= 3600",
             )
             .fetch_all()

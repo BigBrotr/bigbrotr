@@ -1357,15 +1357,14 @@ fn network_limits() {
         (2_150_000_000_000..2_250_000_000_000).contains(&live),
         "{live}"
     );
-    // docs/spec/flow.md#live-cap: live and a tenth of the relays out of it take 900 GB, so the relays that stay have 31%
-    // to 41% of the live traffic, and the lines at the end of the list, which leave first, have the least each.
-    let relays = doc["traffic"]["live_relays"].as_u64().unwrap();
-    assert!((1..250).contains(&relays), "{relays}");
+    // docs/spec/flow.md#live-cap: no relay is on the list, so each one counts as the largest, and all together as the
+    // network, 2,209 GB: 4.42 GB each. Live and a tenth of the relays out of it take at most 900 GB:
+    // 4.42 n + 0.442 (500 − n) ≤ 900 gives n = 170.
+    assert_eq!(doc["traffic"]["live_relays"], 170);
     let message = doc["warnings"][0]["message"].as_str().unwrap();
-    let said = format!(
-        "about {relays} of the 500 relays are live, and the others are read each hour or each day"
-    );
-    assert!(message.contains(&said), "{message}");
+    let said =
+        "about 170 of the 500 relays are live, and the others are read each hour or each day";
+    assert!(message.contains(said), "{message}");
     let path = relays_file_with("no-cut", 500, "16GB", "transfer_per_month = \"3TB\"\n");
     let (_, doc) = check(&path, &[]);
     assert!(doc["traffic"]["live_relays"].is_null(), "{doc}");

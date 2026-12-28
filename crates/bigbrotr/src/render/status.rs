@@ -977,10 +977,9 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         facts.push(format!("{what} {}", style.attention()));
     } else if let Some(c) = (doc.roles.collect.as_ref()).filter(|c| c.relays.beyond_traffic > 0) {
         let r = &c.relays;
-        let all = collected(r);
-        let live = count(style, all - u64::from(r.beyond_traffic));
-        facts.push(format!("live on {live} of {}", relays(style, all)));
-        facts.push("the others are read each hour or each day".to_owned());
+        let [live, out] = [r.live, r.beyond_traffic].map(|n| count(style, n.into()));
+        facts.push(format!("live on {live} of {}", relays(style, collected(r))));
+        facts.push(format!("{out} out of live are read each hour or each day"));
     }
     s.row("traffic", &[facts]);
 }

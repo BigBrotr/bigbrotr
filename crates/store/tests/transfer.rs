@@ -160,3 +160,16 @@ fn day_part_cases() {
     assert_eq!(january.day_part(cap, at(DEC_1 + 31, 0)), 999 * GB / 31);
     assert_eq!(count(0).day_part(u64::MAX, last), u64::MAX);
 }
+
+// Property: history waits when the month has used its cap, also with a quota of the day left: a first day that is the last
+// one of a month, when live and history share all of it. Below the cap the quota is what the month has left at most.
+// Source of truth: docs/spec/flow.md#live-cap ("At the end"), by hand for a cap of 1,000 GB.
+#[test]
+fn a_used_cap_stops_history() {
+    let cap = 1_000 * GB;
+    let last = |live, history| MonthCount::start(at(DEC_1 + 30, 0)).add(live * GB, history * GB);
+    assert_eq!(last(0, 0).quota(cap), 990 * GB);
+    assert_eq!(last(400, 500).quota(cap), 599 * GB);
+    assert!(!last(400, 598).spent(cap));
+    assert!(last(400, 599).spent(cap) && last(400, 599).is_used(cap));
+}

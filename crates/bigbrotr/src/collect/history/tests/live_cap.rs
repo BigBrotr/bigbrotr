@@ -89,10 +89,19 @@ async fn the_month_stays_under_the_cap() {
     counted(&db, CAP).await;
     role.until("no live relay", || async { live() == [0; 4] })
         .await;
+    // Nothing is asked until the next month. What a relay gets meanwhile, which has no live place then either, comes after.
+    role.credit.set(0);
+    let meanwhile = synthetic_at(1, START_S + 10 * DAY_S);
+    net.publish(3, meanwhile[0].clone());
     // 31 days: 2,352 bytes a day hold one live relay and the revisits of three.
     role.skip(27 * DAY_S / STEP_S + 1);
     role.until("the relays of the next month", || async {
         live() == [1, 0, 0, 0]
+    })
+    .await;
+    role.credit.set(CREDIT);
+    role.until("the event of the days with no traffic", || async {
+        sighted(&db, out).await.is_superset(&hex_ids(&meanwhile))
     })
     .await;
     let steps = role.steps();

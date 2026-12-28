@@ -772,8 +772,10 @@ impl Runner {
             Some(choice) => choice,
             none => none.insert(Choice::new(store.out_for_traffic().await?)),
         };
-        let Some(pace) = choice.due(&count, left, now) else {
-            return Ok(());
+        let pace = match choice.due(&count, left, now) {
+            Some(pace) => pace,
+            None if choice.is_short(collected.keys().copied()) => None,
+            None => return Ok(()),
         };
         let ids: Vec<RelayId> = collected.keys().copied().collect();
         let probes = store.probes(&ids).await?;
@@ -783,9 +785,9 @@ impl Runner {
         let measured = store.live_day_bytes().await?;
         let shares = self.parts.shares.week(unix_ms(now)).unwrap_or_default();
         let seed = |url: &RelayUrl| self.setup.seeds.get(url.as_str()).copied();
-        let said: Vec<(RelayId, u64)> = (collected.iter())
-            .map(|(relay, (url, _))| (*relay, self.setup.traffic.day(seed(url))))
-            .collect();
+        let seeds: Vec<Option<usize>> = collected.values().map(|(url, _)| seed(url)).collect();
+        let days = self.setup.traffic.days(&seeds);
+        let said: Vec<(RelayId, u64)> = collected.keys().copied().zip(days).collect();
         let days = live_cap::day_bytes(&said, &measured);
         let relays = collected.iter().filter_map(|(relay, (url, _))| {
             let (day, is_measured) = *days.get(relay)?;
@@ -956,12 +958,14 @@ impl Runner {
                 page: probed.and_then(|p| p.page),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
+            // Also of a relay with no live place: its revisits go on from there (`unread`).
+            let gap_from_ms = match self.parts.board.gap_of(relay) {
+                Some(from) => from,
+                None => self.parts.store.cursor(relay).await?,
+            };
+            self.parts.board.gap(relay, gap_from_ms);
             if live {
-                stored.gap_from_ms = match self.parts.board.gap_of(relay) {
-                    Some(from) => from,
-                    None => self.parts.store.cursor(relay).await?,
-                };
-                self.parts.board.gap(relay, stored.gap_from_ms);
+                stored.gap_from_ms = gap_from_ms;
             }
             if self.started {
                 tracing::debug!(relay_id = relay.0, live, "relay active: its actor starts");
@@ -1773,6 +1777,7 @@ impl Runner {
                 let whole = self.wholes.get(&r.id).copied();
                 let last = revisit::Last {
                     whole: whole.filter(|top| self.live_reads(r.id, *top, last.top)),
+                    unread: self.unread(r.id, last.top),
                     ..last
                 };
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);
@@ -1856,6 +1861,15 @@ impl Runner {
         let coming = self.coming.values().filter_map(|c| c.revisit.as_ref());
         let of_runs = self.runs.values().filter_map(|r| r.revisit.as_ref());
         coming.chain(of_runs).filter(|r| r.audit).count()
+    }
+
+    /// `revisit::Last::unread` of `relay`, whose sessions covered up to `top`; `None` with a live place, whose gap a
+    /// recovery asks, and before any session.
+    fn unread(&self, relay: RelayId, top: Option<u64>) -> Option<u64> {
+        let top = top.filter(|_| !self.placed.live.contains(&relay))?;
+        let live = self.parts.board.gap_of(relay).flatten();
+        let live = live.and_then(|ms| u64::try_from(ms / 1_000).ok());
+        Some(top.max(live.unwrap_or(0)).saturating_sub(3_600))
     }
 
     /// Whether live has read `relay` with no break since `second`, so each event that came to it since then came to

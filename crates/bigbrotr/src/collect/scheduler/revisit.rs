@@ -13,7 +13,7 @@ use super::plan;
 
 const HOUR_S: u64 = 3_600;
 const DAY_S: u64 = 24 * HOUR_S;
-/// No revisit asks further back.
+/// No revisit asks further back, but of a relay that nothing read since (`Last::unread`).
 pub(crate) const RECENT_S: u64 = 48 * HOUR_S;
 
 /// The requests a day that the daily walks of a host may take, which gets `pace` a minute: a quarter (start value).
@@ -40,6 +40,9 @@ pub(crate) struct Last {
     /// The top of its last revisit that asked all of the recent window (`whole`), when live has read the relay with no
     /// break since that top: what came to the relay late since then came to collect too.
     pub(crate) whole: Option<u64>,
+    /// Of a relay with no live place, the second up to which live, a revisit or its history read it, less an hour: no
+    /// one else asks what came in a longer stop of its revisits, as when the month had used its traffic.
+    pub(crate) unread: Option<u64>,
 }
 
 /// The top that `r` covered when it asked all of the recent window and covered a part of it: what it left is its rest,
@@ -93,15 +96,20 @@ impl Last {
 }
 
 /// The window of the revisit that is due at `now` of a relay of `class`; `None`: none is. A relay of class `nip77` is
-/// asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, and for a day after a
-/// revisit of all of them the time from 1 h below its last top (`Last::whole`). Any other one gets a `REQ` walk a day
-/// from 1 h below the top of its last one, and none while it is `live`: its live socket brings each event as it arrives,
-/// also the late ones. What the last revisit left of its window comes before a new one; when it was asked and covered
-/// nothing, the new one asks it too, so a part that fails each time does not keep the newest events away.
+/// asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, more when nothing read
+/// it for longer (`Last::unread`), and for a day after a revisit of all of them the time from 1 h below its last top
+/// (`Last::whole`). Any other one gets a `REQ` walk a day from 1 h below the top of its last one, and none while it
+/// is `live`: its live socket brings each event as it arrives, also the late ones. What the last revisit left of its
+/// window comes before a new one; when it was asked and covered nothing, the new one asks it too, so a part that
+/// fails each time does not keep the newest events away.
 pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Window> {
     let by_neg = class == Class::Nip77;
     let newest = plan::newest(class, now);
-    let oldest = newest.saturating_sub(RECENT_S);
+    let recent = newest.saturating_sub(RECENT_S);
+    // What a longer one left is asked whole too.
+    let left = last.rest.filter(|r| !r.is_empty());
+    let unread = |from: u64| left.map_or(from, |r| r.t_from.min(from));
+    let oldest = last.unread.map_or(recent, |from| unread(from).min(recent));
     if (live && !by_neg)
         || last.turn.is_some_and(|until| now <= until)
         || (last.failed).is_some_and(|at| now < at.saturating_add(HOUR_S))
@@ -360,6 +368,30 @@ mod tests {
             t_to: NOW,
         };
         assert_eq!(due(Class::Paged, false, last, NOW), Some(whole));
+        // But of one with no live place, whose revisits stopped for as long: nothing else read it since.
+        let unread = Last {
+            unread: Some(NOW - 91 * HOUR_S),
+            ..last
+        };
+        for (class, newest) in [(Class::Paged, NOW), (Class::Nip77, NOW - 600)] {
+            let window = Window {
+                t_from: NOW - 91 * HOUR_S,
+                t_to: newest,
+            };
+            assert_eq!(due(class, false, unread, NOW), Some(window));
+            // It covered its newest part alone: the rest comes next, whole, as the first part moved the top up.
+            let rest = Window {
+                t_to: NOW - 20 * HOUR_S,
+                ..window
+            };
+            let part = Last {
+                top: Some(newest),
+                unread: Some(newest - HOUR_S),
+                rest: Some(rest),
+                ..last
+            };
+            assert_eq!(due(class, false, part, NOW), Some(rest));
+        }
         // The last top 24 h ago to the second, and one second less.
         let at = |top| Last {
             top: Some(top),

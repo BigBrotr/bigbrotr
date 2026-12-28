@@ -28,8 +28,10 @@ pub(crate) struct LiveTraffic {
     pub(crate) cap: u64,
     /// By the line of the list.
     lines: Vec<u64>,
-    /// Of a relay outside the list.
+    /// Of a relay outside the list, at most.
     outside: u64,
+    /// Of the whole network.
+    network: u64,
 }
 
 impl LiveTraffic {
@@ -44,6 +46,7 @@ impl LiveTraffic {
                 .map(|l| day(seeds::mul_ppm(seeds.network_rate, l.own)))
                 .collect(),
             outside: day(seeds.outside_rate()),
+            network: day(seeds::mul_ppm(seeds.network_rate, seeds.relays_per_event)),
         }
     }
 
@@ -54,22 +57,29 @@ impl LiveTraffic {
             cap,
             lines: Vec::new(),
             outside: day,
+            network: u64::MAX,
         }
     }
 
-    /// The bytes of a day of the relay on the line `seed`; `None`: it is on none.
-    pub(crate) fn day(&self, seed: Option<usize>) -> u64 {
-        let line = seed.and_then(|n| self.lines.get(n.checked_sub(1)?));
-        line.copied().unwrap_or(self.outside)
+    /// The bytes of a day of each relay of `seeds`, by its line; `None`: it is on none. Those on none count as the largest
+    /// one each, and together at most as the network, as in `Load::listed`.
+    pub(crate) fn days(&self, seeds: &[Option<usize>]) -> Vec<u64> {
+        let line = |seed: &Option<usize>| Some(*self.lines.get(seed.as_ref()?.checked_sub(1)?)?);
+        let others = seeds.iter().filter(|seed| line(seed).is_none()).count();
+        let each = self.network / u64::try_from(others.max(1)).unwrap_or(u64::MAX);
+        let outside = self.outside.min(each);
+        seeds.iter().map(|s| line(s).unwrap_or(outside)).collect()
     }
 
     /// How many of the relays on the lines `seeds` are live in a month of 30.4 days, by the list alone.
     pub(crate) fn live(&self, seeds: impl IntoIterator<Item = Option<usize>>) -> u64 {
+        let seeds: Vec<Option<usize>> = seeds.into_iter().collect();
+        let days = self.days(&seeds);
         let relays: Vec<Priced> = (0..)
-            .zip(seeds)
-            .map(|(n, seed)| Priced {
+            .zip(seeds.into_iter().zip(days))
+            .map(|(n, (seed, day))| Priced {
                 relay: RelayId(n),
-                day: self.day(seed),
+                day,
                 is_measured: false,
                 class: None,
                 alone: 0.0,
@@ -257,6 +267,26 @@ mod tests {
 
         let silent = [relay(1, 1_000, 0.9), relay(2, 0, 0.0)];
         assert_eq!(out_of_live(&silent, 900, &none), ids(&[1]));
+    }
+
+    // Property: relays outside the seed list never count for more than the network together, so a cap above the traffic of
+    // the network takes none of them out, however many they are; a few of them count as the largest one each. Source of
+    // truth: docs/spec/config.md#seeds ("What reads it"), by hand for a network of 7,000 bytes a day. Restricted: the list
+    // has one relay, and a number that is no line of it.
+    #[test]
+    fn relays_outside_the_list_are_no_more_than_the_network() {
+        let traffic = |cap| LiveTraffic {
+            cap,
+            lines: vec![2_000],
+            outside: 2_000,
+            network: 7_000,
+        };
+        assert_eq!(traffic(0).days(&[Some(1), None, Some(2)]), [2_000; 3]);
+        assert_eq!(traffic(0).days(&[None; 7]), [1_000; 7]);
+        let month = |day: u64| day * DAYS_A_MONTH_X10 / 10;
+        assert_eq!(traffic(month(7_010)).live(vec![None; 500]), 500);
+        assert!(traffic(month(3_500)).live(vec![None; 500]) < 250);
+        assert_eq!(traffic(0).days(&[]), [0_u64; 0]);
     }
 
     // Property: a relay that is out comes back only when the day has room for it, and one that is live leaves only when

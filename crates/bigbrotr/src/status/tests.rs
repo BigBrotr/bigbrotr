@@ -652,7 +652,7 @@ fn traffic_names_the_relays_out_of_live() {
     assert!(all.contains("of 1,812 relays answer"), "{all}");
     assert_eq!(
         first_line(&v, "traffic").as_deref(),
-        Some("traffic   1.0 of 2TB this month · live on 512 of 1,812 relays")
+        Some("traffic   1.0 of 2TB this month · live on 342 of 1,812 relays")
     );
     for (used, reached) in [
         (2 * TB - 2 * TB / 1_000 - 1, false),

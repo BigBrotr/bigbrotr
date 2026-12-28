@@ -31,8 +31,8 @@ pub(super) fn day_bytes(
     let (sent, word) = known.fold((0_u128, 0_u128), |(sent, word), (m, day)| {
         (sent + u128::from(m), word + u128::from(day))
     });
-    let of_word = |day: u64| match word {
-        0 => day,
+    let of_word = |day: u64| match (sent, word) {
+        (0, _) | (_, 0) => day,
         _ => u64::try_from(u128::from(day).saturating_mul(sent) / word).unwrap_or(u64::MAX),
     };
     let day = |r: &RelayId, day: u64| match measured.get(r) {
@@ -114,6 +114,10 @@ impl Choice {
         if left == 0 {
             return (self.out.len() < self.of.len()).then_some(None);
         }
+        // A clock that went back: the hours start again.
+        if now < self.last.map_or(self.at, |m| m.at) {
+            (self.at, self.first, self.last) = (now, None, None);
+        }
         let mark = Mark {
             at: now,
             live: count.live_today,
@@ -127,6 +131,12 @@ impl Choice {
         let pace = last.pace(now, count.live_today)?;
         self.last = Some(mark);
         (pace > left).then_some(Some(pace))
+    }
+
+    /// Whether one of `relays` came after a choice that took none out: no sum holds its bytes yet. So it is at the first
+    /// start of an installation, whose relays come one by one.
+    pub(super) fn is_short(&self, mut relays: impl Iterator<Item = RelayId>) -> bool {
+        self.day.is_some() && self.out.is_empty() && relays.any(|r| !self.of.contains(&r))
     }
 
     /// The choice from `relays` for the UTC day `day`. When live was measured above what the live ones of them count for
@@ -147,7 +157,8 @@ impl Choice {
             Some(last) if relays.iter().all(|r| self.is_out(r.relay)) => last,
             _ => day,
         };
-        let is_second = self.day == Some(day);
+        let is_same = self.day == Some(day);
+        let is_second = is_same && pace.is_some();
         for r in &mut relays {
             if let Some(pace) = above {
                 let more = u128::from(r.day) * u128::from(pace) / u128::from(counted);
@@ -163,13 +174,18 @@ impl Choice {
         let out = out_of_live(&relays, left, &self.out);
         let mut kept = std::mem::take(&mut self.kept);
         kept.retain(|relay, _| out.contains(relay));
+        // Relays that came and changed nothing do not put the measure of the day off.
+        let (at, first, last) = match is_same && !is_second && out.is_empty() {
+            true => (self.at, self.first, self.last),
+            false => (now, None, None),
+        };
         *self = Choice {
             out,
             of: relays.iter().map(|r| r.relay).collect(),
-            at: now,
+            at,
             day: Some(day),
-            first: None,
-            last: None,
+            first,
+            last,
             kept,
             live_on: Some(live_on),
         };
@@ -336,6 +352,7 @@ mod tests {
             of(&[(1, 100), (2, 200)]),
             [(100, true), (200, true), (20, false)]
         );
+        assert_eq!(of(&[(3, 0)]), [(100, false), (50, false), (0, true)]);
         let zero = day_bytes(
             &[(RelayId(1), 0), (RelayId(2), 7)],
             &[(RelayId(1), 9)].into(),
@@ -440,5 +457,68 @@ mod tests {
         let december = at(30 * DAY_S);
         assert!(look(&mut choice, &count.at(december), december));
         assert!(!choice.is_out(RelayId(1)) && !choice.is_out(RelayId(2)));
+    }
+
+    /// Relays 1 to `n` with `day` bytes a day each by the seed list alone.
+    fn said(n: u32, day: u64) -> Vec<Priced> {
+        let priced = |r| Priced {
+            relay: RelayId(r),
+            day,
+            is_measured: false,
+            class: None,
+            alone: 0.0,
+            seed: usize::try_from(r).ok(),
+        };
+        (1..=n).map(priced).collect()
+    }
+
+    // Property: at the first start of an installation the registry has no relay, and they come in the minutes after: the
+    // relays that are live never take more than the day has by the seed list. A relay that comes and fits puts the measure
+    // of the day off by no second. Source of truth: docs/spec/flow.md#live-cap ("What a relay sends"), the sums by hand.
+    #[test]
+    fn relays_that_come_one_by_one() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(NOVEMBER * DAY_S + s);
+        let (left, day) = (10_000, 1_000);
+        let count = MonthCount::start(at(0));
+        let mut choice = Choice::new(BTreeSet::new());
+        for (step, relays) in (0..=30_u32).enumerate() {
+            let now = at(u64::try_from(step).unwrap() * STEP_S);
+            let relays = said(relays, day);
+            let ids = || relays.iter().map(|r| r.relay);
+            if let Some(pace) = choice.due(&count, left, now) {
+                choice.choose(relays.clone(), (left, pace), count.day, now);
+            } else if choice.is_short(ids()) {
+                choice.choose(relays.clone(), (left, None), count.day, now);
+            }
+            let live = ids().filter(|r| !choice.is_out(*r)).count();
+            assert!(live <= 10 && live >= ids().count().min(8), "{step}: {live}");
+        }
+        let mut choice = Choice::new(BTreeSet::new());
+        choice.choose(said(1, day), (left, None), count.day, at(0));
+        assert!(choice.due(&count, left, at(3_600)).is_none());
+        assert!(choice.is_short([RelayId(2)].into_iter()));
+        choice.choose(said(2, day), (left, None), count.day, at(3_630));
+        assert_eq!(
+            choice.due(&count.add(9_000, 0), left, at(7_200)),
+            Some(Some(216_000))
+        );
+    }
+
+    // Property: a clock that jumps ahead and comes back stops no measure for longer than its two hours. Source of truth:
+    // docs/spec/flow.md#live-cap ("When it changes"), by hand. Hostile: ahead by 20 hours of the same day.
+    #[test]
+    fn a_clock_that_comes_back() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(NOVEMBER * DAY_S + s);
+        let count = MonthCount::start(at(0));
+        let mut choice = Choice::new(BTreeSet::new());
+        choice.choose(said(1, 1_000), (10_000, None), count.day, at(20 * 3_600));
+        for h in 0..2 {
+            assert_eq!(choice.due(&count, 10_000, at(h * 3_600)), None, "{h}");
+        }
+        assert!(
+            choice
+                .due(&count.add(9_000, 0), 10_000, at(2 * 3_600))
+                .is_some()
+        );
     }
 }

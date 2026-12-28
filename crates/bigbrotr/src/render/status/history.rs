@@ -5,6 +5,7 @@ use std::fmt::Write;
 
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::transfer::is_used;
 
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
@@ -199,7 +200,7 @@ fn traffic(t: &DayTransfer, now_ms: i64) -> String {
         return "it has used the traffic of today, and goes on at 00:00 UTC".to_owned();
     }
     let at = minute(at);
-    if t.month_bytes >= t.cap_bytes {
+    if is_used(t.month_bytes, t.cap_bytes) {
         format!("the traffic of this month is at transfer_per_month, until {at} UTC")
     } else {
         format!("live alone uses what transfer_per_month leaves, at this pace until {at} UTC")
