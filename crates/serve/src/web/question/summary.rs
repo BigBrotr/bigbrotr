@@ -200,13 +200,17 @@ impl Asks for Summary {
             first: None,
             until: super::own::month_of(first - 1),
         });
-        let mut words = doc.missing.0.iter().map(|(_, word)| *word);
-        let is_not_yet = words.clone().any(|word| word == MissingWord::NotYet);
-        let silent = words.next().filter(|_| doc.items.is_empty() && !is_not_yet);
+        let is_empty = doc.items.is_empty();
+        // one word for the page only where each of its numbers has it, and it is of no month that will come
+        let of = |name: Headline| state::word(name.as_str(), &doc.missing);
+        let mut words = self.names().into_iter().map(of);
+        let word = words.next().flatten();
+        let word = word.filter(|word| is_empty && *word != MissingWord::NotYet);
+        let silent = word.filter(|word| words.all(|of| of == Some(*word)));
         let question = Question {
             silent,
             // of a month that will come, and of one before the first count, which will not
-            nothing: (doc.items.is_empty() && silent.is_none()).then(|| {
+            nothing: (is_empty && silent.is_none()).then(|| {
                 let why = "The log has a month from its end on, and none of a time before this installation began to count.";
                 ("No headline number of this time".to_owned(), why.to_owned())
             }),
