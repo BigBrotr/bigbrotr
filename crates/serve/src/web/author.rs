@@ -28,6 +28,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::person::Person;
+use super::question::Bars;
 use super::state;
 use super::{about, event, events, fmt, relay};
 use crate::http::api::authors::key;
@@ -47,8 +48,6 @@ const MONTHS: i64 = 120;
 const TARGETS: usize = 30;
 /// The bytes of a target that this installation does not store: a tag can hold any text.
 const TARGET: usize = 24;
-/// The most relays of each bar of "Relays per event"; the last bar has every number over it.
-const BARS: [u32; 8] = [1, 2, 3, 4, 5, 10, 20, 50];
 /// The bytes of the text of a profile that the page has.
 const ABOUT: usize = 2_000;
 
@@ -637,38 +636,22 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
     Some(answer.into())
 }
 
-/// The events of each of `BARS`, up to the last bar that has one; none with no event on a relay.
+/// The events by the number of their relays; none with no event on a relay.
 fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
-    let mut bars = [0_u64; BARS.len() + 1];
-    for bucket in buckets {
-        let bar = BARS.iter().position(|most| bucket.relays_max <= *most);
-        if let Some(events) = bars.get_mut(bar.unwrap_or(BARS.len())) {
-            *events += bucket.events;
-        }
-    }
-    let last = bars.iter().rposition(|events| *events > 0)?;
-    let mut least = [0].iter().chain(&BARS).map(|before| before + 1);
-    let mut names: Vec<String> = least
-        .clone()
-        .zip(BARS)
-        .map(|(least, most)| match least == most {
-            true => least.to_string(),
-            false => format!("{least}–{most}"),
-        })
-        .collect();
-    names.extend(least.next_back().map(|least| format!("{least} or more")));
-    names.truncate(last + 1);
-    let values = bars.iter().take(last + 1);
-    let values: Vec<Value> = values
-        .map(|events| Value::Whole(fmt::float(*events)))
-        .collect();
+    let bars = Bars::up_to(buckets.iter().map(|b| b.relays_max).max()?);
+    let events = bars.events(buckets).into_iter();
+    let values: Vec<Value> = events.map(|n| Value::Whole(fmt::float(n))).collect();
     let frame = Frame {
         id: "held",
         what: "Events by the number of relays that held them",
         is_narrow: false,
     };
     let plot = Plot {
-        x: Axis::Buckets { names, log: false },
+        x: Axis::Buckets {
+            names: bars.names,
+            log: false,
+            marks: Vec::new(),
+        },
         period: "Relays",
         unit: "events",
     };
@@ -933,7 +916,7 @@ mod tests {
     fn relays_of_each_event() {
         let mut doc = golden();
         let all = text(&doc, None, Operator::default());
-        for row in ["1 4 2 9 3 21 4 0 5 27", "On one relay only: 4"] {
+        for row in ["1 4 2 9 3 or more 48", "On one relay only: 4"] {
             assert!(all.contains(row), "{row}: {all}");
         }
         says(

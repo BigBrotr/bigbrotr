@@ -732,7 +732,8 @@ async fn the_catalogue_is_the_list() {
 
 // Property (`web::stats_index_states`): a question that this installation cannot answer says why in its row, with no number
 // in its place: each one that needs the events where only the census runs, and the deletion requests where the events are
-// stored without their tags. Source of truth: docs/spec/web.md#states and #stats-index.
+// stored without their tags, and what only the census measures where it does not run. Source of truth:
+// docs/spec/web.md#states and #stats-index.
 #[tokio::test]
 async fn the_catalogue_says_why_there_is_no_number() {
     let numbers = async |db: &TempDb, level: Level| -> Vec<(Value, String)> {
@@ -777,6 +778,13 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
+    for of_census in ["relay-reach", "relay-census"] {
+        let (_, now) = found.iter().find(|(q, _)| q == of_census).unwrap();
+        assert!(
+            now.contains("the census does not run"),
+            "{of_census}: {now}"
+        );
+    }
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that

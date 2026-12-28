@@ -49,6 +49,7 @@ use crate::http::{Pages, Problem};
 
 use over_time::{Earlier, OverTime};
 use own::Own;
+pub(in crate::web) use replication::Bars;
 
 /// The page of the catalogue of the questions.
 const INDEX: &str = "/stats";
