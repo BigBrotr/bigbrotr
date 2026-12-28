@@ -1086,7 +1086,11 @@ async fn one_builder() {
         );
         let mut command = Source {
             part: None,
-            engines: engines(&url),
+            // the core has read no ClickHouse
+            engines: Engines {
+                clickhouse: Some("http://reader:x@127.0.0.1:1/bigbrotr".to_owned()),
+                ..engines(&url)
+            },
             file: (Config::default(), derived),
             path: no_file().to_owned(),
             pools: Pools::new(&[], &[]),

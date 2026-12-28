@@ -58,6 +58,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": {
         "start": "2026-11-01",
         "field": "events",
@@ -115,6 +116,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": {
         "start": "2026-11-01",
         "field": "one_relay_share",
@@ -169,6 +171,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": {
         "start": "2026-11-01",
         "field": "authors",
@@ -237,6 +240,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": {
         "start": "2026-11-01",
         "field": "authors",
@@ -293,6 +297,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": null,
       "links": {
         "self": "/v1/stats/cited",
@@ -326,6 +331,7 @@
       ],
       "available": false,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": null,
       "links": {
         "self": "/v1/stats/delay",
@@ -354,6 +360,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": null,
       "links": {
         "self": "/v1/stats/deletions",
@@ -418,6 +425,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": null,
       "links": {
         "self": "/v1/stats/overlap",
@@ -454,6 +462,7 @@
       ],
       "available": true,
       "complete_to": "2026-12-09",
+      "first_day": null,
       "now": null,
       "links": {
         "self": null,

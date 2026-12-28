@@ -318,9 +318,9 @@ async fn a_tag_that_a_kind_can_have_lost() {
     let skip = [(Selector::Kind(Kind(7)), Level::Skip)];
     let skip = query_storing(&db, KindPolicy::new(&skip, Level::Full).unwrap()).await;
     by_a_tag(&skip, r##"{"#p": ["y"]}"##, None, json!([7])).await;
-    // an event of a day after the period came with its tags
-    let later = r##"{"kinds": [7], "#p": ["y"], "since": 90000}"##;
-    by_a_tag(&full, later, Some(0), json!([])).await;
+    // also of a day long after the period: its author can have written any date
+    let later = r##"{"kinds": [7], "#p": ["y"], "since": 9000000}"##;
+    by_a_tag(&full, later, None, json!([7])).await;
     let refetch = "INSERT INTO job (name, state, started, ended, checkpoint) \
                    VALUES ('refetch:7', 'done', to_timestamp(200), to_timestamp(300), '{\"end\":{\"left\":{}}}')";
     db.postgres().batch_execute(refetch).await.unwrap();
