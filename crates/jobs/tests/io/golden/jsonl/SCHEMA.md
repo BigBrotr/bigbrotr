@@ -66,7 +66,7 @@ One row per event that a session found gone from inside the retained range of a 
 
 ## retention
 
-One row per audit session that found a horizon of a relay: it held nothing older in the audited window. Files: `retention/part-NNNN.parquet`.
+One row per horizon that an audit session found on a relay: it held nothing older in the audited window, of the kinds that the row speaks of (kinds_skipped). Files: `retention/part-NNNN.parquet`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -75,9 +75,9 @@ One row per audit session that found a horizon of a relay: it held nothing older
 | `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 | `t_from` | UBIGINT | Start of the audited window of created_at, Unix seconds. |
-| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for. |
+| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
 | `gone_events` | UBIGINT | Known events of the relay in [t_from, t_min): gone since the horizon before. |
-| `kinds_skipped` | STRUCT(first USMALLINT, last USMALLINT)[] | Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them. |
+| `kinds_skipped` | STRUCT(first USMALLINT, last USMALLINT)[] | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
 
 ## samples
 

@@ -322,3 +322,83 @@ async fn the_document_goes_on_without_the_file() {
         assert!(shown.contains(holds), "{args:?}: {shown}");
     }
 }
+
+// Property: an event below the horizon that a later audit found is gone from the relay that served it and absent from
+// the one that never did: `event --relays --presence absent` has a row for each with the words of the horizon, the text
+// says what the document holds, and the summary of `event` counts the first as gone, for retention, and not the second.
+// Source of truth: docs/spec/cli.md#event (its text for these times), docs/spec/data.md#presence, and the rows written
+// here.
+#[tokio::test]
+async fn absent_below_a_horizon() {
+    let first_seen = 1_795_885_502_118;
+    let (db, env) = pages::installed(2, first_seen).await;
+    let e = Ev {
+        id: record::hex_of(1, 1),
+        pubkey: record::hex_of(2, 1),
+        kind: 1,
+        created_at: 1_795_885_500,
+        tags: Vec::new(),
+        content: "first light".into(),
+    };
+    record::event(&db, &e).await;
+    record::sighting(&db, &e, 1, first_seen).await;
+    let covered = (e.created_at - 3_600, e.created_at + 3_600);
+    sessions_of_each(&db, 2, covered, first_seen + DAY).await;
+    let horizon = |relay: u32| {
+        format!(
+            "({relay}, {}, {}, 'anon', 1793491200, 1795910400, 5)",
+            record::ch_ms(1_796_480_412_000),
+            81_711_501 + u64::from(relay)
+        )
+    };
+    let rows = [1, 2].map(horizon).join(", ");
+    record::ch(
+        &db,
+        &format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES {rows}"
+        ),
+    )
+    .await;
+
+    let args = ["event", &e.id, "--relays", "--presence", "absent"];
+    let page = pages::printed(&[&args[..], &["--json"]].concat(), &env);
+    let page: Value = serde_json::from_str(&page).unwrap();
+    let below = |item: &Value| {
+        format!(
+            "below the horizon 2026-11-29 00:00:00 of session {} ({})",
+            item["proof"]["retention"]["session"],
+            item["proof"]["retention"]["cause"].as_str().unwrap()
+        )
+    };
+    let items = page["items"].as_array().unwrap();
+    let relays: Vec<String> = pages::relays(2).into_iter().map(|r| r.url).collect();
+    let [served, never] = &items[..] else {
+        panic!("{page}")
+    };
+    assert_eq!(
+        (&served["relay"], &never["relay"]),
+        (&relays[0].as_str().into(), &relays[1].as_str().into())
+    );
+    assert_eq!(
+        (below(served), below(never)),
+        (
+            "below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)".to_owned(),
+            "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".to_owned()
+        )
+    );
+    let text = pages::printed(&args, &env);
+    let at = "absent\t2026-12-05 14:20";
+    let want = [
+        format!(
+            "{}\t{at}\tserved live 2026-11-28 17:05:02.118, {}",
+            relays[0],
+            below(served)
+        ),
+        format!("{}\t{at}\t{}", relays[1], below(never)),
+    ];
+    assert_eq!(text.lines().collect::<Vec<_>>(), want);
+
+    let summary = pages::printed(&["event", &e.id], &env);
+    let line = "absent\t2\tat the last check\tgone 1: retention 1\n";
+    assert!(summary.contains(line), "{summary}");
+}

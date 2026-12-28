@@ -614,6 +614,54 @@ async fn kind_runs(db: &TempDb) -> Vec<Case> {
     cases
 }
 
+/// A session that asked the present state of people below `since` says nothing of an event of another kind: E1, kind 1, is
+/// `not_asked` beside one that ended `ok` and beside one that the relay refused, as if there were none. Of a kind that it
+/// asked it is a session as any other: `ok` proves the absence, `inconsistent` proves nothing and `refused_age` is
+/// `refused`. Source of truth: docs/spec/data.md#silence ("the kind"), docs/spec/collect.md#present-state and the rows
+/// written here.
+async fn present_state(db: &TempDb) -> Vec<Case> {
+    let others = r#""kept":[[0,0],[3,3],[62,62],[10002,10002]],"present":true"#;
+    let its_own = r#""kept":[[0,1]],"present":true"#;
+    let (t_from, t_to) = WINDOW;
+    let (mut relays, mut rows, mut cases) = (Vec::new(), Vec::new(), Vec::new());
+    for (n, (note, status, presence, reason)) in (60..).zip([
+        (others, "ok", "unknown", "not_asked"),
+        (others, "refused_age", "unknown", "not_asked"),
+        (its_own, "ok", "absent", ""),
+        (its_own, "inconsistent", "unknown", "not_provable"),
+        (its_own, "refused_age", "unknown", "refused"),
+    ]) {
+        let url = format!("wss://n{n}.example");
+        relays.push((n, url.clone()));
+        // one that ended `ok` covers what it asked, any other nothing
+        let from = if status == "ok" { t_from } else { t_to };
+        rows.push(format!(
+            "({n}, {n}, 'anon', 'req', '{{\"since\":{t_from},\"until\":{},{note}}}', {from}, {t_to}, \
+             fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({}), '{status}')",
+            t_to - 1,
+            S0 + 6 * HOUR
+        ));
+        let proof = match reason {
+            "not_asked" => "{}".to_owned(),
+            _ => session(u64::from(n), "req", from, t_to, status, 6),
+        };
+        let as_of = (presence == "absent").then_some(S0 + 6 * HOUR);
+        let want = answer(&url, presence, reason, as_of, &proof);
+        cases.push(case(format!("{status}, {note}"), E1, AT, want));
+    }
+    write_relays(db, &relays).await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES {}",
+            rows.join(", ")
+        ))
+        .execute()
+        .await
+        .unwrap();
+    cases
+}
+
 /// A live session proves no absence, so an event of a kind outside its list is unknown (`not_asked`), never absent, and
 /// so is one of a kind in it: the relays had E1, kind 1, or not, before or after the session. The recovery of the live
 /// socket names the list too and claims no window. Source of truth: docs/spec/collect.md#live-filter and
@@ -696,8 +744,8 @@ async fn beside_a_prune(db: &TempDb, state: &str) -> Vec<Case> {
 }
 
 // Property: what a session note, an unserved list and a prune make of the answer of a relay: `unserved_not_absent`,
-// `unserved_above_100`, `unserved_later_session`, `kind_runs`, `listed_live` and `beside_a_prune` say it, each with its
-// source of truth, for relays of its own in one fixture. The answers of the three unserved groups hold while each session is an
+// `unserved_above_100`, `unserved_later_session`, `kind_runs`, `present_state`, `listed_live` and `beside_a_prune` say it,
+// each with its source of truth, for relays of its own in one fixture. The answers of the three unserved groups hold while each session is an
 // open row and two final rows not merged (the view merges with FINAL), and those of `unserved_later_session` also after
 // the engine merged them. The prune is last: it removes the month of E1 on every relay.
 #[tokio::test]
@@ -711,6 +759,7 @@ async fn presence_by_session_and_prune() {
     let mut cases = unserved_not_absent(&db).await;
     cases.extend(unserved_above_100(&db).await);
     cases.extend(kind_runs(&db).await);
+    cases.extend(present_state(&db).await);
     cases.extend(listed_live(&db).await);
     assert!(
         session_parts(&db).await > 1,
@@ -1197,4 +1246,58 @@ async fn a_horizon_keeps_the_rule() {
             word("absent", None)
         ]
     );
+}
+
+// Property: the horizon of one kind says nothing of an event of another kind, which the relay gave and still lists: an
+// audit that asked both kinds found the notes of the relay gone below a second, and its other events there. Source of
+// truth: docs/spec/data.md#transitions ("The horizon of a kind") and the rows written here.
+#[tokio::test]
+async fn a_horizon_of_a_kind_is_of_that_kind_alone() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    write_relays(&db, &[(23, "wss://drops.example".to_owned())]).await;
+    let (note, other) = ("a2".repeat(32), "a1".repeat(32));
+    let at = C1 + 1;
+    let (from, to) = WINDOW;
+    for (id, kind) in [(&note, 1), (&other, 7)] {
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 ({kind}, unhex('{P1}'), {at}, unhex('{id}'), '', [], '', 0, 'full', {INS})"
+            ),
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+                 WHERE id = unhex('{id}')"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+                 ({at}, unhex('{id}'), 23, 'req', 0, fromUnixTimestamp64Milli({F1}), {INS}, {kind})"
+            ),
+        ] {
+            db.clickhouse().query_raw(&sql).execute().await.unwrap();
+        }
+    }
+    for sql in [
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, status, compared) VALUES \
+             (98, 23, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {from}, {to}, \
+              fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5)"
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+             (23, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 98, 'anon', {from}, {C1} + 100, 10, [(0, 0), (2, 65535)])"
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let mut said = Vec::new();
+    for id in [&note, &other] {
+        said.push(
+            presence(&db, "wss://drops.example", id, AT).await[0]
+                .1
+                .clone(),
+        );
+    }
+    assert_eq!(said, ["absent", "served"]);
 }

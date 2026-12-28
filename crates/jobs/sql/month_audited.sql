@@ -2,7 +2,7 @@
 -- each of the rows up to the insert day {d} and of those up to the last run of the month, the insert day at its place in
 -- {runs}, 0 for a month that {months} lacks (docs/spec/statistics.md#monthly-hold). In their order: the (event, relay)
 -- pairs, those that came again too; the transitions and the samples of events of the month; the horizons and the ok
--- history sessions whose window holds a part of it. A row that the engine did not merge yet counts twice in both. A
+-- history sessions of `ok_windows` whose window holds a part of it. A row that the engine did not merge yet counts twice in both. A
 -- month with no pair has no event to count.
 WITH
   -- the months in their order: 0 the time before 2020, 1 to 240, 241 the time from 2040
@@ -29,7 +29,9 @@ FROM (
     FROM retention WHERE ins <= {d:UInt16} AND t_from < t_min
     UNION ALL
     SELECT 4, t_from, t_to, ins, 1
-    FROM sessions WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND ins <= {d:UInt16})
+    FROM sessions
+    WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND ins <= {d:UInt16}
+      AND NOT JSONExtractBool(filter, 'present'))
   GROUP BY input, place, day)
 GROUP BY place
 HAVING inputs[1].1 > 0

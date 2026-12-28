@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks, Missing,
-    MissingWord, PresenceWord, Provenance, SightingCounts, Stored, Verified, VerifiedAt,
+    MissingWord, Presence, PresenceWord, Provenance, SightingCounts, Stored, Verified, VerifiedAt,
     WriteRelayCounts, WriteRelays,
 };
 use bigbrotr_core::nip19::Coordinate;
@@ -101,6 +101,22 @@ impl Seen {
             missing: missing.map(|field| (field.to_owned(), word)).into(),
             ..Seen::default()
         }
+    }
+
+    pub fn presence(&self) -> Option<&Presence> {
+        self.presence.as_ref().map(|presence| &presence.counts)
+    }
+
+    /// The same where the requests to delete are not known, for the cause `word`.
+    #[must_use]
+    pub fn without_requests(mut self, word: MissingWord) -> Seen {
+        self.presence = self.presence.map(|presence| EventPresence {
+            counts: presence.counts.without_requests(),
+            ..presence
+        });
+        let field = "presence.gone_by_cause.deleted".to_owned();
+        self.missing.push((field, word));
+        self
     }
 
     /// Puts the parts into `doc`, their words before those that it has.
