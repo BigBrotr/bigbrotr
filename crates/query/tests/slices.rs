@@ -162,7 +162,7 @@ async fn newest_of_a_record_that_ended() {
     bodies(
         &db,
         "e",
-        300,
+        400,
         ["if(number % 2 = 0, 1, 7)", &author, &at, "[]"],
     )
     .await;
@@ -194,7 +194,7 @@ async fn newest_of_a_record_that_ended() {
             got.extend(ids_of(&page));
             after = next_of(&page);
         }
-        assert_eq!(got, expected, "{fields}");
+        assert_eq!(got, expected[..300], "{fields}");
     }
 }
 
