@@ -159,6 +159,17 @@ jobs:
       failed_6: ${{ steps.failed.outputs.failed_6 }}
     steps:
       - uses: actions/checkout@v7
+      # The deploy tests start images that are not on the runner (Caddy, SeaweedFS, Prometheus, Tor). Docker asks the
+      # mirror first and Docker Hub when the mirror does not answer or does not have the image. Each image is pinned by
+      # its digest, so both give the same bytes. Docker Hub alone answered 403 (2026-12-24) and 502 (2026-12-28).
+      - name: A mirror of Docker Hub
+        timeout-minutes: 3
+        run: |
+          file=/etc/docker/daemon.json
+          old=$(sudo cat "$file" 2> /dev/null || echo '{}')
+          jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$old" | sudo tee "$file"
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
       - id: profile                           # the build profiles, which the action's own hash does not read
         run: echo "key=$(awk '/^\[/ { p = /^\[profile/ } p' Cargo.toml | sha256sum | cut -c1-12)" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@v2          # dependencies only, keyed on Cargo.lock and the toolchain
