@@ -394,14 +394,10 @@ fn part_by_hand_is_kept() {
         "set in [resources.memory_parts], 0.13 GB of it for the ranking"
     );
 
-    // ClickHouse by hand: all of the rest is for collect.
+    // ClickHouse by hand: collect has its most, and nobody takes the rest.
     let (_, doc) = check(&file("memory_parts = { clickhouse = \"2GB\" }\n"), &[]);
     let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
-    let left = 8_000_000_000 - (2_866_489_088 - 1_342_177_280) - 2_000_000_000;
-    assert_eq!(
-        (of("clickhouse").1, of("collect").1),
-        (2_000_000_000, 786_114_304 + left)
-    );
+    assert_eq!((of("clickhouse").1, of("collect").1), (2_000_000_000, most));
 }
 
 /// Property (#2774): the parts of the file and the needs of the other services together above `memory` are one error; it

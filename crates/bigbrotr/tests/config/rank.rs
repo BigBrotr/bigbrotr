@@ -452,7 +452,12 @@ fn shares_with_rank_bound() {
     let (plain, _) = checked(&path, &folder, None);
     let p = plain.memory.as_ref().unwrap();
     assert_eq!((p.rank_bytes, p.bytes("maintain")), (0, 67_108_864));
-    assert!(p.bytes("collect") > m.bytes("collect"));
+    // One relay: collect has its most in both, so ClickHouse gives the bound of the two services.
+    assert_eq!(p.bytes("collect"), m.bytes("collect"));
+    assert_eq!(
+        p.bytes("clickhouse"),
+        m.bytes("clickhouse") + 2 * 375_000_000
+    );
     // What a fix names holds the bound beside the need of each service, to the last bytes: 8/7 of the need without it.
     let need = |doc: ConfigCheckDoc| doc.collect.unwrap().need_bytes;
     let (with, without) = (need(doc), need(plain));
