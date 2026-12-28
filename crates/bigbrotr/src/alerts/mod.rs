@@ -25,7 +25,7 @@ use bigbrotr_store::pg::rows::relay_status::Listed;
 use bigbrotr_store::pg::rows::role_status::Role;
 
 use crate::config::FromKeys;
-use crate::render::form::{age, few, size};
+use crate::render::form::{age, few, mb, size};
 use crate::site::here;
 use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
@@ -67,6 +67,8 @@ pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `BackupLate`: a run that gave no sign for longer than this stands, or its process is dead (start value). Above the
 /// 10 min that a run waits for a late live, and the minute between two signs.
 pub(crate) const BACKUP_STANDS_MS: i64 = 30 * 60_000;
+/// `DiskSyncLate`: a sync of a disk that is only busy took 37 s at most (start value).
+const SYNC_LATE_MS: i64 = 5 * 60_000;
 /// `DerivedLag`: longer than any rebuild or day job takes on a machine that keeps up (start value).
 const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
@@ -247,6 +249,8 @@ pub(crate) struct Inputs {
     /// The limit of the epoch transaction, ms (`stages.store.commit_limit_ms` of the `governor` row); `None` before
     /// the first transaction of a writer, and on a key that is no whole number of ms.
     pub(crate) commit_limit_ms: Option<u64>,
+    /// The age of the oldest epoch of live that no sync of the disk has covered, ms, and the bytes of all of them.
+    pub(crate) unsynced: (i64, u64),
     /// `None`: no backup target, so the backup rules do not exist.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list, its relays with no answer since a failed round; empty without a list.
@@ -311,6 +315,8 @@ pub(crate) struct Beside {
     /// `Inputs::hosts`.
     pub(crate) hosts: BTreeMap<u32, String>,
     pub(crate) record_parts_broken: Option<u64>,
+    /// `Inputs::unsynced`.
+    pub(crate) unsynced: (i64, u64),
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) behind: Option<Behind>,
     pub(crate) growth_per_day: Option<u64>,
@@ -891,6 +897,31 @@ pub(crate) const RULES: &[Rule] = &[
                one can now hold the chain up to the limit",
         fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
     },
+    // It holds for 2 min: after a stop of collect its old epochs are sent again and covered before that.
+    Rule {
+        name: "DiskSyncLate",
+        severity: Severity::Warn,
+        sends: true,
+        when: "an epoch of live that no sync of the disk of ClickHouse has covered is older than 5 min for 2 min",
+        condition: |i| {
+            let (age_ms, bytes) = i.unsynced;
+            (age_ms > SYNC_LATE_MS).then(|| {
+                let waits = age(u64::try_from(age_ms).unwrap_or(0));
+                let kept = mb(bytes);
+                format!(
+                    "no sync of the disk for {waits}; PostgreSQL keeps {kept} MB of live events"
+                )
+            })
+        },
+        hold_s: 2 * 60,
+        at_once: None,
+        exists: while_collect_runs,
+        because: &CAUSES,
+        read: in_rows,
+        says: "the disk of ClickHouse does not finish a sync, or it loses writes; no event is lost, as PostgreSQL \
+               keeps those of live, but history waits now, and live waits at 512 MB",
+        fix: "`sudo dmesg --level err,warn` names an error of the disk; `bigbrotr status disk`",
+    },
     Rule {
         name: "TextIndexStopped",
         severity: Severity::Warn,
@@ -1135,6 +1166,7 @@ pub(crate) fn inputs(
         parts: g.and_then(|g| g.parts),
         chain: g.and_then(|g| g.chain),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
+        unsynced: beside.unsynced,
         backup: beside.backup.clone(),
         listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),

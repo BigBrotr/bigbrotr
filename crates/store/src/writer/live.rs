@@ -20,6 +20,10 @@ use crate::{Error, count, pg_error};
 /// minutes at 0.75 MB for each epoch of 2 s.
 pub(super) const MOST: u64 = 512_000_000;
 
+/// The bytes that one transaction deletes from `live_journal`, but one epoch at least (start value). On a busy disk 300
+/// epochs of 1 MB took 22 s: after a call that hung for 10 min no epoch transaction would end within its limit.
+const FREED: u64 = 8_000_000;
+
 /// The epoch of a `Written` in `live_journal`.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Kept {
@@ -125,11 +129,21 @@ impl Writer {
 
     /// Every acknowledged epoch is on the disk, and `live_journal` is empty: the end of a run.
     pub(crate) async fn settle_all(&mut self) -> Result<(), Error> {
-        self.settle(0).await?;
-        let all: Vec<u64> = self.unsynced.iter().map(|u| u.kept.epoch).collect();
-        live_journal::delete(self.pg.lock().await.client().await?, &all).await?;
-        self.unsynced.clear();
+        while !self.unsynced.is_empty() {
+            self.settle(0).await?;
+            let some = self.on_disk();
+            live_journal::delete(self.pg.lock().await.client().await?, &some).await?;
+            self.unsynced.retain(|u| !u.is_one_of(&some));
+            self.count_unsynced();
+        }
         Ok(())
+    }
+
+    /// Shows the bytes that `unsynced` holds.
+    pub(super) fn count_unsynced(&self) {
+        let bytes: u64 = self.unsynced.iter().map(|u| u.kept.bytes).sum();
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        self.metrics.unsynced_bytes.set(bytes);
     }
 
     fn kept(&self, rows: Rows) -> impl Iterator<Item = Kept> {
@@ -138,9 +152,9 @@ impl Writer {
             .map(|u| u.kept)
     }
 
-    /// The epochs that a call has covered: the next epoch transaction deletes their rows.
+    /// The oldest epochs that a call has covered, as many as the next transaction deletes.
     pub(super) fn on_disk(&self) -> Vec<u64> {
-        self.kept(Rows::OnDisk).map(|kept| kept.epoch).collect()
+        freed(self.kept(Rows::OnDisk))
     }
 
     /// Writes every row of an acknowledged epoch again, under a new number: a walk by arrival has passed its own. Its
@@ -226,6 +240,16 @@ impl Writer {
     }
 }
 
+fn freed(kept: impl Iterator<Item = Kept>) -> Vec<u64> {
+    let mut bytes = 0;
+    let fits = |kept: &Kept| {
+        let is_first = bytes == 0;
+        bytes += kept.bytes;
+        is_first || bytes <= FREED
+    };
+    kept.take_while(fits).map(|kept| kept.epoch).collect()
+}
+
 /// `Epoch::sightings` without its keys, which the rows hold.
 pub(super) mod sightings {
     use super::*;
@@ -277,4 +301,24 @@ pub(super) fn fixed<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[
     bytes
         .try_into()
         .map_err(|_| D::Error::invalid_length(n, &"the bytes of a FixedString"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FREED, Kept, freed};
+
+    // Property: one transaction deletes the oldest epochs up to `FREED` bytes, one that is larger alone, and none of
+    // none. Source of truth: docs/spec/flow.md#one-sync, the cases by hand.
+    #[test]
+    fn a_transaction_deletes_a_bounded_part_of_the_journal() {
+        let of = |sizes: &[u64]| {
+            let sizes = (1..).zip(sizes);
+            freed(sizes.map(|(epoch, &bytes)| Kept { epoch, bytes }))
+        };
+        assert_eq!(of(&[]), Vec::<u64>::new());
+        assert_eq!(of(&[FREED - 1, 1, 1]), [1, 2]);
+        assert_eq!(of(&[FREED, 1]), [1]);
+        assert_eq!(of(&[FREED + 1, 1]), [1]);
+        assert_eq!(of(&[1, FREED, 1]), [1]);
+    }
 }

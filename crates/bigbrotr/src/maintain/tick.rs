@@ -697,6 +697,12 @@ impl Maintain<'_> {
                 }
                 None => None,
             },
+            unsynced: {
+                let unsynced = self.coordination.unsynced().await;
+                let unsynced = unsynced.map_err(|e| e.to_string())?;
+                let age = unsynced.oldest.map_or(0, |ms| now_ms.saturating_sub(ms));
+                (age, unsynced.bytes)
+            },
             scrub_failed: self.jobs.scrub_failed(),
             behind: self.behind.clone(),
             growth_per_day: self

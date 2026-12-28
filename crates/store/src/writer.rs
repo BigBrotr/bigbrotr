@@ -1524,6 +1524,7 @@ impl Writer {
                 let kept = kept.zip(ended);
                 self.unsynced
                     .extend(kept.map(|(kept, ended)| Unsynced::new(kept, ended)));
+                self.count_unsynced();
             }
             Ok(Err(e)) => {
                 // A failed transaction or a lost backend: the retry opens a new connection, and the close of this

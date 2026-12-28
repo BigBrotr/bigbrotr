@@ -8,6 +8,8 @@ use tokio_postgres::GenericClient;
 use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, get};
+use crate::coordination::Coordination;
+use crate::pg::Again;
 use crate::{Error, pg_error};
 
 /// The most bytes of one row: PostgreSQL holds up to four times a row in memory while it writes or reads it.
@@ -107,6 +109,34 @@ pub(crate) async fn delete(c: &impl GenericClient, epochs: &[u64]) -> Result<(),
         .await
         .map(drop)
         .map_err(pg_error("delete epochs of the journal of live"))
+}
+
+/// What waits for a sync.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unsynced {
+    /// The number of the oldest epoch: Unix ms of its seal, or a little later. `None` with no epoch.
+    pub oldest: Option<i64>,
+    pub bytes: u64,
+}
+
+impl Coordination {
+    pub async fn unsynced(&self) -> Result<Unsynced, Error> {
+        self.run(Again::Always, |c| async move {
+            let read = unsynced(&c).await;
+            (c, read)
+        })
+        .await
+    }
+}
+
+async fn unsynced(c: &impl GenericClient) -> Result<Unsynced, Error> {
+    let at = "read what waits for a sync of the disk";
+    let sql = "SELECT min(epoch), coalesce(sum(octet_length(whole)), 0)::bigint FROM live_journal";
+    let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
+    Ok(Unsynced {
+        oldest: get(&row, 0, at)?,
+        bytes: number(get(&row, 1, at)?),
+    })
 }
 
 fn key(epoch: u64) -> i64 {

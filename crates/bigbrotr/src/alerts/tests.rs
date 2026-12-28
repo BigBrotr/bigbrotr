@@ -160,10 +160,10 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
 }
 
 /// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow`
-/// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
+/// of v0.3 (#1895), `DiskSyncLate`. The clause of its condition cell that the rule holds, and the input that the clause names, set in
 /// the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 11] = [
+const PROBES: [(&str, usize, Set); 12] = [
     ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
@@ -184,6 +184,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("ChainSlow", 0, |i, v| i.chain = Some(v)),
     ("CommitSlow", 0, |i, v| {
         i.commit_limit_ms = Some((v * 1000.0) as u64)
+    }),
+    ("DiskSyncLate", 0, |i, v| {
+        i.unsynced = ((v * 1000.0) as i64, 1)
     }),
 ];
 
@@ -456,8 +459,8 @@ fn hold_by_hand(name: &str) -> u64 {
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
-// `TextIndexStopped` of v0.9, `ClickHouseBusy` and `LiveStopped` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
-// the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
+// `TextIndexStopped` of v0.9, `ClickHouseBusy`, `LiveStopped` and `DiskSyncLate` of v1.0, once each; each has the
+// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
 // `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
@@ -612,7 +615,7 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 13] = [
+    let cases: [(&str, Edit, Edit, &str); 14] = [
         (
             "LiveStopped",
             |i| i.live_lag_p95_s = Some(1_800.01),
@@ -690,6 +693,12 @@ fn conditions_at_start_values() {
             |i| i.commit_limit_ms = Some(5_001),
             |i| i.commit_limit_ms = Some(5_000),
             "epoch transaction limit 5001 ms",
+        ),
+        (
+            "DiskSyncLate",
+            |i| i.unsynced = (300_001, 312_000_000),
+            |i| i.unsynced = (300_000, 312_000_000),
+            "no sync of the disk for 5 min; PostgreSQL keeps 312 MB of live events",
         ),
     ];
     let base = calm();
