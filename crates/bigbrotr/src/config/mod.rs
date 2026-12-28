@@ -950,12 +950,15 @@ impl File {
 
     /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
     /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
-    /// serve only shows what it gives.
+    /// serve only shows what it gives. A file with no `memory` has its error already, and no second phase.
     fn derived(
         &mut self,
         config: &Config,
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
+        if !self.errors.is_empty() {
+            return None;
+        }
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);

@@ -697,7 +697,8 @@ pub(super) async fn replay_on(
 /// ClickHouse, the targets page of Prometheus.
 #[test]
 fn secrets_readable_under_compose() {
-    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    let flags = ["--relay", "wss://relay.example.com", "--provenance", "off"];
+    let release = Release::new(&flags, &[]);
     let file = release.dir.join("bigbrotr.toml");
     let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
     let toml = fs::read_to_string(&file).unwrap();
@@ -880,6 +881,16 @@ fn secrets_readable_under_compose() {
             "{said}"
         );
         assert_ne!(status.status.code(), Some(2));
+    });
+    // The ranking is published, and nobody writes the relays of an event down any more: the census reads the first with no
+    // seeds and no memory, and each role has to know the second.
+    cases.run("one_count_in_each_container", || {
+        let sql = "INSERT INTO seen VALUES ('live', 38151, '{1,2}', now(), 20000, 38151, 0)";
+        let psql = ["postgres", "psql", "-U", "bigbrotr", "-qc", sql];
+        text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
+        let said = super::reader::one_count_in_each_container(&release);
+        assert!(said.starts_with("38,151 events"), "{said}");
+        assert!(!said.lines().next().unwrap().contains("relay"), "{said}");
     });
     cases.run("a_relay_on_loopback_is_refused", || {
         let toml = fs::read_to_string(release.dir.join("bigbrotr.toml")).unwrap();

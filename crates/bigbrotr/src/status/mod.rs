@@ -442,14 +442,17 @@ enum Reading {
 impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
-        let engines = Engines::of_env().map_err(|failure| failure.print(out))?;
+        let mut engines = Engines::of_env().map_err(|failure| failure.print(out))?;
         let applied = crate::deploy::applied_file(&global.config).and_then(|file| file.valid);
         let file = match applied {
             Some(file) => file,
             None => crate::estimated_file(global, out, "status has no limits to compare with")?,
         };
-        if part == Some(StatusPart::Census) && engines.clickhouse.is_none() {
-            crate::engines(User::Reader, out)?;
+        if part == Some(StatusPart::Census) {
+            engines.clickhouse = crate::login::clickhouse_of_census(&crate::env);
+            if engines.clickhouse.is_none() {
+                crate::engines(User::Reader, out)?;
+            }
         }
         Ok(Source {
             part,

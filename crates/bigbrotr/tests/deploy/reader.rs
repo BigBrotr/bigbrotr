@@ -172,8 +172,9 @@ fn reads_at_once(release: &Release, made: &mut Made) {
 
 /// Property: `status` says one thing of the record in every container: the line `stored` of each role is that of the
 /// reads, with the number of sightings or the same reason for none. Each container has the password of its own user
-/// alone. Source of truth: it is one installation.
-fn one_count_in_each_container(release: &Release) {
+/// alone, and the keys of its role alone: those of collect and maintain do not say what the census publishes, so
+/// `status census` ends there. Source of truth: it is one installation. Returns the line.
+pub(super) fn one_count_in_each_container(release: &Release) -> String {
     let stored = |service: &str| {
         let out = release.compose(&[&EXEC[..], &[service, "bigbrotr", "status"]].concat());
         let text = String::from_utf8(out.stdout).unwrap();
@@ -191,6 +192,11 @@ fn one_count_in_each_container(release: &Release) {
     for role in ["collect", "census", "maintain", "serve"] {
         assert_eq!(stored(role), of_reads, "{role}");
     }
+    for role in ["collect", "maintain"] {
+        let out = release.compose(&[&EXEC[..], &[role, "bigbrotr", "status", "census"]].concat());
+        assert_eq!(out.status.code(), Some(2), "{role}");
+    }
+    of_reads
 }
 
 /// Property: an answer larger than the memory of the service goes through it as it comes, beside other reads. Source of

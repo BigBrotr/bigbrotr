@@ -231,6 +231,32 @@ async fn own_events_in_the_answers() {
     }
 }
 
+// Property: a `COUNT` that asks for the events of this installation alone has its exact number also where their kind is
+// not stored in full, because each of them is an own event; with another author beside it the number can be too low, so it
+// is `approximate`, and a stranger alone has a `CLOSED`. Source of truth: the events of `world`,
+// docs/spec/api.md#archive-relay (`COUNT`).
+#[tokio::test(flavor = "multi_thread")]
+async fn own_events_have_their_number_at_any_level() {
+    let w = world().await;
+    let skip = [(Selector::Kind(Kind(30_166)), Level::Skip)];
+    let kinds = KindPolicy::new(&skip, Level::Full).unwrap();
+    let mut client = Client::open(relay(&w.db, kinds, true).await).await;
+    let (key, other) = (hex::encode(w.a.pubkey.0), "44".repeat(32));
+    let of = |authors: &[&str]| json!({ "authors": authors, "kinds": [1, 30166] });
+    let why = "unsupported: kind 30166 is not stored in full here";
+    for (filter, want) in [
+        // the note, and the newest version of `a`, `b` and `c`
+        (of(&[&key]), json!(["COUNT", "s", { "count": 4 }])),
+        (
+            of(&[&key, &other]),
+            json!(["COUNT", "s", { "count": 4, "approximate": true }]),
+        ),
+        (of(&[&other]), json!(["CLOSED", "s", why])),
+    ] {
+        assert_eq!(client.count(&[filter.clone()]).await, want, "{filter}");
+    }
+}
+
 // Property (`relay::own_limit_over_union`): one `limit` over the own events and those of the record gives the newest of
 // both, and the hint says that there are more; at the size of the union it says that there are none. Source of truth:
 // docs/spec/api.md#archive-relay ("one `limit` for the whole filter") and the times of `world`.

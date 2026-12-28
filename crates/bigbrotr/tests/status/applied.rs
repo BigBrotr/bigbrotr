@@ -8,6 +8,8 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use bigbrotr_store::migrations::SchemaLock;
+use bigbrotr_store::pg::rows::seen::{self, Added};
+use bigbrotr_store::writer::Lane;
 use sha2::{Digest, Sha256};
 
 use super::*;
@@ -189,6 +191,53 @@ impl Folder {
         assert_eq!(doc["not_applied"], json!(roles), "{case}");
         assert_eq!(doc["apply"], json!(fix), "{case}");
     }
+}
+
+/// Property: `status` in the container of each role goes by the file of that role, which has only the keys that the role
+/// reads: it answers there on a file that an installation runs on, and its relays of the stored events are those of the
+/// whole file. Restricted: the census publishes the ranking and reads no `memory` and no seeds; only collect writes the
+/// relays of an event, and it writes none any more. Source of truth: the files that `config env` wrote, and that it is
+/// one installation.
+#[tokio::test]
+async fn one_status_by_the_file_of_each_role() {
+    let f = Folder::new(TempDb::postgres_only().await).await;
+    let key = "secrets/nip85_key";
+    f.write(key, &format!("{}\n", "01".repeat(32)));
+    fs::set_permissions(f.dir.join(key), Permissions::from_mode(0o600)).unwrap();
+    f.write(
+        "bigbrotr.toml",
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\nprovenance = \"off\"\n[resources]\nmemory = \"11GB\"\n\
+         [rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n\
+         [rank.publish]\nenabled = true\nrelays = [\"wss://relay.example.com\"]\n",
+    );
+    let mut env = f.command(&["config", "env"]);
+    stdout(&env.env("BIGBROTR_NIP85_KEY_FILE", key).output().unwrap());
+    f.runs(&f.load(NOTHING)).await;
+    // the relays of the time before `provenance` was off
+    let added = Added {
+        events: 38_151,
+        relays: vec![1, 2],
+        ins: 20_000,
+        at: SystemTime::now(),
+    };
+    seen::add(f.db.postgres(), Lane::Live, &added)
+        .await
+        .unwrap();
+    let url = f.db.postgres_url();
+    let mut wrong = Vec::new();
+    for role in ROLES {
+        let name = format!("deploy/roles/{role}.{}.toml", &f.hash(role, NOTHING)[..16]);
+        let file = f.dir.join(name);
+        let env = [("BIGBROTR_POSTGRES_URL", &*url)];
+        let out = with_file(file.to_str().unwrap(), &["status", "--json"], &env);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let seen = (&doc["seen"]["events"], &doc["seen"]["relays"]);
+        if (out.status.code(), seen) != (Some(0), (&json!(38_151), &Value::Null)) {
+            let (code, why) = (out.status.code(), &doc["detail"]);
+            wrong.push(format!("{role}: {code:?} {seen:?} {why}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Property: each state that an edit and the two commands reach has the words and the fix of the case table, with the
