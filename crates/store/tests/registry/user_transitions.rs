@@ -219,10 +219,10 @@ async fn listed_url_enters_with_its_log_row() {
 // Property: block and unblock follow the life-cycle table of docs/spec/census.md: an active and a dormant relay become
 // blocked with health unknown and a relay-block log row from their state; a candidate is removed and a blocked relay
 // with its discovery columns takes its place; an unknown URL gets its host and a blocked relay of source operator; a
-// relay that is blocked already gets no write. unblock makes each dormant with the same id and recheck_at = now, with
-// a relay-unblock log row; an unblock of a relay that is not blocked, or of an unknown URL, writes nothing. Nothing
-// reaches ClickHouse: a user transition writes PostgreSQL only (docs/spec/census.md#registry-writes). Source of truth:
-// the rows read with SQL in both engines.
+// relay that is blocked already gets no write. unblock makes the one that was active so again, and each other one dormant
+// with recheck_at = now, with the same id and a relay-unblock log row; an unblock of a relay that is not blocked, or of
+// an unknown URL, writes nothing. Nothing reaches ClickHouse: a user transition writes PostgreSQL only
+// (docs/spec/census.md#registry-writes). Source of truth: the rows read with SQL in both engines.
 #[tokio::test]
 async fn block_and_unblock() {
     let db = TempDb::new().await;
@@ -303,24 +303,24 @@ async fn block_and_unblock() {
         (cand, c, None),
         (unknown, u, None),
     ] {
+        let (state, word) = match from {
+            Some("active") => (RelayState::Active, "active"),
+            _ => (RelayState::Dormant, "dormant"),
+        };
         assert_eq!(
             co.relay_unblock(&url(u), &at).await.unwrap(),
-            Unblocked::Dormant(id(r))
+            Unblocked::Back(id(r), state)
         );
+        let recheck_at = (state == RelayState::Dormant).then_some(t(3_000));
         assert_eq!(
             state_of(&pg, r).await,
-            (
-                "dormant".to_owned(),
-                "unknown".to_owned(),
-                t(3_000),
-                Some(t(3_000))
-            )
+            (word.to_owned(), "unknown".to_owned(), t(3_000), recheck_at)
         );
         assert_eq!(
             log_of(&pg, r).await,
             [
                 user_row(2_000, from, "blocked", "relay-block"),
-                user_row(3_000, Some("blocked"), "dormant", "relay-unblock")
+                user_row(3_000, Some("blocked"), word, "relay-unblock")
             ]
         );
     }
@@ -329,7 +329,7 @@ async fn block_and_unblock() {
         co.relay_unblock(&url(active), &clock(3_100)).await.unwrap(),
         Unblocked::NotBlocked {
             relay: id(a),
-            state: RelayState::Dormant
+            state: RelayState::Active
         }
     );
     assert_eq!(
@@ -653,7 +653,10 @@ async fn hostile_and_restricted() {
         &before,
     )
     .await;
-    assert_eq!(done.unwrap(), Unblocked::Dormant(id(blocked)));
+    assert_eq!(
+        done.unwrap(),
+        Unblocked::Back(id(blocked), RelayState::Active)
+    );
 
     let added = url("wss://kill.example.com/add");
     let before = registry(&pg).await;
@@ -676,5 +679,5 @@ async fn hostile_and_restricted() {
     .await;
     assert!(done.unwrap());
     assert_eq!(rows_of(&pg, "wss://kill.example.com/add").await, (1, 0));
-    assert_eq!(state_of(&pg, r).await.0, "dormant");
+    assert_eq!(state_of(&pg, r).await.0, "active");
 }

@@ -8,6 +8,10 @@ live        socket probe · sockets live 0, history 0
             no live session
 received    0 in the last 24 h · 0 announced
             0 in all · 0 announced · 0 rejected
+keeps       not audited
+access      not measured by this installation
+writes      not tested
+declared    not yet: after the next count
 checks      none yet
 latency     24 h median from this installation · 0 checks
             open — · read —

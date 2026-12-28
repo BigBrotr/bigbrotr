@@ -861,7 +861,7 @@ impl Handle {
     /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
-        self.window(w, class, session, local, None);
+        self.window(w, class, session, local, None, None);
     }
 
     /// A revisit of the recent window `w` (docs/spec/collect.md#recent-walk), for `session`: as `history`, and the row
@@ -876,7 +876,13 @@ impl Handle {
         local: Option<LocalSet>,
         pages: u64,
     ) {
-        self.window(w, class, session, local, Some(pages));
+        self.window(w, class, session, local, Some(Note::Revisit), Some(pages));
+    }
+
+    /// A window below the bottom of history (docs/spec/collect.md#present-state), for `session`: as `history`, but it asks
+    /// the kinds of `asks_present` alone, and the row says so in its `filter` (`present`).
+    pub fn present(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        self.window(w, class, session, local, Some(Note::Present), None);
     }
 
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
@@ -899,19 +905,21 @@ impl Handle {
         class: Class,
         session: SessionId,
         local: Option<LocalSet>,
-        revisit: Option<u64>,
+        note: Option<Note>,
+        pages: Option<u64>,
     ) {
         let work = match class {
             Class::Nip77 => Work::Sync {
                 w,
                 session,
                 local: local.unwrap_or_default(),
-                note: revisit.map(|_| Note::Revisit),
+                note,
             },
             Class::Paged | Class::Live => Work::Window {
                 w,
                 session,
-                revisit,
+                note,
+                pages,
             },
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
@@ -1002,6 +1010,11 @@ impl Handle {
     /// id of another kind would read as one that the relay does not have.
     pub fn asks(&self) -> HistoryAsks {
         self.history.now()
+    }
+
+    /// What the next session of `present` asks, as `asks`.
+    pub fn asks_present(&self) -> HistoryAsks {
+        self.history.present()
     }
 
     /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
@@ -1267,14 +1280,16 @@ impl<R> Clone for Ctx<R> {
     }
 }
 
-/// What the row of a session that asks a window again says of it in its `filter`, so that a reader of the record tells it
-/// from a session of the relay's history, which has none.
+/// What the row of a session says of it in its `filter`, so that a reader of the record tells it from a session of the
+/// relay's history of every kind, which has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
     /// The recent window (`Handle::recent`).
     Revisit,
     /// The audit of a month (`Handle::audit`), a revisit too: it is no part of the history.
     Audit,
+    /// A window below the bottom of history (`Handle::present`).
+    Present,
 }
 
 /// One session while it runs.
@@ -1382,6 +1397,7 @@ impl Running {
         match self.note {
             Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
+            Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
             None => {}
         }
         if self.retry.is_some() {

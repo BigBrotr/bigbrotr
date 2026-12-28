@@ -15,7 +15,7 @@
 //! host. Day counters: `conns_day`, `requests_day`, `refusals_day` and `spot_checks_day` start again at 0 when the UTC
 //! day changes (docs/spec/data.md#postgresql).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -619,6 +619,16 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<Listed>, Error> {
         .await
         .map_err(pg_error(at))?;
     rows.iter().map(|r| decode(r, at)).collect()
+}
+
+/// The relays whose row has the socket state `connected`.
+pub async fn connected(c: &impl GenericClient) -> Result<HashSet<RelayId>, Error> {
+    let step = "read the relays with a live socket";
+    let sql = "SELECT relay FROM relay_status WHERE socket = 'connected'";
+    let rows = c.query(sql, &[]).await.map_err(pg_error(step))?;
+    let ids = rows.iter().map(|r| get::<i32>(r, 0, step));
+    ids.filter_map(|id| id.map(|id| u32::try_from(id).ok().map(RelayId)).transpose())
+        .collect()
 }
 
 /// The rows of `list` that an alert rule reads at `at`: those of the `active` relays, for their shares, and those that

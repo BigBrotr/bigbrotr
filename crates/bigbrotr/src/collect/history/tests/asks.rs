@@ -794,6 +794,7 @@ pub(super) async fn runner_over(
             traffic: LiveTraffic::default(),
             since,
             keep: Keep::default(),
+            present: false,
             logged: no_file(),
             provenance: true,
             auth: has_key,

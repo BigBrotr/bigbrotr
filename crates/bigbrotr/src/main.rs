@@ -452,6 +452,7 @@ fn with_file(
     let doctor = matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }));
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
         facts.folders = deploy::wrong_folders(&global.config);
+        facts.compose = caller::compose().map(Into::into);
         facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })

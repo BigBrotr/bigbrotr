@@ -212,7 +212,14 @@ pub async fn rounds<R: Resolve + Sync>(
             let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
             let made = made.iter().chain(&before);
             // Side by side: a silent Tor takes most of the wait for the rows of collect.
-            let tor = Tor::of(checks, store, clock, made, &seeds, (tor_works, finished));
+            let tor = Tor::of(
+                checks,
+                store,
+                clock,
+                made,
+                Some(&seeds),
+                (tor_works, finished),
+            );
             let (probe, tor) = tokio::join!(canary.probe(checks, store, clock, finished), tor);
             let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();

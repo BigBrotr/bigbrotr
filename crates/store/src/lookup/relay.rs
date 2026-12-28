@@ -286,6 +286,13 @@ fn latency(facts: Option<&Facts>, vantage: Vantage) -> Latency {
     }
 }
 
+/// Where this installation measures from, when the newest round has an area or an AS: with neither, nothing says where it
+/// stands (docs/spec/census.md#canary).
+pub async fn place(door: impl Into<Door<'_>>) -> Result<Option<Vantage>, LookupError> {
+    let place = vantage(Store::newest_round(&door.into().clickhouse()).await?);
+    Ok((place.geohash.is_some() || place.asn.is_some()).then_some(place))
+}
+
 /// Where the measurements come from, by the latest `rounds` row: the families whose canary passed, the geohash and
 /// the AS of the egress (`null` when the round has none).
 fn vantage(newest: Option<StoredRound>) -> Vantage {

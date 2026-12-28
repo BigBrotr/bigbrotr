@@ -108,7 +108,8 @@ pub(super) struct Registered {
     pub(super) attempts: i32,
     pub(super) next_attempt_ms: Option<i64>,
     pub(super) last_error: Option<String>,
-    /// The first failed round of an `active` or `dormant` relay with no answered round after it (`SILENT_SINCE`).
+    /// The first failed round of an `active` or `dormant` relay with no answered round and no unblock after it
+    /// (`SILENT_SINCE`).
     pub(super) silent_since_ms: Option<i64>,
     pub(super) seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
@@ -143,11 +144,13 @@ impl Registered {
 pub(crate) const STATE_REASON: &str = "SELECT g.reason FROM relay_state_log g \
      WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
 
-/// The first failed round of the relay `r` with no answered or `limited` one after it.
+/// The first failed round of the relay `r` with no answered or `limited` one after it, and no `relay unblock`
+/// (`relay_state::UNBLOCKED`): a relay that a user takes back starts anew.
 const SILENT_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
      WHERE g.relay = r.id AND g.round_outcome = 'failed' \
-       AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
-                            WHERE x.relay = r.id AND x.round_outcome IN ('answered', 'limited')), '-infinity')";
+       AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x WHERE x.relay = r.id \
+                              AND (x.round_outcome IN ('answered', 'limited') OR x.reason = 'relay-unblock')), \
+                           '-infinity')";
 
 /// The columns of a relay that are read from its log, a look for each relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

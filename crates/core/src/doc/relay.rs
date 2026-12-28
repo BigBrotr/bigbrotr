@@ -166,8 +166,8 @@ pub struct RelayItem {
     pub declared_nips: Option<Vec<u16>>,
     /// The NIPs whose behaviour this installation saw.
     pub tested_nips: Vec<u16>,
-    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when neither its
-    /// document nor a check says it.
+    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when nothing says that it asks and no
+    /// check read it: a document that states no demand is no proof that the relay serves.
     pub access: Option<RelayAccess>,
     /// What the relay did with the event of the write probe; null, with `not_tested` in `missing`, when the probe made
     /// no write there in 30 days.
@@ -425,8 +425,8 @@ pub struct RelayDoc {
     pub latest: Latest,
     /// The NIPs that a check of this installation saw at work.
     pub tested_nips: Vec<u16>,
-    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when neither its
-    /// document nor a check says it.
+    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when nothing says that it asks and no
+    /// check read it: a document that states no demand is no proof that the relay serves.
     pub access: Option<RelayAccess>,
     /// What the relay did with the event of the write probe; null, with `not_tested` in `missing`, when the probe made
     /// no write there in 30 days.

@@ -266,7 +266,7 @@ impl Config {
         self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
-    fn names_relays(&self) -> bool {
+    pub(crate) fn names_relays(&self) -> bool {
         !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
 

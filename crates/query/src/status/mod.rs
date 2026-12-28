@@ -160,6 +160,8 @@ pub const MIGRATION: &str = "migration";
 pub const WAITING: &str = "waiting";
 /// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
 pub const WAITS_FOR_SPACE: &str = "waits_for_space";
+/// The field with the refetches.
+pub const REFETCH: &str = "refetch";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub const KEEP: &str = "keep";
 /// The key of the state of the ranking, in the same `fields`: null with no seeds.
@@ -313,6 +315,7 @@ fn maintain(
             .live
             .contains_key(REMOVAL)
             .then(|| PRUNE.to_owned()),
+        refetch: field(row, REFETCH),
     }
 }
 

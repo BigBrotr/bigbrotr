@@ -1,6 +1,6 @@
 //! The relay commands (docs/spec/cli.md#relay): `relay list` from `bigbrotr.relays/1`, `relay show` from
-//! `bigbrotr.relay/1`, and the pages of its sessions and checks. The lines of v0.4 and v0.5 (`collection`,
-//! `removals`, `nip11`, `ssl`, `dns · http`, the write check) come with the stages that fill their fields.
+//! `bigbrotr.relay/1` (its lines on what the relay keeps, asks and does are in `relay_facts`), and the pages of its
+//! sessions and checks.
 
 use std::fmt::Write;
 
@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_lines;
-use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
+use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence, waits_for_its_check};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::missing;
@@ -22,6 +22,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
+use super::relay_facts;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::relays::{SPENT, beyond};
 use super::status::{Next, duration, reads_nothing, runs};
@@ -56,7 +57,8 @@ fn mark(
 }
 
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
-/// of the statistics mean where they stand and hold values. `-q`: the URLs; in a pipe: the rows alone.
+/// of the statistics mean where they stand and hold values. `-v`: what each relay asks, does with an event and keeps, under
+/// its row. `-q`: the URLs; in a pipe: the rows alone, with these facts as their last columns.
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if style.quiet {
@@ -128,8 +130,15 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 }),
             ];
             // What the words of the row do not say.
-            if style.tty && r.failing.is_some() {
+            if !style.tty {
+                row.extend(relay_facts::of_item(style, r));
+                return row;
+            }
+            if r.failing.is_some() {
                 row.push(sentence(&standing(r)));
+            }
+            if style.detail {
+                row.extend(relay_facts::under_row(style, r));
             }
             row
         })
@@ -416,6 +425,9 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
             ],
         );
     }
+    for (label, facts) in relay_facts::lines(style, doc) {
+        s.row(label, &facts);
+    }
     s.row("checks", &latest(style, doc));
     let l = &doc.latency;
     s.row(
@@ -557,6 +569,7 @@ fn standing(r: &RelayItem) -> Standing<'_> {
     });
     Standing {
         state: r.state,
+        reason: &r.state_reason,
         health: r.health,
         copy_of: None,
         silent_since_ms: r.down_since_ms,
@@ -591,11 +604,18 @@ fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
     Some((why, fix))
 }
 
+/// A user unblocked the relay, and nothing has checked it since.
+fn unchecked(doc: &RelayDoc) -> bool {
+    waits_for_its_check(doc.state, &doc.state_reason, doc.health, doc.down_since_ms)
+}
+
 /// How the relay is, what collect does with it, and the way forward.
 fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     let doc = &shown.relay;
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let asks_login = doc.refused.login_ms.is_some() && doc.health != Some(Health::Down);
+    let in_run = doc.refused.words.is_some();
+    let unchecked = unchecked(doc) && !in_run && !asks_login;
     let is = match doc.state {
         RelayState::Alias => {
             let is = "This URL is another address of a relay.";
@@ -605,12 +625,16 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             let is = "This relay is blocked: it is not read and not checked.";
             return (is.to_owned(), Vec::new());
         }
-        RelayState::Dormant if doc.state_reason.starts_with("refused") => {
+        _ if unchecked => "was unblocked and is being checked",
+        RelayState::Dormant if in_run || doc.state_reason.starts_with("refused") => {
             "refuses this installation"
         }
-        RelayState::Dormant => "gave no answer for days",
+        RelayState::Dormant if doc.state_reason.starts_with("down") => "gave no answer for days",
+        RelayState::Dormant if doc.down_since_ms.is_some() => "does not answer",
+        RelayState::Dormant if doc.health.is_none() => "is not checked by this installation",
+        RelayState::Dormant => "was not checked yet",
         RelayState::Active if refusing => "refuses this installation",
-        RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
+        RelayState::Active if in_run => "refuses this installation for now",
         RelayState::Active if asks_login => {
             "asks for a login (NIP-42): nothing can be read without it"
         }
@@ -646,6 +670,8 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         };
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
+        _ if unchecked => "",
+        _ if doc.state == RelayState::Dormant && doc.health.is_none() => "",
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",
         Some("connected") => ", and is read live",
@@ -676,6 +702,7 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let said = relay_lines::said(&doc.refused);
     let of = Standing {
         state: doc.state,
+        reason: &doc.state_reason,
         health: doc.health,
         copy_of: doc.alias_of.as_deref(),
         silent_since_ms: doc.down_since_ms,
@@ -689,9 +716,9 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         says = format!("{says}: {}", missing::START_CENSUS);
     }
     let mut beside = vec![says];
-    if doc.state == RelayState::Dormant {
+    if doc.state == RelayState::Dormant && !unchecked(doc) {
         beside.push(inert_line(&doc.state_reason));
-        beside.push("re-checked daily".to_owned());
+        beside.extend(doc.health.map(|_| "re-checked daily".to_owned()));
     }
     let seen = doc.seen_up_by.map(|n| {
         let monitors = if n == 1 { "monitor" } else { "monitors" };
@@ -855,7 +882,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             }
             .to_owned(),
             now.depth_limit.map_or_else(
-                || "no depth limit".to_owned(),
+                || "no depth limit found".to_owned(),
                 // `created_at` is in seconds.
                 |limit| {
                     format!(

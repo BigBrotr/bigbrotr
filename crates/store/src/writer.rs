@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
 use tracing::Instrument;
 
-pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
+pub(crate) use census::{COLLECT_METHOD, StateLogRecord, reason};
 pub use census::{
     CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family,
     HostCopy, IpInfoRow, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
@@ -2462,6 +2462,7 @@ impl SessionRecord {
             of_method: self.method,
             of_status: self.status,
             revisit: note.revisit,
+            present: note.present,
             retry: note.retry,
             since: note.since,
             t_from: self.t_from,

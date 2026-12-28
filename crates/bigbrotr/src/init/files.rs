@@ -321,12 +321,14 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             ),
             (Since::None, _) => of_default("live only: no history"),
             (_, Ok(disk)) if collects => format!(
-                "history {word} {} once, then {word} {} a month (estimate)",
+                "history {word} {} once, then {word} {} a month (estimate); profiles, contact and relay lists of any age",
                 disk_size(disk.history),
                 disk_size(disk.month),
                 word = derived.load.about(),
             ),
-            _ => of_default("the oldest created_at that history asks for"),
+            _ => of_default(
+                "the oldest created_at that history asks for, but for the newest profiles, contact and relay lists",
+            ),
         },
         "collect.keep" => of_default(if proposed_keep(draft, host).is_some() {
             "this disk is full in less than 3 months; with this line the oldest whole months go above the size"

@@ -1647,13 +1647,23 @@ async fn drop_before(db: &TempDb, month: &str, hooks: Hooks<'_, u8>) {
         .unwrap();
 }
 
-/// The folder of a whole export of the fixture holds each event from `kept` on with each of its sightings, and no
-/// file of an earlier month. Source of truth: the fixture.
+/// The folder of a whole export of the fixture holds each event from `kept` on with each of its sightings, and of the
+/// time before it only the newest profile, which a removal leaves (docs/spec/data.md#present-state): the fixture has two
+/// versions of one profile, no contact list and no relay list, and no request that names the newest version. Source of
+/// truth: the fixture.
 fn holds_from(out: &Path, manifest: &Manifest, kept: u64) {
+    let profiles = fixture::events()
+        .into_iter()
+        .filter(|e| e.event.kind.0 == 0);
+    let newest = profiles.map(|e| e.event.created_at).max().unwrap();
+    let is_left = |at: u64| at >= kept || at == newest;
     let events: Vec<(usize, Stored)> = fixture::events()
         .into_iter()
         .enumerate()
-        .filter(|(_, e)| e.ins <= CUT && e.event.created_at >= kept)
+        .filter(|(_, e)| {
+            let stays = e.event.kind.0 == 0 && e.event.created_at == newest;
+            e.ins <= CUT && (e.event.created_at >= kept || stays)
+        })
         .collect();
     let seen: Vec<String> = events
         .iter()
@@ -1664,7 +1674,7 @@ fn holds_from(out: &Path, manifest: &Manifest, kept: u64) {
     assert_eq!(manifest.tables["sightings"].rows, count(seen.len()));
     for file in &manifest.files {
         let [_, last] = file.created_at.unwrap_or([u64::MAX; 2]);
-        assert!(last >= kept, "{}", file.path);
+        assert!(is_left(last), "{}", file.path);
     }
     sums_hold(out);
     valid(out);
