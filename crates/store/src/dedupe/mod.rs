@@ -85,6 +85,8 @@ const ID_BYTES: u64 = 64;
 /// One half of the map.
 struct Half {
     ids: Table,
+    /// The ids that its index has room for.
+    room: usize,
     /// The highest tag of its ids (`Recent::enter`).
     tag: Option<u64>,
 }
@@ -93,9 +95,15 @@ impl Half {
     fn sized(ids: usize) -> Half {
         Half {
             ids: Table::sized(ids),
+            room: ids,
             tag: None,
         }
     }
+}
+
+/// The ids at which a half of a map of `bytes` is full.
+fn full_of(bytes: u64) -> usize {
+    usize::try_from(bytes / ID_BYTES / 2).unwrap_or(usize::MAX)
 }
 
 /// The dedupe map, in two halves. A new id enters the young half. When that is full, the old half goes whole and the
@@ -125,12 +133,23 @@ impl Default for Recent {
 impl Recent {
     /// A map of `bytes`.
     pub fn new(bytes: u64) -> Recent {
-        let full = usize::try_from(bytes / ID_BYTES / 2).unwrap_or(usize::MAX);
+        let full = full_of(bytes);
         Recent {
             full,
             young: Half::sized(full),
             old: Half::sized(0),
         }
+    }
+
+    /// From now on the map is one of `bytes`: a smaller half is full at once, or sooner, and `turn` takes the other out.
+    /// Nothing leaves before it, so a map that gets a little smaller with each new relay keeps the ids that come again. A
+    /// larger half comes with the next `turn`: this one would build its index again, with the lock of the map held. A map
+    /// with no id takes its new size here: that of a start, whose first read of the registry finds more relays.
+    pub fn resize(&mut self, bytes: u64) {
+        if self.len() == 0 {
+            *self = Recent::new(bytes);
+        }
+        self.full = full_of(bytes);
     }
 
     fn get(&self, id: &EventId) -> Option<&Entry> {
@@ -221,7 +240,7 @@ impl Recent {
     /// its row is stored would find no row in the known read and bring the body again.
     pub fn turn(&mut self, open: Option<u64>) -> Option<Gone> {
         let held = open.is_some_and(|open| self.old.tag.is_some_and(|tag| open <= tag));
-        if self.young.ids.len() < self.full || held {
+        if self.young.ids.len() < self.full.min(self.young.room) || held {
             return None;
         }
         let old = std::mem::replace(
