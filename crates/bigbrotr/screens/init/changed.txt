@@ -79,7 +79,8 @@ summary
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
   traffic   live about 230 GB a month · history 1.8 to 3.7 TB once (estimate)
-            to cap it: transfer_per_month in [resources]
+            to cap it: transfer_per_month in [resources]; a low cap has fewer
+            relays live
   memory    3GB, the computed need · 6.9 GB available
   setup     backup none · notify off · heartbeat off
             a backup target needs about 216 GB, then about 25 GB a month

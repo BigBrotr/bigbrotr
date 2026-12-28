@@ -111,6 +111,44 @@ async fn login_wall_is_named() {
     assert_eq!(received, "received\t1 session is open, not counted yet");
 }
 
+// relay::open_session_is_counted. Property: what a relay sent in a session that is still open counts, in the document
+// and on the screen: 10 events of a session that ended and 5 of an open one are 15. Before collect wrote a number of the
+// open session the count is 10, and the session is named as not counted. The number that the row still has of a session
+// that ended counts nothing. Source of truth: the rows written here, and docs/spec/api.md#res-relay (`received`).
+#[tokio::test]
+async fn open_session_is_counted() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    for (id, ended, status, found) in [(1, true, "ok", 10), (2, false, "open", 0)] {
+        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
+        let row = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
+             VALUES ({id}, 18, 'anon', 'live', '{{}}', 1, 0, {}, {}, {found}, 0, '{status}')",
+            at(now - HOUR),
+            if ended {
+                at(now - MIN)
+            } else {
+                "NULL".to_owned()
+            },
+        );
+        record::ch(&db, &row).await;
+    }
+    let received = || {
+        let doc = document(&["relay", "show", "18"], &env)["received"].take();
+        ["last_24h", "total", "open_sessions"].map(|key| doc[key].as_u64().unwrap())
+    };
+    let shown = || {
+        let shown = pages::printed(&["relay", "show", "18"], &env);
+        shown.contains("not counted yet")
+    };
+    assert_eq!((received(), shown()), ([10, 10, 1], true));
+    let status = "INSERT INTO relay_status (relay, at, socket, attempts, open_found) \
+                  VALUES (18, now(), 'connected', 0, '{\"1\": 7, \"2\": 5}') \
+                  ON CONFLICT (relay) DO UPDATE SET open_found = EXCLUDED.open_found";
+    record::pg(&db, status).await;
+    assert_eq!((received(), shown()), ([15, 15, 0], false));
+}
+
 // Property: with `auth = "on"` a relay lets the identity key read: its live session behind the login is open, and
 // the census, which has no key, is asked for a login at each round. The page does not say that nothing can be read, nor
 // that the relay does not let the key read. Source of truth: the rows written here; docs/spec/api.md#res-relay

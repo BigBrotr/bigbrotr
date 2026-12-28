@@ -337,7 +337,8 @@ fn summary(doc: &InitDoc, host: &Host<'_>, with_answers: bool, style: &Style) ->
     let mut traffic = vec![traffic];
     if collects {
         traffic.push(one(
-            "to cap it: transfer_per_month in [resources]".to_owned()
+            "to cap it: transfer_per_month in [resources]; a low cap has fewer relays live"
+                .to_owned(),
         ));
     }
     row("traffic", &traffic);
