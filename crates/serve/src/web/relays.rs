@@ -469,7 +469,7 @@ fn record(c: &mut Columns<'_>) {
             "num",
             about,
         ),
-        None,
+        Some("unexplained_share"),
         |item| item.collected.then(|| cells::gone(item.removals.as_ref())),
     );
     let about = "History: how far back the past of the relay is read, by the date of the events, and whether it goes on. \

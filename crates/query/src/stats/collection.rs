@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    ArrivedFirst, Collection, DayEvents, DeclaredBy, DmWithoutAuth, GoneByCause, History,
-    HistoryReach, MissingWord, RelayKeeps, Removals, SeenOnNoOther, share,
+    ArrivedFirst, Collection, DayEvents, DeclaredBy, DmWithoutAuth, History, HistoryReach,
+    KindKept, MissingWord, RelayKeeps, SeenOnNoOther, share,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -18,7 +18,7 @@ use serde::Deserialize;
 use super::ask::{first_day, next_month};
 use super::frame::{Closed, Reads};
 use super::place::of_relays;
-use super::relay::{NoOther, and_relay, no_other};
+use super::relay::{NoOther, and_relay, no_other, removed};
 use super::relay_reach::reach;
 use crate::denominator::{Denominator, month_kindless, month_name, month_of};
 use crate::error::date;
@@ -118,7 +118,13 @@ pub(crate) async fn collections(
             )
         }
     };
-    let removals = removals(r, relay, closed.day("relay_removal_month"), &mut all.other).await?;
+    let removals = match closed.day("relay_removal_month") {
+        None => Err(MissingWord::NotYet),
+        Some(day) => {
+            let month = last_month(day);
+            Ok(removed(r, relay, (month, month), (day, "")).await?)
+        }
+    };
     match &days {
         Ok(_) => {
             all.other.events_30d = Some(0);
@@ -187,31 +193,42 @@ async fn declared_by(
     Ok(rows.into_iter().map(of).collect())
 }
 
-/// What the audits measured of each relay: when one last compared it with the record, from `audited`, and its newest
-/// horizon, by the rule of `bb.retention_horizon`. That of an anonymous session comes first: it is what a reader gets.
+/// What the audits measured of each relay: when one last compared it with the record, from `audited`, its newest horizon
+/// and that of each kind that it drops sooner, by the rule of `bb.retention_horizon`. That of an anonymous session comes
+/// first: it is what a reader gets.
 async fn keeps(
     r: Reads<'_>,
     relay: Option<u32>,
     audited: &HashMap<u32, i64>,
 ) -> Result<HashMap<u32, RelayKeeps>, ReadError> {
     let sql = format!(
-        "SELECT canonical, x.1 AS observed_ms, intDiv(x.1, 1000) - toInt64(least(x.2, toUInt64(x.1))) AS horizon_s \
-         FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical, access, \
+        "SELECT canonical, kind, x.1 AS observed_ms, intDiv(x.1, 1000) - toInt64(least(x.2, toUInt64(x.1))) AS horizon_s \
+         FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical, access, kind, \
                       argMax((toUnixTimestamp64Milli(at), t_min), (toDate(at, 'UTC'), t_min, at)) AS x \
-               FROM bigbrotr.retention WHERE t_min - t_from > 3 * 86400{} GROUP BY canonical, access) \
-         ORDER BY access LIMIT 1 BY canonical",
+               FROM bigbrotr.retention WHERE t_min - t_from > 3 * 86400{} GROUP BY canonical, access, kind) \
+         ORDER BY kind, access LIMIT 1 BY canonical, kind",
         relay.map_or_else(String::new, |id| of_relays([id]))
     );
-    let rows: Vec<(u32, i64, i64)> = r.rows("horizons of the relays", &sql, &[]).await?;
+    let rows: Vec<(u32, Option<u16>, i64, i64)> =
+        r.rows("horizons of the relays", &sql, &[]).await?;
     let mut of: HashMap<u32, RelayKeeps> = HashMap::new();
     for (relay, at_ms) in audited {
         of.entry(*relay).or_default().audited_ms = Some(*at_ms);
     }
-    for (relay, observed_ms, horizon_s) in rows {
+    for (relay, kind, observed_ms, horizon_s) in rows {
         let keeps = of.entry(relay).or_default();
         keeps.audited_ms = keeps.audited_ms.max(Some(observed_ms));
-        keeps.observed_ms = Some(observed_ms);
-        keeps.horizon_s = Some(u64::try_from(horizon_s).unwrap_or(0));
+        let horizon_s = u64::try_from(horizon_s).unwrap_or(0);
+        if let Some(kind) = kind {
+            keeps.kinds.push(KindKept {
+                kind,
+                horizon_s,
+                observed_ms,
+            });
+        } else {
+            keeps.observed_ms = Some(observed_ms);
+            keeps.horizon_s = Some(horizon_s);
+        }
     }
     Ok(of)
 }
@@ -252,59 +269,6 @@ async fn without_auth(
         )
     };
     Ok(Ok(rows.into_iter().map(of).collect()))
-}
-
-/// The events that each relay stopped serving in the last complete month at the insert day `day`, by the rule of
-/// `bb.relay_removal_month`; `other` gets the empty month of a relay that no audit compared.
-async fn removals(
-    r: Reads<'_>,
-    relay: Option<u32>,
-    day: Option<u16>,
-    other: &mut Collection,
-) -> Result<Part<Removals>, ReadError> {
-    let Some(day) = day else {
-        return Ok(Err(MissingWord::NotYet));
-    };
-    let month = last_month(day);
-    let sql = format!(
-        "SELECT relay, sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(pass) \
-         FROM (SELECT relay, w_month, sum(retention) AS a, sum(superseded) AS b, sum(deleted) AS c, \
-                      sum(expired) AS d, sum(unexplained) AS e, sum(back) AS f, \
-                      max(audited) AS pass \
-               FROM bigbrotr.relay_removal_month FINAL WHERE ins <= {day} AND month = {month}{} \
-               GROUP BY relay, w_month) \
-         GROUP BY relay",
-        and_relay(relay)
-    );
-    let rows: Vec<(u32, [u64; 7])> = r
-        .rows::<(u32, u64, u64, u64, u64, u64, u64, u64)>("removals of the relays", &sql, &[])
-        .await?
-        .into_iter()
-        .map(|(relay, a, b, c, d, e, f, g)| (relay, [a, b, c, d, e, f, g]))
-        .collect();
-    let object = |[
-        retention,
-        superseded,
-        deleted,
-        expired,
-        unexplained,
-        back,
-        audited,
-    ]: [u64; 7]| {
-        let gone = GoneByCause {
-            retention,
-            superseded,
-            deleted,
-            expired,
-            unexplained,
-        };
-        Removals::new(month_name(month), &gone, back, audited)
-    };
-    other.removals = Some(object([0; 7]));
-    Ok(Ok(rows
-        .into_iter()
-        .map(|(relay, n)| (relay, object(n)))
-        .collect()))
 }
 
 /// The live events of the last complete month on `relay`, and those that came from it first; no value for a relay that

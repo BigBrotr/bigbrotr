@@ -7,8 +7,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_query::stats::{
-    self, ArrivalSpreadAsk, DeletionComplianceAsk, NoHolderLeftAsk, Paging, SelectiveAbsenceAsk,
-    SpotChecksAsk,
+    self, ArrivalSpreadAsk, DelayAsk, DeletionComplianceAsk, NoHolderLeftAsk, Paging, Range,
+    RelayAsk, SelectiveAbsenceAsk, SpotChecksAsk,
 };
 use bigbrotr_query::{Budget, By, Collect, CoverageFilter, Query, RelayFilter, Relays};
 use bigbrotr_store::coordination::Coordination;
@@ -223,7 +223,7 @@ async fn relay_collection() {
             json!(doc.missing),
             json!({
                 "access": "not_measured", "writes": "not_tested", "reach": "not_yet",
-                "keeps.audited_ms": "not_audited",
+                "keeps.audited_ms": "not_audited", "collection.removals": "not_audited",
             }),
             "{url}"
         );
@@ -256,10 +256,10 @@ async fn relay_collection() {
                 (got.month.as_str(), got.as_of.as_str()),
                 ("2026-11", "2026-12-11")
             );
-            // the 49 relays that `coverage_tables_equal_sessions` counts; the relay 2 alone covered November
+            // the 50 relays that `coverage_tables_equal_sessions` counts; the relay 2 alone covered November
             assert_eq!(
                 (got.relays_covered, got.relays_collected),
-                (Some(1), Some(49))
+                (Some(1), Some(50))
             );
             assert_eq!(
                 (got.weighted_share, got.low_coverage),
@@ -397,9 +397,10 @@ const WHOLE: Paging<'static> = Paging {
     after: None,
 };
 
-/// The documents of the two questions on what the relays give that keep every insert day, at the end of `as_of`, without
-/// their cost.
-async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
+/// The answers that the second statistics set keeps for every insert day, at the end of `as_of`, without their cost:
+/// the arrival spread, the spot checks, the delays of the first arrivals, and of the document of two relays the two
+/// parts of that set.
+async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
     let as_of = Some(u16::try_from(as_of).unwrap());
     let spreads = ArrivalSpreadAsk {
         as_of,
@@ -409,23 +410,57 @@ async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 2] {
         as_of,
         ..SpotChecksAsk::default()
     };
+    let delays = DelayAsk {
+        as_of,
+        ..DelayAsk::default()
+    };
     let spreads = stats::arrival_spread(q, &spreads, WHOLE, ANSWER).await;
     let checks = stats::spot_checks(q, &checks, WHOLE, ANSWER).await;
+    let delays = stats::delay(q, &delays, WHOLE, ANSWER).await;
+    let mut relays = Vec::new();
+    let mut complete_to = Value::Null;
+    for url in [A, B] {
+        let ask = RelayAsk {
+            url: canonical(url).unwrap(),
+            range: Range::default(),
+            as_of,
+        };
+        let doc = stats::relay(q, &ask, ANSWER).await.unwrap();
+        let doc = serde_json::to_value(doc).unwrap();
+        complete_to = doc["complete_to"].clone();
+        relays.push(json!([doc["arrival_delay"], doc["removals"], doc["cut"]]));
+    }
     [
         without_cost(serde_json::to_value(spreads.unwrap()).unwrap()),
         without_cost(serde_json::to_value(checks.unwrap()).unwrap()),
+        without_cost(serde_json::to_value(delays.unwrap()).unwrap()),
+        json!({"items": relays, "complete_to": complete_to}),
     ]
 }
 
-// Property (`stats::analytics_as_of`): the arrival spread and the spot checks at the end of an insert day are the same
-// answer again after one more insert day and a rebuild of their tables; only the newest closed day in it moves. Source
-// of truth: the answers that were saved before.
+/// The tables of `kept_per_insert_day`.
+const KEPT: [&str; 5] = [
+    "arrival_spread",
+    "id_checks",
+    "delay_first",
+    "relay_lag",
+    "relay_removal_month",
+];
+
+// Property (`stats::analytics_as_of`, `stats_as_of_after_rebuild` for the second statistics set): the arrival spread,
+// the spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
+// insert day are the same answer again after one more insert day and a rebuild of their tables; only the newest closed
+// day in it moves. Source of truth: the answers that were saved before.
 #[tokio::test]
 async fn analytics_as_of() {
     let (rig, _) = days_and_months().await;
     let q = query(&rig).await;
-    // the fixture has no map version: the first rebuild gives the tables theirs
-    for table in ["arrival_spread", "id_checks"] {
+    // The fixture has no map version: the first rebuild gives the tables theirs. A day has no step for a table of
+    // relays that waits for its rebuild with a new map, and the document of a relay waits for the three others.
+    for table in ["relay_day", "relay_kind_month", "coverage_month"]
+        .iter()
+        .chain(&KEPT)
+    {
         asked(&rig, table, &[], D + 2).await;
     }
     let saved = [
@@ -436,10 +471,16 @@ async fn analytics_as_of() {
         assert_eq!(doc["complete_to"], "2026-12-11");
     }
     // the check of the second day is not in the answer of the first one, and the spread is of the third day
-    let [[first, _], [spread, checks]] = &saved;
+    let [[first, ..], [spread, checks, delays, relays]] = &saved;
     assert_eq!(first["items"], json!([]));
     assert_ne!(spread["items"], json!([]));
     assert_ne!(checks["items"], json!([]));
+    assert_ne!(delays["items"], json!([]));
+    let parts = relays["items"].as_array().unwrap();
+    for part in 0..2 {
+        let is_there = |of: &Value| of[part].as_array().is_some_and(|rows| !rows.is_empty());
+        assert!(parts.iter().any(is_there), "{relays}");
+    }
 
     rig.ch(&format!(
         "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
@@ -448,8 +489,20 @@ async fn analytics_as_of() {
         D + 3
     ))
     .await;
+    // a first arrival of an author with a list, and a note of October that an audit missed again
+    let at = T + 3 * DAY;
+    let arrival = Ev::new(1, &hex32(0xa3, 1), at, &hex32(0xb1, 9), D + 3);
+    rig.write(&[arrival.seen(2, "live", at + 9, D + 3)]).await;
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+         ({}, unhex('{}'), 1, toDateTime64({}, 3, 'UTC'), 'gone', 1)",
+        T - 60 * DAY,
+        hex32(0xb0, 6),
+        at + 60
+    ))
+    .await;
     rig.run(D + 3).await;
-    for table in ["arrival_spread", "id_checks"] {
+    for table in KEPT {
         asked(&rig, table, &[], D + 3).await;
     }
     for (day, saved) in [(D + 1, &saved[0]), (D + 2, &saved[1])] {
@@ -459,8 +512,10 @@ async fn analytics_as_of() {
             assert_eq!(again.to_string(), saved.to_string());
         }
     }
-    let [_, now] = kept_per_insert_day(&q, D + 3).await;
-    assert_ne!(now["items"], saved[1][1]["items"]);
+    let now = kept_per_insert_day(&q, D + 3).await;
+    for (now, before) in now.iter().zip(&saved[1]).skip(1) {
+        assert_ne!(now["items"], before["items"]);
+    }
 }
 
 // Property (`stats::analytics_kept_month`): when the source of a month was removed and the job of the month ran again,

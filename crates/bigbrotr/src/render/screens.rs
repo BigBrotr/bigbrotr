@@ -1010,11 +1010,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "the line has the sum of those that served or announced it, of all declared",
         "/write_relays/served /write_relays/announced /write_relays/absent /write_relays/unknown",
     ),
-    (
-        "bigbrotr.event/1",
-        "the citations of v0.4, and the removals of v0.5",
-        "/references /presence/gone /presence/gone_by_cause",
-    ),
+    ("bigbrotr.event/1", "the citations of v0.4", "/references"),
     (
         "bigbrotr.event_relays/1",
         "`bigbrotr event` prints the counts and their instant",
@@ -1055,7 +1051,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "the line `keeps` has the last audit, not the one that found the limit",
-        "/keeps/observed_ms",
+        "/keeps/observed_ms /keeps/kinds/*/observed_ms",
     ),
     (
         "bigbrotr.relay/1",
@@ -1083,6 +1079,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/access/seen /items/*/access/stated /items/*/declared_by/as_of /items/*/declared_by/events_share \
          /items/*/dm_without_auth/as_of /items/*/dm_without_auth/events /items/*/dm_without_auth/last \
          /items/*/keeps/audited_ms /items/*/keeps/declared/*/kinds /items/*/keeps/observed_ms \
+         /items/*/keeps/kinds/*/observed_ms \
          /items/*/writes/at_ms /items/*/writes/reason",
     ),
     (

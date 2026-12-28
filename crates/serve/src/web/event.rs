@@ -373,20 +373,25 @@ struct Gone {
     served: Html,
     at: Html,
     session: u64,
+    /// What the audit wrote: a `gone` of this event, or a horizon that it is below.
+    change: &'static str,
     cause: Html,
 }
 
 fn gone(context: &Context, seen: &[EventRelay]) -> Vec<Gone> {
     let rows = seen.iter().filter_map(|item| {
-        let Some(Proof::Transition(t)) = &item.proof else {
-            return None;
+        let (at_ms, session, change, why) = match item.proof.as_ref()? {
+            Proof::Transition(t) => (t.at_ms, t.session, "gone", t.cause),
+            Proof::Retention(r) => (r.at_ms, r.session, "horizon", Some(RemovalCause::Retention)),
+            Proof::Session(_) => return None,
         };
         Some(Gone {
             relay: relay::link(context, &item.relay),
             served: Html::text(&fmt::moment(item.first_seen_ms?, To::Milli)),
-            at: Html::text(&fmt::moment(t.at_ms, To::Minute)),
-            session: t.session,
-            cause: cause(t.cause),
+            at: Html::text(&fmt::moment(at_ms, To::Minute)),
+            session,
+            change,
+            cause: cause(why),
         })
     });
     rows.collect()
@@ -513,13 +518,14 @@ fn requests(doc: &EventDoc, seen: &[EventRelay], is_all: bool) -> Vec<Request> {
 fn since(seen: &[EventRelay], ms: i64) -> [u64; 3] {
     let mut counts = [0; 3];
     for item in seen.iter().filter(|item| !item.sightings.is_empty()) {
-        let last = item.transitions.iter().rfind(|t| t.at_ms >= ms);
-        let served = item.sightings.iter().any(|s| s.first_seen_ms >= ms);
-        let place = match last.map(|t| t.change) {
-            Some(TransitionState::Gone) => 0,
-            Some(TransitionState::Back) => 1,
-            None if served => 1,
-            None => 2,
+        let is_lost = item.absent_as_of_ms.is_some_and(|at_ms| at_ms >= ms);
+        let returned = (item.transitions.iter())
+            .any(|t| t.at_ms >= ms && matches!(t.change, TransitionState::Back));
+        let given = item.sightings.iter().any(|s| s.first_seen_ms >= ms);
+        let place = match item.presence {
+            PresenceWord::Absent if is_lost => 0,
+            PresenceWord::Served | PresenceWord::Announced if returned || given => 1,
+            _ => 2,
         };
         if let Some(count) = counts.get_mut(place) {
             *count += 1;
@@ -802,7 +808,7 @@ impl<'a> EventPage<'a> {
         let signed =
             Some(signed(doc)).filter(|text| !is_cut && (view.is_whole || text.len() <= SIGNED));
         let gone = gone(&context, seen);
-        let counted = doc.presence.as_ref().and_then(|p| p.counts.gone);
+        let counted = doc.presence.as_ref().map_or(0, |p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
         let (delay, came) = match first_live {
             Some(FirstLive::After(delay)) => (Some(delay), None),
@@ -853,7 +859,7 @@ impl<'a> EventPage<'a> {
             tag_names: tag_names(event_tags),
             timeline: timeline.map(|timeline| timeline.figure),
             sighted: sighted(&context, seen),
-            gone_count: counted.unwrap_or(u64::try_from(gone.len()).unwrap_or(u64::MAX)),
+            gone_count: counted,
             gone,
             signed: signed.unwrap_or_default(),
             content,
@@ -910,9 +916,8 @@ impl<'a> EventPage<'a> {
 
     /// The causes of `presence.gone`, as `deleted 19`; `None`: no cause in the record.
     fn causes(&self) -> Vec<(Option<&'static str>, u64)> {
-        let causes = self.doc.presence.as_ref();
-        let causes = causes.and_then(|p| p.counts.gone_by_cause.as_ref());
-        causes.map(by_cause).unwrap_or_default()
+        let presence = self.doc.presence.as_ref();
+        presence.map_or_else(Vec::new, |p| by_cause(&p.counts.gone_by_cause))
     }
 
     /// The counts of what cites the event, each with the filter that lists it.
@@ -997,12 +1002,7 @@ fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
 /// What the words of the page mean.
 fn method(doc: &EventDoc) -> Vec<Html> {
     let is_kept = doc.presence.is_some();
-    let has_gone = doc
-        .presence
-        .as_ref()
-        .and_then(|p| p.counts.gone)
-        .unwrap_or(0)
-        > 0;
+    let has_gone = doc.presence.as_ref().is_some_and(|p| p.counts.gone > 0);
     let lines = [
         (
             is_kept,
@@ -1245,7 +1245,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::Access;
-    use bigbrotr_core::doc::EventRelaysDoc;
+    use bigbrotr_core::doc::{EventRelaysDoc, RetentionCause, RetentionProof};
 
     use super::*;
 
@@ -1411,6 +1411,37 @@ mod tests {
         let request = |is_all| requests(&doc, &relays.items, is_all);
         assert!(request(false).iter().all(|r| r.since.is_none()));
         assert_eq!(request(true).is_empty(), request(false).is_empty());
+    }
+
+    // Property: a relay that had the event and has a horizon above it now is one of those that did not return it: it has a
+    // row in their list, as the count of the document has it, and since a request of the author before that horizon it is
+    // not unknown. Source of truth: docs/spec/data.md#presence, by hand.
+    #[test]
+    fn an_event_below_a_horizon_is_in_the_list() {
+        let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
+        let mut relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
+        let mut item = relays.items.remove(0);
+        let Some(Proof::Transition(gone)) = item.proof else {
+            panic!("the first relay has a gone row: {item:?}");
+        };
+        item.transitions.clear();
+        item.proof = Some(Proof::Retention(RetentionProof {
+            at_ms: gone.at_ms,
+            session: gone.session,
+            access: Access::Anon,
+            t_from: 0,
+            t_min: u64::MAX,
+            kind: None,
+            cause: RetentionCause::Retention,
+        }));
+        let rows = super::gone(&Context::default(), std::slice::from_ref(&item));
+        let of = |row: &Gone| (row.session, row.change, row.cause.to_string());
+        let cause = "<code>retention</code>".to_owned();
+        let shown: Vec<_> = rows.iter().map(of).collect();
+        assert_eq!(shown, [(gone.session, "horizon", cause)]);
+        let since = |ms| super::since(std::slice::from_ref(&item), ms);
+        assert_eq!(since(gone.at_ms), [1, 0, 0]);
+        assert_eq!(since(gone.at_ms + 1), [0, 0, 1]);
     }
 
     // Property: the parts of a content are its whole text in its order, with each address apart, and a cut falls between

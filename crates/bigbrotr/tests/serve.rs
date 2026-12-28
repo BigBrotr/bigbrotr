@@ -18,6 +18,8 @@ use common::role::{
 };
 use serde_json::Value;
 
+#[path = "serve/absence.rs"]
+mod absence;
 mod common;
 #[path = "serve/conformance.rs"]
 mod conformance;

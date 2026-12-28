@@ -135,11 +135,15 @@ fn no_inline_group_by_in_jobs() {
     assert_eq!(finds, [1, 1, 1, 1]);
 }
 
-/// The ranges of windows, which have no ids: those that begin in the slice, those that meet it, and `ok_windows`.
-const WINDOWS: [&str; 3] = [
+/// The ranges of windows, which have no ids: those that begin in the slice, those that meet it, `ok_windows` and the views
+/// of the horizons.
+const WINDOWS: [&str; 6] = [
     "t_from BETWEEN {a:UInt64} AND {b:UInt64}",
     "t_from <= {b:UInt64}",
     "ok_windows(a = {a:UInt64}, b = {b:UInt64}",
+    "horizon_kinds(a = {a:UInt64}, b = {b:UInt64}",
+    "horizon_ranges(a = {a:UInt64}, b = {b:UInt64}",
+    "horizon_steps(a = {a:UInt64}, b = {b:UInt64}",
 ];
 
 /// The `.sql` files of `dir` in which a range of `created_at` stands with no range of ids: a cut second would write the

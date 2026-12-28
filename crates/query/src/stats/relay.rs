@@ -3,11 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Cost, DayEvents, Denominator, KindMonth, Missing, MissingWord, MonthCoverage, NoParams, Period,
-    Question, RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat,
-    YesNoUnknown, share,
+    ArrivalDelay, Cost, DayEvents, Denominator, GoneByCause, KindMonth, Missing, MissingWord,
+    MonthCoverage, NoParams, Period, Question, RelayMeaning, RelayOverlap, Removals, SeenOnNoOther,
+    StatsRelayDoc, StatsRelayFormat, YesNoUnknown, share,
 };
 use bigbrotr_core::url::RelayUrl;
+use clickhouse::Row;
+use serde::Deserialize;
 
 use super::ask::{Filter, Range};
 use super::frame::{
@@ -22,7 +24,7 @@ use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["relay_day", "relay_kind_month"],
-    daily: &["coverage_month"],
+    daily: &["coverage_month", "relay_lag", "relay_removal_month"],
     monthly: &["overlap", "relay_span", "seen_only_here"],
     by_run: None,
     origin: Origin::Sightings,
@@ -115,6 +117,36 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         let field = "seen_on_no_other";
         frame.known_of_months(r, table, items, field, &mut missing).await?
     };
+    let arrival_delay = match frame.not_yet("relay_lag") {
+        Some(word) => {
+            missing.0.push(("arrival_delay".to_owned(), word));
+            None
+        }
+        None => {
+            let buckets = delays(r, *id, &frame).await?;
+            frame.known(q, buckets, ("arrival_delay", &[]), &mut missing)?
+        }
+    };
+    let removals = match frame.not_yet("relay_removal_month") {
+        Some(word) => {
+            missing.0.push(("removals".to_owned(), word));
+            None
+        }
+        None => {
+            let recorded = frame.recorded("month");
+            let found = removed(r, Some(*id), frame.months, (frame.day, &recorded)).await?;
+            let months = found.into_iter().map(|(_, removals)| removals).collect();
+            let known = frame.known(q, months, ("removals", &[]), &mut missing)?;
+            if known.as_ref().is_some_and(Vec::is_empty) {
+                // no audit and no `gone` row in these months
+                let word = MissingWord::NotAudited;
+                missing.0.push(("removals".to_owned(), word));
+                None
+            } else {
+                known
+            }
+        }
+    };
     // after the reads of the tables, as the direct counts take half of the time that is left
     let word = frame.left_out("overlap");
     let (overlap, word) = within_budget(word, async {
@@ -176,8 +208,8 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         days,
         kinds,
         seen_on_no_other,
-        arrival_delay: None,
-        removals: None,
+        arrival_delay,
+        removals,
         overlap,
         not_stored,
         reach,
@@ -202,6 +234,81 @@ async fn since(r: Reads<'_>, relay: u32) -> Result<Option<String>, ReadError> {
     );
     let first: Vec<u16> = r.rows("first event of a relay", &sql, &[]).await?;
     Ok(first.first().map(|day| month_name(month_of(*day))))
+}
+
+/// The buckets of the arrival delay of the copies on a relay, by the month of the events, the oldest first.
+async fn delays(
+    r: Reads<'_>,
+    relay: u32,
+    frame: &Frame<0>,
+) -> Result<Vec<ArrivalDelay>, ReadError> {
+    let (from, to) = frame.months;
+    let sql = format!(
+        "SELECT month, b, sum(n) AS events FROM bigbrotr.relay_lag FINAL WHERE relay = {relay} AND ins <= {} \
+         AND month BETWEEN {from} AND {to}{} GROUP BY month, b HAVING events > 0 ORDER BY month, b",
+        frame.day,
+        frame.recorded("month")
+    );
+    let rows: Vec<(u32, i8, u64)> = r.rows("arrival delay on a relay", &sql, &[]).await?;
+    let bucket = |(month, b, events): (u32, i8, u64)| {
+        // the bucket `b` ends at 2^b ms, and starts where the one before it ends: the first one at 0
+        let to_ms = 1_u64
+            .checked_shl(b.unsigned_abs().into())
+            .unwrap_or(u64::MAX);
+        ArrivalDelay {
+            month: month_name(month),
+            from_ms: to_ms / 2,
+            to_ms,
+            events,
+        }
+    };
+    Ok(rows.into_iter().map(bucket).collect())
+}
+
+/// What the audits of each month from `from` to `to` found gone and back on the relay `relay`, or on each relay, by
+/// relay and month, up to the insert day `day`; `and` is one more condition on the rows. `audited` counts the ids of
+/// one pass over each month of `created_at` (docs/spec/statistics.md#relay-removal-month).
+pub(super) async fn removed(
+    r: Reads<'_>,
+    relay: Option<u32>,
+    (from, to): (u32, u32),
+    (day, and): (u16, &str),
+) -> Result<Vec<(u32, Removals)>, ReadError> {
+    #[derive(Row, Deserialize)]
+    struct Month {
+        relay: u32,
+        month: u32,
+        retention: u64,
+        superseded: u64,
+        deleted: u64,
+        expired: u64,
+        unexplained: u64,
+        back: u64,
+        audited: u64,
+    }
+    let sql = format!(
+        "SELECT relay, month, sum(a) AS retention, sum(b) AS superseded, sum(c) AS deleted, sum(d) AS expired, \
+                sum(e) AS unexplained, sum(f) AS back, sum(pass) AS audited \
+         FROM (SELECT relay, month, w_month, sum(retention) AS a, sum(superseded) AS b, sum(deleted) AS c, \
+                      sum(expired) AS d, sum(unexplained) AS e, sum(back) AS f, max(audited) AS pass \
+               FROM bigbrotr.relay_removal_month FINAL WHERE ins <= {day} AND month BETWEEN {from} AND {to}{}{and} \
+               GROUP BY relay, month, w_month) \
+         GROUP BY relay, month ORDER BY relay, month",
+        and_relay(relay)
+    );
+    let rows: Vec<Month> = r.rows("removals by relay and month", &sql, &[]).await?;
+    let of = |m: Month| {
+        let gone = GoneByCause {
+            retention: m.retention,
+            superseded: m.superseded,
+            deleted: m.deleted,
+            expired: m.expired,
+            unexplained: m.unexplained,
+        };
+        let removals = Removals::new(month_name(m.month), &gone, m.back, m.audited);
+        (m.relay, removals)
+    };
+    Ok(rows.into_iter().map(of).collect())
 }
 
 /// The events of one month on one relay.

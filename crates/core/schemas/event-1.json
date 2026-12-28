@@ -327,25 +327,15 @@
         },
         "gone": {
           "title": "Gone",
-          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit.",
-          "type": [
-            "integer",
-            "null"
-          ],
+          "description": "The relays among `absent` whose proof is a removal after they served the event.",
+          "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "gone_by_cause": {
           "title": "Gone by cause",
-          "description": "`gone` by removal cause; null with `gone`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GoneByCause"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "`gone` by removal cause.",
+          "$ref": "#/$defs/GoneByCause"
         },
         "relays": {
           "title": "Relays",

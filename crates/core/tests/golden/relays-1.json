@@ -60,6 +60,7 @@
         "audited_ms": 1796771000000,
         "horizon_s": null,
         "observed_ms": null,
+        "kinds": [],
         "declared": [
           {
             "time": 31536000
@@ -160,6 +161,7 @@
         "audited_ms": null,
         "horizon_s": null,
         "observed_ms": null,
+        "kinds": [],
         "declared": null
       },
       "declared_by": {

@@ -13,7 +13,7 @@ use bigbrotr_store::lookup::{self, Collect, Relays};
 use serde_json::json;
 
 use common::{ANSWER, database, now, query};
-use world::{HOUR, R, url};
+use world::{Chk, DAY, HOUR, R, url};
 
 fn now_ms() -> i64 {
     i64::try_from(now()).unwrap() * 1_000
@@ -85,6 +85,54 @@ async fn relays_by_country() {
         let doc = q.relay_counts(&filter, RelaysBy::Country, ANSWER).await;
         assert_eq!(doc.unwrap().total, n, "{country:?}");
     }
+}
+
+// Property (`query::relay_census_fields`): `tested_nips` has 42 for a relay whose `AUTH` challenge came only to the
+// checks of collect's own sockets, in the list, in its document and by the filter, and not for one that only the census
+// read, or whose challenge came before the window; a relay on a CDN address has `country` null and its CDN named.
+// Source of truth: docs/spec/census.md#checks, and the rows written here.
+#[tokio::test]
+async fn relay_census_fields() {
+    let db = database().await;
+    let now = now_ms();
+    world::placed(&db, now - HOUR).await;
+    let challenged = |mut check: Chk| {
+        check.auth = 1;
+        check
+    };
+    let read = |relay: u32, at: i64| Chk::collect("read", relay, relay, at, "ok");
+    let checks = [
+        challenged(read(6, now - 2 * HOUR)),
+        Chk::census("read", 1, 1, now - HOUR, "ok").ms(90),
+        challenged(read(2, now - 31 * DAY)),
+        read(3, now - HOUR),
+    ];
+    world::checks(&db, &checks).await;
+    let q = query(&db).await;
+    let list = |filter: RelayFilter| {
+        let q = &q;
+        async move { q.relays(&filter, 100, None, ANSWER).await.unwrap().items }
+    };
+    let tested: Vec<(String, Vec<u16>)> = (list(known(&[])).await.into_iter())
+        .filter(|item| !item.tested_nips.is_empty())
+        .map(|item| (item.url.as_str().to_owned(), item.tested_nips))
+        .collect();
+    let on_cdn = "wss://p6.example";
+    assert_eq!(tested, [(on_cdn.to_owned(), vec![42])]);
+    let by_nip = RelayFilter {
+        nip: Some(42),
+        ..known(&[])
+    };
+    let found = list(by_nip).await;
+    let [item] = &found[..] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        (item.url.as_str(), &item.country, item.cdn.as_deref()),
+        (on_cdn, &None, Some("cloudflare"))
+    );
+    let doc = q.relay(&url(on_cdn), ANSWER).await.unwrap();
+    assert_eq!(doc.tested_nips, [42]);
 }
 
 // Property (`query::nip11_and_counts_doors`): the core gives the documents of the lookups; a relay outside the registry

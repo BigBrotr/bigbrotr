@@ -11,6 +11,7 @@
 //! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
 //! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
+mod causes;
 mod deletion;
 mod denominators;
 mod history;
@@ -361,9 +362,10 @@ impl Store {
         Ok(out)
     }
 
-    /// The NIP-77 sessions that ended `ok` at or after `since` and compared the set of their relay down to one of
-    /// `bottoms`, the first seconds that history asks of the months, or below it: an audit or a session of history. Per
-    /// relay and bottom the start of the newest, in Unix seconds.
+    /// The passes over the months of `bottoms`, the first seconds that history asks of each, by the audits and the
+    /// NIP-77 sessions of history that ended at or after `since` (docs/spec/collect.md#audit-schedule): one that ended
+    /// `ok` and compared the set of its relay down to that second or below it, or that the relay refused and that asked
+    /// that month alone. Per relay and bottom the start of the newest, in Unix seconds.
     pub async fn compared_since(
         &self,
         since: SystemTime,
@@ -372,11 +374,17 @@ impl Store {
         let rows: Vec<(u32, u64, u32)> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, CAST(? AS Array(UInt64)))) AS bottom, \
+                "WITH CAST(? AS Array(UInt64)) AS bottoms, {ASKED} AS asked, \
+                   arrayMax(arrayFilter(b -> b <= asked.1, bottoms)) AS first, \
+                   arrayMax(arrayFilter(b -> b < asked.2, bottoms)) AS last \
+                 SELECT relay, \
+                   arrayJoin(arrayFilter(b -> if(status = 'ok', t_from <= b AND b < t_to, b = first AND b = last), bottoms)) \
+                     AS bottom, \
                    toUnixTimestamp(max(started)) \
                  FROM sessions FINAL \
-                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
-                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) AND NOT {PRESENT} \
+                 WHERE method = 'neg' AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
+                   AND NOT {PRESENT} \
+                   AND (status = 'ok' AND t_from < t_to OR status IN ('refused_age', 'refused_auth', 'refused_size')) \
                  GROUP BY relay, bottom"
             ))
             .bind(bottoms)
