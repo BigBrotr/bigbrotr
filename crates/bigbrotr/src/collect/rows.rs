@@ -314,7 +314,7 @@ impl Board {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
+    pub(super) fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
         self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
