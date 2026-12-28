@@ -1600,7 +1600,7 @@ async fn presence_reads_removals() {
     };
     let below = |hour: i64, session: u64, access: &str, t_min: u64, before: &str| {
         format!(
-            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"cause":"retention"}},"served_before":{before}}}"#,
+            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
             S0 + hour * HOUR
         )
     };
@@ -1937,7 +1937,8 @@ async fn v05_scan_views_canonical() {
     assert_eq!(
         read(&db, "retention").await,
         [
-            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \
+            // of the whole relay, so of no kind alone
+            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \\N \
              [(4,4),(20000,29999)]"
         ]
     );

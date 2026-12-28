@@ -274,7 +274,7 @@ pub struct RemovalFields {
     /// The events that the relay dropped after a newer version came.
     pub superseded: u64,
     /// The events that the relay dropped after a deletion or vanish request; null while the targets of these requests are
-    /// not known here, and those events are then in `unexplained`.
+    /// not known here, and those events are then in `expired` or `unexplained`.
     pub deleted: Option<u64>,
     /// The events that the relay dropped after their expiration time.
     pub expired: u64,
@@ -303,19 +303,13 @@ impl Removals {
             month,
             retention: gone.retention,
             superseded: gone.superseded,
-            deleted: Some(gone.deleted),
+            deleted: gone.deleted,
             expired: gone.expired,
             unexplained: gone.unexplained,
             back,
             audited,
             unexplained_share: (audited > 0).then(|| float(gone.unexplained) / float(audited)),
         })
-    }
-
-    /// The same where the targets of the requests to delete are not known, so that no cause is `deleted`.
-    pub fn without_requests(mut self) -> Removals {
-        self.0.deleted = None;
-        self
     }
 }
 
@@ -686,7 +680,7 @@ impl std::error::Error for RuleError {}
 pub struct Live {
     /// The socket state of its `relay_status` row.
     pub socket: String,
-    /// Why the state is `revisit`: `live_budget` or `address_cap`; null in every other state.
+    /// Why the state is `revisit`: `live_budget`, `address_cap` or `traffic_limit`; null in every other state.
     pub revisit_reason: Option<String>,
     pub sockets: Sockets,
     /// The open live session; null when none is open.
@@ -704,10 +698,10 @@ pub struct Sockets {
     pub history: u8,
 }
 
-/// The copies the relay sent, from its closed sessions.
+/// The copies the relay sent. A session that is open counts with its number of the last status row of collect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Received {
-    /// `found` of its sessions that ended in the last 24 h.
+    /// `found` of its sessions that ended in the last 24 h or are open.
     pub last_24h: u64,
     /// The copies since the first session.
     pub total: u64,
@@ -716,7 +710,7 @@ pub struct Received {
     /// `remote_ids` of its `neg` sessions: the ids that its lists held, which are no copies. An id that two sessions
     /// compared counts twice.
     pub announced: Announced,
-    /// The sessions that are open now: what they bring is in the numbers when they end.
+    /// The open sessions with no number yet: what they bring is in no other count here.
     pub open_sessions: u64,
 }
 

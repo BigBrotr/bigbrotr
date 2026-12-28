@@ -508,7 +508,6 @@ async fn cheapest_path() {
         is_cheap &= chosen.rows <= 2 * best;
         table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.rows));
     }
-    eprintln!("TABLE {table:#?}");
     assert!(is_cheap, "{table:#?}");
 }
 

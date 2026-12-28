@@ -327,25 +327,15 @@
         },
         "gone": {
           "title": "Gone",
-          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit.",
-          "type": [
-            "integer",
-            "null"
-          ],
+          "description": "The relays among `absent` whose proof is a removal after they served the event.",
+          "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "gone_by_cause": {
           "title": "Gone by cause",
-          "description": "`gone` by removal cause; null with `gone`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/GoneByCause"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "description": "`gone` by removal cause.",
+          "$ref": "#/$defs/GoneByCause"
         },
         "relays": {
           "title": "Relays",
@@ -415,8 +405,11 @@
       "properties": {
         "deleted": {
           "title": "Deleted",
-          "description": "The relays that dropped it after a deletion or vanish request.",
-          "type": "integer",
+          "description": "The relays that dropped it after a deletion or vanish request; null while the targets of these requests are not known here, and those relays are then in `expired` or `unexplained`.",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -552,6 +545,11 @@
           "description": "The engine that holds it did not give it in the time that a screen waits.",
           "type": "string",
           "const": "not_read"
+        },
+        {
+          "description": "The program has no login for the engine that holds it, so nobody asked.",
+          "type": "string",
+          "const": "no_login"
         },
         {
           "description": "Every kind of the filter is one that a public installation shows only with a token.",

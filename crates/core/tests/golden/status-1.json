@@ -42,6 +42,7 @@
       "relays": {
         "live": 0,
         "beyond_live_budget": 0,
+        "beyond_traffic": 0,
         "connecting": 1641,
         "first_dial": 0,
         "first_dial_s": null,
@@ -66,8 +67,25 @@
         "delayed_inserts": 0
       },
       "history": {
+        "received_events": 1911402733,
+        "received_bytes": 1204118000000,
+        "bytes_per_s_1h": 0.0,
+        "reached": "2024-03-01",
+        "held_by": "disk",
+        "waits": {
+          "asked": 0,
+          "host_pace": 9,
+          "host_pace_at_key": 0,
+          "hourly_connections": 0,
+          "relay_wait": 159,
+          "memory": 0,
+          "sockets": 0,
+          "credit": 433,
+          "own_fault": 0
+        },
         "days_left": null,
-        "end": null
+        "end": null,
+        "present": null
       },
       "bottleneck": "permits",
       "auth_clock_off_s": null
@@ -133,6 +151,7 @@
   },
   "sightings": {
     "count": 8301557004,
+    "count_at_most": null,
     "relays": 1688,
     "first_seen_ms": 1810113101000,
     "last_seen_ms": 1810598289000,
@@ -153,7 +172,7 @@
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,
-    "cap_reached_ms": null
+    "cap_reached": false
   },
   "lag": {
     "admit_s": null,

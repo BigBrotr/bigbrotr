@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
-use bigbrotr_query::stats::{MAX_REACH_DAYS, Sort as StatsSort, SpotCheckSort};
+use bigbrotr_query::stats::{MAX_REACH_DAYS, MOST_LARGEST, Sort as StatsSort, SpotCheckSort};
 use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
@@ -103,9 +103,10 @@ sets! {
         kinds(),
         families("The families of kinds of the registry, with `by=kind` and not beside `kinds`. The question of the \
             events takes them with `by=all` too."),
-        query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
-            period alone. Without it: `start`.", one_of(words::<StatsSort>())),
+        most_first(),
     ];
+    /// The order of a question whose relays have a period each.
+    MostFirst = [most_first()];
     /// The lines of the kind registry.
     Registry = [kinds(), families("The families of kinds; not beside `kinds`.")];
     Headlines = [query("name", "Headlines", "The numbers. Without it: every one.", list(one_of(words::<Headline>())))];
@@ -170,6 +171,8 @@ sets! {
         query("relay", "Relay", "The URL of a relay: only its pairs.", text()),
         query("relay_a", "First relay", "The URL of one relay of a pair; needs `relay_b`.", text()),
         query("relay_b", "Second relay", "The URL of the other relay of the pair; needs `relay_a`.", text()),
+        query("largest", "Largest relays", "Only the pairs between so many relays, those with the most events of the month; \
+            not beside `relay`, `relay_a` or `relay_b`.", whole(2, MOST_LARGEST)),
         query("group_containment", "Containment of a group", "The share of the events of the smaller relay that the \
             other one has too, from which two relays are in one group: 0 to 1.", share(GROUP_CONTAINMENT)),
         query("group_min_shared", "Shared events of a group", "The least number of shared events of two relays in one \
@@ -217,7 +220,9 @@ sets! {
     /// What only a list of events takes.
     EventOrder = [
         query("sort", "Sort", "The field that orders the list. Without it: `created_at`, the newest first; \
-            `arrived_ms` follows new data, the first that came first.",
+            `arrived_ms` follows new data, the first that came first. With `since=48h` too it leaves out each event created \
+            before that, so the history that the installation still fetches; for the past take the files that its operator \
+            makes with `bigbrotr export`.",
             one_of(EventSort::ALL.iter().map(|s| json!(s.as_str())).collect())),
         query("arrived_since", "Arrived from", "The first arrival, on the clock of this installation; only with \
             `sort=arrived_ms`.", time()),
@@ -271,6 +276,16 @@ fn kinds() -> Parameter {
         "Kinds",
         "The event kinds, 0 to 65535. Without it: every kind.",
         list(whole(0, 65_535)),
+    )
+}
+
+fn most_first() -> Parameter {
+    query(
+        "sort",
+        "Sort",
+        "The order: `start`, the oldest period first, or `events`, the most events first, for one period alone. Without it: \
+         `start`.",
+        one_of(words::<StatsSort>()),
     )
 }
 

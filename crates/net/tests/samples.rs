@@ -35,8 +35,8 @@ const W: Window = Window {
     t_from: SYNTHETIC_BASE - DAY,
     t_to: SYNTHETIC_BASE + DAY,
 };
-/// The reservation of the answers of the three samples: 3 samples of 20 ids, 2,500 B each, the p95 event size of a
-/// relay without a measurement (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
+/// The reservation of the answers of the three samples: 3 samples of 20 ids, 2,500 B each
+/// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
 const ANSWERS: u64 = 3 * 20 * 2_500;
 
 /// A replay relay of class nip77 with `corpus`, playing `hostile` when given, behind a tap with `play`; and its actor,

@@ -63,6 +63,7 @@ impl Number {
         let covered = |c: CountCoverage| Denominator::Covered {
             covered: c.relays_covered,
             collected: c.relays_collected,
+            month: None,
         };
         let denominator = coverage.map_or(Denominator::None, covered);
         doc.coverage = coverage;

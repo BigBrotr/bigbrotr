@@ -10,6 +10,7 @@ use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
+use crate::collect::stages::{Progress, Wait};
 use crate::status::stages::Collect;
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
@@ -180,6 +181,7 @@ async fn relay_counts_from_rows() {
         CollectRelays {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
+            beyond_traffic: 0,
             connecting: of("probe"),
             // The relay whose upgrade never comes: no connection of it has ended yet. The flagged one waits for no
             // connection, but for its next probe, which can be a week away.
@@ -525,7 +527,8 @@ impl Clock for Standing {
     }
 }
 
-/// `roles.collect.bottleneck` of `status --json` from the rows of the tick at `at`, and the hosts that hold work.
+/// `roles.collect.bottleneck` of `status --json` from the rows of the tick at `at`, and the relays that wait for the pace of
+/// their host.
 /// `None` for a tick that another test on the shared engine moved: the engine or the chain was hot, or the credit is
 /// under that of one calm tick.
 async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u32)> {
@@ -536,12 +539,12 @@ async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u
     let i = v.inputs().unwrap();
     let alone = !i.engine_hot() && !i.chain_hot() && i.credit.is_some_and(|c| c >= calm);
     let collect = v.doc.roles.collect.unwrap();
-    alone.then_some((collect.bottleneck, i.hosts_holding))
+    alone.then_some((collect.bottleneck, i.waits.host_pace))
 }
 
 // stages::rule_values_from_state (#1874). Property: `status` answers from the state of collect, with history work left:
 // `sockets` while nothing keeps a request from going out; `hosts` while the walk of a due window waits for the request
-// ceiling of its host, with that one host in `holding`; and `admission`, which is further down the path, while the
+// ceiling of its host, with that one relay in `waits.host_pace`; and `admission`, which is further down the path, while the
 // threads of the verify pool have checks without a pause, then `hosts` again. Source of truth: docs/spec/flow.md#status
 // (the bottleneck rule, steps 2 and 3); the requests that the replay relay counts; the slots of the minute, which does
 // not end, and the checks that this test takes. Race: the ticks come while the actor waits. The two answers by a host
@@ -580,10 +583,11 @@ async fn rule_values_from_state() {
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
-    let paged = BTreeSet::from([relay]);
-    let months = crate::collect::scheduler::plan::Months::default();
-    role.tally
-        .history(paged.clone(), paged, BTreeSet::new(), months);
+    role.tally.history(Progress {
+        relays: BTreeSet::from([relay]),
+        left: BTreeMap::from([(relay, Wait::Asked)]),
+        ..Progress::default()
+    });
     let mut at = SystemTime::now();
     let mut tick = async |role: &mut Role| {
         let first = tokio::time::Instant::now();
@@ -645,4 +649,77 @@ async fn rule_values_from_state() {
     assert_eq!(tick(&mut role).await, ("hosts".to_owned(), 1));
     assert_eq!(net.counters(0).requests.len(), asked, "no walk went out");
     role.stop().await;
+}
+
+// Property: a relay that has none of its new connections left counts for them alone, also while the dial of its walk
+// waits: the host has answered no request, so its pace holds nothing. Source of truth: docs/spec/flow.md#history-progress
+// (the rows `host_pace` and `hourly_connections`); the requests that the replay relay counts. The clock of the table
+// stands, so the wait ends in no test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_that_waits_is_no_pace_of_its_host() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(20),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![bigbrotr_replay::Class::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &net, 1).await.remove(0);
+    let clock: Arc<dyn Clock> = Arc::new(Standing);
+    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
+        clock: wall(),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: Some((table.clone(), clock)),
+    };
+    // One calm tick gives a credit far above the page of the walk.
+    let limits = governor::Limits {
+        max: 1 << 30,
+        ..calm()
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    let mut at = SystemTime::now() + Duration::from_secs(10);
+    role.tick(at).await;
+
+    // No new connection for an hour; no request of this minute is taken.
+    table.told(&url, now_ms() + 3_600_000, 0);
+    assert_eq!(table.reach(&url), bigbrotr_net::addr::Reach::Wait);
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 20,
+    };
+    read_actors(&role.actors)[&relay].history(
+        window,
+        bigbrotr_core::Class::Paged,
+        SessionId(1_000_000),
+        None,
+    );
+    reached("the dial waits for a new connection", || async {
+        read_actors(&role.actors)[&relay].status().host_wait
+    })
+    .await;
+    role.tally.history(Progress {
+        relays: BTreeSet::from([relay]),
+        left: BTreeMap::from([(relay, Wait::Connection)]),
+        ..Progress::default()
+    });
+    at += Duration::from_secs(10);
+    role.tick(at).await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = crate::status::read(&mut c, at).await.unwrap();
+    let limits = crate::status::tests::derived().limits();
+    let v = crate::status::build(&rows, &limits, unix_ms(at)).unwrap();
+    let waits = v.inputs().unwrap().waits;
+    role.stop().await;
+    assert_eq!((waits.host_pace, waits.hourly_connections), (0, 1));
 }

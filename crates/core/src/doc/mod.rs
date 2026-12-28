@@ -60,7 +60,7 @@ mod status_hours;
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
     DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
-    OutboxError, OutboxReason, Profile, RankState,
+    OutboxError, OutboxReason, Profile, RankState, declared,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
@@ -72,7 +72,7 @@ pub use coverage::{
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, slug, thousands,
+    METHODS, Question, Rebuilding, Source, sats, slug, thousands,
 };
 
 pub use event::{
@@ -123,8 +123,8 @@ pub use relay::{
     WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
-    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, ProbeRead, ProbeWrite, RelayAccess, RelayKeeps,
-    RelayWrites, Written, software_name,
+    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, KindKept, ProbeRead, ProbeWrite, RelayAccess,
+    RelayKeeps, RelayWrites, Written, software_name,
 };
 pub use stats::{
     AUTHOR_SHARE, Against, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread,
@@ -162,11 +162,12 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit,
-    MemoryUse, NextJob, OpenPrune, Pending, RankOver, RankRun, RankStatus, RefetchEnded,
-    RefetchOpen, Refetches, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
-    SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat, StopReason, TextIndex,
-    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus, Memory,
+    MemoryLimit, MemoryUse, NextJob, OpenPrune, Pending, PresentLeft, RankOver, RankRun,
+    RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait, StatusDoc, StatusFormat,
+    StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    every_key_required,
 };
 pub use status_hours::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
 
@@ -466,6 +467,8 @@ pub enum MissingWord {
     OverBudget,
     /// The engine that holds it did not give it in the time that a screen waits.
     NotRead,
+    /// The program has no login for the engine that holds it, so nobody asked.
+    NoLogin,
     /// Every kind of the filter is one that a public installation shows only with a token.
     RestrictedKind,
     /// A scan found the event: it reads the body only.
@@ -485,6 +488,7 @@ impl MissingWord {
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "unknown: ClickHouse did not give it",
+            MissingWord::NoLogin => "unknown: no login for ClickHouse here",
             MissingWord::RestrictedKind => "restricted kind",
             MissingWord::NotScanned => "not read: a scan gives the event only",
         }

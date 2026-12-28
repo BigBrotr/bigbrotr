@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::Window;
+use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 
 use super::plan::{self, Relay};
@@ -46,12 +47,24 @@ struct Month {
 /// How a session on a part of a month ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum End {
-    /// It covers the written window.
+    /// It ended `ok` and covers the written window.
     Covered(Window),
-    /// It covers nothing: the month is asked again in an hour.
+    /// It proves nothing: the month is asked again in an hour.
     Nothing,
     /// The relay refused the window: it is asked again when the next pass is due.
     Refused,
+}
+
+impl End {
+    /// The end of an audit that ended `status` and covered `written`: one that is not `ok` proves nothing gone, also of
+    /// the pieces that it finished.
+    pub(crate) fn of(status: Status, written: Window) -> End {
+        match status {
+            Status::Ok if !written.is_empty() => End::Covered(written),
+            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize => End::Refused,
+            _ => End::Nothing,
+        }
+    }
 }
 
 impl Audits {
@@ -342,9 +355,9 @@ mod tests {
 
     // Property: a session of history that covered a month down to its start counts as a pass of it, so the month waits a
     // whole period; a pass goes on below what its last session covered, before any other month, and over a hole of the
-    // coverage; a session that covered nothing puts its month off by an hour and lets the others go first; one that the
-    // relay refused, by a period; a month that a prune took is not asked, nor one below `since`. Source of truth:
-    // docs/spec/collect.md#audit, by hand.
+    // coverage; a session that covered nothing, or that did not end `ok`, puts its month off by an hour and lets the
+    // others go first; one that the relay refused, by a period; a month that a prune took is not asked, nor one below
+    // `since`. Source of truth: docs/spec/collect.md#audit, by hand.
     #[test]
     fn a_pass_and_its_ends() {
         let [october, november, december] = MONTHS;
@@ -364,9 +377,12 @@ mod tests {
         audits.ended(rest, (NOW + 60, NOW + 90), End::Covered(rest));
         let below = window(november, november + 10 * DAY_S);
         assert_eq!(due(&mut audits, NOW + 90), Some(below), "below the hole");
-        audits.ended(below, (NOW + 90, NOW + 100), End::Nothing);
+        // One that the room for bodies cut covers its newest part and proves nothing gone there.
+        let cut = End::of(Status::NoCredit, window(november + DAY_S, below.t_to));
+        audits.ended(below, (NOW + 90, NOW + 100), cut);
         assert_eq!(due(&mut audits, NOW + 100), Some(month(october)));
-        audits.ended(month(october), (NOW + 100, NOW + 100), End::Refused);
+        let refused = End::of(Status::RefusedSize, window(december, december));
+        audits.ended(month(october), (NOW + 100, NOW + 100), refused);
         let newest = window(december, NOW + 101 - 600);
         assert_eq!(
             due(&mut audits, NOW + 101).map(|w| w.t_from),

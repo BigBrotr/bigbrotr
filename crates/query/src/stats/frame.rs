@@ -411,15 +411,23 @@ impl<const N: usize> Frame<N> {
             .filter(|day| *day > 0)
     }
 
-    /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when it is: at the newest
-    /// cut, unless the table is a day ahead of the others.
-    pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
+    /// Why a part from `table`, one of `Tables::daily`, is not in the answer: the table has no insert day yet.
+    pub(super) fn not_yet(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
             None => Some(MissingWord::NotYet),
-            Some(day) if day <= self.day && self.day == self.newest => None,
-            Some(_) => Some(MissingWord::NotKeptPerInsertDay),
+            Some(_) => None,
         }
+    }
+
+    /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when it is: at the newest
+    /// cut, unless the table is a day ahead of the others.
+    pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
+        self.not_yet(table).or_else(|| {
+            let is_newest = self.day == self.newest;
+            let ahead = self.done(table).is_some_and(|day| day > self.day);
+            (ahead || !is_newest).then_some(MissingWord::NotKeptPerInsertDay)
+        })
     }
 
     /// `items`, or `None` with its word in `missing` when the empty list would read as "none exist" and that is not
@@ -841,6 +849,7 @@ pub(super) async fn of_months(
     let weights = Weights::IfTheyFit(&weights);
     let found = month_kindless_weighed(r.q, &asked, weights, day, r.rest).await?;
     let covered = |c: &MonthCoverage| (c.relays_covered, c.relays_collected);
+    let last = last.map(|month| (month, month));
     Ok(split(asked, found, &page, last, covered))
 }
 
@@ -860,6 +869,7 @@ pub(super) async fn of_months_and_kinds(
     let weights = Weights::IfTheyFit(&weights);
     let found = month_weighed(r.q, &asked, weights, day, r.rest).await?;
     let covered = |c: &MonthKindCoverage| (c.relays_covered, c.relays_collected);
+    let last = last.map(|of| (of, of.0));
     Ok(split(asked, found, &page, last, covered))
 }
 
@@ -869,20 +879,25 @@ fn asked<K: Copy + Ord>(page: &BTreeSet<K>, last: Option<K>) -> Vec<K> {
     asked.into_iter().collect()
 }
 
+/// `last`: the key that the `cite` line names, and its month.
 fn split<K: Copy + Ord, T>(
     asked: Vec<K>,
     found: denominator::Denominators<T>,
     page: &BTreeSet<K>,
-    last: Option<K>,
+    last: Option<(K, u32)>,
     covered: impl Fn(&T) -> (u64, u64),
 ) -> PageCoverage<T> {
     let mut slot = Denominator::None;
     let mut months = Vec::new();
     for (key, found) in asked.into_iter().zip(found.of) {
         if let denominator::Denominator::Of(found) = found {
-            if last == Some(key) {
+            if let Some((_, month)) = last.filter(|(last, _)| *last == key) {
                 let (covered, collected) = covered(&found);
-                slot = Denominator::Covered { covered, collected };
+                slot = Denominator::Covered {
+                    covered,
+                    collected,
+                    month: Some(month),
+                };
             }
             if page.contains(&key) {
                 months.push(found);

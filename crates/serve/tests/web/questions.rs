@@ -14,9 +14,10 @@ use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::Value;
 
+use crate::analytics::{fill, more_relays};
 use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{D, world_with};
+use crate::recorded::{AUTHOR, D, world_with};
 use crate::status::ROLES;
 use crate::world::ch;
 
@@ -112,7 +113,7 @@ pub(crate) fn words(tags: &[Tag]) -> String {
     said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn links(page: &[Tag]) -> Vec<&str> {
+pub(crate) fn links(page: &[Tag]) -> Vec<&str> {
     page.iter().filter_map(|tag| tag.get("href")).collect()
 }
 
@@ -145,6 +146,7 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
                 rows.last_mut().unwrap().push(tag.text.clone());
                 is_cell = true;
             }
+            "/table" => is_cell = false,
             _ if is_cell => {
                 let cell = rows.last_mut().and_then(|row| row.last_mut());
                 cell.unwrap().push_str(&tag.text);
@@ -159,12 +161,12 @@ pub(crate) fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
     rows
 }
 
-async fn open(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open(db: &TempDb) -> SocketAddr {
     start(app(db).await, http::api(), web::with_api(web::pages())).await
 }
 
 /// `open` with the memory of an installed serve: a page and the documents that it names are one read.
-async fn open_keeping(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open_keeping(db: &TempDb) -> SocketAddr {
     let pages = web::with_api(web::pages());
     start(keeping(db, LOOK).await, http::api(), pages).await
 }
@@ -187,13 +189,13 @@ pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
         .collect()
 }
 
-async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
+pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
     let documents = documents(page);
     asked(addr, &documents[which], OPS).await.ok()
 }
 
 /// The pages of the questions that this serve has, each with the parameters of a second request.
-const PAGES: [(&str, &str, &str); 7] = [
+const PAGES: [(&str, &str, &str); 9] = [
     (
         "events",
         "/stats/events",
@@ -217,6 +219,12 @@ const PAGES: [(&str, &str, &str); 7] = [
         "since=all&compare=previous",
     ),
     (
+        "zaps",
+        "/stats/zaps",
+        "target_type=p&since=2026-10&until=2026-11",
+    ),
+    ("cited", "/stats/cited", "only=stored&limit=1"),
+    (
         "summary",
         "/stats/summary",
         "since=2026-06&name=events_month",
@@ -224,7 +232,7 @@ const PAGES: [(&str, &str, &str); 7] = [
 ];
 
 /// The requests of one test at one time: each waits for the engine, one statement after the other.
-const AT_ONCE: usize = 4;
+pub(crate) const AT_ONCE: usize = 4;
 
 // Property (`web::every_question_has_the_form`): each question page has the question of the core as its title, the closed
 // parts, the cite line of its document byte for byte, and a link to each document that it reads; the form has the fields
@@ -250,6 +258,13 @@ async fn every_question_has_the_form() {
 async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, target: String) {
     let of = QUESTIONS.iter().find(|of| of.name == name);
     let is_kept = of.is_none_or(|of| of.built.unwrap().question.per_insert_day());
+    // the list of a day has no months, and no chart whose numbers stand apart
+    let is_day = of.is_some_and(|of| of.built.unwrap().periods.is_empty());
+    let (choice, table) = if is_day {
+        ("replies", "events")
+    } else {
+        ("3 months", "numbers")
+    };
     let page = page(addr, &target).await;
     let text = words(&page);
     if let Some(of) = of {
@@ -276,10 +291,10 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     for part in [
         "Statistics › ",
         asks,
-        "3 months",
+        choice,
         "Other dates and filters",
         "Go on",
-        "The numbers",
+        if is_day { "" } else { "The numbers" },
         "How it is counted",
         "Cite, download, query",
         cite,
@@ -303,15 +318,19 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
     let nav = page
         .iter()
         .position(|tag| tag.name == "nav" && tag.get("aria-label") == Some("Period"));
-    let periods = page[nav.unwrap() + 1..]
+    assert_eq!(nav.is_none(), is_day, "{target}");
+    let periods = page[nav.map_or(page.len(), |nav| nav + 1)..]
         .iter()
         .take_while(|tag| tag.name != "/nav");
     let periods: Vec<&str> = periods.filter_map(|tag| tag.get("href")).collect();
-    assert_eq!(periods.len(), 3, "{target}");
+    assert_eq!(periods.len(), if is_day { 0 } else { 3 }, "{target}");
     for href in periods {
         assert_eq!(kept(href), kept(&target), "{target}: {href}");
     }
-    for id in ["numbers", "method", "cite"] {
+    for id in ["numbers", "method", "cite"]
+        .into_iter()
+        .skip(usize::from(is_day))
+    {
         let fold = page
             .iter()
             .find(|tag| tag.name == "details" && tag.get("id") == Some(id));
@@ -329,16 +348,17 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         .filter_map(|tag| tag.get("name"))
         .filter(|name| *name != "q")
         .collect();
-    assert!(
-        fields.contains(&"since") && fields.contains(&"month"),
-        "{target}: {fields:?}"
-    );
+    for time in ["since", "month"] {
+        assert_eq!(fields.contains(&time), !is_day, "{target}: {fields:?}");
+    }
     assert_eq!(fields.contains(&"as_of"), is_kept, "{target}: {fields:?}");
     for field in fields {
         let value = match field {
             "kinds" => "1",
             "name" => "events_month",
             "as_of" => "2026-12-09",
+            "reference" => "reply",
+            "target" => AUTHOR,
             _ => "2026-11",
         };
         let door = format!("/v1{path}?{field}={value}");
@@ -351,11 +371,12 @@ async fn has_the_form(db: &TempDb, addr: SocketAddr, name: &str, path: &str, tar
         .filter(|href| href.starts_with(path) && !href.starts_with("/v1"))
         .map(str::to_owned)
         .collect();
-    let later = own.iter().find(|href| href.contains("as_of="));
+    let later = own.iter().find(|href| href.contains("as_of=2026-12-09"));
     assert_eq!(later.is_some(), is_kept, "{target}: {own:?}");
     if let Some(later) = later {
         let again = self::page(addr, later).await;
-        assert_eq!(rows(&again, "numbers"), rows(&page, "numbers"), "{later}");
+        assert!(!rows(&page, table).is_empty(), "{target}");
+        assert_eq!(rows(&again, table), rows(&page, table), "{later}");
     } else {
         assert!(
             text.contains("This table keeps only its last state."),
@@ -777,22 +798,30 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
-    // the first rows of the arrival spread are later than the next count
-    for sql in [
-        "TRUNCATE TABLE arrival_spread".to_owned(),
-        "TRUNCATE TABLE config_log".to_owned(),
-        format!(
-            "INSERT INTO config_log (at, provenance, levels, since) \
-             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
-        ),
-    ] {
-        ch(&lean, &sql).await;
+    // the first rows of the arrival spread are later than the next count, but on an old installation that has its table
+    // to build again
+    for table in ["arrival_spread", "config_log"] {
+        ch(&lean, &format!("TRUNCATE TABLE {table}")).await;
     }
-    let found = numbers(&lean, Level::Full).await;
-    let mut found = found.iter();
-    let spread = found.find(|(question, _)| question == "arrival-spread");
-    let wanted = "not yet: an event has 7 days to arrive on other relays";
-    assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    ch(
+        &lean,
+        "ALTER TABLE derived_state DELETE WHERE tbl = 'arrival_spread' SETTINGS mutations_sync = 1",
+    )
+    .await;
+    for (days, wanted) in [
+        (1, "not yet: an event has 7 days to arrive on other relays"),
+        (60, "not yet: after the next count"),
+    ] {
+        let start = format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - {days})), 'all', '{{\"default\":\"full\"}}', 0)"
+        );
+        ch(&lean, &start).await;
+        let found = numbers(&lean, Level::Full).await;
+        let mut found = found.iter();
+        let spread = found.find(|(question, _)| question == "arrival-spread");
+        assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
+    }
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -817,7 +846,8 @@ async fn the_summary_is_the_log() {
     assert_eq!(row.len(), 1 + events.len());
     // 2026-01 to 2026-12, whose last month has not ended
     assert_eq!(events.len(), 11);
-    for (cell, item) in row[1..].iter().zip(&events) {
+    // the newest month first
+    for (cell, item) in row[1..].iter().zip(events.iter().rev()) {
         let [last, first] = ["last", "first"].map(|of| count(&item[of]["value"]));
         assert!(cell.starts_with(&last), "{cell}: {item}");
         assert!(
@@ -849,6 +879,12 @@ async fn the_summary_is_the_log() {
         .iter()
         .find(|row| row[0] == "Keys seen for the first time");
     assert_eq!(new.unwrap()[1..], ["not collected"]);
+    // the word of one number is not said of all of them, where the range has no month
+    let before = words(&page(skips, "/stats/summary?until=2025-01").await);
+    assert!(
+        before.contains("The log has no month of this time.") && !before.contains("not collected"),
+        "{before}"
+    );
 
     // the file has the same values
     let csv = links(&summary)
@@ -1079,11 +1115,26 @@ pub(crate) async fn ten_years() -> TempDb {
              ['events_month', 'authors_month', 'authors_new_month', 'authors_two_days_month', 'authors_note_month', \
               'relays_month', 'relays_half', 'relays_90', 'one_relay_share', 'relays_p50'] AS name"
         ),
+        // each target the receiver, the zapped event and the sender of receipts of every class
+        format!(
+            "INSERT INTO zap_month (month, target_type, target, ins, receipts, msat, amounts, invalid, repeated, implausible, \
+                                    self_n, self_msat, recv_n, recv_msat) \
+             SELECT {month}, of, if(target = 0, unhex('{AUTHOR}'), SHA256(toString(target))), {D}, 123456, 1234567890123456, \
+                    [1234567890123], 123456, 123456, 123456, 123456, 1234567890123, 123456, 1234567890123 \
+             FROM numbers(121) ARRAY JOIN ['p', 'e', 'P'] AS of ARRAY JOIN range(60) AS target"
+        ),
+        format!(
+            "INSERT INTO zap_signer_month (month, signer, ins, receipts, invalid, repeated, implausible, self_n, recv_n, unknown) \
+             SELECT {month}, SHA256(toString(signer)), {D}, 7654321, 123456, 123456, 123456, 123456, 123456, 123456 \
+             FROM numbers(121) ARRAY JOIN range(12) AS signer"
+        ),
     ] {
         // an insert takes 100 partitions at most, and a partition is a month
         let sql = format!("{sql} SETTINGS max_partitions_per_insert_block = 0");
         ch(&db, &sql).await;
     }
+    more_relays(&db, 120).await;
+    fill(&db, 121, 120).await;
     db
 }
 
@@ -1108,8 +1159,24 @@ async fn the_largest_address_has_its_budget() {
         "/stats/author-volume?since=all&compare=year",
         "/stats/replication?since=all&compare=year",
         "/stats/deletions?since=all&compare=year",
+        "/stats/overlap",
+        "/stats/overlap?relay=wss://r1.example",
+        "/stats/overlap?since=all&relay_a=wss://r1.example&relay_b=wss://r3.example",
+        "/stats/arrival-spread?since=all",
+        "/stats/arrival-spread?since=all&kinds=30023",
+        "/stats/spot-checks",
+        "/stats/spot-checks?since=all&relay=wss://r1.example",
+        "/stats/relay-reach",
+        "/stats/overlap?limit=500",
+        "/stats/relay-reach?limit=500",
+        "/stats/spot-checks?limit=500",
+        "/relays/wss/r1.example?view=collection",
         "/stats/summary?since=all",
         "/stats/summary",
+        "/stats/zaps?since=all",
+        "/stats/zaps?since=all&target_type=p",
+        "/stats/zaps?since=all&target_type=e",
+        "/stats/zaps?since=all&target=1111111111111111111111111111111111111111111111111111111111111111",
         "/stats",
     ]
     .map(str::to_owned)
@@ -1128,6 +1195,11 @@ async fn the_largest_address_has_its_budget() {
             "/stats/replication?since=all&compare=year",
             "/stats/replication?since=all",
             "/stats/delay?since=all",
+            "/stats/deletion-compliance?limit=500",
+            "/stats/deletion-compliance?since=all&relay=wss://r1.example",
+            "/stats/no-holder-left?since=all",
+            "/stats/selective-absence?limit=500",
+            "/stats/selective-absence?since=all&relay=wss://r1.example",
         ];
         let of = of.map(|target| format!("{target}&kinds={kinds}").replace("?&", "?"));
         targets.extend(of);
@@ -1180,8 +1252,30 @@ async fn the_largest_address_has_its_budget() {
     let before = page(addr, before.unwrap()).await;
     assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
 
+    // so does the document of one relay, or of one pair
+    let (six, one) = (kinds.join(","), "relay=wss://r1.example");
+    for (target, wanted) in [
+        (
+            format!("/stats/deletion-compliance?since=all&kinds={six}&{one}"),
+            "of the 8,990 notes of November 2026",
+        ),
+        (
+            format!("/stats/selective-absence?since=all&kinds={six}&{one}"),
+            "of the 699,100 notes of November 2026",
+        ),
+        (
+            "/stats/overlap?since=all&relay_a=wss://r1.example&relay_b=wss://r3.example".to_owned(),
+            "of the events of A of November 2026 were also on B",
+        ),
+    ] {
+        let page = page(addr, &target).await;
+        let doc = document(addr, &page, 0).await;
+        assert!(doc["next"].is_string(), "{target}");
+        let text = words(&page);
+        assert!(text.contains(wanted), "{target}: {text}");
+    }
+
     // the document of the chart ends years before the month of the answer
-    let six = kinds.join(",");
     let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
     assert!(
@@ -1215,6 +1309,7 @@ async fn the_first_month_has_its_answer() {
         "replication",
         "replication_month",
         "delay_first",
+        "headline_log",
     ] {
         ch(&db, &format!("TRUNCATE TABLE {table}")).await;
     }
@@ -1283,6 +1378,22 @@ async fn the_first_month_has_its_answer() {
     let delay = page(addr, "/stats/delay").await;
     assert!(!rows(&delay, "nums-delay").is_empty());
 
+    // the catalogue has the number of a whole month, and promises none for the next day
+    let index = page(addr, "/stats").await;
+    let asks = |name: &str| QUESTIONS.iter().find(|of| of.name == name).unwrap().asks;
+    let shown = rows(&index, "questions");
+    let now = |name: &str| {
+        let row = shown.iter().find(|row| row[0] == asks(name));
+        row.unwrap_or_else(|| panic!("{name}: {shown:?}"))[1].clone()
+    };
+    for name in ["events", "authors", "author_volume"] {
+        let now = now(name);
+        assert!(
+            now.contains("counted after the end of the month") && !now.contains("00:30"),
+            "{name}: {now}"
+        );
+    }
+
     // a table that has a month after its end has no document yet: one word and its hour, and no second one for the month
     for target in [
         "/stats/author-volume",
@@ -1302,6 +1413,102 @@ async fn the_first_month_has_its_answer() {
             "{target}: {text}"
         );
     }
+}
+
+// Property (`web::a_month_that_waits_is_no_failure`): while the last closed month waits for its count and an older one was
+// counted again on a later day, a kind with no number gets the sentence of the counted months and of the one that waits,
+// never "not read this time" and never "none" for that month. Source of truth: the rows written here,
+// docs/spec/web.md#state-of-a-period.
+#[tokio::test]
+async fn a_month_that_waits_is_no_failure() {
+    let db = world_with(&[]).await;
+    for table in ["author_volume_month", "replication", "replication_month"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    for sql in [
+        format!(
+            "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+             VALUES ('2026-10-01', 'kind', 1, '', 0, 4, 10, 2, [4, 3, 2, 1], {D})"
+        ),
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES ('2026-11-03', 1, {D}, 50, 100, 0)"
+        ),
+        format!(
+            "INSERT INTO replication_month (month, kind, count_by, k, n, as_of) \
+             VALUES (202610, 1, 'content_groups', 1, 7, {D}), (202610, 1, 'held_at_last_audit', 1, 7, {D})"
+        ),
+        format!(
+            "INSERT INTO replication (month, kind, k, ins, delta) VALUES (202610, 1, 1, {D}, 7), (202611, 1, 1, {D}, 9)"
+        ),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let addr = open(&db).await;
+    for target in [
+        "/stats/author-volume?kinds=9",
+        "/stats/replication?count_by=content_groups&kinds=9",
+        "/stats/replication?count_by=held_at_last_audit&kinds=9",
+    ] {
+        let page = page(addr, target).await;
+        let text = words(&page);
+        for part in [
+            "to 31 October 2026.",
+            "November 2026 is counted after its end.",
+        ] {
+            assert!(text.contains(part), "{target}: {part}: {text}");
+        }
+        assert!(!text.contains("not read this time"), "{target}: {text}");
+        let rows = rows(&page, "nums-over-time");
+        let november = rows.iter().find(|row| row[0] == "2026-11");
+        assert_eq!(
+            november.unwrap()[1],
+            "not yet: after the next count",
+            "{target}"
+        );
+    }
+}
+
+// Property (`web::held_at_the_last_audit_is_said`): the count of the relays that still held each event is one of the links,
+// and its page says what it counts and never "seen at any time": a relay that removed the event is out, and the events that
+// every relay removed have a column, so the shares end at 100 %. Source of truth: the rows written here,
+// docs/spec/statistics.md#replication-month.
+#[tokio::test]
+async fn held_at_the_last_audit_is_said() {
+    let db = a_year().await;
+    let rows_of = "(202611, 1, 'held_at_last_audit', 0, 30, 20796), (202611, 1, 'held_at_last_audit', 1, 50, 20796), \
+                   (202611, 1, 'held_at_last_audit', 2, 20, 20796)";
+    let insert = "INSERT INTO replication_month (month, kind, count_by, k, n, as_of) VALUES";
+    ch(&db, &format!("{insert} {rows_of}")).await;
+    let addr = open(&db).await;
+    let target = "/stats/replication?count_by=held_at_last_audit";
+    let seen = page(addr, "/stats/replication").await;
+    assert!(links(&seen).contains(&target));
+
+    let held = page(addr, target).await;
+    let text = words(&held);
+    let answer =
+        "50.0 % of the notes of November 2026 were held by one relay only at its last audit";
+    assert!(text.contains(answer), "{text}");
+    assert!(
+        text.contains("less those where an audit found it gone"),
+        "{text}"
+    );
+    assert!(!text.contains("removed it later still counts"), "{text}");
+    let histogram = rows(&held, "nums-relays");
+    let of = |k: usize| {
+        histogram
+            .iter()
+            .map(|row| row[k].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (of(0), of(1)),
+        (
+            vec!["0".into(), "1".into(), "2".into()],
+            vec!["30".into(), "50".into(), "20".into()]
+        )
+    );
+    assert_eq!(histogram.last().unwrap()[3], "100.0 %");
 }
 
 // Property (`web::a_period_says_its_state`): only a counted 0 reads as "none seen": a kind that the question leaves out, one

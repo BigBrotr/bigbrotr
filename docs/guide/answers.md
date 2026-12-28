@@ -35,9 +35,9 @@ Take a URL that your `relay list` prints, in the place of this one:
 ```
 
 The first line says whether the relay is up and whether it is read. Below it: how much it gave, how much of its history is
-covered, the last checks, and on the line `asked` what this installation asked of it today. A read is counted when it ends:
-until then the line `received` says `1 session is open, not counted yet`. `--sessions` lists each read of the relay,
-`--checks` each check.
+covered, the last checks, and on the line `asked` what this installation asked of it today. A read that still runs counts
+with what it brought up to some seconds ago; one that has just begun can say `1 session is open, not counted yet`.
+`--sessions` lists each read of the relay, `--checks` each check.
 
 ## Where is this event?
 

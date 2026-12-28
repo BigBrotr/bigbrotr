@@ -539,6 +539,55 @@ async fn a_page_of_large_events_reads_them_once() {
     }
 }
 
+// Property: a walk goes on after a batch whose bodies fill the page while no row of it is an item: 1 MiB holds 499 events
+// of 2,100 bytes, none of the first 2,000 is on the relay, and the 100 after them are. No statement has the key ranges of
+// more bodies than `TERMS`, for its text is a form field of 131,072 bytes. Source of truth: a direct query over `events`,
+// `by_arrival` and `sightings`, and the statements of `system.query_log`, as admin.
+#[tokio::test]
+async fn a_batch_that_fills_a_page_with_no_item() {
+    let db = database().await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
+    )
+    .await;
+    let id = "unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('ab', 28)))";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, unhex('{A1}'), {T0} + number, {id}, unhex(repeat('00', 64)), [], repeat('x', 1584), 1584, \
+             'full', {INS} FROM numbers(2100)"
+        ),
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    )
+    .await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let q = query(&db).await;
+    let want = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    assert_eq!(want.len(), 100);
+    let f = by_arrival(
+        &format!(r#""relay": "wss://r1.example.com", "authors": ["{A1}"]"#),
+        500,
+    );
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = page(&q, &f, None).await;
+    assert_eq!(items, want);
+    for read in reads.of(&db, "events").await {
+        let ranges = read.sql.matches("e.created_at = ").count();
+        assert!((1..=502).contains(&ranges), "{ranges}");
+    }
+}
+
 /// The rows of `relay_month` that relay 1 has seen, too many pages for one test: 2,000 events of the whole month, 21
 /// minutes apart, in turn in one of 4 epochs. `relay_condition_moves` walks up to the end of the second epoch,
 /// `relay_condition_moves_from_middle` from there. Gives the filter and the rows of each.
@@ -1737,6 +1786,91 @@ async fn new_events_open_no_older_part() {
     let read = rows(&reads.so_far(&db).await);
     assert!(read < 20 * 256, "{read} rows");
     assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
+    // the walk of a client reads them in the same way
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
+    assert_eq!(items, stored(&db, "1").await);
+    let read = rows(&reads.of(&db, "events").await);
+    assert!(read < 20 * 1_024, "{read} rows by the walk");
+}
+
+// Property: a walk reads an event of the last hour by its key where its time is in many granules: an event 11 minutes old
+// is in a large part that was merged just now. Source of truth: docs/spec/api.md#arrival ("For whom the walk is"), and the
+// rows of `new_events_beside_large_parts`: by its time the page reads 160,000 of them, by its key a granule of each part.
+#[tokio::test]
+async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
+    let db = database().await;
+    let q = query(&db).await;
+    new_events_beside_large_parts(&db, 600, 60).await;
+    run(&db, "DELETE FROM by_arrival WHERE created_at > 1796100000 SETTINGS lightweight_deletes_sync = 2").await;
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
+    assert_eq!(items, stored(&db, "1").await);
+    assert_eq!(items.len(), 1);
+    let read = rows(&reads.of(&db, "events").await);
+    assert!((1..10 * 1_024).contains(&read), "{read} rows");
+}
+
+// Property: a page of new and old events is inside its budget also where the new ones cost more by their times than by
+// their keys, and it moves the cursor: 40 new events whose times are in each granule of 81,920 rows, and 40 old ones in
+// granules of their own. By the keys the first half takes 95,232 rows; by the times of the new ones and the keys of the
+// old ones the page is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn new_and_old_events_fit_the_budget_together() {
+    let db = database().await;
+    let now = E0 / 1_000;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    // 40 authors with 2,048 events each, of the last hour and of the same hour a year before
+    let mut of_page = Vec::new();
+    for (ids, start) in [("new", now - 3_000), ("old", now - 31_536_000)] {
+        let time = format!("{start} + number % 2999");
+        write_of_40(&db, ids, &time, 40 * 2_048).await;
+        of_page.push(format!(
+            "id IN (SELECT SHA256(concat('{ids} ', toString(number * 41))) FROM numbers(40))"
+        ));
+    }
+    arrive(&db, &E0.to_string(), &of_page.join(" OR ")).await;
+    let q = query(&db).await;
+    let expected = stored(&db, "1").await;
+    assert_eq!(expected.len(), 80);
+    for max in [110_000, 130_000] {
+        let got = walk(&db, &q, &by_arrival("", 80), None, max).await;
+        assert_eq!(got.items, expected, "{max}");
+    }
+}
+
+// Property: a client that follows with `since` keeps pace while history fills the store: its walk reads the bodies of the
+// events that it gives and of no other one, by their times, in one statement, while 50,000 older events arrive in the same
+// epochs. Source of truth: the 40 new events written here, a direct query over `events` and `by_arrival`, and
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn since_keeps_a_follower_off_the_history() {
+    let db = database().await;
+    let now = E0 / 1_000;
+    let author = "SHA256(toString(number % 5000))";
+    let old = format!("{now} - 200000 - number * 1500");
+    bodies(&db, "history", 50_000, ["1", author, &old, "[]"]).await;
+    let new = format!("{now} + number * 2");
+    bodies(&db, "live", 40, ["1", author, &new, "[]"]).await;
+    // 40 epochs of 1,250 events of history and one new one
+    let epoch = format!(
+        "{E0} + {STEP} * if(created_at >= {now}, intDiv(created_at - {now}, 2) + 1, intDiv({now} - 200000 - created_at, 1500) % 40 + 1)"
+    );
+    arrive(&db, &epoch, "1").await;
+    let q = query(&db).await;
+    let expected = stored(&db, &format!("e.created_at >= {now}")).await;
+    assert_eq!(expected.len(), 40);
+    let since = format!(r#""since": {}"#, now - 48 * 3_600);
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = to_its_end(&q, &by_arrival(&since, 500)).await;
+    assert_eq!(items, expected);
+    let bodies = reads.of(&db, "events").await;
+    assert_eq!(
+        bodies.iter().map(|read| read.gives).collect::<Vec<_>>(),
+        [40]
+    );
+    assert!(rows(&bodies) < 5 * 1_024, "{} rows", rows(&bodies));
 }
 
 // Property: when an event of the last hour is in a large part, the page is refused once and then read whole, that event by

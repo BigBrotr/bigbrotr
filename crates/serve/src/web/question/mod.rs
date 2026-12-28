@@ -3,22 +3,33 @@
 //! its numbers as a `Question`; where the page is, what its words mean, how old its numbers are and how to cite them
 //! are said here.
 
+mod arrival_spread;
 mod author_volume;
 mod authors;
+mod cited;
 mod count;
 mod delay;
+mod deletion_compliance;
 mod deletions;
 mod events;
 mod index;
 mod kind_list;
 mod kind_page;
 mod kinds;
+mod no_holder_left;
+pub(super) mod of_relay;
+mod one_month;
 mod over_time;
+mod overlap;
 mod own;
 mod periods;
+mod relay_reach;
 mod replication;
+mod selective_absence;
+mod spot_checks;
 mod summary;
 mod table;
+mod zaps;
 
 use std::time::SystemTime;
 
@@ -29,10 +40,11 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
     self, Citation, Complete, Instead, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding,
-    StatsQuestion, Theme,
+    Sought, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::url::{RelayUrl, escape};
 use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
@@ -69,7 +81,16 @@ pub(super) fn pages(pages: Pages) -> Pages {
     let pages = of::<author_volume::Volume>(pages);
     let pages = of::<replication::OnRelays>(pages);
     let pages = of::<delay::Delays>(pages);
-    of::<deletions::Requests>(pages)
+    let pages = of::<deletions::Requests>(pages);
+    let pages = of::<zaps::Amounts>(pages);
+    let pages = of::<cited::Cited>(pages);
+    let pages = of::<overlap::Pairs>(pages);
+    let pages = of::<arrival_spread::Spread>(pages);
+    let pages = of::<spot_checks::Answers>(pages);
+    let pages = of::<deletion_compliance::Targets>(pages);
+    let pages = of::<no_holder_left::NoneLeft>(pages);
+    let pages = of::<selective_absence::Expected>(pages);
+    of::<relay_reach::Reached>(pages)
 }
 
 fn of<Q: Asks>(pages: Pages) -> Pages {
@@ -85,6 +106,8 @@ trait Asks: Sized + Send + Sync + 'static {
     const PATH: &'static str;
     /// Its numbers, in the sentence that says why there are none: "The events by day and by month".
     const NUMBERS: &'static str;
+    /// What its numbers are of: with no number the reason is that of this part.
+    const PART: Part = Part::Record;
     /// The items that its document has at most, where the reader asks for no other number.
     fn rows(&self) -> u16 {
         all().limit
@@ -113,6 +136,12 @@ trait Asks: Sized + Send + Sync + 'static {
     fn shown<'a>(&'a self, context: &Context, read: &'a Self::Read) -> (Question, Counted<'a>);
 }
 
+/// The row of the relay `url` on the page of the reach.
+pub(super) fn reach_of(context: &Context, url: &RelayUrl) -> Option<String> {
+    let path = <relay_reach::Reached as Asks>::PATH;
+    context.to(path, &format!("?relay={}", escape(url.as_str())))
+}
+
 /// What a question asks, in words.
 struct Words {
     asks: &'static str,
@@ -135,7 +164,9 @@ struct Question {
     nothing: Option<(String, String)>,
     /// The document has no list, and this word says why.
     silent: Option<MissingWord>,
-    /// What stands in the place of numbers that are not there.
+    /// Under the title: what the numbers of the whole page are of.
+    facts: Vec<Html>,
+    /// What stands in the place of numbers that are not there, or before every number.
     notices: Vec<Html>,
     chart: Option<Chart>,
     /// The numbers of small lines, which stand in a table.
@@ -270,7 +301,7 @@ async fn answer<Q: Asks>(
             let mut here = None;
             if let Some(word) = question.silent {
                 let of = visit.query().collection().await?;
-                let why = missing::reason(word, Part::Record, &of);
+                let why = missing::reason(word, Q::PART, &of);
                 question.notices.push(state::block(Q::NUMBERS, word, &why));
                 here = Some(of);
             } else if let Some((lead, why)) = question.nothing.take()
@@ -316,6 +347,23 @@ async fn answer<Q: Asks>(
             };
             let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
+        }
+        Err(ReadError::NotFound {
+            what: Sought::Relay,
+        }) => {
+            let notice = Notice {
+                lead: "This installation knows no relay with this URL".to_owned(),
+                lines: vec![Html::text(
+                    "The form has it. Each relay that the census found is on the page of the relays.",
+                )],
+                ..Notice::default()
+            };
+            let question = Question {
+                notices: vec![notice.into()],
+                ..asked.question()
+            };
+            let page = page::<Q>(&visit, base, asked.own(), question, None, &[]);
+            return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
         Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
         Err(e) => return Err(e.into()),
@@ -420,7 +468,7 @@ fn page<Q: Asks>(
     let asked_at = own.given("as_of");
     let now_ms = unix_ms(SystemTime::now());
     let mut notices = Vec::new();
-    let mut facts = Vec::new();
+    let mut facts = question.facts;
     let mut how = question.how;
     let mut cited = None;
     if let Some(counted) = counted {
@@ -635,10 +683,55 @@ fn related(name: &str) -> &'static [Go] {
             Go::Question("replication"),
             Go::Question("events"),
         ],
+        "overlap" => &[
+            Go::Question("replication"),
+            Go::Question("relay_reach"),
+            Go::Page("/relays", "Which relays are there?"),
+        ],
+        "arrival_spread" => &[
+            Go::Question("delay"),
+            Go::Question("replication"),
+            Go::Question("events"),
+        ],
+        "spot_checks" => &[
+            Go::Question("deletion_compliance"),
+            Go::Question("selective_absence"),
+            Go::Page("/coverage", "How much of the past was read?"),
+        ],
+        "deletion_compliance" => &[
+            Go::Question("deletions"),
+            Go::Question("spot_checks"),
+            Go::Question("no_holder_left"),
+        ],
+        "no_holder_left" => &[
+            Go::Question("replication"),
+            Go::Question("deletion_compliance"),
+            Go::Question("selective_absence"),
+        ],
+        "selective_absence" => &[
+            Go::Question("spot_checks"),
+            Go::Question("no_holder_left"),
+            Go::Page("/coverage", "How much of the past was read?"),
+        ],
+        "relay_reach" => &[
+            Go::Page("/relays", "Which relays are there?"),
+            Go::Page("/map", "Where do the relays answer from?"),
+            Go::Question("overlap"),
+        ],
         "deletions" => &[
             Go::Question("deletion_compliance"),
             Go::Question("no_holder_left"),
             Go::Question("events"),
+        ],
+        "zaps" => &[
+            Go::Question("cited"),
+            Go::Question("authors"),
+            Go::Question("events"),
+        ],
+        "cited" => &[
+            Go::Question("zaps"),
+            Go::Question("events"),
+            Go::Page("/rank", "Which keys do the seeds trust?"),
         ],
         _ => &[],
     }

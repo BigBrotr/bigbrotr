@@ -567,36 +567,62 @@ mod history_dial {
         }
     }
 
-    /// The spot check of a walk must dial: the host of the relay reset the history connection while the walk waited
-    /// for the ids of its check, so the `CLOSE` of the page fails and the socket is gone. The governor removed the
-    /// credit meanwhile. The dial gives the rest of the page's reservation back, and at credit 0 it does not come
-    /// back: the check does not go out, as one with no reservation left, and the walk ends `no_credit` at its last
-    /// passed check (docs/spec/collect.md#spot-checks). Before the fix the check waited for credit with no end. The
-    /// id asked is one that the relay holds: a check that went out would end the session `inconsistent`.
+    /// The spot check of a walk must dial at credit 0: the host of the relay reset the history connection while the walk
+    /// waited for the ids of its check, so the `CLOSE` of the page fails and the socket is gone. The check dials once and
+    /// goes out with a permit of its own (docs/spec/collect.md#spot-checks): the relay serves the id asked, so the session
+    /// ends `inconsistent`, which only a check that went out can say. In a pause of the host, and with no new connection
+    /// left for the relay, no dial and no frame goes out, and the walk ends at its last passed check: `refused`, or
+    /// `no_credit` as any walk that the credit stops.
     #[tokio::test(start_paused = true)]
     async fn check_that_must_dial_at_credit_0() {
-        let mut s = Setup::new().await;
-        Work::Walk.give(&s);
-        let session = loop {
-            if let Report::Checkpoint { session, .. } = s.run.next().await {
-                break session;
+        #[derive(Debug)]
+        enum Way {
+            Open,
+            Paused,
+            NoConnection,
+        }
+        for (way, status) in [
+            (Way::Open, Status::Inconsistent),
+            (Way::Paused, Status::Refused),
+            (Way::NoConnection, Status::NoCredit),
+        ] {
+            let mut s = Setup::new().await;
+            Work::Walk.give(&s);
+            let session = loop {
+                if let Report::Checkpoint { session, .. } = s.run.next().await {
+                    break session;
+                }
+            };
+            assert_eq!(s.upgrades(), 1);
+            // The pages of the walk, each `REQ` after the `CLOSE` of the one before.
+            let pages = s.seen.lock().unwrap().len();
+            s.tap.reset.notify_waiters();
+            settle(&s.run).await;
+            match way {
+                Way::Open => {}
+                Way::Paused => {
+                    s.pause();
+                }
+                Way::NoConnection => {
+                    let at = [s.tap.addr];
+                    while s.run.table.try_admit(&s.run.url, &at, Kind::Other).is_ok() {}
+                    assert_eq!(s.run.table.reach(&s.run.url), Reach::Wait);
+                }
             }
-        };
-        assert_eq!(s.upgrades(), 1);
-        // The pages of the walk, each `REQ` after the `CLOSE` of the one before.
-        let pages = s.seen.lock().unwrap().len();
-        s.tap.reset.notify_waiters();
-        settle(&s.run).await;
-        s.run.pool.credit().set(0);
-        s.run.actor.check(session, vec![s.ids[0]]);
-        assert_eq!(ended(&mut s.run).await, Ended::Session(Status::NoCredit));
-        assert_eq!(s.upgrades(), 2, "the check dialled");
-        assert_eq!(
-            s.seen.lock().unwrap().len(),
-            pages,
-            "a frame after the pages"
-        );
-        assert_eq!(s.held(), 0);
+            s.run.pool.credit().set(0);
+            s.run.actor.check(session, vec![s.ids[0]]);
+            assert_eq!(ended(&mut s.run).await, Ended::Session(status), "{way:?}");
+            let out = usize::from(matches!(way, Way::Open));
+            assert_eq!(s.upgrades(), 1 + out, "{way:?}");
+            let seen = s.seen.lock().unwrap().clone();
+            let asked: Vec<&str> = seen[pages..].iter().map(|f| f.0.as_str()).collect();
+            assert_eq!(
+                asked,
+                vec!["REQ"; out],
+                "{way:?}: the frames after the pages"
+            );
+            assert_eq!(s.held(), 0, "{way:?}");
+        }
     }
 
     /// The class probe sends no step without history credit, as a walk sends no page (docs/spec/collect.md#scheduler,

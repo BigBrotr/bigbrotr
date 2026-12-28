@@ -15,10 +15,12 @@ use bigbrotr_store::locator::Look;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
+use self::tail::{By, is_new};
 use super::estimate::of_keys;
 use super::{
-    Absent, BATCH, Body, Group, IN_ORDER, Item, Loc, Member, OF_BODY, OF_SEEN, Order, RUN, Read,
-    Reads, body_read, last_with_room, one_of, prefix, sightings, unhex, whole_groups, window,
+    Absent, BATCH, Body, Group, IN_ORDER, Item, Loc, Member, OF_BODY, OF_SEEN, RUN, Read, Reads,
+    bodies_of, exact, join, last_with_room, one_of, prefix, runs_of, sightings, unhex,
+    whole_groups, window,
 };
 use crate::cursor::Key;
 use crate::doors::{AGAIN, USE_SQL};
@@ -85,7 +87,7 @@ fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
             fix.push(format!("fewer {field}{start}"));
         }
     }
-    // the first batch has the rows of a page
+    // the first batch has the rows of a page, but at most `FIRST`
     if matches!(cause, TooBroad::Memory(_)) && f.limit > 1 {
         fix.push("lower limit".to_owned());
     }
@@ -195,6 +197,19 @@ impl Conditions<'_> {
             "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {settings}",
             self.range(span)
         )
+    }
+
+    /// The read of the bodies of `rows` that the filter holds, in their order, up to `room` bytes. `new_s`: the border of the
+    /// new ones, which are found by their times (`tail::full`). The others are found by their keys, in runs of `run`.
+    fn bodies(&self, rows: &[Arrival], new_s: Option<u64>, run: usize, room: u64) -> String {
+        let ids = join(rows.iter().map(|r| format!("unhex('{}')", r.idp)));
+        let (new, old): (Vec<&Arrival>, Vec<&Arrival>) = rows
+            .iter()
+            .partition(|r| new_s.is_some_and(|new_s| is_new(r, new_s)));
+        let new = (!new.is_empty()).then(|| tail::run(&new, By::Time));
+        let old: Vec<Loc> = old.into_iter().map(Arrival::body).collect();
+        let runs = new.into_iter().chain(runs_of(&old, run, &self.member()));
+        bodies_of::<Body>(runs, &exact(self.f, None), Some(ids), room)
     }
 
     fn member(&self) -> Member<'_> {
@@ -366,7 +381,7 @@ impl Reads<'_> {
                     rest = &rest[n..];
                     rows_decided += n;
                     batch = if n < now.len() {
-                        n * 2
+                        (n * 2).min(BATCH)
                     } else {
                         self.with_room(rows_decided)
                             .min((batch * 2).max(want))
@@ -459,25 +474,25 @@ impl Reads<'_> {
     ) -> Result<usize, ReadError> {
         let (f, relay) = (c.f, self.relay.clone());
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
-        let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
-        let member = c.member();
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let of_seen = if f.relay.is_some() { OF_SEEN } else { 0 };
+        let by_keys = |n: usize| of_keys(n, OF_BODY + of_seen);
         let room = self.room();
-        let bodies = |n: usize, run: usize| {
-            body_read::<Body>(f, Order::Asked, "", (&locs[..n], run), &member, room)
-        };
         let (n, run) = self
-            .fitting(
-                f,
-                &groups,
-                (RUN, of_keys(rows.len(), OF_BODY + of_seen)),
-                |n, run| iter::once(bodies(n, run)).chain(seen(n)).collect(),
-            )
+            .fitting(f, &groups, (RUN, by_keys(rows.len())), |n, run| {
+                let bodies = c.bodies(&rows[..n], None, run, room);
+                iter::once(bodies).chain(seen(n)).collect()
+            })
             .await?;
         let is_all = n == rows.len();
-        let found: Vec<Body> = self.read(&bodies(n, run), f).await?;
+        // the versions of the coordinates are known by their whole ids
+        let new_s = match c.current {
+            Some(_) => None,
+            None => self.border(f, &rows[..n], by_keys(n)).await?,
+        };
+        let sql = c.bodies(&rows[..n], new_s, run, room);
+        let found: Vec<Body> = self.read(&sql, f).await?;
         let bytes = found.iter().map(Item::bytes).fold(0, u64::saturating_add);
         if bytes > room && self.held > 0 {
             // the first event is over the room, so it is for the next page

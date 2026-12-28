@@ -95,7 +95,8 @@
   },
   "traffic": {
     "bandwidth_bytes_per_s": null,
-    "transfer_per_month_bytes": null
+    "transfer_per_month_bytes": null,
+    "live_relays": null
   },
   "filters": {
     "live_kinds": null,

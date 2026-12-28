@@ -3,18 +3,23 @@
 
 use std::fmt::Write;
 
+use bigbrotr_core::doc::{CollectStatus, PresentLeft};
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
+use bigbrotr_store::transfer::is_used;
 
-use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
+use super::super::form::{
+    age_between, bytes, count, disk_size, hour_minute, minute, percent_whole, ratio, rounded,
+};
 use super::super::inert::inert;
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, Next, history_done, late, runs};
+use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, relays, runs};
 use crate::cli::Style;
+use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
+    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, shared_limit,
 };
 
 /// The command of the screen.
@@ -34,7 +39,13 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     }
     let (sentence, next) = answer(doc, style);
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
-    s.row("history", &[done(doc, style), months(doc, style)]);
+    s.row(
+        "history",
+        &[done(doc, style), months(doc, style), reached(doc)],
+    );
+    if let Some(c) = &doc.collect {
+        progress(&mut s, doc, c, style);
+    }
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()
     } else {
@@ -74,6 +85,232 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
         }
     }
     s.end()
+}
+
+/// The end, what came, and what the relays with work left wait for.
+fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Style) {
+    let h = &c.history;
+    // After a restart only the minute that live lost can be left: that has no end to tell.
+    let is_left = doc
+        .months
+        .zip(doc.months_done)
+        .is_none_or(|(all, done)| done < all);
+    let mut end: Vec<Vec<String>> = Vec::new();
+    if c.relays.history_done < c.relays.history && is_left {
+        let days = days_left(c).unwrap_or_else(|| not_known(c, doc.as_of_ms).to_owned());
+        let set_by = h.end.as_deref().map(sets_the_end);
+        end.push(std::iter::once(days).chain(set_by).collect());
+    }
+    end.extend(h.present.as_ref().map(|p| vec![present_left(p, style)]));
+    if !end.is_empty() {
+        s.row("end", &end);
+    }
+    let mut came: Vec<String> = Vec::new();
+    if let Some(n) = h.received_events {
+        let short = rounded(style, n).filter(|_| !style.detail);
+        came.push(format!(
+            "{} events",
+            short.unwrap_or_else(|| count(style, n))
+        ));
+    }
+    if let Some(n) = h.received_bytes.filter(|_| style.detail) {
+        came.push(format!("{} without the events asked by id", disk_size(n)));
+    }
+    came.push(format!(
+        "{:.1} MB/s in the last hour",
+        h.bytes_per_s_1h.max(0.0) / 1e6
+    ));
+    s.row("received", &[came]);
+    let w = &h.waits;
+    let waits: Vec<String> = [
+        (w.asked, "asked now"),
+        (w.host_pace, "held by the pace of the host"),
+        (w.hourly_connections, "without a new connection"),
+        (w.relay_wait, "failed, asked again later"),
+        (w.memory, "without memory"),
+        (w.sockets, "without a free place"),
+        (w.credit, "held until history goes on"),
+        (w.own_fault, "held by a fault of this host"),
+    ]
+    .into_iter()
+    .filter(|(relays, _)| *relays > 0)
+    .map(|(relays, what)| format!("{} {what}", count(style, relays.into())))
+    .collect();
+    if !waits.is_empty() {
+        s.row("relays", &[waits]);
+    }
+}
+
+/// What the relays give after the rest: the days before it count none of this (docs/spec/collect.md#present-state).
+fn present_left(p: &PresentLeft, style: &Style) -> String {
+    let (before, relays) = (inert(&p.before), relays(style, p.relays.into()));
+    if p.alone {
+        format!(
+            "the notes since {before} are done; the newest profiles and lists from before still come from {relays}"
+        )
+    } else {
+        format!(
+            "then the newest profiles and lists from before {before}, which {relays} already {}",
+            if p.relays == 1 { "gives" } else { "give" }
+        )
+    }
+}
+
+/// `relay.example.com sets the end`, or the limit that all relays share.
+fn sets_the_end(end: &str) -> String {
+    let by = shared_limit(end).map_or_else(|| inert(end).to_string(), str::to_owned);
+    format!("{by} sets the end")
+}
+
+/// Why no end is known at `now_ms` (docs/spec/flow.md#history-days).
+fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
+    const HOUR_MS: i64 = 3_600_000;
+    if c.history.held_by.as_deref() == Some("disk") {
+        "not known: the disk is almost full"
+    } else if now_ms.saturating_sub(c.since_ms) < HOUR_MS {
+        "not known yet: collect has run for less than an hour"
+    } else {
+        "not known yet: too little came in the last 24 h to tell"
+    }
+}
+
+/// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
+/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
+/// the chain of history as a share of its epoch.
+pub(super) fn why_no_faster(
+    c: &CollectStatus,
+    bandwidth: Option<u64>,
+    chain: Option<f64>,
+    style: &Style,
+) -> String {
+    const NO_KEY: &str = "No setting makes it faster.";
+    const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
+    let w = &c.history.waits;
+    let wait = |n: u32| {
+        let wait = if n == 1 { "waits" } else { "wait" };
+        format!("{} {wait}", relays(style, n.into()))
+    };
+    match c.history.held_by.as_deref() {
+        None => "No history is left to fetch.".to_owned(),
+        Some("disk") => "History waits: the disk is almost full.".to_owned(),
+        Some("transfer") => {
+            "History waits: it has used the traffic that transfer_per_month gives it.".to_owned()
+        }
+        Some("memory") => format!("History is as fast as the memory allows. {MEMORY}"),
+        Some("database") => {
+            format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
+        }
+        Some("credit") => match c.governor.credit_share.filter(|share| *share > 0.0) {
+            Some(share) => {
+                let share = percent_whole(share);
+                match not_calm(c, chain, style) {
+                    None => {
+                        format!("History goes on at {share} of its full speed and gets faster.")
+                    }
+                    Some(why) => format!(
+                        "History is held at {share} of its full speed until the database is calmer: {why}."
+                    ),
+                }
+            }
+            None => "History waits until the database is calm, and then goes on.".to_owned(),
+        },
+        Some("processor") => {
+            "History is as fast as the processor checks signatures. More cores make it faster."
+                .to_owned()
+        }
+        Some("bandwidth") => {
+            let limit = bandwidth.map_or_else(String::new, |b| format!(", {}/s", size::text(b)));
+            format!("History is as fast as your limit allows: bandwidth{limit}.")
+        }
+        Some("sockets") => format!(
+            "History is as fast as its places allow: {} for one. More bandwidth or memory in bigbrotr.toml gives it \
+             more places, or a higher connections where the file sets it.",
+            wait(w.sockets)
+        ),
+        Some("host_pace") => {
+            let key = if w.host_pace_at_key > w.host_pace / 2 {
+                "A higher requests_per_minute in bigbrotr.toml can make it faster."
+            } else {
+                NO_KEY
+            };
+            format!(
+                "History is as fast as the hosts let it ask: {} for the pace of a host. {key}",
+                wait(w.host_pace)
+            )
+        }
+        Some("hourly_connections") => format!(
+            "History is as fast as the relays let it connect: {} for a new connection. {NO_KEY}",
+            wait(w.hourly_connections)
+        ),
+        Some("relay_wait") => {
+            let failed = relays(style, w.relay_wait.into());
+            format!(
+                "Most of the history that is left is of relays that failed: collect asks {failed} again later. {NO_KEY}"
+            )
+        }
+        Some("own_fault") => {
+            let why = c.auth_clock_off_s.map_or_else(
+                || "Its Tor proxy does not answer.".to_owned(),
+                |s| {
+                    format!(
+                        "Its clock is off by {s} s, so it answers no login. Set the clock right."
+                    )
+                },
+            );
+            let left = relays(style, w.own_fault.into());
+            format!("Most of the history that is left waits for this host: {left}. {why}")
+        }
+        Some(_) if c.relays.history_done >= c.relays.history => {
+            "The history of every relay is done, but for events that collect still asks by id."
+                .to_owned()
+        }
+        Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
+    }
+}
+
+/// The first signal of the governor that is not calm, with its value: the credit does not rise, though none is past its
+/// limit (docs/spec/flow.md#governor). `None`: it rises.
+fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<String> {
+    let g = &c.governor;
+    let (Some(parts), Some(merges), Some(chain)) = (g.parts_max, g.merge_pool_share, chain) else {
+        return Some("it did not answer the last tick".to_owned());
+    };
+    let share = percent_whole;
+    if f64::from(parts) >= PARTS_CALM {
+        let parts = count(style, parts.into());
+        Some(format!("{parts} parts, not under {PARTS_CALM:.0}"))
+    } else if merges >= MERGES_CALM {
+        let (now, calm) = (share(merges), share(MERGES_CALM));
+        Some(format!("{now} of its merge threads work, not under {calm}"))
+    } else if chain >= CHAIN_CALM {
+        let (now, calm) = (share(chain), share(CHAIN_CALM));
+        Some(format!(
+            "its writes take {now} of the time, not under {calm}"
+        ))
+    } else {
+        None
+    }
+}
+
+/// What to do beside `why_no_faster`.
+pub(super) fn way_on(c: &CollectStatus) -> Next {
+    match c.history.held_by.as_deref() {
+        Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
+        Some("own_fault") if c.auth_clock_off_s.is_some() => Next::Said,
+        Some("own_fault") => Next::Run(vec!["docker compose up -d".to_owned()]),
+        _ => Next::Nothing,
+    }
+}
+
+/// `half of the relays are done down to 2024-03-01`.
+fn reached(doc: &HistoryDoc) -> Vec<String> {
+    let day = doc
+        .collect
+        .as_ref()
+        .and_then(|c| c.history.reached.as_deref());
+    day.map(|day| format!("half of the relays are done down to {}", inert(day)))
+        .into_iter()
+        .collect()
 }
 
 /// The credit as a share of the most that it can be.
@@ -183,7 +420,11 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Some(format!("{} today", disk_size(t.today_bytes))),
             match t.quota_bytes {
                 0 => "the cap leaves history none".to_owned(),
-                quota => format!("history waits at {}", disk_size(quota)),
+                quota => format!(
+                    "history waits at {} now, at {} in the day",
+                    disk_size(t.come_bytes),
+                    disk_size(quota)
+                ),
             },
         )
     }));
@@ -193,14 +434,19 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
 /// What took the traffic of history, and when it goes on.
 fn traffic(t: &DayTransfer, now_ms: i64) -> String {
     const DAY_MS: i64 = 86_400_000;
-    let Some(at) = t.next_quota_ms else {
+    let Some(at) = t.goes_on_ms else {
         return "live alone uses more traffic than transfer_per_month gives".to_owned();
     };
-    if t.quota_bytes > 0 && at.div_euclid(DAY_MS) == now_ms.div_euclid(DAY_MS) + 1 {
+    let days = at.div_euclid(DAY_MS) - now_ms.div_euclid(DAY_MS);
+    if t.quota_bytes > 0 && days == 0 {
+        let at = hour_minute(at);
+        return format!("it has used the traffic that it has got so far, and goes on at {at} UTC");
+    }
+    if t.quota_bytes > 0 && days == 1 {
         return "it has used the traffic of today, and goes on at 00:00 UTC".to_owned();
     }
     let at = minute(at);
-    if t.month_bytes >= t.cap_bytes {
+    if is_used(t.month_bytes, t.cap_bytes) {
         format!("the traffic of this month is at transfer_per_month, until {at} UTC")
     } else {
         format!("live alone uses what transfer_per_month leaves, at this pace until {at} UTC")
@@ -342,11 +588,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
-    let why = if doc.credit_bytes < doc.credit_cap_bytes {
-        let speed = percent_whole(speed(doc));
-        format!("History goes on at {speed} of its full speed and gets faster.{wanted}")
-    } else {
-        format!("History goes on at full speed.{wanted}")
-    };
-    (why, Next::Nothing)
+    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, doc.chain_share, style);
+    (format!("{speed}{wanted}"), way_on(c))
 }

@@ -838,6 +838,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 /* marks */
 .ch .mk { fill: var(--c, var(--ink)); }
 .ch .line { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.ch .line.alone { stroke-width: 5; }   /* a value between two gaps: a point that is seen */
 .ch .l-p50 { stroke: var(--ink); stroke-width: 2; }
 .ch .l-p95 { stroke: var(--muted); stroke-width: 1.5; }
 .ch .dot-p50 { fill: var(--ink); }
@@ -1723,6 +1724,7 @@ main > .cap { margin-top: var(--s-4); }
 @container (max-width: 619px) { .tbl.rows.mid td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
 @container (max-width: 479px) { .tbl.rows td.r:has(.state.w, .long) { flex-basis: 100%; margin-left: 0; text-align: left; order: 4; } }
 .block > .notice { max-width: calc(var(--measure) + var(--s-5) + 2 * var(--s-4)); }   /* a notice in a block keeps the measure, as on the page */
+.block > .notice + .scroll-x { margin-top: var(--s-4); }
 .ways > code > .w { font-family: var(--font-text); font-size: var(--text-sm); color: var(--muted); }
 p.hint .id64 > span { display: block; }   /* an id under the box: two lines of 32 */
 .id64.lines { white-space: normal; }

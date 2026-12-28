@@ -20,6 +20,7 @@ mod own;
 mod seen;
 mod served;
 pub(crate) use count::Counted;
+pub(crate) use estimate::SIGHTING_ROWS;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;
@@ -305,6 +306,7 @@ impl Loc {
 /// A sighting of the relay of a filter: the key of its body.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 struct Seen {
+    kind: u16,
     created_at: u64,
     idp: String,
 }
@@ -442,6 +444,14 @@ const HALVES: usize = 5;
 /// The most rows of a set of a page: the engine holds each in memory, about 270 bytes (measured on 26.8.73), and an
 /// anonymous query has 1 GB at most.
 const SET: u64 = 1_000_000;
+/// The most rows that a slice out of key order has beside the granules of its ends (start value). Its statement sorts them,
+/// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
+/// operator, 50 million, would be 10 GB.
+const SORTED: u64 = 2_000_000;
+/// The part of the time of a request that the number of the matches of a search gets, where its page took less (start value).
+const MATCHING: u32 = 4;
+/// The rows of one granule of `by_time`: what the place of one body costs in each part of the table.
+const OF_TIME: u64 = 1_024;
 
 /// What one request read for its page.
 pub(crate) struct Read {
@@ -481,6 +491,18 @@ struct Way {
     /// The most events that it leads to: each costs the reads of the open conditions.
     events: u64,
     is_read: bool,
+    /// The fewest rows that one of its slices was estimated at: about those of the granules at the ends of each key value,
+    /// which any slice has.
+    ends: u64,
+}
+
+impl Way {
+    /// Whether a statement of `cost` would hold too many rows (`SORTED`).
+    fn is_large(&self, cost: Cost) -> bool {
+        let main = &self.source.main;
+        let has_many = |rows: u64| rows.saturating_sub(self.ends) > SORTED;
+        !main.in_order && main.is_distinct() && cost.rows.is_none_or(has_many)
+    }
 }
 
 /// Where a walk goes on: after the id `after` in the second `at`, or at the end of that second (`None`: no end).
@@ -627,6 +649,13 @@ impl Rows {
         rest.is_some_and(|rest| rest.iter().any(|b| *b != 0xff))
     }
 
+    /// Whether a statement leaves out the rows that a merge has not joined yet. For `DISTINCT` the engine holds each key of
+    /// the range in memory, 1 GB for about 5 million (measured on 26.8.73), and a word can be in more events of one month,
+    /// so those of a search come twice up to a merge: `Batch::once`.
+    fn is_distinct(&self) -> bool {
+        self.bytes < 32 || self.pk.is_none()
+    }
+
     /// The conditions of the range from `start` down to `from`.
     fn range(&self, from: u64, start: &Start) -> String {
         let mut sql = between(from, start.at);
@@ -747,7 +776,7 @@ impl Source {
             Some(pk) => {
                 format!("kind, created_at, lower(hex({pk})) AS pk, lower(hex({id})) AS idp")
             }
-            None => format!("created_at, lower(hex({id})) AS idp"),
+            None => format!("kind, created_at, lower(hex({id})) AS idp"),
         };
         let settings = if self.main.in_order { settings } else { "" };
         // Rows with whole ids have no ties, and with the word the engine reads far behind the last row of the page.
@@ -756,10 +785,11 @@ impl Source {
         } else {
             ""
         };
-        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
-        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
-        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
-        let distinct = if is_of_events { "" } else { "DISTINCT" };
+        let distinct = if self.main.is_distinct() {
+            "DISTINCT"
+        } else {
+            ""
+        };
         format!(
             "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
@@ -872,6 +902,7 @@ pub(crate) struct Reads<'q> {
     unfound: Option<Unfound>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
+    began: Instant,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -980,6 +1011,7 @@ impl<'q> Reads<'q> {
             share: Share::Open,
             unfound: None,
             page_bytes: PAGE_BYTES,
+            began: Instant::now(),
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -1026,12 +1058,17 @@ impl<'q> Reads<'q> {
         let items = items.map(|(body, beside)| body.item(beside, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
+        let not_found = self.not_found(absent, &items).await?;
+        // It asks the index of every part, which can take a slow disk the rest of the time: the page is worth more.
+        let most = self.began.elapsed().max(self.budget.max_time / MATCHING);
+        self.deadline = self.deadline.min(Instant::now() + most);
+        let matching_at_most = self.matching_at_most(f).await?;
         Ok(Read {
-            not_found: self.not_found(absent, &items).await?,
+            not_found,
             items,
             next,
             end: None,
-            matching_at_most: self.matching_at_most(f).await?,
+            matching_at_most,
             marked: self.marked,
             plan,
         })
@@ -1176,7 +1213,7 @@ impl<'q> Reads<'q> {
     /// Those of `paths` that read `f` now, and a look at each locator. A read of an incomplete locator lacks events and
     /// does not show it, so a path with one is left out, and with no other it is `503 index-incomplete`: here, before the
     /// first read, and in `missed`, after the last one, when a rebuild began meanwhile. The sightings of a relay show an
-    /// event that `id_index` lacks, so there only the miss of an event is (`decide`).
+    /// event that `by_time` lacks, so there only the miss of an event is (`decide`).
     async fn ways(
         &self,
         f: &Filter,
@@ -1196,6 +1233,7 @@ impl<'q> Reads<'q> {
                 source,
                 events: u64::MAX,
                 is_read: false,
+                ends: u64::MAX,
             });
         }
         let look = |locator: &Locator| looks.iter().find(|(of, _)| of == locator);
@@ -1259,10 +1297,10 @@ impl<'q> Reads<'q> {
     ) -> Result<(), ReadError> {
         let f = w.f;
         let by_words = w.ways.iter().any(|way| way.path.main == Table::Text);
-        let slicer = if by_words {
-            Slicer::of_months
-        } else {
-            Slicer::new
+        let slicer = match w.ways.as_slice() {
+            _ if by_words => Slicer::of_months,
+            [way] if way.path.main == Table::Sightings => Slicer::of_cut,
+            _ => Slicer::new,
         };
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
@@ -1279,7 +1317,7 @@ impl<'q> Reads<'q> {
             self.plan = way.path.main.plan();
             self.first.get_or_insert(self.plan);
             if way.path.main == Table::Sightings && index.is_none() {
-                index = Some(self.q.look(Locator::IdIndex).await?);
+                index = Some(self.q.look(Locator::ByTime).await?);
             }
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
@@ -1383,7 +1421,7 @@ impl<'q> Reads<'q> {
         let whole = slicer.whole(start.at);
         let mut slice = slicer.next(start.at);
         let is_long = whole.from < slice.from;
-        if slicer.is_new() && is_long {
+        if slicer.is_new() && is_long && slicer.sees_whole() {
             if w.ways.len() > 1 && w.ways.iter().any(|way| !way.path.holds_all()) {
                 w.kin = self.kin(w.f, &whole).await?;
             }
@@ -1430,8 +1468,14 @@ impl<'q> Reads<'q> {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
                 c.rows.is_some_and(fits)
             };
+            for cost in &costs {
+                let way = &mut w.ways[cost.way];
+                way.ends = way.ends.min(cost.rows.unwrap_or(u64::MAX));
+            }
             let least = costs[0];
-            let half = slicer.halved(&slice).filter(|_| !fits(&&least));
+            let is_large = slicer.is_long(&slice) && w.ways[least.way].is_large(least);
+            let half = slicer.halved(&slice);
+            let half = half.filter(|_| is_large || !fits(&&least));
             // The second that the best way does not read: any other one that does.
             let fitting = costs.iter().find(fits).copied();
             match (half, fitting) {
@@ -1457,7 +1501,8 @@ impl<'q> Reads<'q> {
                     .await?;
             }
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if left.is_near(cost) && left.rows.is_some_and(fits) {
+            let is_large = w.ways[left.way].is_large(left);
+            if left.is_near(cost) && left.rows.is_some_and(fits) && !is_large {
                 (slice, cost) = (whole, left);
             }
         }
@@ -1479,7 +1524,7 @@ impl<'q> Reads<'q> {
         (cost.way, slice, rows)
     }
 
-    /// Makes every read that follows the rows of `batch` (their `id_index` rows, their bodies, the sightings of the
+    /// Makes every read that follows the rows of `batch` (their `by_time` rows, their bodies, the sightings of the
     /// bodies for a `relay` condition), for as many of the rows as fit: the bodies that `f` holds.
     async fn decide<T: Item>(
         &mut self,
@@ -1516,18 +1561,18 @@ impl<'q> Reads<'q> {
                 decided.rows = self.standing(f, decided.rows).await?;
                 Ok(decided)
             }
-            Batch::Seen(_) => {
-                let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
+            Batch::Seen(seen) => {
+                let ids: Vec<String> = seen.iter().map(|s| s.idp.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
                 let (n, _) = self
                     .fitting(
                         f,
                         groups,
-                        (TERMS.into(), of_keys(groups.len(), OF_BODY)),
-                        |n, _| vec![id_index(&prefixes[..n])],
+                        (TERMS.into(), of_keys(groups.len(), OF_TIME)),
+                        |n, _| vec![by_time(&seen[..n])],
                     )
                     .await?;
-                let locs: Vec<Loc> = self.read(&id_index(&prefixes[..n]), f).await?;
+                let locs: Vec<Loc> = self.read(&by_time(&seen[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
                 if let Some(before) = index
                     && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
@@ -2097,6 +2142,24 @@ fn id_index(prefixes: &[String]) -> String {
     )
 }
 
+/// The read of the `by_time` rows of these sightings: the newest events of a relay are neighbours there, and anywhere in
+/// `id_index`.
+fn by_time(seen: &[Seen]) -> String {
+    let key = |s: &Seen| {
+        format!(
+            "({}, {}, unhex('{}'))",
+            s.kind,
+            s.created_at,
+            prefix(&s.idp)
+        )
+    };
+    format!(
+        "SELECT DISTINCT kind, created_at, lower(hex(pk4)) AS pk, lower(hex(id8)) AS idp \
+         FROM bigbrotr.by_time WHERE (kind, created_at, id8) IN ({})",
+        join(seen.iter().map(key))
+    )
+}
+
 /// The read of the rows of `table` with an id of the filter `f` of a party, and how many bytes of an id they hold.
 fn own_locs(table: Table, f: &Filter) -> (String, usize) {
     let rows = Rows::of(table, f, &[]);
@@ -2144,17 +2207,9 @@ fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> Vec<&[T]> {
     runs
 }
 
-/// The order in which a statement gives its bodies, and so which of them have no room on the page.
-enum Order {
-    /// That of a page by `created_at`, after this key.
-    Created(Option<Key>),
-    /// That of the key ranges which are asked. Those that share the first 8 bytes of their ids stay together, for a
-    /// position by arrival is behind such a group.
-    Asked,
-}
-
 /// The statement of the bodies of `runs` (`standing_of`) with the conditions `cond`: the first ones that `room` holds, at
-/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have; `None`: that of `Order::Created`.
+/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have: those that share them stay together, for
+/// a position by arrival is behind such a group; `None`: they have the order of a page by `created_at`.
 fn bodies_of<T: Item>(
     runs: impl Iterator<Item = String>,
     cond: &str,
@@ -2183,7 +2238,8 @@ fn bodies_of<T: Item>(
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it. The others as in `body_read`.
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run`. `words`: the condition of
+/// its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
@@ -2192,21 +2248,15 @@ fn body_reads<T: Item>(
     member: &Member<'_>,
     room: u64,
 ) -> Vec<String> {
+    let cond = format!("{}{words}", exact(f, page));
     locs.chunks(usize::from(TERMS))
-        .map(|locs| body_read::<T>(f, Order::Created(page), words, (locs, run), member, room))
+        .map(|locs| bodies_of::<T>(runs_of(locs, run, member).into_iter(), &cond, None, room))
         .collect()
 }
 
-/// The read of the bodies of the key ranges of `locs` that `member` takes and `f` holds, in this order: one statement,
-/// which reads the ranges in runs of up to `run` (`by_month`). `words`: the condition of its search (`Reads::words`).
-fn body_read<T: Item>(
-    f: &Filter,
-    order: Order,
-    words: &str,
-    (locs, run): (&[Loc], usize),
-    member: &Member<'_>,
-    room: u64,
-) -> String {
+/// The runs of a statement of bodies (`standing_of`) that read the key ranges of `locs` which `member` takes, up to `run`
+/// of them each (`by_month`).
+fn runs_of(locs: &[Loc], run: usize, member: &Member<'_>) -> Vec<String> {
     let rows = |run: &[&Loc]| {
         let terms: Vec<String> = run
             .iter()
@@ -2240,18 +2290,10 @@ fn body_read<T: Item>(
         };
         format!("{member}WHERE {}", terms.join(" OR "))
     };
-    let (page, ids) = match order {
-        Order::Created(page) => (page, None),
-        Order::Asked => (
-            None,
-            Some(join(locs.iter().map(|l| format!("unhex('{}')", l.idp)))),
-        ),
-    };
     let mut locs: Vec<&Loc> = locs.iter().collect();
     locs.sort_by(|a, b| a.place().cmp(&b.place()));
     let runs = by_month(&locs, run, |l| l.created_at);
-    let runs = runs.into_iter().map(rows);
-    bodies_of::<T>(runs, &format!("{}{words}", exact(f, page)), ids, room)
+    runs.into_iter().map(rows).collect()
 }
 
 /// The last one of `rows`, all that a statement of `bodies_of` gives, when it found others that have no room.
@@ -2630,15 +2672,10 @@ mod tests {
                 ..l
             };
             let locs: Vec<Loc> = locs.into_iter().map(of_arrival).collect();
-            let ids = Member::Ids(&ids);
-            reads.push(body_read::<Body>(
-                &f,
-                Order::Asked,
-                "",
-                (&locs, RUN),
-                &ids,
-                1,
-            ));
+            let order = join(locs.iter().map(|l| format!("unhex('{}')", l.idp)));
+            let runs = runs_of(&locs, RUN, &Member::Ids(&ids));
+            let runs = runs.into_iter();
+            reads.push(bodies_of::<Body>(runs, &exact(&f, None), Some(order), 1));
             let bytes: Vec<usize> = reads.iter().map(String::len).collect();
             assert!(
                 bytes.len() == 2 && bytes.iter().all(|n| *n < FIELD_BYTES - 4_096),

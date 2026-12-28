@@ -2,6 +2,7 @@
 //! answer of the replay relay, from the actors through the tick; and the tick beside a write of these rows that
 //! PostgreSQL holds. The rows are read with the SQL of this file.
 
+use bigbrotr_replay::Class as ReplayClass;
 use serde_json::{Value, json};
 
 use super::*;
@@ -198,4 +199,71 @@ async fn a_held_write_holds_no_heartbeat() {
         (0, refused, true, "refused".to_owned()),
     ];
     assert_eq!(got, want);
+}
+
+// counts::an_open_session_says_its_copies. Property: a tick writes the copies so far of an open live session under its
+// id, and its final row has the same number. Source of truth: the events that this test publishes; `sessions FINAL` by
+// SQL. Restricted: a session with no copy says 0.
+#[tokio::test]
+async fn an_open_session_says_its_copies() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &net, 1).await.remove(0);
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    let id: u64 = {
+        let sql = "SELECT id FROM sessions FINAL WHERE relay = ? AND method = 'live'";
+        let read = async || {
+            let rows = db.clickhouse().query(sql).bind(relay.0).fetch_all::<u64>();
+            rows.await.unwrap()
+        };
+        reached("the open row", || async { !read().await.is_empty() }).await;
+        read().await[0]
+    };
+    let written = async || -> Value {
+        let sql = "SELECT open_found::text FROM relay_status WHERE relay = $1";
+        let key = i32::try_from(relay.0).unwrap();
+        let row = db.postgres().query_opt(sql, &[&key]).await.unwrap();
+        let text = row.and_then(|r| r.get::<_, Option<String>>(0));
+        text.map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+    };
+    // The stage says its numbers once a second, and a tick writes the last ones.
+    let mut at = wall_s();
+    let mut says = async |role: &mut Role, copies: u64| {
+        let want = json!({ (id.to_string()): copies });
+        for _ in 0..100 {
+            at += 10;
+            role.tick(at_ms(i64::try_from(at * 1_000).unwrap())).await;
+            if written().await == want {
+                return;
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        panic!("{} and not {want}", written().await);
+    };
+    says(&mut role, 0).await;
+    let events = synthetic_at(5, wall_s());
+    for event in &events {
+        net.publish(0, event.clone());
+    }
+    says(&mut role, 5).await;
+    role.stop().await;
+    let found: u64 = db
+        .clickhouse()
+        .query("SELECT found FROM sessions FINAL WHERE id = ? AND status != 'open'")
+        .bind(id)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(found, 5);
 }

@@ -225,6 +225,18 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
             format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
             400,
         ),
+        ("/stats/overlap".to_owned(), 200),
+        (
+            format!("/stats/overlap?relay={encoded}&since={encoded}"),
+            400,
+        ),
+        ("/stats/arrival-spread".to_owned(), 200),
+        ("/stats/spot-checks".to_owned(), 200),
+        (format!("/stats/spot-checks?relay={encoded}"), 400),
+        ("/stats/deletion-compliance".to_owned(), 200),
+        ("/stats/no-holder-left".to_owned(), 200),
+        ("/stats/selective-absence".to_owned(), 200),
+        ("/stats/relay-reach".to_owned(), 200),
         (format!("/kinds?family={encoded}"), 400),
         (format!("/kinds/{encoded}"), 404),
         ("/kinds/1".to_owned(), 200),
@@ -374,9 +386,16 @@ async fn hostile_content_is_inert() {
         for tag in &found {
             for address in addresses(tag) {
                 // the address of the page itself, which another site shows, has the host of the request, and the contact
-                // of the operator and the page of the project for operators are no text of a stranger
+                // of the operator and the pages of the project, for operators and of the recipes, are no text of a stranger
                 let address = address.strip_prefix("http://serve").unwrap_or(address);
-                if ["mailto:ops@example.org", "https://bigbrotr.com/operators"].contains(&address) {
+                let recipes = bigbrotr_net::site::here("sql-recipes");
+                if [
+                    "mailto:ops@example.org",
+                    "https://bigbrotr.com/operators",
+                    &*recipes,
+                ]
+                .contains(&address)
+                {
                     continue;
                 }
                 assert!(
@@ -643,7 +662,14 @@ fn the_bar_hides_what_is_closed() {
             .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
-    let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
+    let public = [
+        "/relays",
+        "/events",
+        "/stats",
+        "/coverage",
+        "/rank",
+        "/about",
+    ];
     let mut all = web::with_api(web::pages());
     for path in public {
         if !all.mounted().has(path) {

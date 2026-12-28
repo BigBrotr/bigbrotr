@@ -550,7 +550,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 | `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |
-| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)) | v0.3 |
+| `transfer_per_month` | size (`"500GB"`), `"0"` = no limit | traffic of the calendar month (UTC), live included; history is spread over the days left ([flow.md#transfer](flow.md#transfer)), and live is on as many relays as the limit holds ([flow.md#live-cap](flow.md#live-cap)) | v0.3 |
 | `connections` | `"auto"` or an integer | sockets open at one time: live first, then the history pool | v0.1 (`"auto"` from the listed relays), v0.2 (the history pool) |
 | `new_connections_per_second` | a whole number from 1 to 1,000 | new connections a second of the whole host, to all relays together: collect opens at 3/4 of it, the census at 1/4 | v0.3 |
 | `requests_per_minute` | a whole number from 1 to 120 | the most requests of collect to one relay host in any minute; each host gets the pace that its answers show ([collect.md#pace](collect.md#pace)) | v0.3 |
@@ -582,7 +582,7 @@ Units are required and exact: `GB` = 10^9 bytes, `GiB` = 2^30, `MB/s`, `TB`, `Ki
 
 `bandwidth` limits only history and audit, so arrival times stay true. History sends no REQ page and no NIP-77 message without a byte permit for the expected reply, so the ceiling holds without dropping data.
 
-`transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there). Live is counted but never stops. When expected live alone is over the limit, `config check` and `status` say so. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
+`transfer_per_month`: the daily history quota of [flow.md#transfer](flow.md#transfer) (one formula, owned there), and the relays that are live ([flow.md#live-cap](flow.md#live-cap)). When the expected live traffic is over the limit, fewer relays are live and the others are read each hour or each day: `init`, `config check` and `status` say on how many of them live is. A pause does not burn the budget; it is used later in the month. Live of the whole network is about 2.2 TB a month at 3 M events a day (estimate: events × 9.69 relays × 2,500 B).
 
 <a id="quiet-hour"></a>**`quiet_hour`.** The time at which maintain starts its heavy daily jobs: the ranking, the backup and its verify, compaction, the round of `keep` and the monthly work, and once a week the scrub ([code.md#maintain-jobs](code.md#maintain-jobs)). A backup that is due while a long job runs waits for its end, until one hour after `quiet_hour` at most; then it goes between two steps of that job. It does not wait for a job that stands still itself, under a disk guard or behind a late live ([flow.md#jobs-wait](flow.md#jobs-wait)). Two kinds of work do not wait for it. The statistics of a day are computed from 00:15 UTC on, when the day has ended. What the record needs to answer in full starts at once: the rebuild of a table or of a read index, the rewrite of a heavy migration, the index of the search, and the first ranking after `[rank] seeds` changed. A job that missed its hour, because maintain was down or because the key changed to an hour that has passed since its last run, starts at once. The offset is a number and no name of a zone: a name needs the zone files, and summer time moves the hour by one, which this key can bear. The days of the statistics stay days in UTC. Tests: `config::cores_and_quiet_hour_are_checked`, `jobs::due_times`.
 
@@ -1155,7 +1155,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the parts of ClickHouse and collect ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5), serve |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
-| `provenance` | from now on; rows already written stay | collect |
+| `provenance` | from now on; rows already written stay; `status` in the container of each role says that nobody writes the relays down | collect, census, maintain, serve |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`), the parts change ([Shares](#shares)), and maintain writes the `governor` row and does not judge collect while none is to run ([flow.md#governor](flow.md#governor), [flow.md#alerts](flow.md#alerts)); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5), maintain, migrate, serve |
 | `content_max` | for new copies; a content that is stored stays, and one that was left out comes back only with `refetch` ([Large contents](#content-max)) | collect, census, maintain |
 | `max_event_size`, `auth` | from now on | collect |
@@ -1487,8 +1487,8 @@ relays = "discovered"                # every active relay; the census adds new o
 memory = "7GB"                       # the whole installation; computed need for these answers: 6.2 GB
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
-# bandwidth = "5MB/s"                # history and audit only; live is never limited
-# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate)
+# bandwidth = "5MB/s"                # the ceiling of history and audit; the live traffic comes beside it
+# transfer_per_month = "0"           # "0" = no limit; live alone is about 2.2 TB a month (estimate), and less keeps fewer relays live
 # quiet_hour = "03:00"               # start of the heavy daily jobs; UTC, or "03:00+09:00"; the statistics at 00:15 UTC
 
 [serve]

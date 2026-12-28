@@ -11,10 +11,11 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
-use super::kinds::{Kinds, NOTE, listed};
+use super::kinds::{Kinds, listed};
+use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -29,14 +30,18 @@ use crate::web::state;
 
 /// The rows of the table of a month; the document has them all.
 const ROWS: usize = 12;
-/// The first number of relays of each column of the histogram: the document has one for each number.
-const FROM: [u32; 9] = [1, 2, 3, 6, 11, 21, 51, 101, 201];
+/// The first number of relays of each column of the histogram: the document has one for each number. The first column is
+/// that of the events that every relay removed, which only the count at the last audit has.
+const FROM: [u32; 10] = [0, 1, 2, 3, 6, 11, 21, 51, 101, 201];
 const NOT_RECORDED: &str = "not recorded";
+const HELD: &str = "held_at_last_audit";
 const CONTENTS: &str = "content_groups";
 
-const HOW: [&str; 5] = [
-    "Each event of the month counts once, by the number of collected relays that were seen holding it at any time: a relay \
-     that gave it, or that listed its id. A relay that removed it later still counts.",
+const SEEN: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it at any time: a relay \
+     that gave it, or that listed its id. A relay that removed it later still counts.";
+const LEFT: &str = "Each event of the month counts once, by the number of collected relays that were seen holding it, less those where an \
+     audit found it gone and that did not give it again. A relay that no audit asked still counts.";
+const HOW: [&str; 4] = [
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
     "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind at the level skip.",
     "Distinct contents: relays that hold the same events count as one.",
@@ -53,6 +58,8 @@ pub(super) struct OnRelays {
 pub(super) struct Read {
     over_time: ReplicationDoc,
     month: Option<OfMonth>,
+    /// The last insert day of the months that are counted.
+    counted_to: String,
 }
 
 /// The month of the answer.
@@ -111,11 +118,13 @@ impl Asks for OnRelays {
         let counted = counted.filter(|item| item.kind == self.kinds.first());
         let counted = counted.map(|item| &*item.month);
         let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
-        let as_of = &over_time.citation.cut.as_of;
-        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
+        let counted_to = over_time.citation.cut.as_of.clone();
+        let as_of = ended_by(&counted_to, self.is_after_end());
+        let Some((month, range)) = self.own.month_of_answer(&as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
                 month: None,
+                counted_to,
             });
         };
         let total = ReplicationAsk {
@@ -131,25 +140,31 @@ impl Asks for OnRelays {
         };
         let total = stats::replication(q, &total, all(), budget);
         let parts = stats::replication(q, &parts, all(), budget);
-        let (total, parts) = visit.both(total, parts).await;
+        let numbers = both_if_counted(visit, total, parts).await;
+        let counted_to = match &numbers {
+            Some(_) => counted_to,
+            None => fmt::last_day(&month).map_or(counted_to, fmt::day),
+        };
         Ok(Read {
             over_time,
-            month: Some(OfMonth {
+            month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
                 parts,
             }),
+            counted_to,
         })
     }
 
     fn question(&self) -> Question {
         let own = &self.own;
-        // a count of the contents keeps only its last state
+        // the two other counts keep only their last state
         let is_kept = self.ask.count_by == CountBy::SeenAtAnyTime;
         let mut fields = own.time_fields(is_kept);
         fields.push(own.field("kinds", "Only the kinds", "1, 30023"));
         let count_by = [
             ("seen at any time", "", CountBy::SeenAtAnyTime),
+            ("held at the last audit", HELD, CountBy::HeldAtLastAudit),
             ("distinct contents", CONTENTS, CountBy::ContentGroups),
         ];
         let count_by = count_by.map(|(text, value, by)| {
@@ -189,18 +204,23 @@ impl Asks for OnRelays {
         let mut question = Question {
             answer: read.month.as_ref().and_then(|of| self.answer(of)),
             nothing: Some((
-                format!("No {}", self.of_things(0)),
-                self.periods(doc).why_none(&self.own, Some(kind), span),
+                format!("No {}", self.kinds.things(0)),
+                self.periods(doc, &read.counted_to)
+                    .why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
-            how: HOW
-                .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
-                .into(),
+            how: std::iter::once(match self.ask.count_by {
+                CountBy::HeldAtLastAudit => LEFT,
+                _ => SEEN,
+            })
+            .chain(HOW)
+            .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
+            .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question()
         };
         if question.silent.is_none() {
-            let (over_time, next) = self.over_time(doc);
+            let (over_time, next) = self.over_time(doc, &read.counted_to);
             question.draw(over_time, &counted, next);
         }
         if let Some(of) = &read.month {
@@ -240,21 +260,18 @@ impl OnRelays {
         }
     }
 
-    /// "note", or "event of kind 7 reaction", the words after the number `n`.
-    fn of_things(&self, n: u64) -> String {
-        match self.kinds.first() {
-            NOTE => fmt::things(n, "note"),
-            kind => format!("{} of {}", fmt::things(n, "event"), kind_said(kind)),
-        }
+    /// The two other counts have a month after its end alone.
+    fn is_after_end(&self) -> bool {
+        self.ask.count_by != CountBy::SeenAtAnyTime
     }
 
-    fn periods<'a>(&self, doc: &'a ReplicationDoc) -> Periods<'a> {
+    fn periods<'a>(&self, doc: &'a ReplicationDoc, as_of: &'a str) -> Periods<'a> {
         Periods {
             period: Period::Month,
-            as_of: &doc.citation.cut.as_of,
+            as_of,
             // it is by kind
             coverage: &[],
-            is_after_end: self.ask.count_by != CountBy::SeenAtAnyTime,
+            is_after_end: self.is_after_end(),
             skipped: &doc.skipped_kinds,
             left_out: &doc.left_out_kinds,
             none: "no event seen",
@@ -262,8 +279,12 @@ impl OnRelays {
     }
 
     /// The part of the events of each month that one relay alone had.
-    fn over_time<'a>(&self, doc: &'a ReplicationDoc) -> (OverTime<'a>, Option<String>) {
-        let periods = self.periods(doc);
+    fn over_time<'a>(
+        &self,
+        doc: &'a ReplicationDoc,
+        counted_to: &'a str,
+    ) -> (OverTime<'a>, Option<String>) {
+        let periods = self.periods(doc, counted_to);
         let items = || doc.items.iter().flatten();
         let starts = || items().map(|item| &*item.month);
         let (last, next) = self.own.cut(doc.page.next.as_deref(), starts());
@@ -352,10 +373,11 @@ impl OnRelays {
             Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
         };
         let item = self.item(total)?;
-        let events = format!("of the {}", self.of_things(2));
+        let events = format!("of the {}", self.kinds.things(2));
         let is_low =
             coverage_of(&total.coverage, &of.month, item.kind).is_some_and(|c| c.low_coverage);
-        let state = self.periods(total).state(&item.month, is_low);
+        let periods = self.periods(total, &total.citation.cut.as_of);
+        let state = periods.state(&item.month, is_low);
         let then = item.against.as_ref().and_then(|against| {
             let then = against.compared.as_ref()?;
             let month = then_said(&format!("{}-01", then.month), self.ask.compare);
@@ -371,10 +393,14 @@ impl OnRelays {
         });
         let n = &item.numbers;
         let unit = self.unit();
+        let on_one = match self.ask.count_by {
+            CountBy::HeldAtLastAudit => "held by one relay only at its last audit".to_owned(),
+            _ => format!("seen on one {unit} only"),
+        };
         let answer = Answer {
             value: fmt::share(n.one_relay_share),
             words: fmt::said(&format!(
-                "{events} of {month} were seen on one {unit} only{}",
+                "{events} of {month} were {on_one}{}",
                 state.words()
             )),
             change: then,
@@ -400,7 +426,10 @@ impl OnRelays {
             .flat_map(|item| &item.numbers.buckets)
             .map(|b| b.relays_max)
             .max()?;
-        let from: Vec<u32> = FROM.into_iter().take_while(|from| *from <= most).collect();
+        let from = FROM.into_iter().take_while(|from| *from <= most);
+        let from: Vec<u32> = from
+            .skip_while(|from| *from == 0 && self.ask.count_by != CountBy::HeldAtLastAudit)
+            .collect();
         let to = |k: usize| from.get(k + 1).map_or(u32::MAX, |next| next - 1);
         let names = from.iter().enumerate().map(|(k, from)| match to(k) {
             u32::MAX if *from == most => from.to_string(),
@@ -518,7 +547,7 @@ impl OnRelays {
                 ))
             });
             vec![
-                Cell::name(&kind_said(item.kind), context.kind(item.kind)),
+                Cell::kind(context, item.kind),
                 Cell::counted(fmt::number(n.events), href),
                 fmt::share(n.one_relay_share).into(),
                 fmt::number(n.relays_p50).into(),

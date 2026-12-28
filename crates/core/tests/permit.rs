@@ -47,6 +47,35 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// The permits of the spot checks at credit 0 (docs/spec/collect.md#spot-checks) stay inside the history cap, which the
+/// memory of collect counts whole: 400 walks that stop at once, each with a permit of 50 kB for its check, get what the
+/// pages in flight leave of the cap and not a byte more, and live and the message pool lose nothing. No other take gets
+/// room by it. Source of truth: the sums of the test.
+#[test]
+fn checks_past_the_credit_stay_inside_the_cap() {
+    const CAP: u64 = 60_000_000;
+    const CHECK: u64 = 50_000;
+    let pool = Pool::new(LIVE, CAP, MESSAGE);
+    pool.credit().set(CAP);
+    let pages = pool.try_take(PoolKind::History, 45_020_000).unwrap();
+    pool.credit().set(0);
+    let checks: Vec<Permit> = (0..400)
+        .map_while(|_| pool.try_take_past_credit(CHECK))
+        .collect();
+    assert_eq!(checks.len(), 299, "(60,000,000 - 45,020,000) / 50,000");
+    assert_eq!(pool.in_use(PoolKind::History), pages.bytes() + 299 * CHECK);
+    assert!(pool.try_take(PoolKind::History, 1).is_none(), "no credit");
+    assert!(pool.try_take_past_credit(CAP).is_none());
+    assert!(pool.try_take_past_credit(u64::MAX).is_none());
+    assert_eq!(pool.in_use(PoolKind::Live), 0);
+    assert!(pool.try_take(PoolKind::Live, LIVE).is_some());
+    drop(pages);
+    let more = pool.try_take_past_credit(CHECK);
+    assert_eq!(more.map(|p| p.bytes()), Some(CHECK), "the room came back");
+    drop(checks);
+    assert_eq!(pool.in_use(PoolKind::History), 0);
+}
+
 /// The pools as the test sees them: what each held permit asked for, and the credit last set.
 struct Model {
     held: Vec<(PoolKind, u64)>,
