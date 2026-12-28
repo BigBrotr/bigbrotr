@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get, keeping, start};
 use crate::first_day::{collecting, first_hour};
-use crate::markup::{Tag, kinds_without_a_link, not_of_a_summary, tags};
+use crate::markup::{Tag, tags};
 use crate::story::story;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
@@ -162,6 +162,86 @@ fn names_in_sight(found: &[Tag]) -> Vec<&str> {
         }
     }
     names
+}
+
+/// A `<summary>` with a tag in it that HTML does not allow there: text, and one heading.
+fn not_of_a_summary(tags: &[Tag]) -> Option<&Tag> {
+    const PHRASING: [&str; 9] = [
+        "span", "b", "svg", "use", "code", "var", "wbr", "small", "abbr",
+    ];
+    let mut is_in = false;
+    tags.iter().find(|tag| {
+        let name = tag.name.trim_start_matches('/');
+        match tag.name.as_str() {
+            "summary" => is_in = true,
+            "/summary" => is_in = false,
+            _ if is_in => return !(PHRASING.contains(&name) || ["h2", "h3"].contains(&name)),
+            _ => {}
+        }
+        false
+    })
+}
+
+/// The kinds that a page names in sight, "kind 7 reaction", with no link to the page of the kind. A chart, a choice, the
+/// title of the page and its answer name what they are of, and the closed parts and the forms are no place for a link.
+pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
+    const ASIDE: [&str; 8] = ["head", "svg", "nav", "h1", "details", "form", "code", "pre"];
+    let mut depth = 0;
+    let (mut href, mut is_answer) = (None, false);
+    // each character with the link that it is a part of
+    let mut seen: Vec<(char, Option<&str>)> = Vec::new();
+    for tag in tags {
+        match tag.name.as_str() {
+            "a" => href = tag.get("href"),
+            "/a" => href = None,
+            "p" => is_answer = tag.is("ans") || tag.is("also") || tag.is("chart-y"),
+            "/p" => is_answer = false,
+            name if ASIDE.contains(&name) => depth += 1,
+            name if name
+                .strip_prefix('/')
+                .is_some_and(|name| ASIDE.contains(&name)) =>
+            {
+                depth -= 1
+            }
+            _ => {}
+        }
+        // the end of a cell or of a line is the end of a number
+        if !["a", "/a", "span", "/span", "b", "/b", "code", "/code"].contains(&&*tag.name) {
+            seen.push((' ', None));
+        }
+        if depth == 0 && !is_answer {
+            seen.extend(tag.text.replace('\u{a0}', " ").chars().map(|c| (c, href)));
+        }
+    }
+    let text: Vec<char> = seen.iter().map(|(c, _)| *c).collect();
+    let mut alone = Vec::new();
+    for at in 0..text.len() {
+        let word = ["kind ", "kinds "].into_iter().find(|word| {
+            let is_start = at == 0 || !text[at - 1].is_alphanumeric();
+            is_start && text[at..].iter().take(word.len()).copied().eq(word.chars())
+        });
+        let Some(word) = word else { continue };
+        let mut from = at + word.len();
+        // a list of kinds: `1, 7`
+        loop {
+            let number: String = text[from..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if number.is_empty() {
+                break;
+            }
+            if seen[from].1 != Some(&*format!("/kinds/{number}")) {
+                alone.push(format!("{word}{number}"));
+            }
+            from += number.len();
+            if !text[from..].starts_with(&[',', ' ']) {
+                break;
+            }
+            from += 2;
+        }
+    }
+    alone
 }
 
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.

@@ -354,7 +354,7 @@ async fn kind_links() {
         "/stats/delay",
     ] {
         let page = page(addr, target).await;
-        let alone = crate::markup::kinds_without_a_link(&page);
+        let alone = crate::links::kinds_without_a_link(&page);
         assert!(alone.is_empty(), "{target}: {alone:?}");
         let links = links(within(&page, "main"));
         let path = target.split('?').next().unwrap();
