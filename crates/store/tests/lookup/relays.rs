@@ -2042,11 +2042,16 @@ async fn relay_pace_and_alerts() {
     let listed = Collect {
         runs: true,
         own_hosts: Default::default(),
-        relays: Relays::List(vec![
-            url("wss://big.example"),
-            url("wss://down.example"),
-            url("wss://new-down.example"),
-        ]),
+        relays: Relays::List(
+            [
+                url("wss://big.example"),
+                url("wss://down.example"),
+                url("wss://new-down.example"),
+            ]
+            .into_iter()
+            .chain((0..10).map(|n| url(&format!("wss://quiet{n}.example"))))
+            .collect(),
+        ),
     };
     let doc = |u: &'static str, collect: Collect| {
         let store = &store;

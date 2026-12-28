@@ -320,6 +320,19 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
     })
 }
 
+/// The `active` relays: those that collect asks where the file has no list.
+pub(super) async fn active(store: &Store) -> Result<usize, Error> {
+    let at = "count the active relays";
+    let sql = "SELECT count(*) FROM relay WHERE state = 'active'";
+    let n: i64 = store
+        .postgres_run(Again::Always, |c| async move {
+            c.query_one(sql, &[]).await.map_err(pg_error(at))
+        })
+        .await
+        .and_then(|r| get(&r, 0, at))?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
 /// The `active` relays of the host `host`: the relays whose census connections its budget holds.
 pub(super) async fn active_on(store: &Store, host: u32) -> Result<u64, Error> {
     let at = "count the active relays of a host";

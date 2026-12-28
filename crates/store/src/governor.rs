@@ -166,19 +166,13 @@ fn rule(s: &Signals, now: &State, max: u64, g: &Guards) -> (State, Rule) {
         };
         return (next, Rule::CollectionGuard);
     }
-    // Past the history guard the relays above the seen-on-no-other value close first.
-    let live = if disk == Disk::History {
-        Live::NoOtherClosed
-    } else {
-        Live::Reading
-    };
     // `stop` holds only while the collection guard holds; after it bulk work waits for a calm tick like a pause.
     let bulk = match now.bulk {
         Bulk::Stop => Bulk::Pause,
         b => b,
     };
     let now = State {
-        live,
+        live: Live::Reading,
         disk,
         bulk,
         ..*now

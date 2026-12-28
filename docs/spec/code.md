@@ -774,7 +774,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.4 | `chain::by_arrival_never_skipped`, `epoch::numbers_rise_across_writers`, `epoch::end_of_walk`, `epoch::lost_take_leaves_no_open_row`, `import_writer::open_block_keeps_its_day_open`, `maintain::tick_frees_a_dead_collect`, `status::chain_row_shows_the_seal_time` | [flow.md#epoch](flow.md#epoch), [flow.md#epoch-number](flow.md#epoch-number), [flow.md#status](flow.md#status), [statistics.md#day-job](statistics.md#day-job) |
 | v0.5 | `chain::retry_is_idempotent` (`transitions` and `retention` written twice), `chain::late_richer_row_counted` | [data.md#transitions](data.md#transitions), [statistics.md#level-raise](statistics.md#level-raise) |
 | v0.2 | `live::no_thrash_above_bucket` | [collect.md#live](collect.md#live) |
-| v0.2 | `governor::no_other_closes_first` | [flow.md#governor](flow.md#governor) |
+| v0.2 | `governor::live_goes_on_until_the_collection_guard` | [flow.md#governor](flow.md#governor) |
 | v0.3 | `relays::live_first_under_memory` | [collect.md#relays](collect.md#relays), [config.md](config.md) |
 | v0.3 | `evidence::collect_rows_are_checks` | [collect.md#backoff](collect.md#backoff) |
 | v0.3 | `governor::prune_under_history_guard`, `disk::auto_value` | [flow.md#disk](flow.md#disk) |

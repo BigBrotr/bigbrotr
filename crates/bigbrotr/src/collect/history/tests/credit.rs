@@ -87,7 +87,6 @@ fn credit_in_each_step(runner: &mut Runner, stepped: mpsc::UnboundedSender<()>) 
         wanted.clone(),
         wake,
         Arc::clone(&runner.parts.actors),
-        Shares::default(),
         config::COLD_PER_RELAY,
     );
     runner.parts.wake = to_runner;

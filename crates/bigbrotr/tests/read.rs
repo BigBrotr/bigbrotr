@@ -561,7 +561,9 @@ async fn show_lists_seen_on_no_other() {
             .await
             .unwrap();
     }
-    let file = config(&db, "alerts", &["wss://listed.example.net"], None);
+    let listed: Vec<String> = (0..10).map(|n| format!("wss://l{n}.example.net")).collect();
+    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+    let file = config(&db, "alerts", &listed, None);
     let env = env(&db, &file).await;
     let mut got = Vec::new();
     for (_, url) in &relays {

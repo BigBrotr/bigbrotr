@@ -18,7 +18,7 @@ use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::disk::Guards;
-use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
+use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, SEEN_ON_NO_OTHER_OF};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::Live;
 use bigbrotr_store::pg::rows::relay_status::Listed;
@@ -660,8 +660,11 @@ pub(crate) const RULES: &[Rule] = &[
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
         sends: false,
-        when: "the seen-on-no-other share of one relay above 25%",
+        when: "the seen-on-no-other share of one relay above 25%, of 10 relays or more",
         condition: |i| {
+            if i.shares.len() < SEEN_ON_NO_OTHER_OF {
+                return None;
+            }
             let (relay, share) = i
                 .shares
                 .iter()
@@ -682,8 +685,8 @@ pub(crate) const RULES: &[Rule] = &[
             let relay = relay.and_then(|relay| i32::try_from(relay).ok());
             relay.is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
         },
-        says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
-               person decides",
+        says: "what live makes new comes to a quarter or more from this relay alone; keep, ask for fewer kinds, or \
+               block: the person decides",
         fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url>` if the person decides so",
     },
     Rule {

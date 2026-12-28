@@ -108,7 +108,7 @@ async fn governor_upsert_keeps_one_row() {
         at: t(DAY_START + 10),
         credit: 0,
         cap: 1,
-        live: Live::NoOtherClosed,
+        live: Live::Reading,
         bulk: Bulk::Stop,
         guard: Guard::Collection,
         p: None,

@@ -137,7 +137,7 @@ fn no_flip_at_the_edge() {
             240,
             State {
                 credit: 0,
-                live: Live::NoOtherClosed,
+                live: Live::Reading,
                 bulk: Bulk::Pause,
                 disk: Disk::History,
             },

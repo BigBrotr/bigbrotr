@@ -7,7 +7,7 @@ use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
-use crate::alerts::tests::{calm, whole_but};
+use crate::alerts::tests::{among_others, calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs};
 use crate::date::unix_ms;
 use crate::status::read;
@@ -1101,16 +1101,16 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
     ),
     (
         "SeenOnNoOtherHigh",
-        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.5))]),
-        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, None)]),
-        |i| i.shares = BTreeMap::from([(8, Some(0.0)), (9, Some(0.25))]),
+        |i| i.shares = among_others([(8, Some(0.0)), (9, Some(0.5))]),
+        |i| i.shares = among_others([(8, Some(0.0)), (9, None)]),
+        |i| i.shares = among_others([(8, Some(0.0)), (9, Some(0.25))]),
     ),
     // collect asks its relay no more: `relay block`.
     (
         "SeenOnNoOtherHigh",
-        |i| i.shares = BTreeMap::from([(8, None), (9, Some(0.5))]),
-        |i| i.shares = BTreeMap::from([(8, None), (9, None)]),
-        |i| i.shares = BTreeMap::from([(8, None)]),
+        |i| i.shares = among_others([(8, None), (9, Some(0.5))]),
+        |i| i.shares = among_others([(8, None), (9, None)]),
+        |i| i.shares = among_others([(8, None)]),
     ),
     (
         "BackupLate",

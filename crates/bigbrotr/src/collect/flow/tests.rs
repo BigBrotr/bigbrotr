@@ -148,16 +148,11 @@ async fn relays(
     out
 }
 
-// Property: past the history guard only the relays above the seen-on-no-other value get `CLOSE`; at the collection
-// guard all do; no live socket is held unread meanwhile; on resume each relay subscribes again and asks its gap as
-// `req` from the end of its live coverage − 120 s; every session of the run ends in the record. Source of truth:
-// docs/spec/flow.md#governor (`no_other_closed`, `closed`, `SeenOnNoOtherHigh` 25%), docs/spec/collect.md#live (rule 4,
-// the 120 s margin of the recovery), docs/spec/flow.md#seen-on-no-other; the shares by hand: once both other relays
-// read live, the test publishes the same 100 bodies on each, so each body that one makes new the other also gives, and
-// neither is alone on any (by the first copy, each would hold about 50 of them); the flooding relay pushes bodies of
-// its own at 20/s, so it alone passes 25%. The sample takes every id from 30 ids on, so a test of seconds reaches
-// the floor. Hostile: a relay that floods new bodies. Race: the states change while copies flow. The admission stage
-// reads as the SQL user `collect`.
+// Property: at the collection guard every live subscription gets `CLOSE`, once; no live socket is held unread meanwhile;
+// on resume each relay subscribes again and asks its gap as `req` from the end of its live coverage − 120 s; every
+// session of the run ends in the record. Source of truth: docs/spec/flow.md#governor (`closed`), docs/spec/collect.md#live
+// (rule 4, the 120 s margin of the recovery). Hostile: a relay that floods new bodies. Race: the states change while
+// copies flow. The admission stage reads as the SQL user `collect`.
 #[tokio::test]
 async fn guard_closes_subscriptions() {
     let db = TempDb::new().await;
@@ -280,7 +275,6 @@ async fn guard_closes_subscriptions() {
         Pool::new(0, 1, 0).credit(),
         watch::channel(()).0,
         Arc::clone(&actors),
-        shares.clone(),
         config::COLD_PER_RELAY,
     );
 
@@ -291,63 +285,19 @@ async fn guard_closes_subscriptions() {
             live_open.insert(s.relay);
         }
     }
-    // Each of the 100 bodies goes to both other relays, after both read live.
-    let base = u64::try_from(now_ms() / 1_000).unwrap();
-    for e in synthetic_at(100, base) {
-        net.publish(0, e.clone());
-        net.publish(1, e);
-    }
-    let only_flood: HashSet<RelayId> = [flood].into();
-    // Both other relays have given all 100 bodies, each of them is alone on none, and only the flooding relay is above.
-    let others: HashSet<RelayId> = relays.iter().map(|r| r.0).filter(|r| *r != flood).collect();
-    tokio::time::timeout(DEADLINE, async {
-        loop {
-            let all = {
-                let s = shares.day.lock().unwrap();
-                s.ids.values().filter(|f| others.contains(&f.relay)).count()
-            };
-            let alone = alone(&shares);
-            if all == 100
-                && others.iter().all(|r| !alone.contains_key(r))
-                && shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms()) == only_flood
-            {
-                break;
-            }
-            changed(&mut acks).await;
-        }
-    })
-    .await
-    .expect("the flooding relay never alone gave more than 25% of the new bodies");
-
-    // `no_other_closed`: the flooding relay closes; no live session of another relay ends.
-    let no_other_close_s = now_ms() / 1_000;
-    steer.live(Live::NoOtherClosed, now_ms());
-    let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
-    let ended = until(
-        &mut saw,
-        "no_other_closed",
-        |s| live_end(s) && s.relay == flood,
-        |s| live_end(s) && s.relay != flood,
-    )
-    .await;
-    assert_eq!(ended.status, Status::Interrupted);
-
-    // `closed`: the two others close too; the flooding relay is not closed twice.
     let before_close_s = now_ms() / 1_000;
-    steer.live(Live::Closed, now_ms());
+    steer.live(Live::Closed);
+    let live_end = |s: &Saw| s.method == Method::Live && s.status != Status::Open;
     let mut closed = HashSet::new();
-    while closed.len() < 2 {
-        let s = until(&mut saw, "closed", live_end, |s| {
-            live_end(s) && s.relay == flood
-        })
-        .await;
+    while closed.len() < 3 {
+        let s = until(&mut saw, "closed", live_end, |_| false).await;
         assert_eq!(s.status, Status::Interrupted, "{s:?}");
-        closed.insert(s.relay);
+        assert!(closed.insert(s.relay), "closed twice: {s:?}");
     }
     let after_close_s = now_ms() / 1_000 + 1;
 
     // `reading`: each relay asks its gap as `req` and opens a new live session.
-    steer.live(Live::Reading, now_ms());
+    steer.live(Live::Reading);
     let (mut gaps, mut reopened) = (HashMap::new(), HashSet::new());
     while gaps.len() < 3 || reopened.len() < 3 {
         let s = next(&mut saw).await;
@@ -362,18 +312,12 @@ async fn guard_closes_subscriptions() {
             _ => {}
         }
     }
-    for (relay, _) in relays.iter().filter(|(r, _)| *r != flood) {
-        let since = gaps[relay];
+    for (relay, since) in &gaps {
         assert!(
-            (before_close_s - 120..=after_close_s - 120).contains(&since),
+            (before_close_s - 120..=after_close_s - 120).contains(since),
             "relay {relay:?}: the gap is asked from {since}, its live coverage ended in [{before_close_s}, {after_close_s}]"
         );
     }
-    let since = gaps[&flood];
-    assert!(
-        (no_other_close_s - 120..=before_close_s + 1 - 120).contains(&since),
-        "the flooding relay asks from {since}: its live coverage ended in [{no_other_close_s}, {before_close_s}]"
-    );
     assert_eq!(
         net_metrics.read_pause_seconds.get(),
         0.0,
@@ -428,7 +372,6 @@ fn cold_hold_keeps_the_governor_credit() {
         wanted.clone(),
         watch::channel(()).0,
         Arc::default(),
-        Shares::default(),
         config::COLD_PER_RELAY,
     );
     wanted.set(800);
@@ -473,7 +416,6 @@ fn history_is_woken_when_it_may_start_more() {
         wanted.clone(),
         wake,
         Arc::default(),
-        Shares::default(),
         config::COLD_PER_RELAY,
     );
     // What comes before the runner looks, each as the governor's credit, and whether the cold total holds; then whether
@@ -517,6 +459,13 @@ const NEW: New = New {
     unsure: false,
 };
 
+/// The relays whose share in the 24 h before `now_ms` is above the value of the alert.
+fn above(shares: &Shares, now_ms: i64) -> HashSet<RelayId> {
+    let shares = shares.of(now_ms).unwrap_or_default().into_iter();
+    let above = shares.filter(|&(_, s)| s > SEEN_ON_NO_OTHER_HIGH);
+    above.map(|(relay, _)| relay).collect()
+}
+
 /// The sampled ids of `shares` whose first relay is still alone on them, by relay.
 fn alone(shares: &Shares) -> HashMap<RelayId, usize> {
     let s = shares.day.lock().unwrap();
@@ -555,7 +504,7 @@ fn no_other_counts_only_this_relay() {
     // 100,000 / 64 = 1,562; 6 standard deviations either way.
     assert!((1_330..=1_800).contains(&sampled), "{sampled} ids sampled");
     assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, now),
+        above(&shares, now),
         [RelayId(3)].into(),
         "only the relay alone on its bodies is above 25%"
     );
@@ -606,7 +555,7 @@ fn no_other_floor_and_key() {
     for n in 0..30_000 {
         shares.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
-    assert!(shares.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty());
+    assert!(above(&shares, now).is_empty());
     let few = Shares::new(
         Sample {
             every: 1,
@@ -617,12 +566,9 @@ fn no_other_floor_and_key() {
     for n in 0..9 {
         few.copy(RelayId(1), &id(n), Method::Live, Some(NEW), now);
     }
-    assert!(
-        few.above(SEEN_ON_NO_OTHER_HIGH, now).is_empty(),
-        "9 ids of 10"
-    );
+    assert!(above(&few, now).is_empty(), "9 ids of 10");
     few.copy(RelayId(1), &id(9), Method::Live, Some(NEW), now);
-    assert_eq!(few.above(SEEN_ON_NO_OTHER_HIGH, now), [RelayId(1)].into());
+    assert_eq!(above(&few, now), [RelayId(1)].into());
     // Two processes sample other ids: a relay cannot learn the sample of one from another.
     let other = Shares::default();
     for n in 0..30_000 {
@@ -657,10 +603,7 @@ fn no_other_of_the_last_24_hours() {
         );
     }
     // 6, 2, 2 of 10: only relay 1 is above 25%.
-    assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, start + hour),
-        [RelayId(1)].into()
-    );
+    assert_eq!(above(&shares, start + hour), [RelayId(1)].into());
     // Since its first copy, however far it is; the floor of this sample is 1 id.
     let sample = |ms: i64| shares.sample(ms);
     let since = |enough| NoOther {
@@ -670,7 +613,7 @@ fn no_other_of_the_last_24_hours() {
     assert_eq!(sample(start + hour), since(true));
     // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
-        shares.above(SEEN_ON_NO_OTHER_HIGH, start + 24 * hour),
+        above(&shares, start + 24 * hour),
         [RelayId(2), RelayId(3)].into()
     );
     // A live body of the next hour drops the ids of the first one from the sample.
@@ -695,9 +638,9 @@ fn no_other_of_the_last_24_hours() {
             start,
         );
     }
-    assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    assert!(above(&even, start).is_empty());
     let empty = Shares::default();
-    assert!(empty.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    assert!(above(&empty, start).is_empty());
     // With no copy, since its first tick.
     for now in [start, start + hour] {
         assert_eq!(empty.sample(now), since(false));

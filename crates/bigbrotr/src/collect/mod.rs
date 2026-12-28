@@ -998,7 +998,6 @@ fn governed_flow(
             wanted,
             wake,
             actors,
-            shares,
             chain.cold_per_relay,
         ),
         cold: chain.cold,

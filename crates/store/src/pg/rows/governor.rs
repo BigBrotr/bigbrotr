@@ -14,7 +14,6 @@ text_enum! {
     /// The live readers.
     Live {
         Reading = "reading",
-        NoOtherClosed = "no_other_closed",
         Closed = "closed",
     }
 }

@@ -36,6 +36,8 @@ use crate::{Error, Store, ch_error};
 const DAILY_S: u32 = 86_400;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
+/// It exists only where collect asks at least this many relays (start value): of a few, one has such a share by itself.
+pub const SEEN_ON_NO_OTHER_OF: usize = 10;
 /// `ListedRelayDown` fires when a listed relay has given no answer this long (docs/spec/flow.md#alerts).
 pub const LISTED_DOWN_HOLD_S: u64 = 300;
 /// `CertificateExpiring` fires this long before the certificate ends (docs/spec/census.md#reading).
@@ -91,7 +93,11 @@ pub(super) async fn relay(
     missing.extend(choice.missing);
     missing.extend(choice.no_reach.map(|word| ("reach".to_owned(), word)));
     missing.extend(of_collection.unwrap_or_default());
-    let mut alerts = alerts(&r, collect, now_ms);
+    let asked = match &collect.relays {
+        Relays::List(urls) => urls.len(),
+        Relays::Discovered => registry::active(store).await?,
+    };
+    let mut alerts = alerts(&r, collect, asked, now_ms);
     alerts.extend(measured.alerts);
     let silent = r.health == Some(Health::Down) || r.state == RelayState::Dormant;
     let seen_up_by = match r.health {
@@ -347,13 +353,13 @@ fn pace(
     .map_err(rule)
 }
 
-/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), in the order of the rules of
-/// docs/spec/flow.md#alerts.
-fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
+/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), one of the `asked` relays, in the
+/// order of the rules of docs/spec/flow.md#alerts.
+fn alerts(r: &Registered, collect: &Collect, asked: usize, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
     if let Some(share) = r
         .seen_on_no_other
-        .filter(|s| f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
+        .filter(|s| asked >= SEEN_ON_NO_OTHER_OF && f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
     {
         // the status row holds the share since its last write
         out.push(RelayAlert {

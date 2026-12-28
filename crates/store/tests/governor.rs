@@ -259,21 +259,21 @@ fn decide_worked_example() {
     }
 }
 
-// Property: past the history guard live is `no_other_closed`, the credit 0 and bulk `days` on a calm engine; at the
+// Property: past the history guard live goes on for every relay, the credit is 0 and bulk `days` on a calm engine; at the
 // collection guard live is `closed` and bulk `stop`; a guard holds until free space is above it by the resume
 // margin, and is then left in the give-up order (collection, then history, then none).
 // Source of truth: the rule and the live and bulk states of docs/spec/flow.md#governor, the threshold table and
 // the resume margin of docs/spec/flow.md#disk (180 GB: guards at 300 and 240 GB, margin 12 GB).
 #[test]
-fn no_other_closes_first() {
+fn live_goes_on_until_the_collection_guard() {
     let free = |gb: u64| Signals {
         disk_free: gb * GB,
         ..sig(100, 0.5, 0.1)
     };
     let full = state(MAX, Bulk::MayStart);
     // (free GB, the guard before, the state after)
-    let no_other = State {
-        live: Live::NoOtherClosed,
+    let history = State {
+        live: Live::Reading,
         disk: Disk::History,
         ..state(0, Bulk::Days)
     };
@@ -283,14 +283,14 @@ fn no_other_closes_first() {
         ..state(0, Bulk::Stop)
     };
     let cases = [
-        (299, full, no_other),
+        (299, full, history),
         (300, full, full),
-        (311, no_other, no_other),
-        (312, no_other, state(50 * MB, Bulk::MayStart)),
-        (239, no_other, closed),
+        (311, history, history),
+        (312, history, state(50 * MB, Bulk::MayStart)),
+        (239, history, closed),
         (239, full, closed),
         (251, closed, closed),
-        (252, closed, no_other),
+        (252, closed, history),
         (400, closed, state(50 * MB, Bulk::MayStart)),
     ];
     for (gb, now, want) in cases {
@@ -1010,7 +1010,7 @@ fn bulk_go_ahead() {
     }
     // A change under the guard says which jobs it holds; no change says nothing.
     let held = State {
-        live: Live::NoOtherClosed,
+        live: Live::Reading,
         disk: Disk::History,
         ..state(0, Bulk::Days)
     };
