@@ -451,7 +451,7 @@ fn public_without_proxy() -> Finding {
     }
 }
 
-/// The first Compose plugin that stops the roles before it makes an engine again (docs/spec/deploy.md#compose).
+/// The first Compose plugin that stops the roles before it makes an engine again (docs/spec/deploy.md#compose-versions).
 const COMPOSE: &str = "2.29.4";
 
 /// The warning of a Compose plugin before `COMPOSE` (docs/spec/cli.md#doctor). `found`: what `docker compose version
