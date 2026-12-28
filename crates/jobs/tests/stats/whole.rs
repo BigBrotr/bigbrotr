@@ -1,7 +1,8 @@
 //! The tables of lists that a day changes for its authors alone (docs/spec/statistics.md#changed-authors).
 
+use bigbrotr_core::PubKey;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::prune::{self, Action, Poorer};
 
 use crate::graph::open;
 use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
@@ -258,7 +259,8 @@ async fn a_refetched_list_has_its_keys() {
 
 // Property: a prune that takes only sightings asks for a rebuild too, and until it has run no day goes into a table of
 // lists: a list dated more than a day after it came does not compete, and does once its arrival is only its insert day.
-// The lists after it close the right one. Source of truth: the lists written here, and a rebuild.
+// The lists after it close the right one. The removal of an author with no event asks for none. Source of truth: the
+// lists written here, and a rebuild.
 #[tokio::test]
 async fn a_prune_of_sightings_rebuilds_the_lists() {
     let rig = whole_rig().await;
@@ -288,6 +290,12 @@ async fn a_prune_of_sightings_rebuilds_the_lists() {
     rig.run(D + 3).await;
     assert_eq!(rig.read(&open(3)).await, edge(3));
     follows_stand(&rig, D + 3).await;
+
+    let stranger = Action::Author(PubKey([0xee; 32]));
+    let name = stranger.name();
+    let doc = prune::apply(rig.db.store(), stranger, Some(&name), false).await;
+    assert!(doc.unwrap().id.is_some());
+    assert!(trigger(&rig, D + 3).await.is_none());
 }
 
 // Property: a list that `prune --marked --to meta` lowered asks for a rebuild, after which its keys follow nobody, and

@@ -1770,7 +1770,7 @@ SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE mont
 
 Statistics view.
 
-The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.
+The same per author, for the authors with 20 expected events or more on 5 days or more, without those that prune --author removed. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.
 
 Answers: Which authors miss most of their events on a relay?
 

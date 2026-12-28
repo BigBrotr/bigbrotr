@@ -282,6 +282,12 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
         },
         match s.rank {
             RankSurface::NoSeeds => surface("rank", false, "no_seeds", "no ranking: no seeds"),
+            RankSurface::Unknown => surface(
+                "rank",
+                false,
+                "unknown",
+                "not known yet: maintain has not read the runs of the ranking",
+            ),
             RankSurface::NoConvergedRun => surface(
                 "rank",
                 false,

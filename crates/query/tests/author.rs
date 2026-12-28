@@ -1898,10 +1898,10 @@ async fn rank_and_counts() {
     assert_eq!(doc.rank_state, Some(RankState::OverTheMemoryBound));
     assert_eq!(numbers(&doc).1, of_today[0].1);
 
-    // the last run has no key any more, as after a restore
-    let last = json!({"run": 40, "as_of": "2026-12-09", "passes": 80, "converged": true});
-    let lost = json!({"state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": null});
-    maintain_says(&db, &lost).await;
+    // the last run has no key any more, as after a restore, and maintain has not read the runs yet
+    let lost = "INSERT INTO rank_runs (run, as_of, passes, converged) VALUES (40, toUInt16(toDate('2026-12-09')), 80, 1)";
+    run(&db, lost).await;
+    maintain_says(&db, &json!(null)).await;
     let doc = author(&q, A).await;
     assert_eq!(doc.rank_state, Some(RankState::ComputedAnew));
     assert_eq!(numbers(&doc).1, of_today[0].1);
