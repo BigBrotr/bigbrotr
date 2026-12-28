@@ -15,8 +15,9 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::deletions::KINDS as REQUESTS;
-use super::events::of_kinds;
+use super::events::{of_kinds, one_period};
 use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, canonical, kept_months};
+use super::groups::Sort;
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{ADDRESSES, after_relay, urls};
 use super::relay::{and_relay, is_collected};
@@ -41,6 +42,7 @@ pub struct DeletionComplianceAsk {
     pub relay: Option<RelayUrl>,
     /// Of the targets; empty: every kind but the restricted ones, which are refused by name: no check asks for one.
     pub kinds: Vec<u16>,
+    pub sort: Sort,
     /// An insert day: refused, as the table keeps only its last state.
     pub as_of: Option<u16>,
 }
@@ -62,7 +64,7 @@ struct Targets {
     is_checked: bool,
 }
 
-/// What each relay did with the targets, the oldest month first, then by relay and kind.
+/// What each relay did with the targets, the oldest month first or the most targets, then by relay and kind.
 pub async fn deletion_compliance(
     q: &Query,
     ask: &DeletionComplianceAsk,
@@ -78,6 +80,10 @@ pub async fn deletion_compliance(
             filter.relay("relay", url);
         }
         filter.kinds(&kinds);
+        filter.sort(ask.sort);
+        if ask.sort == Sort::Events {
+            one_period(&ask.range, Period::Month)?;
+        }
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
@@ -88,11 +94,17 @@ pub async fn deletion_compliance(
             None => None,
         };
         let of = format!("{}{}", of_kinds(&kinds), and_relay(relay));
-        let found = targets(r, &frame, &of).await?;
+        let found = targets(r, &frame, &of, ask.sort).await?;
         if let Some(id) = relay.filter(|_| found.is_empty()) {
             frame.is_collected = is_collected(r, id).await?;
         }
-        let key = |t: &Targets| [t.month.into(), t.relay.into(), t.kind.into()];
+        let key = |t: &Targets| {
+            let first = match ask.sort {
+                Sort::Start => t.month.into(),
+                Sort::Events => t.told,
+            };
+            [first, t.relay.into(), t.kind.into()]
+        };
         let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
 
         let mut runs = BTreeMap::new();
@@ -158,9 +170,18 @@ pub(super) fn unknown(q: &Query, periods: &Periods) -> Option<MissingWord> {
 }
 
 /// The rows of the page of `frame` that the condition `of` takes, and one more when others follow.
-async fn targets(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Targets>, ReadError> {
+async fn targets(
+    r: Reads<'_>,
+    frame: &Frame<3>,
+    of: &str,
+    sort: Sort,
+) -> Result<Vec<Targets>, ReadError> {
     let (from, to) = frame.months;
-    let after = after_relay(r, "t.month", "t.kind", frame.key).await?;
+    let (first, order) = match sort {
+        Sort::Start => ("t.month", "t.month"),
+        Sort::Events => ("t.told", "t.told DESC"),
+    };
+    let after = after_relay(r, sort, (first, "t.kind"), frame.key).await?;
     let sql = format!(
         "SELECT t.month AS month, t.relay AS relay, u.url AS url, t.kind AS kind, t.told AS told, t.served AS still_served, \
                 t.announced AS still_announced, t.gone AS removed, t.run AS run, \
@@ -174,7 +195,7 @@ async fn targets(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Targets
                     FROM (SELECT relay, min(ins) AS first FROM bigbrotr.id_checks WHERE claim = 'deleted_target' \
                           GROUP BY relay) AS i \
                     INNER JOIN {ADDRESSES} AS a ON a.id = i.relay GROUP BY a.canonical) AS c ON c.canonical = t.relay \
-         {condition} ORDER BY t.month, u.place, t.kind LIMIT {limit}",
+         {condition} ORDER BY {order}, u.place, t.kind LIMIT {limit}",
         recorded = frame.recorded("month"),
         urls = urls(),
         condition = after.condition,

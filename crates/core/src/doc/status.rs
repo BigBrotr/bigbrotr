@@ -415,8 +415,8 @@ pub struct Traffic {
     pub month_bytes: Option<u64>,
     /// The most bytes of a month: `transfer_per_month`.
     pub cap_bytes: u64,
-    /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
-    pub cap_reached_ms: Option<i64>,
+    /// The cap has no bytes left: until the next month no relay is live and history waits.
+    pub cap_reached: bool,
 }
 
 /// The status row of the census: its last check and the health of the active relays.
@@ -730,6 +730,9 @@ pub struct CollectRelays {
     pub live: u32,
     /// No live socket for the memory or the per-address cap: read by the daily `req` revisit.
     pub beyond_live_budget: u32,
+    // docs/spec/flow.md#live-cap.
+    /// No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.
+    pub beyond_traffic: u32,
     /// The relays that collect connects to now.
     pub connecting: u32,
     /// Of `connecting`: the relays that wait for their first connection since collect started.

@@ -18,7 +18,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::service::{self, Service};
-use bigbrotr_core::time::{Date, age};
+use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
@@ -457,10 +457,20 @@ fn judged(
                 fix: vec![Service::Migrate.log()],
             };
         }
+        let mut fix = down_fix(&value);
+        // An `up` that was cut short: beside the role that is down the others are stopped, and a start of that one alone
+        // could take the release before (docs/spec/deploy.md#cut-short).
+        let ended = |r: &RoleRow| r.stopped || (r.life() == Life::Down && !r.alive);
+        let gone = |s: &Service| lives.iter().any(|r| r.role == s.name() && ended(r));
+        let gone: Vec<Service> = Service::ALL.into_iter().filter(gone).collect();
+        if gone.len() == lives.len() {
+            fix.retain(|f| service::only_reads(f));
+            fix.insert(0, service::start(&gone));
+        }
         return Verdict {
             state: VerdictState::Fail,
             reason: Some(ROLE_DOWN.to_owned()),
-            fix: down_fix(&value),
+            fix,
             value: Some(value),
         };
     }
@@ -526,16 +536,13 @@ fn judged(
         {
             return first_check();
         }
-        // A person who stopped both starts both.
+        // Each other role that is stopped too: one command starts them all.
         None => {
-            let mut gone = vec![Service::Maintain];
-            let collect = lives.iter().any(collect_stopped);
-            collect.then(|| gone.insert(0, Service::Collect));
-            let value = match collect {
-                true => "collect and maintain do not run",
-                false => "maintain does not run",
-            };
-            (value.to_owned(), service::start(&gone))
+            let stopped = |s: &Service| lives.iter().any(|r| r.stopped && r.role == s.name());
+            let gone = Service::ALL.into_iter();
+            let gone = gone.filter(|s| *s == Service::Maintain || stopped(s));
+            let gone: Vec<Service> = gone.collect();
+            (do_not_run(&gone), service::start(&gone))
         }
     };
     Verdict {
@@ -543,6 +550,17 @@ fn judged(
         reason: None,
         value: Some(value),
         fix: vec![fix],
+    }
+}
+
+/// `maintain does not run`, `collect, census and maintain do not run`.
+fn do_not_run(services: &[Service]) -> String {
+    let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => {
+            format!("{} and {last} do not run", rest.join(", "))
+        }
+        _ => format!("{} does not run", names.join("")),
     }
 }
 
@@ -1221,9 +1239,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         imported: None,
         // In ClickHouse too.
         prune: None,
-        traffic: limits
-            .transfer_per_month
-            .map(|cap| traffic(transfer, cap, now_ms)),
+        traffic: limits.transfer_per_month.map(|cap| traffic(transfer, cap)),
         lag,
         disk: governor.as_ref().map(|governor| {
             let (guards, tables) = (governor.guards(), governor.tables_bytes);
@@ -1285,23 +1301,12 @@ fn instant(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(unsigned(ms))
 }
 
-/// The bytes of the month of `count` against `cap`, and when they reach it at the mean rate of the month so far
-/// (docs/spec/flow.md#transfer): no instant when the month ends first, and none without a count.
-fn traffic(count: Option<MonthCount>, cap: u64, now_ms: i64) -> Traffic {
-    let used = count.map(|c| c.used);
-    let today = Date::from_days(now_ms.div_euclid(86_400_000));
-    let (from, until) = (today.month_start(), today.next_month());
-    let elapsed = now_ms.saturating_sub(from.start_ms()).max(1);
-    let reached = used.filter(|used| *used > 0).map(|used| {
-        let ms = i128::from(elapsed) * i128::from(cap) / i128::from(used);
-        i128::from(from.start_ms()) + ms
-    });
+/// The bytes of the month of `count` against `cap` (docs/spec/flow.md#transfer).
+fn traffic(count: Option<MonthCount>, cap: u64) -> Traffic {
     Traffic {
-        month_bytes: used,
+        month_bytes: count.map(|c| c.used),
         cap_bytes: cap,
-        cap_reached_ms: reached
-            .filter(|at| *at < i128::from(until.start_ms()))
-            .and_then(|at| i64::try_from(at).ok()),
+        cap_reached: count.is_some_and(|c| c.is_used(cap)),
     }
 }
 

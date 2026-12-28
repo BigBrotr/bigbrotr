@@ -46,7 +46,8 @@ summary
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data <dir>
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
-            to cap it: transfer_per_month in [resources]
+            to cap it: transfer_per_month in [resources]; a low cap has fewer
+            relays live
   memory    7GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
             a backup target needs about 730 GB, then about 44 GB a month

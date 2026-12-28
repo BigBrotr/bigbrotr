@@ -60,11 +60,12 @@ impl Own {
         }
     }
 
-    pub(super) fn limit(&self, limit: u16) -> u16 {
+    /// The rows that the reader asks for, of the `most` that the page has room for (docs/spec/web.md#speed).
+    pub(super) fn limit(&self, most: u16) -> u16 {
         if self.address.has("limit") {
-            self.page.limit
+            self.page.limit.min(most)
         } else {
-            limit
+            most
         }
     }
 
@@ -99,7 +100,7 @@ impl Own {
     }
 
     /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
-    fn newest(&self) -> i64 {
+    pub(super) fn newest(&self) -> i64 {
         let as_of = self.given("as_of").and_then(Date::parse_day);
         as_of.map_or(self.today - 1, Date::days)
     }
@@ -267,7 +268,7 @@ impl Own {
 }
 
 /// `month` and the range of it alone.
-fn of_one(month: &str) -> Option<(String, Range)> {
+pub(super) fn of_one(month: &str) -> Option<(String, Range)> {
     let when = When::parse(month).ok()?;
     let range = Range {
         since: Since::At(when),

@@ -133,8 +133,9 @@ async fn day_quota_counts_socket_bytes() {
     let (t, cut) = transfer(&db).await;
     assert_eq!(cut.credit, 0, "{cut:?}");
     assert!(
-        cut.reason
-            .contains("day quota of transfer_per_month used, credit 0 until 00:00 UTC"),
+        cut.reason.contains(
+            "history used what transfer_per_month has given it so far, credit 0 until its next part"
+        ),
         "{}",
         cut.reason
     );
