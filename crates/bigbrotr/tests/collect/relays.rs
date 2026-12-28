@@ -21,10 +21,11 @@ async fn live_rows(db: &TempDb) -> Vec<(String, i64, i64)> {
 // that `relay add` puts there gets its live socket, one that turns `dormant` loses its socket at the next read and its
 // open session ends `interrupted`, one that turns `active` again gets a new live session, whose first request asks the
 // time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well; after
-// `relay unblock` it is active again and collect connects to it at its next read (`relay::unblock_goes_back`). Source
-// of truth: docs/spec/collect.md#relays (the read of every 30 s) and #live ("Recovery after a gap"); the live
-// subscriptions and the requests that the replay relay counted, and `sessions FINAL` by SQL. Race: the relay turns
-// `dormant` while its live session runs.
+// `relay unblock` it is active again and collect connects to it at its next read (`relay::unblock_goes_back`). The
+// connections that it may open follow the relays, from none on the empty registry on, not the seed list of its start, and
+// `status collect` says them (#2955). Source of truth: docs/spec/collect.md#relays (the read of every 30 s) and #live
+// ("Recovery after a gap"), docs/spec/flow.md#sizes-follow; the live subscriptions and the requests that the replay relay
+// counted, and `sessions FINAL` by SQL. Race: the relay turns `dormant` while its live session runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn registry_change() {
     let db = TempDb::new().await;
@@ -43,17 +44,32 @@ async fn registry_change() {
     .await;
     assert_eq!(net.counters(0).upgrades.len(), 0);
 
-    let cli = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
             .args(args)
             .envs(env.iter().map(|(k, v)| (*k, v)))
             .output()
-            .unwrap();
+            .unwrap()
+    };
+    let cli = |args: &[&str]| {
+        let out = run(args);
         let said = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
     };
+    // No row says a number before the first tick of collect.
+    let open = |want: &'static str| {
+        let run = &run;
+        move || async move {
+            let said = String::from_utf8(run(&["status", "collect"]).stdout).unwrap();
+            said.lines().any(|l| l.starts_with(want))
+        }
+    };
+    let none = "open\t0 of 0 connections for live\t0 of 0 for history";
+    wait_until("no connection for no relay", &c, open(none)).await;
     cli(&["relay", "add", &listed[0]]);
     live_open(&db, &c, 1).await;
+    let one = "open\t1 of 1 connections for live\t";
+    wait_until("one connection for one relay", &c, open(one)).await;
 
     let state = |to: &'static str| {
         let db = &db;

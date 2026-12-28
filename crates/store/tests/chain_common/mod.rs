@@ -14,7 +14,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_store::chain::{Inputs, Item};
+use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -547,7 +547,7 @@ impl Run {
         let metrics = bigbrotr_store::metrics::register(&mut registry);
         let w = w.with_metrics(metrics).with_inputs(Inputs {
             hot,
-            cold_quota,
+            cold_quota: Quota::new(cold_quota),
             clock: Arc::new(clock.clone()),
         });
         let cold = w.cold();

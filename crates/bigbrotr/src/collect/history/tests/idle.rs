@@ -246,10 +246,11 @@ async fn a_probe_goes_before_the_next_range() {
     let net = served_by(2, ReplayClass::Paged).await;
     let (mut runner, mut reports, relays, clock) = runner_of(&db, &net, Class::Paged).await;
     let [old, new] = [relays[0], relays[1]];
-    runner.setup.sockets = Sockets {
+    runner.parts.follow = Sockets {
         live: 1_000,
         history: 1,
-    };
+    }
+    .follow();
     runner.step().await;
     assert!(runner.runs.len() == 1 && runner.runs.values().all(|r| r.relay == old));
     // The relay is due for a probe, as one with no class is.

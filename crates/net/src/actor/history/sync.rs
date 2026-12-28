@@ -1268,6 +1268,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(room) => room,
             Err(status) => return Reconciled::End(status),
         };
+        let kept = kept.min(room.ids());
         // A frame goes out as hex: two bytes for each of its own.
         let frame = self.frame_limit.min(self.ctx.message_room() / 2);
         let Ok(mut client) = Client::new(p.w, local.clone(), frame, kept) else {

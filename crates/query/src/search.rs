@@ -162,6 +162,16 @@ pub(crate) struct BuiltPart {
     pub(crate) progress: u8,
 }
 
+/// What a search of the words of the events can do now.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchNow {
+    pub surface: SearchSurface,
+    /// Whether it can read a month now.
+    pub reads: bool,
+    /// The share of the index that is built, 0 to 100; only while it is being built.
+    pub progress: Option<u8>,
+}
+
 impl Query {
     /// The part of the range of `f` that a search can read now, when the index lacks months of it; `None`: all of it. A row of
     /// a month that is not built does not hold its words yet, so neither can a list of ids be read there.
@@ -201,12 +211,18 @@ impl Query {
         }
     }
 
-    /// The state of the search of the words of the events, and whether it can read a month now.
-    pub async fn search_state(&self) -> Result<(SearchSurface, bool), ReadError> {
+    /// `Disabled` also before the first tick of maintain.
+    pub async fn search_state(&self) -> Result<SearchNow, ReadError> {
         let index = self.text_index().await?;
-        Ok(index.map_or((SearchSurface::Disabled, false), |index| {
-            let reads = index.state == SearchSurface::Ready || index.from.is_some();
-            (index.state, reads)
+        let off = SearchNow {
+            surface: SearchSurface::Disabled,
+            reads: false,
+            progress: None,
+        };
+        Ok(index.map_or(off, |index| SearchNow {
+            surface: index.state,
+            reads: index.state == SearchSurface::Ready || index.from.is_some(),
+            progress: (index.state == SearchSurface::Building).then_some(index.progress),
         }))
     }
 

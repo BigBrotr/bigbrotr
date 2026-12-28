@@ -9,6 +9,7 @@ use bigbrotr_core::{EventId, PubKey};
 
 use crate::common::{Answer, get, send};
 use crate::first_day::{first_hour, serve};
+use crate::links::out_of_place;
 use crate::markup::{said, tags};
 use crate::recorded::{self, AUTHOR};
 
@@ -114,6 +115,8 @@ async fn no_secret_in_a_url() {
         format!("my key is nsec1{key} ok"),
         format!("https://client.example/nsec1{key}"),
         format!("nsec {hex}"),
+        format!("nsec 1 {} {}", &key[..29], &key[29..]),
+        format!("private key: {hex}"),
         format!("ncryptsec1{key}"),
         format!("bunker://{hex}?relay=wss://r1.example&secret=abcdef"),
     ];
@@ -184,4 +187,19 @@ async fn refused_filter_keeps_the_form() {
     assert_eq!(value("f-#t"), Some("nostr"));
     let form = page.iter().find(|t| t.is("filters")).unwrap();
     assert_eq!(form.get("open"), Some(""));
+
+    // each field alone can be read, and the two together cannot
+    let sent = "search=two+words&sort=arrived_ms";
+    let to = send(addr, "POST", "/events", &[FORM], sent).await;
+    let answer = get(addr, to.header("location").unwrap()).await;
+    assert_eq!(answer.status, 400, "{}", answer.text());
+    let page = tags(answer.text());
+    assert!(out_of_place(&page).is_none(), "{:?}", out_of_place(&page));
+    let field = page.iter().find(|t| t.get("id") == Some("f-search"));
+    assert_eq!(field.unwrap().get("value"), Some("two words"));
+    assert!(
+        said(&page).contains("a search is in the order of"),
+        "{}",
+        said(&page)
+    );
 }
