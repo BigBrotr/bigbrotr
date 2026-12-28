@@ -1,7 +1,11 @@
 //! The windows that the operator asks with `relay sync` through the role (docs/spec/collect.md#relay-sync). The rows of
 //! `job` and `sessions` are read with SQL of this file.
 
-use super::asks::{steps_on, write_class};
+use bigbrotr_net::socks::Proxy;
+
+use super::asks::{
+    covered_by, next_report, runner_alone, runner_over, steps_on, whole_step, write_class,
+};
 use super::relays::set_state;
 use super::*;
 
@@ -239,4 +243,153 @@ async fn stop_runs_again() {
     assert_eq!(all_end(&mut role, &db, &[id]).await, ["done"]);
     role.stop().await;
     assert_eq!(sighted(&db, relay).await, hex_ids(&synthetic_at(5, OCT_15)));
+}
+
+/// A runner with one relay behind a proxy that is down, the row of its window 2023-11, and the end of the first session of
+/// that row, which got nothing.
+async fn cut_by_us(db: &TempDb, class: Class) -> (Runner, i64, SessionEnd) {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let url = canonical(&format!("ws://{}d.onion:{port}", "c".repeat(55))).unwrap();
+    let relay = db.store().relay_id(&url, "operator").await.unwrap();
+    let proxy = Proxy::parse(&format!("socks5h://127.0.0.1:{port}")).unwrap();
+    let guard = Guard::default().with_tor(proxy);
+    let (mut runner, mut reports) = runner_over(db, &[(relay, url)], None, guard, None).await;
+    runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
+    runner.parts.credit.set(64 << 20);
+    let id = queue(db, relay, (NOV_1, DEC_1)).await;
+    runner.syncs().await;
+    let window = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    let method = match class {
+        Class::Nip77 => Method::Neg,
+        _ => Method::Req,
+    };
+    let asks = read_actors(&runner.parts.actors)[&relay].asks();
+    let local = (class == Class::Nip77).then(|| (Vec::new(), asks));
+    let (of, charge) = ((class, class, Part::Sync(id)), Charge::default());
+    assert!(
+        runner
+            .launch(relay, (window, window), of, local, charge, None)
+            .await
+    );
+    let end = loop {
+        if let Report::SessionEnd(e) = next_report(&mut reports).await
+            && (e.relay, e.method) == (relay, method)
+        {
+            break e;
+        }
+    };
+    assert_eq!(
+        (end.status, end.window.is_empty()),
+        (Status::Interrupted, true)
+    );
+    (runner, id, end)
+}
+
+// Property: a session that a fault of this installation cut leaves the row of its window `running`, whether it had covered
+// a part of the window or nothing; what it covered is not asked again. Source of truth: docs/spec/collect.md#relay-sync,
+// "Its end": a fault of this installation does not end the row, and the next session goes on below what is covered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fault_of_this_installation_ends_no_row() {
+    let db = TempDb::new().await;
+    for covered_from in [DEC_1, DEC_1 - 5 * 86_400] {
+        let (mut runner, id, mut end) = cut_by_us(&db, Class::Paged).await;
+        let relay = end.relay;
+        assert!(runner.own_fault(relay));
+        end.asked = true;
+        end.window = Window {
+            t_from: covered_from,
+            t_to: DEC_1,
+        };
+        runner.ended(end, false).await;
+        assert_eq!(state(&db, id).await, "running", "{covered_from}");
+        let left = Window {
+            t_from: NOV_1,
+            t_to: covered_from,
+        };
+        assert_eq!(runner.syncs.turns(), [(relay, (id, left))].into());
+        runner.syncs.fail(|_| true);
+        runner.end_syncs().await;
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}
+
+// Property: a window that the operator asked is no audit pass of its months: only an audit writes what a relay lost, so a
+// month that is asked again each week would never be audited. Source of truth: docs/spec/collect.md#audit-schedule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_of_the_operator_is_no_audit() {
+    let db = TempDb::new().await;
+    let (mut runner, id, mut end) = cut_by_us(&db, Class::Nip77).await;
+    let relay = end.relay;
+    runner.audits = Some(AuditPlan {
+        of_relay: HashMap::new(),
+        pruned: HashSet::new(),
+        read: START_S,
+    });
+    end.status = Status::Ok;
+    end.window = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    runner.ended(end, false).await;
+    assert_eq!(state(&db, id).await, "done");
+    let plan = runner.audits.take().unwrap();
+    assert!(!plan.of_relay.contains_key(&relay));
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
+// Property: a relay whose revisit of the recent window is due gets it before the window that the operator asks: a row can
+// take days, and a later revisit asks the last 48 h alone, so on a relay with no live socket nobody would read what came
+// before. Then comes the window. Source of truth: docs/spec/collect.md#hourly-window and #relay-sync; the history of two
+// days ago, from which the next revisit is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_recent_window_comes_first() {
+    let db = TempDb::new().await;
+    let net = net(vec![nip77()]).await;
+    let (mut runner, mut reports, relays) = runner_alone(&db, &net, Some(NOV_1)).await;
+    let relay = relays[0];
+    write_class(&db, relay, Class::Nip77).await;
+    let walked = START_S - 2 * 86_400;
+    covered_by(
+        &db,
+        1,
+        relay,
+        &[(NOV_1, walked)],
+        (walked, SessionMethod::Req),
+    )
+    .await;
+    let id = queue(&db, relay, (OCT_1, NOV_1)).await;
+    runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+    runner.parts.credit.set(64 << 20);
+    let runs = |runner: &Runner| -> Vec<_> {
+        let runs = runner.runs.values();
+        runs.map(|r| (r.revisit.is_some(), r.part)).collect()
+    };
+    whole_step(&mut runner).await;
+    if runner.runs.is_empty() {
+        whole_step(&mut runner).await;
+    }
+    assert_eq!(runs(&runner), [(true, Part::Every)]);
+    let end = loop {
+        if let Report::SessionEnd(e) = next_report(&mut reports).await
+            && e.method == Method::Neg
+        {
+            break e;
+        }
+    };
+    runner.ended(end, false).await;
+    whole_step(&mut runner).await;
+    assert_eq!(runs(&runner), [(false, Part::Sync(id))]);
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
 }

@@ -292,6 +292,7 @@ fn dry_run(url: &RelayUrl, window: Window, global: &Global, out: &Out) -> Result
         };
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
         let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
+        let store = store.ending_dropped_reads();
         let known = match known(&budget, url).await.map_err(Fail::Store)? {
             Ok(known) => known,
             Err(failure) => return Ok(Err(failure)),
@@ -484,7 +485,6 @@ impl Compare<'_> {
             )
             .await?;
             self.plan.local_ms = self.plan.local_ms.saturating_add(ms(first));
-            self.plan.local = self.plan.local.saturating_add(of(set.ids.len()));
             let part = Window {
                 t_from: left.t_from.max(set.from),
                 ..left
@@ -502,7 +502,12 @@ impl Compare<'_> {
             if end.status != Status::Ok {
                 return Ok(Err(Some(end.status)));
             }
-            left.t_to = part.t_from;
+            // `ok` stops above an hour that the relay refuses for its size: the next session begins there and says so.
+            let below = end.window.t_from.max(part.t_from);
+            if end.window.is_empty() || below >= left.t_to {
+                return Ok(Err(Some(Status::Interrupted)));
+            }
+            left.t_to = below;
         }
         self.plan.sums();
         Ok(Ok(()))
@@ -571,6 +576,7 @@ impl SyncPlan {
     fn sums(&mut self) {
         let sum = |of: fn(&SyncWindow) -> u64| self.windows.iter().map(of).sum();
         let (remote, need, known) = (sum(|w| w.remote), sum(|w| w.need), sum(|w| w.known));
+        self.local = sum(|w| w.local);
         let (to_ask, have) = (sum(|w| w.to_ask), sum(|w| w.have));
         (self.remote, self.need, self.known) = (remote, need, known);
         (self.to_ask, self.have) = (to_ask, have);

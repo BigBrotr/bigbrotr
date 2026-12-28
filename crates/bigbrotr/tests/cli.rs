@@ -2879,7 +2879,7 @@ async fn long_commands_say_stop() {
     }
 
     db.postgres()
-        .batch_execute("BEGIN; LOCK TABLE epoch_journal IN ACCESS EXCLUSIVE MODE")
+        .batch_execute("BEGIN; LOCK TABLE collect_stop IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));

@@ -411,7 +411,7 @@ impl Store {
                    toUnixTimestamp(max(started)) \
                  FROM sessions FINAL \
                  WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
-                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) AND NOT {PRESENT} \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) AND NOT {PRESENT} AND NOT {SYNC} \
                  GROUP BY relay, bottom"
             ))
             .bind(bottoms)

@@ -2102,6 +2102,8 @@ async fn audits_apart() {
         },
         // It compared three kinds.
         row(13, 5, "neg", r#"{"present":true}"#, october, 4, "ok"),
+        // A window that the operator asked.
+        row(14, 6, "neg", r#"{"sync":true}"#, october, 4, "ok"),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -2135,7 +2137,7 @@ async fn audits_apart() {
         Some(hour(11))
     );
     assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
-    assert_eq!(collect.last_ok(RelayId(6), hour(0)).await.unwrap(), None);
+    assert_eq!(collect.last_ok(RelayId(7), hour(0)).await.unwrap(), None);
 }
 
 // Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the

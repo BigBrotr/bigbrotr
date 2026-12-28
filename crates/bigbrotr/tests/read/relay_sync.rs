@@ -201,6 +201,52 @@ async fn dry_run_writes_nothing() {
     }
 }
 
+// relay_sync::a_full_hour_gives_no_plan. Property: a relay that compares at most ten ids has 20 in one hour of the window and
+// a few in the hours above it. Only the hours above are compared, so there is no plan: exit 1, and the refusal is of the size.
+// Source of truth: docs/spec/collect.md#nip77 ("Windows": refused at 1 h) and #relay-sync; the events of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_hour_gives_no_plan() {
+    let note = |at: u64| signed(&keys()[0], at, Kind(1), Vec::new(), format!("at {at}"));
+    let hour = (0..20).map(|n| NOV + 7_200 + n * 60);
+    let above = (0..5).map(|n| NOV + 18 * 3_600 + n * 60);
+    let db = record::database().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: hour.chain(above).map(note).collect(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![bigbrotr_replay::Class::Nip77(Nip77 {
+                max_sync: 10,
+                ..Nip77::default()
+            })],
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let url = canonical(&urls(&net)[0]).unwrap().to_string();
+    record::registry(&db, &[R::active(1, &url, 1, "up")], 0).await;
+    classed(&db, 1, Class::Nip77).await;
+    let mut env = env(&db, &config(&db, "sync-hour", &[&url], None)).await;
+    env.push(("BB_TEST_HOSTS", hosts(&urls(&net))));
+    let day = [
+        &url,
+        "--since",
+        "2023-11-01",
+        "--until",
+        "2023-11-01",
+        "--dry-run",
+    ];
+    let doc = sync(&day, &env, 1).await;
+    let title = doc["title"].as_str().unwrap();
+    assert!(
+        title.contains("does not compare a set of this size"),
+        "{doc}"
+    );
+}
+
 // relay_sync::errors. Property: a relay that the registry does not hold exits 4; a window that does not end in the past,
 // a relay that is not active or that serves no history, and a plan on a relay of class `paged`, exit 2; a plan while the
 // host of the relay is paused exits 1 with the time. None of them writes a row. A window that can be asked is one row,

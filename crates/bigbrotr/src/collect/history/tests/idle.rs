@@ -6,6 +6,8 @@ use super::*;
 const HOUR: Duration = Duration::from_secs(3_600);
 /// 2023-05-01.
 const MAY_1: u64 = 1_682_899_200;
+/// The steps of the plan of a day, and one more.
+const DAY: u64 = 86_400 / STEP_S + 1;
 
 // plan::no_idle_while_work. Property: a relay whose session ended goes on at once, not at the next step: with a step only
 // every hour a paged and a NIP-77 relay give the seven months from 2023-05 to the start, each in sessions of its own
@@ -131,18 +133,57 @@ async fn a_refusal_gives_no_session() {
     assert!(of(gives).any(|(_, plan)| *plan > 2), "{opened:?}");
     role.stop().await;
     for (relay, _) in &relays[1..] {
-        assert_eq!(of(*relay).count(), 1, "{opened:?}");
-        let ends: Vec<String> = db
-            .clickhouse()
-            .query(
-                "SELECT toString(status) FROM sessions FINAL WHERE relay = ? AND method != 'live'",
-            )
-            .bind(relay.0)
-            .fetch_all()
-            .await
-            .unwrap();
+        let ends = ends_of_history(&db, *relay).await;
         assert_eq!(ends, ["refused_auth"], "{relay:?}");
     }
+}
+
+/// How the sessions of the history of `relay` ended, in order of id. Its revisits are none of them: on a slow host the plan
+/// takes the steps of an hour, and the hourly one of a NIP-77 relay is due.
+async fn ends_of_history(db: &TempDb, relay: RelayId) -> Vec<String> {
+    let sql = "SELECT toString(status) FROM sessions FINAL WHERE relay = ? AND method != 'live' \
+               AND NOT JSONExtractBool(filter, 'revisit') ORDER BY id";
+    let ends = db.clickhouse().query(sql).bind(relay.0).fetch_all().await;
+    ends.unwrap()
+}
+
+// Property: a relay of class `nip77` that takes a NIP-77 session only behind a login from now on, and still serves every
+// `REQ`, gives its history by pages before the week of its last probe is over: one session ends `refused_auth`, and a new probe finds the class
+// `paged`. Source of truth: `AuthNeg` of the replay relay; the windows of `sessions FINAL`; docs/spec/collect.md#auth.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_closes_nip77_alone_is_probed() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: one_a_month(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AuthNeg],
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let mut role = Role::start_with(&db, &relays, OCT_1, super::audit::on_the_plan()).await;
+    role.until("the session that asks for a login", || async {
+        let rows = super::asks::rows(&db, relay).await;
+        rows.iter().any(|r| r.1 == "refused_auth")
+    })
+    .await;
+    // A day of the plan.
+    role.skip(DAY);
+    role.until("the two months by pages", || async {
+        let w = written(&db).await;
+        w.get(&relay.0).is_some_and(|w| holds(w, OCT_1, DEC_1))
+    })
+    .await;
+    assert!(role.steps() < 6 * DAY, "{}", role.steps());
+    role.stop().await;
+    let ends = ends_of_history(&db, relay).await;
+    let refused = ends.iter().filter(|s| *s == "refused_auth").count();
+    assert_eq!((ends[0].as_str(), refused), ("refused_auth", 1), "{ends:?}");
 }
 
 /// The one relay of `net` and the runner of `runner_alone` as in the role, on a plan clock of the test at `START_S`, with

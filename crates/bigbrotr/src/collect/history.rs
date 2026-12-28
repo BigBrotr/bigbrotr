@@ -128,6 +128,9 @@ const KNOWN_READS: u64 = 32;
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
+/// A relay of class `nip77` that asked for a login since its last probe is probed again this long after that probe
+/// (docs/spec/collect.md#class; start value).
+const LOGIN_AGAIN: Duration = Duration::from_secs(86_400);
 /// A relay that did not serve too many of the ids that it listed is asked again after this long, the first time
 /// (docs/spec/collect.md#nip77, "Unserved ids"; start value).
 const UNSERVED_WAIT: Duration = Duration::from_secs(3_600);
@@ -391,6 +394,8 @@ pub(super) struct Runner {
     ladder: Ladder,
     ranges: Ranges,
     neg_errors: HashMap<RelayId, u32>,
+    /// The relays of class `nip77` that asked for a login since their last probe, at the last plan.
+    logins: HashSet<RelayId>,
     /// The relays whose class holds for this run (`probes`).
     classed: HashSet<RelayId>,
     probing: HashSet<RelayId>,
@@ -477,6 +482,7 @@ impl Runner {
             refetch: Refetch::default(),
             ladder: Ladder::default(),
             neg_errors: HashMap::new(),
+            logins: HashSet::new(),
             classed: HashSet::new(),
             probing: HashSet::new(),
             unprobed: BTreeSet::new(),
@@ -1331,9 +1337,11 @@ impl Runner {
         self.unprobed.clear();
         for relay in relays {
             let p = probes.get(&relay);
-            let old = p
-                .and_then(|p| p.probe.probed_at)
-                .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= probe::AGAIN));
+            let probed_at = p.and_then(|p| p.probe.probed_at);
+            let since = |d| probed_at.is_none_or(|at| now.duration_since(at).is_ok_and(|s| s >= d));
+            let old = since(probe::AGAIN);
+            // It can still serve pages, or have closed all of its history: the probe finds which.
+            let closed = self.logins.contains(&relay) && since(LOGIN_AGAIN);
             let class = p.and_then(|p| p.probe.class);
             // A class that says that the relay gives no history can come from a run with no key, or from before the
             // relay let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
@@ -1344,6 +1352,7 @@ impl Runner {
             }
             let due = class.is_none()
                 || old
+                || closed
                 || unasked
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
             if due && !self.probing.contains(&relay) {
@@ -1534,6 +1543,7 @@ impl Runner {
         // connection, in the wait of the ladder, or probed.
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
+        let mut logins = HashSet::new();
         if let Some(coverage) = &mut self.coverage {
             self.served = coverage.served(now);
         }
@@ -1566,6 +1576,13 @@ impl Runner {
                 .map(|c| c.of(relay, sent))
                 .unwrap_or_default();
             let probed_at = p.probe.probed_at.map(unix_ms);
+            if class == Class::Nip77
+                && (of.refused.iter()).any(|r| {
+                    r.status == Status::RefusedAuth && probed_at.is_none_or(|at| r.started_ms >= at)
+                })
+            {
+                logins.insert(relay);
+            }
             relays.push(plan::Relay {
                 id: relay,
                 class,
@@ -1584,6 +1601,7 @@ impl Runner {
                 sync: syncs.get(&relay).copied(),
             });
         }
+        self.logins = logins;
         let (relays, live): (Vec<_>, Vec<_>) =
             relays.into_iter().partition(|r| r.class != Class::Live);
         let mut inputs = Inputs {
@@ -1881,8 +1899,6 @@ impl Runner {
             .iter()
             .chain(live)
             .filter(|r| asked.contains(&r.id) && !runs.contains(&r.id))
-            // The window of the operator comes first.
-            .filter(|r| r.sync.is_none())
             // The reference of its endpoint walks its history, and its recent window too.
             .filter(|r| r.walks_history)
             .filter(|r| r.class == Class::Nip77 || !r.broad_filters)
@@ -1913,8 +1929,9 @@ impl Runner {
                 if let Some(window) = recent {
                     return Some((r, window, false));
                 }
-                // Where its pass goes on depends on whether the rows of its last audit are read.
-                if self.closing.values().any(|c| c.end.relay == r.id) {
+                // The window of the operator comes before an audit. Where the pass goes on depends on whether the rows of the
+                // last audit are read.
+                if r.sync.is_some() || self.closing.values().any(|c| c.end.relay == r.id) {
                     return None;
                 }
                 let plan = audits.as_mut().filter(|_| r.class == Class::Nip77)?;
@@ -2329,9 +2346,9 @@ impl Runner {
         } else {
             e.status
         };
-        // A fault of this installation left the window with no answer: it is asked again as soon as that is over.
-        let unanswered =
-            !covered && status == Status::Interrupted && (unread || self.own_fault(run.relay));
+        // A fault of this installation cut the session: what it left with no answer is asked again as soon as that is over.
+        let by_us = status == Status::Interrupted && (unread || self.own_fault(run.relay));
+        let unanswered = by_us && !covered;
         if let Some(mut revisit) = run.revisit.clone() {
             if let Some(host) = &revisit.walks {
                 self.walks.takes(host, revisit.at, e.pages);
@@ -2376,7 +2393,7 @@ impl Runner {
             let by_pages = status == Status::RefusedSize
                 && run.class == Class::Nip77
                 && probe.is_some_and(|p| p.broad_filters_refused != Some(true));
-            let ours = run.stopped || unanswered || unproved || !asked;
+            let ours = run.stopped || by_us || unproved || !asked;
             let again = ours || of_length || by_pages;
             let covered = written;
             let came = Came {
@@ -2387,7 +2404,8 @@ impl Runner {
             self.syncs.came(id, came);
             self.end_syncs().await;
         }
-        if history && run.part != Part::Present && e.method == Method::Neg {
+        // A window of the operator is no pass: only an audit writes what the relay lost, and history asks no month twice.
+        if run.part == Part::Every && history && e.method == Method::Neg {
             let started = u64::try_from(e.started_ms.div_euclid(1_000)).unwrap_or(0);
             match status {
                 Status::Ok => self.compared(run.relay, written, started),
