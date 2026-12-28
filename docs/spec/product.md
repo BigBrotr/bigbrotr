@@ -316,7 +316,7 @@ Release: v0.3, v0.6, v0.7
 
 | Address | Home | What holds it true |
 |---|---|---|
-| `/` | `docs/guide/landing.md` | it opens with one real event: which relays had it, when, which did not, and for how many nobody knows, from the document that an installation printed (`docs/guide/example/`). Its commands are those of the guide, each command that it names parses, and a picture of a page names its day |
+| `/` | `docs/guide/landing.md` | it opens with what the product is, and beside it one real event: which relays had it, when, which did not, and for how many nobody knows, from the document that an installation printed (`docs/guide/example/`). Its commands are those of the guide, each command that it names parses, and a picture of a page names its day |
 | `/how/`, `/operators/` | `docs/guide/how.md`, `docs/guide/operators.md` | short pages with links to the specification |
 | `/docs/<version>/` | `docs/guide/` and the binary of that version | above. Until a version is released, the documents of `dev` answer at its address too, because the binary names it |
 | `/blog/`, from the first post on | `docs/blog/<date>-<name>.md` | a dated post is history and is never updated. One file is the whole post: the list, the landing page and the feed (`/blog/atom.xml`) take its title and its comment `summary`; its pictures, scripts and results are in `docs/blog/<name>/` and lie beside its page as they are; a Markdown or HTML file there fails the build. While there is no post, there is no `/blog/`, and no page names it |

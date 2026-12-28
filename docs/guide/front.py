@@ -133,7 +133,7 @@ def example(guide_dir):
     for n, says in ((count["served"], "relays gave it"), (count["absent"], "were asked for that time, and did not have it"),
                     (count["unknown"], "nobody knows: not asked for that time, or they refused")):
         out.append("<div><dt>%s</dt><dd>%s</dd></div>" % (format(n, ","), says))
-    out += ["</dl>", "<p>What <code>bigbrotr event %s --relays</code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
+    out += ["</dl>", "<p>What <code>bigbrotr event %s <span>--relays</span></code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
             "</figure>"]
     return "\n".join(out)
 
@@ -167,7 +167,8 @@ def picture(guide_dir, said):
 
 
 def landing(guide_dir, text, found):
-    """docs/guide/landing.md with its parts in their places: the example, a picture, the posts."""
+    """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
+    the example, a picture, the posts."""
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
 
     def part(m):

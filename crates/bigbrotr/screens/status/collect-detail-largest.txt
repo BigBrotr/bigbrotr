@@ -20,7 +20,7 @@ permits   live 10.00 TB     —       —                 ███████�
                                                       of 152 MB
           history 10.00 TB  —       —                 ██████████ 999999999999900
                                                       %
-                                                      of 0.0 MB
+                                                      of 1 B
 admission 10.00 TB          115740  9,999,999,999,999 new 2.1 %
                             d 17 h  events received/s verify busy 20 %
 dedupe    waiting           115740  —                 ██████████ 8589935 %

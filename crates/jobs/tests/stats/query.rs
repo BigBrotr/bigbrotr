@@ -507,9 +507,10 @@ async fn analytics_kept_month() {
         assert_eq!(doc["kept"], json!([]));
     }
     prune_before(&rig, "2026-12").await;
-    for table in &TABLES[..3] {
-        let ran = overlap::run(&rig, table, MONTH, ONE).await.unwrap();
-        assert!(matches!(ran, Run::Kept { .. }), "{table}");
+    // the job runs October too, of which these tables have no row
+    for (table, month) in TABLES[..3].iter().flat_map(|t| [(t, 202_610), (t, MONTH)]) {
+        let ran = overlap::run(&rig, table, month, ONE).await.unwrap();
+        assert!(matches!(ran, Run::Kept { .. }), "{table} {month}");
     }
     for (after, before) in documents().await.into_iter().zip(before) {
         assert_eq!(after["items"], before["items"]);
