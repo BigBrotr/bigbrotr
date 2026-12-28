@@ -7,8 +7,8 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::{
     Against, AnswerRange, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy,
-    Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, Late, Missing,
-    MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
+    Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, LEFT_OUT, Late,
+    Missing, MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period,
     RelaysBucket, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
@@ -402,6 +402,17 @@ fn not_recorded(months: &[String]) -> Option<Fact> {
     })
 }
 
+/// The kinds of the filter that have no row for another reason than that none exists.
+fn not_counted(skipped: &[u16], left_out: &[u16]) -> Vec<Fact> {
+    let of = |kinds: &[u16], state: &str| {
+        let kinds: Vec<String> = kinds.iter().map(|kind| format!("kind {kind}")).collect();
+        let fact = vec![format!("{}: {state}", kinds.join(", "))];
+        (!kinds.is_empty()).then(|| ("missing".into(), fact))
+    };
+    let skipped = of(skipped, MissingWord::NotCollected.label());
+    skipped.into_iter().chain(of(left_out, LEFT_OUT)).collect()
+}
+
 fn not_stored(months: &[NotStored]) -> Option<Fact> {
     let month = |m: &NotStored| {
         let month = inert_line(&m.month);
@@ -444,7 +455,7 @@ impl Answer for StatsEventsDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let mut facts = Vec::new();
+        let mut facts = not_counted(&self.skipped_kinds, &[]);
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.start, None, &i.against))));
         facts
@@ -526,6 +537,7 @@ impl Answer for ReplicationDoc {
             facts.extend(some("events on", bucket.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));
+        facts.extend(not_counted(&self.skipped_kinds, &self.left_out_kinds));
         let items = self.items.iter().flatten();
         let items = items.map(|i| (&*i.month, Some(i.kind), &i.against));
         facts.extend(not_alike(items));
@@ -767,6 +779,7 @@ impl Answer for AuthorVolumeDoc {
             });
             facts.extend(some("by events", bucket.collect()));
         }
+        facts.extend(not_counted(&self.skipped_kinds, &self.left_out_kinds));
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
@@ -912,6 +925,7 @@ impl Answer for StatsDelayDoc {
             facts.extend(some("late", late.collect()));
         }
         facts.extend(not_recorded(&self.not_recorded));
+        facts.extend(not_counted(&self.skipped_kinds, &[]));
         facts
     }
 }
@@ -976,12 +990,12 @@ impl Answer for DeletionsDoc {
     }
 
     fn coverage(&self) -> Vec<Covered> {
-        months(self.coverage.as_deref().unwrap_or_default())
+        months(&self.coverage)
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let n = |n: u64| count(style, n);
-        let mut facts = Vec::new();
+        let mut facts = not_counted(&self.skipped_kinds, &[]);
         if let Some(t) = &self.targets {
             facts.push((
                 "targets".into(),

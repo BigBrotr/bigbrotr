@@ -132,6 +132,8 @@ pub(super) enum Mark {
         y: Px,
         radius: Px,
         class: String,
+        /// Of a value that is counted for a part of its period.
+        is_ring: bool,
     },
     /// The starts of the years over a band. The drawings of a list share them, as they share the pattern of the hatch.
     Years {
@@ -139,8 +141,8 @@ pub(super) enum Mark {
         y0: Px,
         y1: Px,
     },
-    /// The hatches of a drawing that has many, in one group, so that each writes only its place and its title.
-    Hatches(Vec<Hatch>),
+    /// The hatches of a drawing that has many, in one group of a class, so that each writes only its place and its title.
+    Hatches(&'static str, Vec<Hatch>),
     /// Lines or areas in a field of `FIELD` by `FIELD` over the plot.
     Paths {
         y: Px,

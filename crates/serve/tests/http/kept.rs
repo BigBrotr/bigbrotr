@@ -2,27 +2,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_serve::http::{self, App, Pages};
+use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use crate::api::answer;
-use crate::common::{HOUR, access, app, installation, query, start};
+use crate::common::{self, app, start};
 use crate::recorded::{D, id, world};
 
 /// A serve that keeps answers, and looks at the state of the tables for each question.
 async fn keeping(db: &TempDb) -> SocketAddr {
-    let reader = db.reader().await;
-    let core = async || {
-        let core = Box::pin(query(db, &reader)).await;
-        core.keeping(Duration::ZERO)
-    };
-    let installation = installation(&db.postgres_url()).await;
-    let app = App::public(access(), core().await, core().await, installation);
-    start(Arc::new(app.limited(HOUR)), http::api(), Pages::default()).await
+    let app = common::keeping(db, Duration::ZERO).await;
+    start(app, http::api(), Pages::default()).await
 }
 
 /// The document of `target`, without what its read cost and the time of its data.
@@ -43,7 +36,6 @@ async fn document(addr: SocketAddr, target: &str) -> Value {
 async fn equal_questions_are_one_read() {
     let db = world().await;
     let plain = start(app(&db).await, http::api(), Pages::default()).await;
-    let kept = keeping(&db).await;
     let targets = [
         "/v1/stats/events?month=2026-11&by=family&period=month",
         "/v1/stats/summary",
@@ -55,9 +47,14 @@ async fn equal_questions_are_one_read() {
         "/v1/coverage?by=month",
         "/v1/coverage?limit=1",
     ];
+    // two of them read the coverage of one month: each has a memory of its own
+    let mut serves = Vec::new();
+    for _ in targets {
+        serves.push(keeping(&db).await);
+    }
     let mark = "SELECT 'the next serve'";
     let next = async || db.clickhouse().query(mark).execute().await.unwrap();
-    for target in targets {
+    for (target, kept) in targets.into_iter().zip(serves) {
         next().await;
         let one = document(plain, target).await;
         next().await;
@@ -94,6 +91,48 @@ async fn equal_questions_are_one_read() {
         assert!(!plain.is_empty(), "{target}");
         assert_eq!(kept, plain, "{target}");
     }
+}
+
+// Property (`http::questions_share_their_coverage`): three questions about one month, which are three answers, read what says
+// how much of that month the relays gave once, and each has it as a serve that keeps nothing gives it. Source of truth: the
+// statements that ClickHouse logged, those that read the weights of the relays, and the documents of the other serve.
+#[tokio::test]
+async fn questions_share_their_coverage() {
+    let db = world().await;
+    let plain = start(app(&db).await, http::api(), Pages::default()).await;
+    let kept = keeping(&db).await;
+    let targets = [
+        "/v1/stats/events?month=2026-11&by=family&period=month",
+        "/v1/stats/events?month=2026-11&by=kind&period=month",
+        "/v1/stats/events?month=2026-11&by=all&period=month",
+    ];
+    let mark = "SELECT 'the next serve'";
+    for addr in [plain, kept] {
+        db.clickhouse().query(mark).execute().await.unwrap();
+        for target in targets {
+            let doc = document(addr, target).await;
+            assert_eq!(doc["coverage"][0]["month"], "2026-11", "{target}: {doc}");
+            assert_eq!(doc, document(plain, target).await, "{target}");
+        }
+    }
+    let sent: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query_kind = 'Select' AND query NOT LIKE '%query_log%' ORDER BY query_start_time_microseconds",
+            targets.len() * 2 + 2,
+        )
+        .await;
+    let reads: Vec<usize> = sent
+        .split(|sql| sql.starts_with(mark))
+        .skip(1)
+        .map(|sent| {
+            sent.iter()
+                .filter(|sql| sql.contains("weights_from"))
+                .count()
+        })
+        .collect();
+    // each document of the first half was asked twice of the serve that keeps nothing, and those of the second one once
+    assert_eq!(reads, [6, 3 + 1]);
 }
 
 // Property (`http::a_new_state_is_read`): an answer stands while the state of the tables stands, and the first question

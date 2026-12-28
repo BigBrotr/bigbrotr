@@ -113,6 +113,8 @@ pub struct Cited {
     pub line: String,
     /// The address that gives the same numbers later too; `None` for a table that keeps only its last state.
     pub link: Option<String>,
+    /// The recipe that counts them at an earlier day, for such a table.
+    pub recipe: Option<Html>,
 }
 
 impl Cited {

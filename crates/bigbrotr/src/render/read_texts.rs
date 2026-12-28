@@ -390,6 +390,24 @@ fn change_beside_its_number() {
     );
 }
 
+/// The document `name` for a request that has `kinds` beside those of its rows: these are stored at `skip`, and those of
+/// `left_out` are never counted by the question.
+fn with_kinds<D: Serialize + DeserializeOwned>(
+    name: &str,
+    kinds: &str,
+    skipped: &[u16],
+    left_out: &[u16],
+) -> D {
+    changed(name, |doc| {
+        doc["skipped_kinds"] = json!(skipped);
+        if !left_out.is_empty() {
+            doc["left_out_kinds"] = json!(left_out);
+        }
+        let cite = doc["cite"].as_str().unwrap().replace("kinds 1", kinds);
+        doc["cite"] = cite.into();
+    })
+}
+
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.
 pub(crate) fn references() -> Vec<Reference> {
     fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
@@ -622,6 +640,18 @@ pub(crate) fn references() -> Vec<Reference> {
             .replace("2026-10..2026-11", "2026-11, by country")
             .into();
     });
+    let asked = "kinds 1,445,20001";
+    let events: StatsEventsDoc = with_kinds("stats.events", "kinds 1,20001", &[20_001], &[]);
+    let replication: ReplicationDoc = with_kinds("stats.replication", asked, &[20_001], &[445]);
+    let volume: AuthorVolumeDoc = with_kinds("stats.author_volume", asked, &[20_001], &[445]);
+    let delay: StatsDelayDoc = with_kinds("stats.delay", "kinds 1,20001", &[20_001], &[]);
+    let vanish: DeletionsDoc = changed("stats.deletions", |doc| {
+        doc["skipped_kinds"] = json!([62]);
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["kind"] == 5);
+        doc["targets"]["vanish"] = 0.into();
+        doc["marked"]["vanish_requested"] = 0.into();
+    });
     // an installation that runs no census
     let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["next"]) = (Value::Null, Value::Null);
@@ -645,6 +675,36 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/rebuilding",
             "bigbrotr stats replication --since 2026-09 --until 2026-11",
             &rebuilding,
+            page,
+        ),
+        Reference::new(
+            "stats/events-left-out",
+            "bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1,20001",
+            &events,
+            page,
+        ),
+        Reference::new(
+            "stats/replication-left-out",
+            "bigbrotr stats replication --month 2026-11 --kinds 1,445,20001",
+            &replication,
+            page,
+        ),
+        Reference::new(
+            "stats/author-volume-left-out",
+            "bigbrotr stats author-volume --month 2026-11 --kinds 1,445,20001",
+            &volume,
+            page,
+        ),
+        Reference::new(
+            "stats/delay-left-out",
+            "bigbrotr stats delay --month 2026-11 --kinds 1,20001",
+            &delay,
+            page,
+        ),
+        Reference::new(
+            "stats/deletions-left-out",
+            "bigbrotr stats deletions --month 2026-11",
+            &vanish,
             page,
         ),
         Reference::new(

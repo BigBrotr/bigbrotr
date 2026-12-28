@@ -12,14 +12,14 @@
 {%- if shared.1 -%}<g id="yr-{{ shared.0 }}" class="yr">{% for x in at %}<line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}"/>{% endfor %}</g>{%- else -%}<use href="#yr-{{ shared.0 }}" class="yr"/>{%- endif -%}
 {%- when Mark::Rect { x, y, height, class } -%}
 <rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ shared.0 }})"{% endif %}/>
-{%- when Mark::Hatches(hatches) -%}
-<g class="hatchbox" fill="url(#pat-{{ shared.0 }})">
+{%- when Mark::Hatches(class, hatches) -%}
+<g class="{{ class }}" fill="url(#pat-{{ shared.0 }})">
 {%- for hatch in hatches -%}
 <rect {% call across(hatch.x) %}{% endcall %}{% if hatch.y.0 != 0.0 %} y="{{ hatch.y }}"{% endif %} height="{{ hatch.height }}"{% if hatch.title.is_empty() %}/>{% else %}><title>{{ hatch.title }}</title></rect>{% endif %}
 {%- endfor -%}
 </g>
-{%- when Mark::Dot { x, y, radius, class } -%}
-<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><circle r="{{ radius }}" class="mk"/></svg>
+{%- when Mark::Dot { x, y, radius, class, is_ring } -%}
+<svg x="{{ x }}" y="{{ y }}" width="1" height="1" overflow="visible" class="{{ class }}"><circle r="{{ radius }}" class="{% if is_ring %}band-out{% else %}mk{% endif %}"/></svg>
 {%- when Mark::Paths { y, height, paths } -%}
 <svg{% if y.0 != 0.0 %} y="{{ y }}"{% endif %} width="100%" height="{{ height }}" viewBox="0 0 {{ FIELD }} {{ FIELD }}" preserveAspectRatio="none" overflow="visible">{% for path in paths %}<path d="{{ path.d }}" class="{{ path.class }}"{% if path.title.is_empty() %}/>{% else %}><title>{{ path.title }}</title></path>{% endif %}{% endfor %}</svg>
 {%- when Mark::Text(text) -%}

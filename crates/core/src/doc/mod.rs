@@ -141,7 +141,7 @@ pub use stats::{
     DeletionsMeaning, DeletionsThen, EventsMeaning, EventsNumbers, EventsParams, EventsPerPeriod,
     EventsThen, Explanation, Explanations, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Grain,
     Headline, IndexItem, IndexOfStatsLinks, IndexParam, Items, KBand, KeptState, KindGroup,
-    KindMonth, Late, MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage, MonthGroups,
+    KindMonth, LEFT_OUT, Late, MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage, MonthGroups,
     MonthKindCoverage, MonthRow, Moved, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields,
     NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored,
     Now, Number, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupItem, OneGroupMeaning,

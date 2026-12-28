@@ -1,0 +1,10 @@
+$ bigbrotr stats deletions --month 2026-11
+MONTH    KIND  REQUESTS
+2026-11     5   210,388
+
+missing    kind 62: not collected
+targets    301,442 ids of stored events · 18,230 ids not stored
+           52,004 coordinates · 0 vanish requests
+marked     6,120 current events by id · 51,877 by coordinate
+           0 by a vanish request
+complete   to 2026-12-09 · relays covered 1,294 of 1,482 (91 % by events)

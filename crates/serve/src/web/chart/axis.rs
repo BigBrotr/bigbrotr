@@ -13,12 +13,19 @@ pub enum Axis {
     Time { from_ms: i64, step_ms: i64 },
     /// UTC days, from days since 1970-01-01.
     Days { first: i64 },
+    /// Weeks, by their Monday, from days since 1970-01-01.
+    Weeks { first: i64 },
     /// Two weeks each, by its first UTC day, from days since 1970-01-01.
     TwoWeeks { first: i64 },
     /// UTC months, from a year and a month from 1 to 12.
     Months { year: i64, month: i64 },
     /// Named buckets, in order. `log`: each is a multiple of the one before, and the chart says "log scale".
-    Buckets { names: Vec<String>, log: bool },
+    /// `marks`: a bucket and the words over it, as "half by here".
+    Buckets {
+        names: Vec<String>,
+        log: bool,
+        marks: Vec<(usize, &'static str)>,
+    },
 }
 
 /// A tick: its place, its label, a second line, and whether it is the last period.
@@ -48,6 +55,7 @@ impl Axis {
                 fmt::moment(ms, To::Minute)
             }
             Axis::Days { first } => fmt::day(first.saturating_add(step)),
+            Axis::Weeks { first } => fmt::day(first.saturating_add(step.saturating_mul(7))),
             Axis::TwoWeeks { first } => fmt::day(first.saturating_add(step.saturating_mul(14))),
             Axis::Months { year, month } => {
                 let months = year
@@ -75,6 +83,10 @@ impl Axis {
             },
             Axis::Days { first } => fmt::day_short(first.saturating_add(step)),
             // they go over more than a year, so a day with no year would have two meanings
+            Axis::Weeks { first } => {
+                let day = first.saturating_add(step.saturating_mul(7));
+                format!("{} {}", fmt::day_short(day), fmt::civil(day).0)
+            }
             Axis::TwoWeeks { first } => {
                 let (year, month, _) = fmt::civil(first.saturating_add(step.saturating_mul(14)));
                 format!("{} {year}", fmt::month_short(month))
@@ -94,10 +106,27 @@ impl Axis {
         match self {
             Axis::Time { .. } => format!("{} UTC", self.key(k)),
             Axis::Days { first } => fmt::day_said(first.saturating_add(step)),
+            Axis::Weeks { first } => {
+                let day = first.saturating_add(step.saturating_mul(7));
+                format!("week of {}", fmt::day_said(day))
+            }
             Axis::TwoWeeks { .. } => format!("two weeks from {}", self.key(k)),
             Axis::Months { year, month } => fmt::month_said(*year, month.saturating_add(step)),
             Axis::Buckets { .. } => self.key(k),
         }
+    }
+
+    /// The words over some of its buckets.
+    pub(super) fn marks(&self) -> &[(usize, &'static str)] {
+        match self {
+            Axis::Buckets { marks, .. } => marks,
+            _ => &[],
+        }
+    }
+
+    /// Its last period is the newest one. The last bucket is only the largest of them.
+    pub(super) fn has_newest(&self) -> bool {
+        !matches!(self, Axis::Buckets { .. })
     }
 
     /// The word between a value and the short name of its period: "0.98 at 14:00", "7,900 on 9 Dec".
@@ -105,6 +134,7 @@ impl Axis {
         match self {
             Axis::Time { .. } => " at ",
             Axis::Days { .. } => " on ",
+            Axis::Weeks { .. } => " from ",
             Axis::TwoWeeks { .. } | Axis::Months { .. } | Axis::Buckets { .. } => " in ",
         }
     }
@@ -113,6 +143,7 @@ impl Axis {
     pub(super) fn head(&self, period: &str) -> String {
         match self {
             Axis::Buckets { .. } => period.to_owned(),
+            Axis::Weeks { .. } => format!("{period} from (UTC)"),
             _ => format!("{period} (UTC)"),
         }
     }
@@ -124,7 +155,10 @@ impl Axis {
             Axis::Buckets { log: true, .. } => Html::text(&format!("{period}\u{a0}· log scale")),
             Axis::Buckets { .. } => Html::text(period),
             Axis::Time { .. } => Html::text(&self.head(period)),
-            Axis::Days { .. } | Axis::TwoWeeks { .. } | Axis::Months { .. } => Html::default(),
+            Axis::Days { .. }
+            | Axis::Weeks { .. }
+            | Axis::TwoWeeks { .. }
+            | Axis::Months { .. } => Html::default(),
         }
     }
 
@@ -189,12 +223,17 @@ impl Axis {
                     })
                     .collect()
             }
-            Axis::Days { .. } | Axis::TwoWeeks { .. } => {
+            Axis::Days { .. } | Axis::Weeks { .. } | Axis::TwoWeeks { .. } => {
+                // a week has its year beside its day
+                let (room, last) = match self {
+                    Axis::Weeks { .. } => (92.0, 80.0),
+                    _ => (60.0, 40.0),
+                };
                 let every = [1, 7, 14, 28, 56, 112]
                     .into_iter()
-                    .find(|days| index(*days) * step >= 60.0)
+                    .find(|days| index(*days) * step >= room)
                     .unwrap_or(224);
-                and_last(40.0, &|k| k.is_multiple_of(every).then(|| self.short(k)))
+                and_last(last, &|k| k.is_multiple_of(every).then(|| self.short(k)))
             }
             Axis::Months { year, month } => {
                 let of = |k: usize| {

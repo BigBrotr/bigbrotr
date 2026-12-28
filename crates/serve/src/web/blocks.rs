@@ -164,7 +164,7 @@ pub(super) fn failed(of: &str, e: &ReadError) -> Html {
 /// there are some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a></span>{% endif %}
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a>{% if let Some((rows, next)) = rest %}, the first {{ rows }} rows; {% if let Some(next) = next %}<a href="{{ next }}">the next page</a>{% else %}the next page has the others{% endif %}{% endif %}</span>{% endif %}
 {%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
 </div>"#,
     ext = "html"
@@ -176,6 +176,8 @@ pub struct Source {
     pub json: Option<String>,
     /// The page of a list as a file (docs/spec/api.md#res-stats).
     pub csv: Option<String>,
+    /// The rows of the file, where the list goes on, and the page after it, whose address can be too long to stand here.
+    pub rest: Option<(u16, Option<String>)>,
     pub sql: Option<String>,
 }
 
@@ -187,6 +189,7 @@ impl Source {
             as_of: (as_of_ms > 0).then(|| fmt::instant(as_of_ms, To::Minute)),
             json: None,
             csv: None,
+            rest: None,
             sql: None,
         }
     }

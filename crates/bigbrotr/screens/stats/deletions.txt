@@ -7,4 +7,4 @@ targets    301,442 ids of stored events · 18,230 ids not stored
            52,004 coordinates · 39 vanish requests
 marked     6,120 current events by id · 51,877 by coordinate
            1,204 by a vanish request
-complete   to 2026-12-09
+complete   to 2026-12-09 · relays covered 1,294 of 1,482 (91 % by events)

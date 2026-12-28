@@ -1,0 +1,449 @@
+//! `/stats`: every question by its theme, with its answer now, from the one document `bigbrotr.stats/1`
+//! (docs/spec/web.md#stats-index).
+
+use std::collections::BTreeMap;
+
+use askama::Template;
+use bigbrotr_core::doc::{
+    IndexItem, MissingWord, Now, Question as Of, Reference, StatsIndexDoc, Theme, Unit, labels,
+    questions_of_the_build,
+};
+use bigbrotr_core::time::Date;
+use bigbrotr_core::{Level, unix_ms};
+use bigbrotr_query::KindsAsk;
+use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::stats;
+
+use super::count::signed;
+use super::{INDEX, named, said, words};
+use crate::http::Problem;
+use crate::web::blocks::{Source, Title};
+use crate::web::chart::{Axis, Frame, Plot, Series, Tables, Value, sparklines};
+use crate::web::fmt;
+use crate::web::head::{Context, Share, Visit};
+use crate::web::home::{month_before, month_said};
+use crate::web::html::Html;
+use crate::web::page::{Page, Place};
+use crate::web::state;
+
+/// The themes, in the order of the page.
+const THEMES: [Theme; 9] = [
+    Theme::Size,
+    Theme::Keys,
+    Theme::Relays,
+    Theme::Spread,
+    Theme::Speed,
+    Theme::Removal,
+    Theme::Outbox,
+    Theme::Protocol,
+    Theme::Money,
+];
+
+const HOW: [&str; 2] = [
+    "The answer now is that of the last month that has ended, as this installation counted it after its last closed day.",
+    "The small line has the 13 newest months that have ended. A change is on the month before; it has no percent when the two \
+     were read from different parts of the relays.",
+];
+
+/// The pages of a theme that are no question of the list: their path and what they answer.
+fn others(theme: Theme) -> &'static [(&'static str, &'static str, &'static str)] {
+    match theme {
+        Theme::Size => &[("/stats/summary", "", "How did the headline numbers change?")],
+        Theme::Relays => &[("/map", "", "Where do the relays answer from?")],
+        Theme::Outbox => &[(
+            "/events",
+            "?kinds=10002",
+            "Which relays do authors declare?",
+        )],
+        Theme::Protocol => &[("/kinds", "", "Which kinds are in use?")],
+        Theme::Money => &[("/rank", "", "Which keys do the seeds trust?")],
+        Theme::Keys | Theme::Spread | Theme::Speed | Theme::Removal => &[],
+    }
+}
+
+/// One question of the page.
+struct Row {
+    asks: String,
+    href: Option<String>,
+    /// The answer now, or the word in its place.
+    now: Html,
+    /// Why there is none.
+    why: Option<String>,
+    /// The small line of its newest months.
+    line: Option<Html>,
+    change: Html,
+    /// Its own last day, where it is behind the others.
+    complete: Option<String>,
+}
+
+struct Group {
+    token: &'static str,
+    name: &'static str,
+    rows: Vec<Row>,
+}
+
+#[derive(Template)]
+#[template(path = "stats.html")]
+struct Index {
+    page: Page,
+    title: Html,
+    notice: Option<Html>,
+    groups: Vec<Group>,
+}
+
+impl Index {
+    /// `22 questions in 9 themes`.
+    fn count(&self) -> Html {
+        let of = |n: usize, one| {
+            let n = u64::try_from(n).unwrap_or(u64::MAX);
+            format!("{} {}", fmt::count(n), fmt::things(n, one))
+        };
+        let questions = self.groups.iter().map(|group| group.rows.len()).sum();
+        fmt::said(&format!(
+            "{} in {}",
+            of(questions, "question"),
+            of(self.groups.len(), "theme")
+        ))
+    }
+}
+
+/// Why a question has no number.
+struct Silent {
+    word: MissingWord,
+    why: String,
+}
+
+pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, Problem> {
+    let doc = stats::index(visit.query(), visit.budget()).await?;
+    let mut silent: BTreeMap<&str, Silent> = BTreeMap::new();
+    if !doc.missing.0.is_empty() {
+        let here = visit.query().collection().await?;
+        for (path, word) in &doc.missing.0 {
+            // `events` or `events.now`
+            let question = path.split('.').next().unwrap_or(path);
+            let part = if [Of::RelayReach, Of::RelayCensus]
+                .map(Of::word)
+                .contains(&question)
+            {
+                Part::Census
+            } else {
+                Part::Record
+            };
+            let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, question));
+            let why = match at_meta.flatten() {
+                Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
+                None => missing::reason(*word, part, &here).text,
+            };
+            silent.insert(question, Silent { word: *word, why });
+        }
+    }
+    // the document has the requests, which are counted without their tags
+    let deletions = Of::Deletions.word();
+    if let Some(kinds) = at_meta(&visit, deletions) {
+        silent.entry(deletions).or_insert_with(|| Silent {
+            word: MissingWord::NotMeasured,
+            why: format!("{kinds} at the level meta, without the tags that name what to delete"),
+        });
+    }
+    let base = Page {
+        tables,
+        ..visit.page("Statistics")
+    };
+    Ok(page(visit.context(), base, &doc, &silent))
+}
+
+/// The kinds that `question` reads and that are stored without their tags.
+fn at_meta(visit: &Visit, question: &str) -> Option<String> {
+    let needs: &[u16] = match question {
+        "deletions" | "deletion-compliance" => &[5, 62],
+        "zaps" => Reference::Zap.kinds(),
+        "cited" => Reference::Any.kinds(),
+        _ => return None,
+    };
+    let ask = KindsAsk {
+        kinds: needs.to_vec(),
+        ..KindsAsk::default()
+    };
+    let now_ms = unix_ms(std::time::SystemTime::now());
+    let doc = visit.query().kinds(&ask, now_ms).ok()?;
+    let low = doc.items.iter().filter(|item| item.level == Level::Meta);
+    let low: Vec<String> = low.map(|item| item.kind_min.to_string()).collect();
+    match low.as_slice() {
+        [] => None,
+        [one] => Some(format!("kind {one} is stored")),
+        many => Some(format!("kinds {} are stored", many.join(", "))),
+    }
+}
+
+/// The number of a question with the label of its field, and its month.
+fn answer(item: &IndexItem, now: &Now) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"<b>{{ value }}</b> {{ label }}, {{ month }}{% if is_low %}, low coverage{% endif %}"#,
+        ext = "html"
+    )]
+    struct Answer {
+        value: Html,
+        label: String,
+        month: Html,
+        is_low: bool,
+    }
+    // the name of the document in the list of the core
+    let document = format!("stats.{}", item.question.replace('-', "_"));
+    let label = labels(&document).get(&format!("items[].{}", now.field));
+    let label = label.map_or_else(|| now.field.clone(), |label| label.to_lowercase());
+    Html::of(&Answer {
+        value: number(now.unit, now.value.0),
+        label,
+        month: fmt::said(&month_said(now.start.get(..7).unwrap_or(&now.start))),
+        is_low: now.low_coverage == Some(true),
+    })
+}
+
+/// A value of the log in the form of its unit.
+pub(super) fn number(unit: Unit, value: f64) -> Html {
+    match unit {
+        Unit::Share => fmt::share(value),
+        Unit::Bytes => fmt::bytes(fmt::whole(value)),
+        Unit::Events | Unit::EventsOnRelays | Unit::Authors | Unit::Keys | Unit::Relays => {
+            fmt::number(fmt::whole(value))
+        }
+    }
+}
+
+/// A name in the head of a list of numbers of many units, with its own: "Notes on one relay only (%)".
+pub(super) fn with_unit(name: &str, unit: Unit) -> String {
+    let unit = match unit {
+        Unit::Share => "%",
+        Unit::Bytes => "bytes",
+        Unit::Events | Unit::EventsOnRelays => "events",
+        Unit::Authors | Unit::Keys => "keys",
+        Unit::Relays => "relays",
+    };
+    format!("{name} ({unit})")
+}
+
+fn first_of(now: &Now) -> Option<i64> {
+    Some(Date::parse_day(&now.start)?.days())
+}
+
+fn page(
+    context: &Context,
+    base: Page,
+    doc: &StatsIndexDoc,
+    silent: &BTreeMap<&str, Silent>,
+) -> Html {
+    let complete_to = doc
+        .items
+        .iter()
+        .filter_map(|item| item.complete_to.as_deref())
+        .max();
+    // the small lines end with the newest month of all of them
+    let with_line: Vec<(&IndexItem, &Now, i64)> = doc
+        .items
+        .iter()
+        .filter_map(|item| {
+            let now = item.now.as_ref()?;
+            Some((item, now, first_of(now)?))
+        })
+        .collect();
+    let newest = with_line
+        .iter()
+        .map(|(.., at)| *at)
+        .max()
+        .unwrap_or_default();
+    let months_to = |at: i64| {
+        (0..)
+            .take_while(|back| month_before(newest, *back) > at)
+            .count()
+    };
+    let longest = with_line
+        .iter()
+        .map(|(_, now, at)| now.series.len() + months_to(*at));
+    let n = longest.max().unwrap_or(0);
+    let names: Vec<String> = with_line
+        .iter()
+        .map(|(item, now, _)| with_unit(&item.asks, now.unit))
+        .collect();
+    let series: Vec<Series<'_>> = with_line
+        .iter()
+        .zip(&names)
+        .map(|((_, now, at), name)| {
+            let after = months_to(*at);
+            let before = n.saturating_sub(now.series.len() + after);
+            let own = now.series.iter().enumerate().map(|(k, value)| {
+                let is_last = k + 1 == now.series.len();
+                let share = now.unit == Unit::Share;
+                let value = value.map(|v| if share { v.0 * 100.0 } else { v.0 });
+                match value {
+                    None => Value::None("not shown"),
+                    Some(v) if is_last && now.low_coverage == Some(true) => Value::Low(v),
+                    Some(v) => Value::Whole(v),
+                }
+            });
+            let values = std::iter::repeat_n(Value::None("not shown"), before)
+                .chain(own)
+                .chain(std::iter::repeat_n(Value::None("not counted yet"), after));
+            Series {
+                name,
+                values: values.collect(),
+            }
+        })
+        .collect();
+    let back = i64::try_from(n.saturating_sub(1)).unwrap_or_default();
+    let (year, month, _) = fmt::civil(month_before(newest, back));
+    let frame = Frame {
+        id: "months",
+        what: "The answer of each question by month",
+        is_narrow: true,
+    };
+    let plot = Plot {
+        x: Axis::Months { year, month },
+        period: "Month",
+        unit: "",
+    };
+    let lines = sparklines(&frame, &plot, &series);
+    let line_of = |item: &IndexItem| {
+        let at = with_line
+            .iter()
+            .position(|(of, ..)| of.question == item.question);
+        at.and_then(|at| lines.lines.get(at)).cloned()
+    };
+
+    let row = |item: &IndexItem| {
+        let path = format!("{INDEX}/{}", item.question);
+        let href = if item.links.self_.is_some() {
+            context.to(&path, "")
+        } else {
+            // it is a question about one relay: the list leads to each of them
+            context.to("/relays", "")
+        };
+        let silent = silent.get(&*item.question);
+        let change = item.now.as_ref().and_then(|now| {
+            let (_, month, _) = fmt::civil(month_before(first_of(now)?, 1));
+            // the change of a share would read as points
+            let share = (now.unit == Unit::Share).then(|| now.series.iter().rev().nth(1));
+            let share = share.flatten().copied().flatten();
+            Some(match now.coverage_changed {
+                Some(true) => Html::text("read from other relays"),
+                _ if let Some(before) = share => fmt::said(&format!(
+                    "{}: {} %",
+                    fmt::month_name(month),
+                    fmt::percent(before.0)?
+                )),
+                _ => fmt::said(&format!(
+                    "{} on {}",
+                    signed(now.change?),
+                    fmt::month_name(month)
+                )),
+            })
+        });
+        // the number stands for its last two ended months, and neither has an event
+        let is_counted = named(&item.question.replace('-', "_"))
+            .and_then(|of| of.built.as_ref()?.headline)
+            .is_some();
+        let nowhere = if is_counted {
+            "none in the last two months: see its page"
+        } else if href.is_some() {
+            "no single number: see its page"
+        } else {
+            "no single number"
+        };
+        Row {
+            asks: item.asks.clone(),
+            href,
+            now: match (&item.now, silent) {
+                (Some(now), _) => answer(item, now),
+                (None, Some(silent)) => state::unknown(silent.word.label()),
+                (None, None) => Html::text(nowhere),
+            },
+            why: silent
+                .filter(|_| item.now.is_none())
+                .map(|silent| silent.why.clone()),
+            line: line_of(item),
+            change: change.unwrap_or_default(),
+            complete: item
+                .complete_to
+                .as_ref()
+                .filter(|day| Some(day.as_str()) < complete_to)
+                .map(|day| said(day)),
+        }
+    };
+    let groups = THEMES.into_iter().map(|theme| {
+        let (token, name) = words(theme);
+        let own = doc.items.iter().filter(|item| item.theme == theme).map(row);
+        let others = others(theme).iter().filter_map(|(path, rest, asks)| {
+            Some(Row {
+                asks: (*asks).to_owned(),
+                href: Some(context.to(path, rest)?),
+                now: Html::default(),
+                why: None,
+                line: None,
+                change: Html::default(),
+                complete: None,
+            })
+        });
+        Group {
+            token,
+            name,
+            rows: own.chain(others).collect(),
+        }
+    });
+    let groups: Vec<Group> = groups.filter(|group| !group.rows.is_empty()).collect();
+    let as_of_ms = complete_to
+        .and_then(Date::parse_day)
+        .map(|day| (day.days() + 1) * fmt::DAY_MS);
+    let notice = doc.first_count.as_ref().map(|first| {
+        let (text, fix) = (first.when(), None);
+        state::block("The statistics", MissingWord::NotYet, &Reason { text, fix })
+    });
+    let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
+    Html::of(&Index {
+        title: Title {
+            kind: "Statistics".to_owned(),
+            facts: facts.into_iter().collect(),
+            ..Title::default()
+        }
+        .into(),
+        notice,
+        groups,
+        page: Page {
+            place: Some(Place::Statistics),
+            as_of_ms,
+            numbers: vec![lines.numbers],
+            method: HOW.map(fmt::said).into(),
+            sources: vec![Source {
+                json: context.json("/v1/stats".to_owned()),
+                ..Source::new(&["bb.headline_log"], as_of_ms.unwrap_or_default())
+            }],
+            cli: Some("bigbrotr stats".to_owned()),
+            share: Some(Share {
+                path: INDEX.to_owned(),
+                description: format!(
+                    "{} questions about Nostr, each with the answer of one installation.",
+                    questions_of_the_build().count()
+                ),
+            }),
+            ..base
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: each theme has a group on the page, in the order of the specification, so no way to it leads nowhere.
+    // Source of truth: the table of docs/spec/web.md#stats-index.
+    #[test]
+    fn every_theme_has_its_place() {
+        let spec = include_str!("../../../../../docs/spec/web.md");
+        let mut from = 0;
+        for theme in THEMES {
+            let (token, name) = words(theme);
+            let row = format!("| {name} | `{token}` |");
+            let at = spec[from..].find(&row);
+            from += at.unwrap_or_else(|| panic!("{row}, after {from}"));
+        }
+    }
+}
