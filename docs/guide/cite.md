@@ -24,16 +24,18 @@ The line stands under the answer. On a page of the browser it is in the part "Ci
 | `map` | the version of the [relay map](not-known.md#two-names-of-one-relay) |
 | `imports` | the imports whose events are in it |
 | `relays covered` | how much was read: [How many relays could have had it?](coverage.md) |
-| the command | gives the same number again, on the same installation |
+| the command | asks the same installation again; with `--as-of` the number is the same |
 
 **The name.** Give your installation one before you publish a number: `name` under `[identity]` in `bigbrotr.toml`. Without it the
 line has the `npub` alone.
 
 **Asked again later.** With `--as-of` most questions give the number of that day again, for 90 days at least and for the last day of each
 month after that. Some keep only their newest state: `authors`, `author-volume`, `overlap`, `deletion-compliance`,
-`no-holder-left`, `selective-absence`, `relay-reach`, `relay-census`, `one-group` and the ranking. Their line has no `--as-of`. To
-have such a number later, save the document today (`--json`) or
-[count it from the record](sql-recipes.md#active-authors-at-an-earlier-cut).
+`no-holder-left`, `selective-absence`, `relay-reach`, `relay-census`, `one-group`, the ranking, and `replication` with a
+`--count-by` of `held_at_last_audit` or `content_groups`. Their line has no `--as-of`. To have such a number later, save the
+document today (`--json`). Two of them can also be counted from the record: the
+[authors](sql-recipes.md#active-authors-at-an-earlier-cut), and the
+[events that two relays share](sql-recipes.md#events-that-two-relays-share-at-an-earlier-cut).
 
 ## A folder of data
 

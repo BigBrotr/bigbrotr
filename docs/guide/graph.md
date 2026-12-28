@@ -12,7 +12,7 @@ The folder has the follow lists (kind 3), and four tables of the whole installat
 | Table | One row for each |
 |---|---|
 | `follows` | follow of today: `followed`, `follower` |
-| `follow_span` | follow with its time: `t_from`, and `t_to` when it ended |
+| `follow_span` | follow with its time: `t_from`, and `t_to` when it ended. And one for each list, with no `followed`: leave these out of a count |
 | `rank` | key of the newest ranking, with its place, its rank and the counts beside it |
 | `rank_runs` | ranking that was made, with its seeds |
 

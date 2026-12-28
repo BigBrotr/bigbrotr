@@ -234,8 +234,8 @@ fn cells(row: &str) -> String {
 // Property: every recipe whose first line does not say "ClickHouse only" gives the same rows in the same order as `reader`
 // and in DuckDB over the export of the same record, with `:=` for the `=` of a view there; the others name what a folder
 // lacks. The three that no other test runs give the rows of their question: an article with each relay that had it, once
-// for two addresses of one relay; what entered after an insert day and no row of that day; one note in 16 by its id.
-// Source of truth: the events written here.
+// for two addresses of one relay and for two ways in which it gave the copy; what entered after an insert day and no row
+// of that day; one note in 16 by its id. Source of truth: the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn run_on_both_engines() {
     let a = author(1);
@@ -249,12 +249,14 @@ async fn run_on_both_engines() {
         ev(30_023, &a, NOV + 96, id(84))
             .unseen()
             .seen(2, "req", T + 2, D)
+            .seen(2, "live", T + 3, D)
             .seen(1, "req", T + 1, D)
             .seen(3, "req", T, D),
-        // the ids of the sample, and one that is just outside of it
+        // the ids of the sample, one of them stored without its tags, and one that is just outside of it
         ev(1, &a, NOV + 97, hex32(0x0f, 85)).tag(&["t", "nostr"]),
         ev(1, &a, NOV + 98, hex32(0x01, 86)),
         ev(1, &a, NOV + 99, hex32(0x02, 87)),
+        ev(1, &a, NOV + 100, hex32(0x04, 89)).level("meta"),
         ev(7, &a, NOV + 99, hex32(0x03, 88)),
     ]);
     // the keys of recipe 15, one in 16 of all: each signed one group message, and one of them a note too
@@ -295,7 +297,7 @@ async fn run_on_both_engines() {
     let want = BTreeMap::from([
         ("16", rig.read(&direct(&articles)).await),
         ("17", rig.read(&direct(&entered)).await),
-        ("18", vec!["3 0.3333".to_owned()]),
+        ("18", vec!["4 0.3333".to_owned()]),
     ]);
     let twice = want["16"].iter().filter(|row| row.contains(&id(84)));
     assert_eq!(twice.count(), 2, "{want:?}");

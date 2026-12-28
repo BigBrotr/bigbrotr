@@ -142,22 +142,24 @@ ORDER BY keys DESC, kind;
 
 ### The events of a month with their relays
 
-One row for each relay that had an event: what a table of events and relays needs. The join is on `created_at` and `id`
-together, because the record is sorted by them; a join on `id` alone reads everything twice.
+One row for each relay that had an event: what a table of events and relays needs. `bb.sighting` has a row for each way in
+which a relay gave a copy, live and later in the history, so the recipe groups them and takes the first time. The join is on
+`created_at` and `id` together: the copies are sorted by both, and a join on `id` alone reads more.
 
 ```sql
 -- 16. The articles of 2026-11 with each relay that had them
-SELECT e.created_at AS created_at, e.id AS id, e.pubkey AS pubkey, s.relay AS relay, s.first_seen AS first_seen
+SELECT e.created_at AS created_at, e.id AS id, e.pubkey AS pubkey, s.relay AS relay, min(s.first_seen) AS first_seen
 FROM bb.event AS e JOIN bb.sighting AS s ON s.created_at = e.created_at AND s.id = e.id
 WHERE e.kind = 30023 AND e.created_at >= 1793491200 AND e.created_at < 1796083200
   AND s.kind = 30023 AND s.created_at >= 1793491200 AND s.created_at < 1796083200
+GROUP BY e.created_at, e.id, e.pubkey, s.relay
 ORDER BY created_at, id, relay LIMIT 100;
 ```
 
 ### What entered after a day
 
-The events of a month that entered this installation after an insert day, by the day on which they came. With the last day
-that you read in the place of the example, it is what is new for you. `insert_day` is the clock of this host;
+The events of a month that entered this installation after an insert day, by the day on which they came. With the last whole
+day that you read in the place of the example, it is what is new for you. `insert_day` is the clock of this host;
 `created_at` is what the author wrote.
 
 ```sql
@@ -172,11 +174,12 @@ GROUP BY insert_day, kind ORDER BY insert_day, kind;
 
 An id is a hash, so its first characters are random: `id < '1'` is one event in 16, `id < '04'` one in 64, and the same
 events each time. No author, relay or time is preferred, so a share in the sample is a share in the whole, with the error of a
-sample of that size.
+sample of that size. A note at the level `meta` was stored without its tags, so it is in no share.
 
 ```sql
--- 18. A sample of one note in 16 of 2026-11: how many there are, and how many of them have a tag
-SELECT count(*) AS notes, round(avg(CASE WHEN CAST(tags AS VARCHAR) = '[]' THEN 0 ELSE 1 END), 4) AS with_tags
+-- 18. A sample of one note in 16 of 2026-11: how many there are, and the share of them that has a tag
+SELECT count(*) AS notes,
+       round(avg(CASE WHEN level = 'meta' THEN NULL WHEN CAST(tags AS VARCHAR) = '[]' THEN 0 ELSE 1 END), 4) AS with_tags
 FROM bb.event
 WHERE kind = 1 AND created_at >= 1793491200 AND created_at < 1796083200 AND id < '1';
 ```

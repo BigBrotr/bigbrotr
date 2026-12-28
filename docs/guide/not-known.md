@@ -34,8 +34,9 @@ connection, have a delay, and it is as right as the two clocks.
 
 - **Private messages, gift wraps** and some other kinds are given only to their author or receiver. A relay with a million of
   them answers a stranger as if it had none. These *restricted kinds* are in no count of relays, and never `absent`.
-- **Encrypted content** is not stored, unless you ask for it. Who wrote to whom, and when, is in the open part of some of
-  these events, and that is stored.
+- **Private messages and other events that are encrypted whole** are stored without their content, unless you ask for it. Who
+  wrote to whom, and when, is in the open part of some of them, and that is stored. A list can have some encrypted items, as
+  a list of mutes: it is stored as it came, and nobody here can read these items.
 - **A deletion** is a request. The event stays in your record with a mark, and each relay decides for itself. An event that
   is gone from a relay with no request can have been removed, lost or expired: the reason is known only when an event or a rule of the
   relay states it.
@@ -59,8 +60,9 @@ map* that it counts by.
 
 ## Marks on a relay
 
-`violation` means that a relay sent events with a wrong id or signature. `inconsistent` means that two of its answers do not
-agree. Neither says why: a fault, a full disk and a wrong clock look the same from here.
+`violation` means that a relay sent false data: events with a wrong id or signature, or a list with many ids that it then did
+not give. `inconsistent` means that two of its answers do not agree. Neither says why: a fault, a full disk and a wrong clock look
+the same from here.
 
 ## So how do I say it?
 
