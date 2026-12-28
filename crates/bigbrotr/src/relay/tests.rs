@@ -10,11 +10,13 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::time::Time;
+use bigbrotr_core::url::{Network, canonical};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
-use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::coordination::{Askers, Coordination};
 use bigbrotr_store::testkit::TempDb;
 
+use super::NextAsk;
 use super::add::{self, AddItem, AddResult};
 use crate::config;
 use crate::date::Date;
@@ -853,6 +855,26 @@ async fn add_of_an_onion_waits() {
         (row.get(0), row.get(1), row.get(2), row.get(3)),
         ("waiting", 0_i16, HOUR + hold, "tor")
     );
+}
+
+// Property: with both roles on, nothing asks an unblocked relay on Tor while `networks` does not hold `"tor"`, and with it
+// collect asks an active one. Source of truth: docs/spec/config.md, `networks` ("which networks are contacted"), and
+// docs/spec/cli.md#relay (`next`).
+#[test]
+fn unblocked_on_a_network_that_is_off() {
+    let url = canonical(&format!("ws://{}d.onion", "a".repeat(55))).unwrap();
+    let runs = Askers {
+        collect: true,
+        census: true,
+    };
+    let mut config = crate::config::defaults().clone();
+    let next = |config: &_, state| NextAsk::of(&url, state, config, runs);
+    for state in [RelayState::Active, RelayState::Dormant] {
+        assert_eq!(next(&config, state), NextAsk::NetworkOff);
+    }
+    config.networks.push(Network::Tor);
+    assert_eq!(next(&config, RelayState::Active), NextAsk::Collect);
+    assert_eq!(next(&config, RelayState::Dormant), NextAsk::Census);
 }
 
 // Property: the URLs of `relay add` are the arguments, then one URL per line of `--file`: blank lines, lines that start

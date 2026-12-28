@@ -623,7 +623,10 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
         (fmt::number(held.on_one_relay), words.to_owned())
     });
     let elsewhere = held.filter(|held| held.declared > 0).map(|held| {
-        let words = "of them on no relay that it declared";
+        let words = match held.on_no_declared {
+            1 => "event on no relay that it declared",
+            _ => "events on no relay that it declared",
+        };
         (fmt::number(held.on_no_declared), words.to_owned())
     });
     let also = had.into_iter().chain(declared);
@@ -934,10 +937,17 @@ mod tests {
             "held",
             &[
                 "The newest 61 of 3,000 events.",
-                "Of 7 more the record names no relay.",
+                "The record names no relay of 7 of them.",
             ],
         );
         assert!(!text(&doc, Some("held"), Operator::default()).contains("declared"));
+
+        // no relay is known of any of them: no chart and no 0
+        let held = doc.relays_per_event.as_mut().unwrap();
+        (held.not_recorded, held.on_one_relay) = (held.events, 0);
+        held.buckets.clear();
+        says(&doc, "held", &["The record names no relay of 61 of them."]);
+        assert!(!text(&doc, Some("held"), Operator::default()).contains("one relay only"));
 
         doc.relays_per_event = None;
         let word = ("relays_per_event".to_owned(), MissingWord::OverBudget);
@@ -962,7 +972,7 @@ mod tests {
             &[
                 "the newest first",
                 "2026-12-05 5e1f…1e0f kind 1 3 1 2",
-                "2026-12-05 30023:74b5e5ee60b911b3e7… not stored here",
+                "2026-12-05 30023:74b5e5ee60b911b3e7… no published event of this author here",
                 "2026-10-03 its tags are not stored",
             ],
         );
@@ -1082,7 +1092,7 @@ mod tests {
         let page = text(&doc, None, Operator::default());
         let line = "1,840 events seen, 1 January 2023 to 8 December 2026 2 relays had one or more \
                     2 write relays declared 4 events of 90 days on one relay only \
-                    1 of them on no relay that it declared Events per month";
+                    1 event on no relay that it declared Events per month";
         let (answer, blocks) = (page.find(line), page.find("Declared relays"));
         assert!(answer.is_some() && answer < blocks, "{page}");
         says(

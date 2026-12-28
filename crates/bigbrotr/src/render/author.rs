@@ -187,10 +187,18 @@ fn per_event(held: &RelaysPerEvent, last: &str, style: &Style) -> Vec<Vec<String
     if held.events == 0 {
         return Vec::new();
     }
+    // the others are of no known relay, so no number is of them
+    let of = held.events.saturating_sub(held.not_recorded);
+    if of == 0 {
+        let all = counted(style, held.events, "event", "events");
+        return vec![vec![format!(
+            "{all} in {last}, with no relay of any in the record"
+        )]];
+    }
     let mut alone = vec![format!(
         "{} of {} in {last} on one relay only",
         n(held.on_one_relay),
-        counted(style, held.events, "event", "events")
+        counted(style, of, "event", "events")
     )];
     if held.declared > 0 {
         let none = n(held.on_no_declared);
@@ -242,7 +250,7 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
             let mut facts = vec![inert_field(style, id), at.clone()];
             facts.extend(t.kind.map(|kind| format!("kind {kind}")));
             match t.event {
-                None => facts.push("not stored here".to_owned()),
+                None => facts.push("no published event of this author here".to_owned()),
                 Some(_) => facts.extend([
                     format!(
                         "{} did not return it when asked",
@@ -344,4 +352,34 @@ fn rank(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
         ],
         graph(style, nodes, run.edges),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::screens::PIPE;
+    use super::*;
+
+    // Property: where the record names no relay of any of the events, their row says so and has no 0; where it names none
+    // of some, the others are the base. Source of truth: docs/spec/api.md#res-author (`relays_per_event`).
+    #[test]
+    fn events_with_no_relay_in_the_record() {
+        let held = |events, not_recorded, on_one_relay| RelaysPerEvent {
+            events,
+            of_events: events,
+            not_recorded,
+            buckets: Vec::new(),
+            on_one_relay,
+            declared: 0,
+            on_no_declared: 0,
+        };
+        let said = |held| per_event(&held, "90 d", &PIPE).concat().join(" · ");
+        assert_eq!(
+            said(held(61, 61, 0)),
+            "61 events in 90 d, with no relay of any in the record"
+        );
+        assert_eq!(
+            said(held(61, 7, 4)),
+            "4 of 54 events in 90 d on one relay only · 7 with no relay in the record"
+        );
+    }
 }

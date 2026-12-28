@@ -458,7 +458,7 @@ http://localhost:7070/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm3
 Author npub1wj67tmnqhygm8eejcpd66ns33qteh48w3rvqr4cuqslm34rwjapq7gemf6
 mara · mara@example.org (as written, not checked)
 1,840 events seen on 37 relays, from 1 January 2023 to 8 December 2026
-In 90 days: 4 events on one relay only · 2 of them on no declared relay
+In 90 days: 4 events on one relay only · 2 on no declared relay
 Declares 4 write relays (kind 10002 of 2026-12-05). Seen of expected, last 90 days: relay.primal.net 61 of 61 · relay.damus.io 59 of 61 · nos.lol 48 of 52 · paid.example.net not covered
 Asked to delete the event 5e1f…1e0f on 6 December: 3 relays did not return it when asked · 1 still served it · 2 not known
 Events per month, by the date that the author wrote   ▂▃▃▄▅▅▆▆▇▅▆▇

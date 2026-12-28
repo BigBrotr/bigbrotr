@@ -51,7 +51,8 @@ pub struct AuthorDoc {
     /// one-time key (`not_measured`), and alone when it does not fit the budget of the request (`over_budget`).
     pub relays_per_event: Option<RelaysPerEvent>,
     /// The newest requests of the author to delete, and what the relays did since; null, and it alone, when it does not
-    /// fit the budget of the request (`over_budget`) and while the locator is incomplete (`not_measured`).
+    /// fit the budget of the request (`over_budget`), while the locator is incomplete (`not_measured`), and with none
+    /// stored of a kind that is not collected (`not_collected`).
     pub deletions: Option<DeletionRequests>,
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
     /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
@@ -122,8 +123,8 @@ pub struct DeletionRequest {
 pub struct DeletionTarget {
     /// The id of an `e` tag or the coordinate of an `a` tag.
     pub target: String,
-    /// The event that it names: for a coordinate its newest version up to the request. Null when no event of the author is
-    /// stored there, so the request has no effect here.
+    /// The event that it names: for a coordinate its newest version up to the request. Null when no published event of the
+    /// author is stored there.
     pub event: Option<String>,
     /// The kind number; null with `event`.
     pub kind: Option<u16>,

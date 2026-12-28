@@ -50,14 +50,16 @@
   {%- if self.listed() > declared.len() %}<p class="cap">{{ fmt::number(self.listed() - declared.len()) }} more relays in the JSON.</p>{% endif %}
 </section>
 {%- endif %}
-{%- if let Some(chart) = held %}
 {%- if let Some(of) = self.per_event() %}
+{%- if of.events > 0 %}
 <section class="block" id="held" aria-labelledby="h-held">
   <div class="head"><h2 id="h-held">Relays per event</h2><span class="aside">last {{ fmt::quantity("90", "days") }}{% if let Some(day) = doc.complete_to %}&nbsp;· to <span class="d nowrap">{{ day }}</span>{% endif %}</span></div>
+  {%- if let Some(chart) = held %}
   <p class="say">On one relay only: {{ fmt::number(of.on_one_relay) }}{% if of.declared > 0 %}&nbsp;· on no relay that the author declared: {{ fmt::number(of.on_no_declared) }} of {{ fmt::number(of.declared) }}{% endif %}.</p>
   {{ chart.figure }}
-  {%- if of.of_events > of.events %}<p class="cap">The newest {{ fmt::number(of.events) }} of {{ fmt::number(of.of_events) }} events.</p>{% endif %}
-  {%- if of.not_recorded > 0 %}<p class="cap">Of {{ fmt::number(of.not_recorded) }} more the record names no relay.</p>{% endif %}
+  {%- endif %}
+  <p class="cap">{% if of.of_events > of.events %}The newest {{ fmt::number(of.events) }} of {{ fmt::number(of.of_events) }} events.{% else %}{{ fmt::number(of.events) }} events.{% endif %}</p>
+  {%- if of.not_recorded > 0 %}<p class="cap">The record names no relay of {{ fmt::number(of.not_recorded) }} of them.</p>{% endif %}
 </section>
 {%- endif %}
 {%- endif %}
@@ -66,7 +68,7 @@
   <div class="head"><h2 id="h-deletions">Deletion requests and what followed</h2><span class="aside">{{ fmt::said(&self.newest_requests()) }}</span></div>
   <table class="tbl rows mid"><thead><tr><th>Asked</th><th>To delete</th><th class="num">Not returned when asked</th><th class="num">Still served</th><th class="num">Not known</th></tr></thead><tbody>
   {%- for r in asked -%}
-  <tr><td class="lead"><a href="/events/{{ r.request }}"><span class="d nowrap">{{ r.at }}</span></a></td><td data-k="to delete">{% if let Some(event) = r.event %}<a href="/events/{{ event }}">{{ fmt::short_id(event) }}</a>{% if let Some(kind) = r.kind %} <span class="muted">kind <span class="d">{{ kind }}</span></span>{% endif %}{% else if let Some(target) = r.target %}<span class="d">{{ target }}</span> {{ self.unknown("not stored here") }}{% else %}{{ self.unknown("its tags are not stored") }}{% endif %}</td>{% if r.event.is_some() %}<td class="num" data-k="not returned when asked">{{ fmt::number(r.not_returned) }}</td><td class="num" data-k="still served">{{ fmt::number(r.still_served) }}</td><td class="num" data-k="not known">{{ fmt::number(r.not_known) }}</td>{% else %}<td class="num r"></td><td class="num r"></td><td class="num r"></td>{% endif %}</tr>
+  <tr><td class="lead"><a href="/events/{{ r.request }}"><span class="d nowrap">{{ r.at }}</span></a></td><td data-k="to delete">{% if let Some(event) = r.event %}<a href="/events/{{ event }}">{{ fmt::short_id(event) }}</a>{% if let Some(kind) = r.kind %} <span class="muted">kind <span class="d">{{ kind }}</span></span>{% endif %}{% else if let Some(target) = r.target %}<span class="d">{{ target }}</span> {{ self.unknown("no published event of this author here") }}{% else %}{{ self.unknown("its tags are not stored") }}{% endif %}</td>{% if r.event.is_some() %}<td class="num" data-k="not returned when asked">{{ fmt::number(r.not_returned) }}</td><td class="num" data-k="still served">{{ fmt::number(r.still_served) }}</td><td class="num" data-k="not known">{{ fmt::number(r.not_known) }}</td>{% else %}<td class="num r"></td><td class="num r"></td><td class="num r"></td>{% endif %}</tr>
   {%- endfor -%}
   </tbody></table>
   <p class="cap">Numbers of relays, by what the record says of them after the request.{% if asked_more > 0 %} {{ fmt::number(asked_more) }} more targets in the JSON.{% endif %}</p>

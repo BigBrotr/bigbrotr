@@ -1,11 +1,20 @@
--- What the relays did since with the events that the author {P} asked to delete (docs/spec/api.md#res-author). {TARGETS}:
--- the place of each tag, its name, its value in hex and the created_at of its request. One row for each tag that names a
--- stored event of the author. Of a relay with a sighting of the event, the last transition since the request says whether
--- it gave the event; with none, a sighting that began since does: the rule of the page of the event.
+-- What the relays did since with the events that the author {P} asked to delete (docs/spec/api.md#res-author). {REQUESTS}:
+-- the ids of the requests in lower-case hex, in their order; {TIMES}: their created_at. The place of a tag is {N} for each
+-- request before its own, and the first {N} `e` and `a` tags of a request count. The tags are read here and never sent: a
+-- stranger can write one that is longer than the text of a statement may be. One row for each tag that names a stored
+-- event of the author. Of a relay with a sighting of the event, the last transition since the request says whether it gave
+-- the event; with none, a sighting that began since does: the rule of the page of the event.
 WITH
   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical,
   targets AS (
-    SELECT t.1 AS n, t.2 AS name, unhex(t.3) AS value, t.4 AS asked FROM (SELECT arrayJoin({TARGETS}) AS t)),
+    SELECT (indexOf({REQUESTS}, lower(hex(id))) - 1) * {N} + t.1 - 1 AS n, t.2 AS name, t.3 AS value, created_at AS asked
+    FROM (
+      SELECT created_at, id,
+             arraySlice(arrayFilter(t -> t[1] IN ('e', 'a') AND length(t) >= 2, argMax(tags, ver)), 1, {N}) AS named
+      FROM bigbrotr.events
+      WHERE kind = 5 AND pubkey = {P} AND created_at IN ({TIMES}) AND has({REQUESTS}, lower(hex(id)))
+      GROUP BY created_at, id)
+    ARRAY JOIN arrayMap((t, i) -> (i, t[1], t[2]), named, arrayEnumerate(named)) AS t),
   ids AS (SELECT n, asked, unhex(value) AS id FROM targets WHERE name = 'e' AND match(value, '^[0-9a-f]{64}$')),
   -- kind:pubkey:d, where d can hold a colon
   addresses AS (
