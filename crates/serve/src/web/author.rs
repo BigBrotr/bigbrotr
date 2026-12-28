@@ -1054,11 +1054,8 @@ mod tests {
         let mut none = one.clone();
         (none.event, none.kind, none.target) = (None, None, "<".repeat(100));
         asked.targets = [one, none].into_iter().cycle().take(40).collect();
-        let one = doc.kinds.as_ref().unwrap()[0].clone();
-        let of = |kind| KindEvents {
-            kind,
-            ..one.clone()
-        };
+        let one = doc.kinds.as_ref().unwrap()[0];
+        let of = |kind| KindEvents { kind, ..one };
         doc.kinds = Some((0..=u16::MAX).map(of).collect());
         doc.months = Some(
             (0..240)
