@@ -2587,7 +2587,9 @@ async fn delta_reads_as_one() {
             .seen(2, "req", T + 2 * DAY, one)
             .seen(3, "live", T + 2 * DAY, one),
         known.seen(1, "live", T + 2 * DAY, one),
-        ev(5, &x, DEC + 1, 91, one).tag(&["e", &id(80).to_uppercase()]),
+        ev(5, &x, DEC + 1, 91, one).tag(&["e", &id(80)]),
+        // no id: the rule of a mark takes 64 lower-case hex digits, and this one has an `A`
+        ev(5, &x, DEC + 1, 95, one).tag(&["e", &id(90).to_uppercase()]),
         // another author, and a coordinate up to the second of the request
         ev(5, &y, DEC + 1, 92, one).tag(&["e", &id(81)]),
         ev(5, &x, DEC - 1, 93, one).tag(&["a", &format!("30023:{x}:a:b")]),
