@@ -149,6 +149,49 @@ async fn bodies_keep_their_share() {
     assert_eq!(all, direct(&db, "1").await[..all.len()]);
 }
 
+// Property: the newest events of a record that ended a year ago come from slices of at most 2,000,000 rows, page after
+// page, where the budget of the operator would let one statement sort the 3,000,000 rows of the whole past and hold each in
+// memory. So for every kind and for two of them. Source of truth: a direct query over `events`, and the rows of
+// docs/spec/api.md#read-paths ("The size"), as `system.query_log` counted them.
+#[tokio::test]
+async fn newest_of_a_record_that_ended() {
+    let db = database().await;
+    let last = now() - 365 * 86_400;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{last} - number * 60");
+    bodies(&db, "e", 300, ["number % 2", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    // the past of the feed alone, older than each event of the pages
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_time SELECT number % 2, {last} - 86400 - number * 30, \
+             substring(SHA256(toString(number)), 1, 8), unhex('{}') FROM numbers(3000000)",
+            &A1[..8]
+        ),
+    )
+    .await;
+    merge(&db, &["by_time"]).await;
+    let q = query(&db).await;
+    let expected = direct(&db, "1").await;
+    for fields in ["", r#""kinds": [0, 1], "#] {
+        let f = filter(&format!(r#"{{{fields}"limit": 100}}"#));
+        let (mut got, mut after) = (Vec::new(), None);
+        for _ in 0..3 {
+            let reads = Reads::from_now(&db).await;
+            let page = q
+                .events(&f, Newest::OfAnyDate, after.as_ref(), ANSWER)
+                .await;
+            let page = page.unwrap();
+            let read = rows(&reads.of(&db, "by_time").await);
+            assert!((1..=2_000_000).contains(&read), "{fields}: {read}");
+            got.extend(ids_of(&page));
+            after = next_of(&page);
+        }
+        assert_eq!(got, expected, "{fields}");
+    }
+}
+
 // Property: a path whose key holds one value stops at its `LIMIT`: the newest page of a kind reads a few granules of
 // `by_time`, whatever the kind holds, and a quiet author gets its page in one read of the locator, not one for each
 // slice; a match that only the oldest event has takes statements that grow, not one for each two rows. Source of truth:
