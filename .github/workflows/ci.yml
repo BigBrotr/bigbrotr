@@ -41,9 +41,10 @@
 #   a train of N is N pushes in some seconds: job "changed" ends the run of a commit that is no longer the tip of dev.
 #   A cancelled run is no green run and does not count (--status success).
 # - Nightly: the same jobs only when the head of dev has no push run that is green or still runs (job "changed"), and
-#   always the fuzz targets, one job per target, at most 5 at a time: GitHub can start a schedule hours late, and on
-#   2026-12-28 the run of 03:17 came at 11:25 UTC and its 17 targets kept a train from its runners. By hand, on one branch that is not train/*: gh workflow run ci.yml
-#   --ref BRANCH (every job, and the fuzz targets)
+#   always the known advisories (job "long"), which change with no push, and the fuzz targets, one job per target, at
+#   most 5 at a time: GitHub can start a schedule hours late, and on 2026-12-28 the run of 03:17 came at 11:25 UTC and
+#   its 17 targets kept a train from its runners.
+# - By hand, on one branch that is not train/*: gh workflow run ci.yml --ref BRANCH (every job, and the fuzz targets)
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
 # the release artefact. A green push run publishes the site from its artefact (pages.yml). Each failed job opens one
 # reporter issue "ci/JOB failed" with the suspects (the commits of dev that main does not have), or adds a
@@ -85,7 +86,7 @@ env:
 
 jobs:
   # What the run has to do. An answer that GitHub does not give means the job runs: never less by doubt.
-  # - run: false for a scheduled run whose commit has a push run that is green or not at its end: it repeats nothing.
+  # - run: false for a scheduled run whose commit has a push run that is green or not at its end: it repeats no test.
   # - tests: false for a push run whose tree is the tree of a green train run: the jobs tests and checks passed on it.
   # - release: false for a train that changes no file of the list below: what the image is built with, what the job
   #   reads, and the sources of the dial guard, whose rule in a release build no other job checks. The other sources of
@@ -597,7 +598,7 @@ jobs:
 
   long:
     needs: changed
-    if: needs.changed.outputs.run != 'false' && !startsWith(github.ref, 'refs/heads/train/')
+    if: (needs.changed.outputs.run != 'false' || github.event_name == 'schedule') && !startsWith(github.ref, 'refs/heads/train/')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
