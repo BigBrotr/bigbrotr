@@ -466,7 +466,7 @@ async fn reads_sessions() {
         BTreeMap::from(refused.map(|((s, top), at)| ((u8::from(s), top), at)))
     );
     assert_eq!(first.top, Some(1_000));
-    let asked = said(&rows, 4);
+    let asked = said(&rows, 6);
     assert_eq!((asked.covered.len(), asked.top), (2, Some(800)));
     assert_eq!(served(&rows, AT)[&RelayId(2)], u64::MAX);
 

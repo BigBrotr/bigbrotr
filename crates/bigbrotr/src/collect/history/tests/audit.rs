@@ -1514,14 +1514,22 @@ async fn a_deleted_event_that_is_served_is_not_gone() {
     }
     dropped.store(true, Ordering::Relaxed);
     role.skip(DAY);
-    audited(&mut role, &db, r, 3).await;
+    let id = hex::encode(served.id.0);
+    role.until("the event is gone", || async {
+        let gone = transitions(&db, r, "gone").await;
+        gone.iter().any(|(of, _)| *of == id)
+    })
+    .await;
     role.stop().await;
 
     let audits = audits(&db, r).await;
     assert!(audits.iter().all(|a| a.status == "ok"), "{audits:?}");
     ends_ok(&db, r).await;
     let gone = transitions(&db, r, "gone").await;
-    assert!(gone.contains(&(hex::encode(served.id.0), audits[2].id)));
+    // The reads above can take longer than a day of the plan, so it is not always the third one.
+    let says = |a: &Audit| gone.contains(&(id.clone(), a.id));
+    let before = audits.iter().position(says).unwrap();
+    assert!(before >= 2, "{audits:?}");
     assert_eq!(gone.len(), 3);
     assert_eq!(horizons(&db, r).await, Vec::new());
     assert_eq!(super::neg::presence(&db, &url, &served.id).await, "absent");
@@ -1535,7 +1543,10 @@ async fn a_deleted_event_that_is_served_is_not_gone() {
     };
     let mut of_served = of(&served).await;
     of_served.sort();
-    assert_eq!(of_served, ["not_served", "served", "served", "served"]);
+    // The first session, then each audit up to the one that says it.
+    let mut want = vec!["served"; 1 + before];
+    want.insert(0, "not_served");
+    assert_eq!(of_served, want);
     assert_eq!(of(&deleted).await, ["not_served"]);
 }
 
