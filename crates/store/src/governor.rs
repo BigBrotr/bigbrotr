@@ -48,6 +48,9 @@ const GO_ON: u32 = 2;
 const POLL: Duration = Duration::from_secs(1);
 /// The key of the part `store` of the row while the jobs give way to live: the word that `bulk` has without the wait.
 const GIVES_WAY: &str = "gives_way";
+/// The key of the part `store` of the row while history has used the quota of the day: it asks nothing until 00:00 UTC
+/// (docs/spec/flow.md#transfer).
+pub(crate) const SPENT: &str = "day_spent";
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// L reads the median of the chain times of this many epochs of the bulk lane, the last ones: 1 min. Fewer have no
@@ -928,6 +931,9 @@ impl Governor {
         self.metrics.wanted_ids.set(int(wanted));
         if gives_way {
             stages["store"][GIVES_WAY] = next.bulk.as_str().into();
+        }
+        if spent {
+            stages["store"][SPENT] = true.into();
         }
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();

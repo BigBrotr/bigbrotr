@@ -439,9 +439,9 @@ async fn said(db: &TempDb, states: &[(u32, &str)], at_ms: i64, more: &str) {
 // `since` is; a session that covered nothing changes only the status, and a revisit covers as any other session, but its
 // status says nothing and it alone is no history; a session of the present state of people is no history at all, whatever
 // it covered. Collect says whether it goes on: with no row there is no word; a state stands with the time of the tick,
-// and `asking` is `stopped` once collect stopped or was killed, or the disk holds history. Up to now counts as read only
-// for two days. Source of truth: docs/spec/api.md#res-relay, the sessions of `installation`, and the wall clock before
-// and after each answer.
+// and `asking` is `stopped` once collect stopped or was killed, or the disk or the quota of the day holds history. Up to
+// now counts as read only for two days, also with no collect, so a `done` of weeks ago is not all of it. Source of
+// truth: docs/spec/api.md#res-relay, the sessions of `installation`, and the wall clock before and after each answer.
 #[tokio::test]
 async fn history_reach() {
     let db = installation().await;
@@ -559,17 +559,28 @@ async fn history_reach() {
             (Some(want), Some(tick)),
             "{tick} {more} {guard}"
         );
-        if tick == read_to {
-            // nothing is known of the time after the last tick
-            assert_eq!(c.uncovered_s, Some(UNCOVERED_C - DAY));
-        }
+        // nothing was read after the last tick either
+        let unread = c.uncovered_s.unwrap();
+        assert!(
+            (to_now(before)..=to_now(now())).contains(&unread),
+            "{tick}: {unread}"
+        );
     }
+    let spent = r#"UPDATE governor SET stages = stages || '{"store": {"day_spent": true}}'"#;
+    db.postgres().batch_execute(spent).await.unwrap();
+    let c = history(C).await.unwrap().reach;
+    assert_eq!(
+        c.state,
+        Some(HistoryState::Stopped),
+        "the quota of the day is used"
+    );
     said(&db, &[(3, "done")], read_to, "").await;
     let c = history(C).await.unwrap().reach;
     assert_eq!(
         (c.state, c.state_ms),
         (Some(HistoryState::Done), Some(read_to))
     );
+    assert!(c.uncovered_s.unwrap() >= to_now(before), "weeks not read");
 }
 
 // Property: a month whose covered relays have 0.7 of the events of the months before has low coverage on the object of

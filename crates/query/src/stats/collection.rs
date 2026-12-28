@@ -516,7 +516,8 @@ async fn history(
         let state = said.state(RelayId(relay));
         let t_from = windows.first().map(|window| window.0);
         let live = live.get(&relay).map_or(&[][..], Vec::as_slice);
-        let ends = state.map(|_| at);
+        // no tick is no read: the time after the last one counts too
+        let ends = state.map(|_| second(now_ms));
         HistoryReach {
             state,
             state_ms: said.at_ms.filter(|_| state.is_some()),
