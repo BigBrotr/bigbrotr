@@ -933,6 +933,7 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
 mod tests {
     use serde_json::json;
 
+    use super::super::html::read;
     use super::*;
 
     // Property: the last complete month is the month of the last complete day only when that day ends it, also over the
@@ -971,14 +972,6 @@ mod tests {
         );
     }
 
-    /// The words of `html`, without its tags.
-    fn plain(html: &Html) -> String {
-        let parts = html.as_str().split('<');
-        parts
-            .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
-            .collect()
-    }
-
     // Property: each kind of change is one sentence with both values, and one of a number that the page does not show is
     // none. Source of truth: the sentences written here from docs/spec/web.md#home.
     #[test]
@@ -992,7 +985,7 @@ mod tests {
                 &Context::default(),
                 &serde_json::from_value(change).unwrap(),
             )?;
-            Some(plain(&told))
+            Some(read(told.as_str()))
         };
         assert_eq!(
             sentence(
@@ -1061,7 +1054,7 @@ mod tests {
         let context = Context::default();
         let told: Vec<String> = sentences(&context, changes.iter())
             .iter()
-            .map(plain)
+            .map(|told| read(told.as_str()))
             .collect();
         assert_eq!(told.len(), 4, "{told:?}");
         assert!(told[2].starts_with("Fewer relays gave their events of May 2027"));
