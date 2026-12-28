@@ -4,9 +4,9 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NetworkPace,
-    NextJob, OpenPrune, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings,
-    StatusDoc,
+    Alert, AlertSeverity, Broken, CollectStatus, Delivery, Imported, Missing, MissingWord,
+    NetworkPace, NextJob, OpenPrune, Pending, RefetchEnded, RefetchOpen, Refetches, RoleState,
+    Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -259,16 +259,19 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
-/// The first hour behind a network that broke at the key; `holds`: it takes no connection beside so many.
+/// The first minutes behind a network that broke at the key; `holds`: it takes no connection beside so many.
 fn on_a_slow_network(holds: Option<u32>) -> StatusDoc {
     let mut doc = first_start();
     let now = doc.as_of_ms;
+    // The last quarter of the pace is for the census: 1,380 relays at 1.5 a second, or at 0.75.
+    let (pace, first_dial_s) = holds.map_or((2, 920), |_| (1, 1_840));
+    doc.roles.collect.as_mut().unwrap().relays.first_dial_s = Some(first_dial_s);
     doc.network = Some(NetworkPace {
-        broken: holds.is_some(),
-        connections_per_s: if holds.is_some() { 1 } else { 2 },
+        broken: holds.map(|_| Broken::All),
+        connections_per_s: pace,
         connections_per_s_max: 20,
         broke_per_s: Some(20),
-        broke_ms: Some(now - 6 * 60_000),
+        broke_ms: Some(now - 60_000),
         holds,
     });
     doc
@@ -398,7 +401,7 @@ fn slow_network(holds: Option<u32>) -> CollectDoc {
 }
 
 // Property: with a network that takes no new connection the first sentence of the screen of collect says so, whatever the
-// lag of live is: with one that is full it leaves the way out to the row `network`, and says no "Nothing to do". Source
+// lag of live is, and names IPv4 when that alone broke: with one that is full it leaves the way out to the row `network`, and says no "Nothing to do". Source
 // of truth: docs/spec/collect.md#learned-pace, docs/spec/cli.md#first-screen (rule 5).
 #[test]
 fn a_network_that_takes_nothing_is_the_answer() {
@@ -413,13 +416,18 @@ fn a_network_that_takes_nothing_is_the_answer() {
             text,
         )
     };
-    let (answer, text) = first(Some(320), true);
+    let (answer, text) = first(Some(320), Some(Broken::All));
     assert!(answer.contains("holds about 320 connections"), "{answer}");
     assert!(!answer.contains("Nothing to do"), "{answer}");
     assert!(text.contains("set [resources] connections = 288"), "{text}");
-    let (answer, _) = first(None, true);
+    let (answer, _) = first(None, Some(Broken::All));
     assert!(answer.contains("takes no new connection now"), "{answer}");
-    let (answer, _) = first(None, false);
+    let (answer, _) = first(None, Some(Broken::V4));
+    assert!(
+        answer.contains("takes no new connection over IPv4 now"),
+        "{answer}"
+    );
+    let (answer, _) = first(None, None);
     assert!(answer.starts_with("Collect keeps up"), "{answer}");
 }
 

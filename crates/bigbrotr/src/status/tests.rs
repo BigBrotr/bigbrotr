@@ -21,8 +21,8 @@ use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};
 
 use bigbrotr_core::doc::{
-    Alert as AlertDoc, AlertSeverity, CensusRelays, Delivery, NetworkPace, RoleState, SetupId,
-    Traffic, VerdictState,
+    Alert as AlertDoc, AlertSeverity, Broken, CensusRelays, Delivery, NetworkPace, RoleState,
+    SetupId, Traffic, VerdictState,
 };
 
 use super::*;
@@ -688,11 +688,11 @@ fn traffic_null_without_cap() {
 }
 
 // Property: `status` says what the network carries while that is less than the key: the pace, the key, the pace that broke
-// it and when, and that it is the key again by itself 24 h after that; that the network takes no new connection now; and
-// where it holds fewer connections than there are relays, how many it holds and what the person can do: the key, 9/10 of
-// them, or another network. While nothing broke it, or when the key is as low as what it carries, `network` is `null` and
-// has no line. Source of truth: docs/spec/api.md#res-status (`network`), docs/spec/collect.md#learned-pace; the numbers
-// by hand.
+// it and when, and that it is the key again by itself 24 h after that; that the network takes no new connection now, or none
+// over IPv4; and where it holds fewer connections than there are relays, how many it holds and what the person can do: the
+// key, 9/10 of them, or another network. While nothing broke it, or when the key is as low as what it carries, `network` is
+// `null` and has no line. Source of truth: docs/spec/api.md#res-status (`network`), docs/spec/collect.md#learned-pace; the
+// numbers by hand.
 #[test]
 fn network_names_its_pace_and_its_connections() {
     let now = NOW;
@@ -722,7 +722,7 @@ fn network_names_its_pace_and_its_connections() {
     };
     let (doc, text) = of(path::Path::Works, Some((2, 20)), None, 20);
     let want = NetworkPace {
-        broken: false,
+        broken: None,
         connections_per_s: 2,
         connections_per_s_max: 20,
         broke_per_s: Some(20),
@@ -736,13 +736,16 @@ fn network_names_its_pace_and_its_connections() {
          it rises by itself, to 20/s in 21 h"
     );
     let (doc, text) = of(path::Path::Broken, None, None, 20);
-    assert!(doc.unwrap().broken);
+    assert_eq!(doc.unwrap().broken, Some(Broken::All));
     assert_eq!(
         text,
         "network   takes no new connection now ! · one relay at a time tries it"
     );
-    let (_, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
-    assert!(text.starts_with("network   takes no new connection now !"));
+    // It goes on over IPv6.
+    let (doc, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
+    assert_eq!(doc.unwrap().broken, Some(Broken::V4));
+    let v4 = "network   takes no new connection over IPv4 now ! · one relay at a time tries it";
+    assert!(text.starts_with(v4), "{text}");
     assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
     let (doc, text) = of(path::Path::Broken, Some((1, 2)), Some(320), 20);
     assert_eq!(doc.unwrap().holds, Some(320));

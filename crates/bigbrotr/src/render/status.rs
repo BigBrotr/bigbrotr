@@ -16,9 +16,9 @@ pub(crate) use history::history;
 pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
-    Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface, SetupGap, SetupId,
-    Sightings, StatusDoc, Verdict, VerdictState,
+    Alert, Broken, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState,
+    MaintainStatus, MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface,
+    SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState,
 };
 use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{Service, only_reads};
@@ -1004,6 +1004,14 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("traffic", &[facts]);
 }
 
+/// The part of a break in the words of a person: nothing for one of every address.
+pub(super) const fn over(broken: Broken) -> &'static str {
+    match broken {
+        Broken::All => "",
+        Broken::V4 => " over IPv4",
+    }
+}
+
 /// `opens 2 connections/s, set to 20 · 20/s broke it 3 h ago · it rises by itself, to 20/s in 21 h`: the pace that the
 /// path carries, and why it is not the one of the configuration; before it, that the network takes no new connection now.
 /// A network that holds fewer connections than there are relays gives no way out but fewer connections, or another
@@ -1028,9 +1036,10 @@ pub(super) fn network(
             format!("set [resources] connections = {most}"),
             "or use a network that holds more".to_owned(),
         ]);
-    } else if n.broken {
+    } else if let Some(broken) = n.broken {
+        let over = over(broken);
         groups.push(vec![
-            format!("takes no new connection now {}", style.attention()),
+            format!("takes no new connection{over} now {}", style.attention()),
             "one relay at a time tries it".to_owned(),
         ]);
     }

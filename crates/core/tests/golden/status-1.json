@@ -156,7 +156,7 @@
     "cap_reached_ms": null
   },
   "network": {
-    "broken": false,
+    "broken": null,
     "connections_per_s": 2,
     "connections_per_s_max": 20,
     "broke_per_s": 20,

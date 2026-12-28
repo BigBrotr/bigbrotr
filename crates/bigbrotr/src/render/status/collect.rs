@@ -13,8 +13,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, network, reads_nothing,
-    relay_facts, runs, state_mark,
+    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, network, over,
+    reads_nothing, relay_facts, runs, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -94,10 +94,13 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
             );
             return (why, Next::Said);
         }
-        if n.broken {
-            let why = "The network of this host takes no new connection now. What is open goes on, and collect opens \
-                       the rest as soon as it can.";
-            return (why.to_owned(), Next::Nothing);
+        if let Some(broken) = n.broken {
+            let over = over(broken);
+            let why = format!(
+                "The network of this host takes no new connection{over} now. What is open goes on, and collect opens \
+                 the rest as soon as it can."
+            );
+            return (why, Next::Nothing);
         }
     }
     if c.relays.live == 0 && collected(&c.relays) > 0 {

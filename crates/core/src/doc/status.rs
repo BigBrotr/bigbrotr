@@ -409,9 +409,9 @@ pub struct Traffic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct NetworkPace {
-    /// The network takes no new connection now, of IPv4 at least: a probe of the census reached nothing, and the dials
-    /// since then fail.
-    pub broken: bool,
+    /// Of which addresses the network takes no new connection now: a probe of the census reached nothing there, and the
+    /// dials since then fail. Null while it takes them.
+    pub broken: Option<Broken>,
     /// The new connections a second of all roles together now.
     pub connections_per_s: u32,
     /// The most of them: `new_connections_per_second`.
@@ -425,13 +425,28 @@ pub struct NetworkPace {
     pub holds: Option<u32>,
 }
 
+/// The addresses that a broken path does not reach.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Broken {
+    /// Every address.
+    #[serde(rename = "all")]
+    All,
+    /// Those of IPv4; the ones of IPv6 answer.
+    #[serde(rename = "v4")]
+    V4,
+}
+
 impl NetworkPace {
     /// `kept` under the key; `None`: the path carries it.
     pub fn of(kept: Kept, key: u32) -> Option<NetworkPace> {
         let pace = kept.pace(key);
         let learned = kept.learned.filter(|_| pace < key);
-        let broken = kept.path != Path::Works;
-        (broken || learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
+        let broken = match kept.path {
+            Path::Works => None,
+            Path::Broken => Some(Broken::All),
+            Path::BrokenV4 => Some(Broken::V4),
+        };
+        (broken.is_some() || learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
             broken,
             connections_per_s: pace,
             connections_per_s_max: key,
