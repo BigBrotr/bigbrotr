@@ -11,9 +11,10 @@ use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, reading, then_said,
 };
 use super::kinds::{Kinds, NOTE, listed};
+use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, Point, State, ended_by, waits};
+use super::periods::{Periods, Point, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -148,16 +149,19 @@ impl Asks for Volume {
         };
         let total = stats::author_volume(q, &total, all(), budget);
         let parts = stats::author_volume(q, &parts, all(), budget);
-        let (total, parts) = visit.both(total, parts).await;
-        let waits = waits(&month, [&total, &parts]);
+        let numbers = both_if_counted(visit, total, parts).await;
+        let counted_to = match &numbers {
+            Some(_) => counted_to,
+            None => fmt::last_day(&month).map_or(counted_to, fmt::day),
+        };
         Ok(Read {
             over_time,
-            month: waits.is_none().then_some(OfMonth {
+            month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
                 parts,
             }),
-            counted_to: waits.unwrap_or(counted_to),
+            counted_to,
         })
     }
 
@@ -383,7 +387,7 @@ impl Volume {
                 (Some(kind), ..) => {
                     let href = own.to(&["cursor"], &[("kinds", &kind.to_string())]);
                     keys = Cell::counted(fmt::number(n.authors), href);
-                    Cell::name(&kind_said(kind), context.kind(kind))
+                    Cell::kind(context, kind)
                 }
                 (None, Some(family), _) => {
                     let with = [("family", family.as_str())];

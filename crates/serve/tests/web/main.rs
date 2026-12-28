@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod analytics;
 mod author;
 mod chart;
 mod cited;

@@ -11,10 +11,11 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
-use super::kinds::{Kinds, NOTE, listed};
+use super::kinds::{Kinds, listed};
+use super::one_month::both_if_counted;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State, ended_by, waits};
+use super::periods::{Periods, State, ended_by};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -135,16 +136,19 @@ impl Asks for OnRelays {
         };
         let total = stats::replication(q, &total, all(), budget);
         let parts = stats::replication(q, &parts, all(), budget);
-        let (total, parts) = visit.both(total, parts).await;
-        let waits = waits(&month, [&total, &parts]);
+        let numbers = both_if_counted(visit, total, parts).await;
+        let counted_to = match &numbers {
+            Some(_) => counted_to,
+            None => fmt::last_day(&month).map_or(counted_to, fmt::day),
+        };
         Ok(Read {
             over_time,
-            month: waits.is_none().then_some(OfMonth {
+            month: numbers.map(|(total, parts)| OfMonth {
                 month,
                 total,
                 parts,
             }),
-            counted_to: waits.unwrap_or(counted_to),
+            counted_to,
         })
     }
 
@@ -195,7 +199,7 @@ impl Asks for OnRelays {
         let mut question = Question {
             answer: read.month.as_ref().and_then(|of| self.answer(of)),
             nothing: Some((
-                format!("No {}", self.of_things(0)),
+                format!("No {}", self.kinds.things(0)),
                 self.periods(doc, &read.counted_to)
                     .why_none(&self.own, Some(kind), span),
             )),
@@ -244,14 +248,6 @@ impl OnRelays {
         match self.ask.count_by {
             CountBy::ContentGroups => "distinct content",
             _ => "relay",
-        }
-    }
-
-    /// "note", or "event of kind 7 reaction", the words after the number `n`.
-    fn of_things(&self, n: u64) -> String {
-        match self.kinds.first() {
-            NOTE => fmt::things(n, "note"),
-            kind => format!("{} of {}", fmt::things(n, "event"), kind_said(kind)),
         }
     }
 
@@ -368,7 +364,7 @@ impl OnRelays {
             Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
         };
         let item = self.item(total)?;
-        let events = format!("of the {}", self.of_things(2));
+        let events = format!("of the {}", self.kinds.things(2));
         let is_low =
             coverage_of(&total.coverage, &of.month, item.kind).is_some_and(|c| c.low_coverage);
         let periods = self.periods(total, &total.citation.cut.as_of);
@@ -535,7 +531,7 @@ impl OnRelays {
                 ))
             });
             vec![
-                Cell::name(&kind_said(item.kind), context.kind(item.kind)),
+                Cell::kind(context, item.kind),
                 Cell::counted(fmt::number(n.events), href),
                 fmt::share(n.one_relay_share).into(),
                 fmt::number(n.relays_p50).into(),

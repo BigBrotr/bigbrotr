@@ -167,8 +167,12 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
     Ok(page(visit.context(), base, &doc, &silent))
 }
 
-/// Whether the answer of `question`, or each item of it, is of a whole month.
+/// Whether the answer of `question`, or each item of it, is of a whole month. The arrival spread has its month while it
+/// runs, from the first week on.
 fn is_of_months(question: &str) -> bool {
+    if question == Of::ArrivalSpread.word() {
+        return false;
+    }
     let built = named(&question.replace('-', "_")).and_then(|of| of.built.as_ref());
     built.is_some_and(|built| built.headline.is_some() || built.periods == [Period::Month])
 }

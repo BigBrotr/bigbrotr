@@ -497,7 +497,7 @@ impl Amounts {
         });
         let table = match own.len() {
             0 => return None,
-            n if n > NEWEST => newest(table, (n, "rows", ""), csv),
+            n if n > NEWEST => newest(table, (NEWEST, n, "rows", ""), csv),
             _ => table,
         };
         Some(Block {

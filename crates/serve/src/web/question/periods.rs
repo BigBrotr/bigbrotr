@@ -3,7 +3,6 @@
 
 use bigbrotr_core::doc::{LEFT_OUT, MissingWord, MonthCoverage, Period};
 use bigbrotr_core::time::Date;
-use bigbrotr_query::ReadError;
 
 use super::own::{Own, month_of};
 use crate::web::chart::Value;
@@ -60,14 +59,6 @@ pub(super) fn ended_by(as_of: &str, is_after_end: bool) -> String {
         Some(day) if is_after_end => fmt::day(day.days() - 1),
         _ => as_of.to_owned(),
     }
-}
-
-/// The last day of `month`, `2026-11`, when `parts`, the documents of it, say that it waits for its count. A table that has a
-/// month after its end alone has with that day the months before it.
-pub(super) fn waits<D>(month: &str, parts: [&Result<D, ReadError>; 2]) -> Option<String> {
-    let is_waiting = |part: &Result<D, ReadError>| matches!(part, Err(ReadError::NoStatistics(_)));
-    let last = fmt::last_day(month).filter(|_| parts.into_iter().any(is_waiting));
-    last.map(fmt::day)
 }
 
 /// What a document says of its periods.

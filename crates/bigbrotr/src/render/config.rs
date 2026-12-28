@@ -955,11 +955,18 @@ fn traffic_lines<'a>(
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
     let live = format!("live about {} a month (estimate)", about_bytes(live_month));
+    let leaves = t.live_relays.map(|n| {
+        let cap = written("resources.transfer_per_month");
+        format!(
+            "{cap} leaves about {} relays live, the others are read each hour or each day",
+            thousands(n)
+        )
+    });
     let outside = e
         .live_month_bytes
         .is_none()
         .then(|| crate::config::AS_THE_LARGEST.to_owned());
-    let mut traffic: Vec<String> = [Some(live), outside, Some(history)]
+    let mut traffic: Vec<String> = [Some(live), outside, leaves, Some(history)]
         .into_iter()
         .flatten()
         .collect();

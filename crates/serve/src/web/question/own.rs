@@ -100,7 +100,7 @@ impl Own {
     }
 
     /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
-    fn newest(&self) -> i64 {
+    pub(super) fn newest(&self) -> i64 {
         let as_of = self.given("as_of").and_then(Date::parse_day);
         as_of.map_or(self.today - 1, Date::days)
     }
@@ -275,7 +275,7 @@ impl Own {
 }
 
 /// `month` and the range of it alone.
-fn of_one(month: &str) -> Option<(String, Range)> {
+pub(super) fn of_one(month: &str) -> Option<(String, Range)> {
     let when = When::parse(month).ok()?;
     let range = Range {
         since: Since::At(when),

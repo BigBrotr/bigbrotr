@@ -53,7 +53,7 @@ pub(crate) struct Revisit {
     /// Its number in the registry.
     pub(crate) relay_id: i32,
     // docs/spec/collect.md#relays, rule 3.
-    /// `live_budget` or `address_cap`; null in a row that does not say it.
+    /// `live_budget`, `address_cap` or `traffic_limit`; null in a row that does not say it.
     pub(crate) reason: Option<String>,
 }
 
