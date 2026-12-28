@@ -464,21 +464,29 @@ async fn cited_day_in_parts() {
     assert_eq!(rig.read(found).await, ["4000 1 7 7"]);
 }
 
-// Property: the requests to delete and to vanish of a day are the same when their statement does not fit and goes in parts
-// of its events. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+// Property: the requests to delete and to vanish of a day are the same when their two statements do not fit and go in parts
+// of its events, also where one author asks for the same twice and the two events are in two parts: the last one counts.
+// Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
 #[tokio::test]
 async fn deletion_in_parts() {
     let rig = Rig::new().await;
+    // Some of the authors ask again, 25 minutes or 4 hours later. The two statements take about the same memory.
     for select in [
-        "SELECT number, number AS by, 5 AS kind, \
-                arrayMap(i -> ['e', lower(hex(SHA256(toString(number * 100 + i))))], range(100)) AS tags \
-         FROM numbers(3000)",
-        "SELECT number, number AS by, 62 AS kind, [['relay', concat('wss://relay', toString(number % 5000), '.example/')], \
-                ['relay', 'ALL_RELAYS']] AS tags FROM numbers(10000)",
+        "SELECT number, number % 1500 AS by, 5 AS kind, \
+                arrayMap(i -> ['e', lower(hex(SHA256(toString(by * 100 + i))))], range(100)) AS tags \
+         FROM numbers(1750)",
+        "SELECT number, number % 16000 AS by, 62 AS kind, \
+                arrayMap(i -> ['relay', concat('wss://relay', toString((by + i) % 5000), '.example/')], range(20)) AS tags \
+         FROM numbers(20000)",
     ] {
         events(&rig, select).await;
     }
     cut_equals_whole(&rig, "deletion").await;
+    let sent = sent(&rig, "deletion", 4).await;
+    for requests in ["(kind = 5)", "(kind = 62)"] {
+        let refused = |s: &Sent| s.code != 0 && s.query.contains(requests);
+        assert!(sent.iter().any(refused), "{requests}: {sent:?}");
+    }
 }
 
 // Property: the relay lists of a day have the same spans when their statement does not fit and goes in parts of its authors.
