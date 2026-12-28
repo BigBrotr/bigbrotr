@@ -9,7 +9,7 @@ event (`created_at`) is in seconds since 1970: `date -ud 2026-11-01 +%s` gives o
 `=` there: `bb.events_of(author := '…', kinds := [])`. A recipe whose first line says "ClickHouse only" needs a view or a
 function that a folder does not have. A test runs all the others on both and compares the rows.
 
-Three groups, by what a read costs:
+A page and a command name a recipe by its number, which stays the same: "SQL recipe 13". Three groups, by what a read costs:
 
 - [Look something up](#look-something-up): one event, one author, one tag. Milliseconds.
 - [Read a statistic](#read-a-statistic): numbers that a job counts once a day, so there are none on the first day.
@@ -23,7 +23,7 @@ eight larger queries.
 
 ## Look something up
 
-### One event by id
+### 1. One event by id { #1 }
 
 The event with this id: its author, kind, time, storage level and the start of its content.
 
@@ -33,7 +33,7 @@ SELECT id, pubkey, kind, created_at, level, substring(content, 1, 48) AS content
 FROM bb.event_by_id(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b');
 ```
 
-### Where an event was seen
+### 2. Where an event was seen { #2 }
 
 The relays that had the event, how each copy came, when it was first seen, and how long after its `created_at` a live copy
 came.
@@ -45,7 +45,7 @@ FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914
 ORDER BY first_seen, relay LIMIT 6;
 ```
 
-### The latest profile of an author
+### 3. The latest profile of an author { #3 }
 
 The newest stored profile (kind 0) that is not dated more than a day ahead of now: the name and the NIP-05 address in it.
 
@@ -57,7 +57,7 @@ WHERE created_at <= toUnixTimestamp(now()) + 86400
 ORDER BY created_at DESC, id LIMIT 1;
 ```
 
-### Summary of an author
+### 4. Summary of an author { #4 }
 
 What an author signed, by kind: how many events, and the first and the last `created_at`.
 
@@ -68,7 +68,7 @@ FROM bb.events_of(author = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c04
 GROUP BY kind ORDER BY events DESC, kind;
 ```
 
-### Who mentions a public key
+### 5. Who mentions a public key { #5 }
 
 The events since 2026-11-01 that tag a public key with `p`, and their authors, by kind.
 
@@ -80,7 +80,7 @@ WHERE created_at >= 1793491200
 GROUP BY kind ORDER BY events DESC, kind;
 ```
 
-### Trend of a hashtag
+### 6. Trend of a hashtag { #6 }
 
 The events with the hashtag `t`, day by day (UTC).
 
@@ -94,7 +94,7 @@ GROUP BY day ORDER BY day;
 
 ## Read a statistic
 
-### On how many relays the events of a month are
+### 7. On how many relays the events of a month are { #7 }
 
 For each kind and each number of relays, the events of the month that were seen on that many relays at any time.
 `relays_covered` of the `relays_collected` were asked for the whole month: read the numbers against it
@@ -108,7 +108,7 @@ WHERE month = DATE '2026-11-01' AND kind IN (0, 1, 3, 7, 10002)
 ORDER BY kind, relays;
 ```
 
-### How much history a relay gave
+### 9. How much history a relay gave { #9 }
 
 The covered share of each month, by method: `req` asks for page after page, `neg` compares lists of ids (NIP-77). A month
 with no session that ended well is unknown, not empty, and NULL is a month that your configuration does not ask for.
@@ -120,7 +120,7 @@ FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
 ORDER BY month DESC, method LIMIT 12;
 ```
 
-### Kinds that one-time keys sign
+### 15. Kinds that one-time keys sign { #15 }
 
 The kinds whose events are each signed by a fresh random key. Kinds 445 and 1059 are known: their keys are no authors in
 any count. Another kind in this answer reads as many new authors, so it is worth a
@@ -140,7 +140,7 @@ ORDER BY keys DESC, kind;
 
 ## Scan the record
 
-### The events of a month with their relays
+### 16. The events of a month with their relays { #16 }
 
 One row for each relay that had an event: what a table of events and relays needs. `bb.sighting` has a row for each way in
 which a relay gave a copy, live and later in the history, so the recipe groups them and takes the first time. The join is on
@@ -156,7 +156,7 @@ GROUP BY e.created_at, e.id, e.pubkey, s.relay
 ORDER BY created_at, id, relay LIMIT 100;
 ```
 
-### What entered after a day
+### 17. What entered after a day { #17 }
 
 The events of a month that entered this installation after an insert day, by the day on which they came. With the last whole
 day that you read in the place of the example, it is what is new for you. `insert_day` is the clock of this host;
@@ -170,7 +170,7 @@ WHERE created_at >= 1793491200 AND created_at < 1796083200 AND insert_day > DATE
 GROUP BY insert_day, kind ORDER BY insert_day, kind;
 ```
 
-### A uniform sample
+### 18. A uniform sample { #18 }
 
 An id is a hash, so its first characters are random: `id < '1'` is one event in 16, `id < '04'` one in 64, and the same
 events each time. No author, relay or time is preferred, so a share in the sample is a share in the whole, with the error of a
@@ -184,7 +184,7 @@ FROM bb.event
 WHERE kind = 1 AND created_at >= 1793491200 AND created_at < 1796083200 AND id < '1';
 ```
 
-### Publication delay
+### 8. Publication delay { #8 }
 
 How long events took from their `created_at` to the first live copy here, by kind. Only live copies of this
 installation count; gift wraps (kind 1059) are left out, because their `created_at` is random on purpose.
@@ -198,7 +198,7 @@ FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 ```
 
-### A word in the content
+### 10. A word in the content { #10 }
 
 The events of a kind whose content holds a word, in any case, and their authors.
 
@@ -208,7 +208,7 @@ SELECT count(*) AS hits, count(DISTINCT pubkey) AS authors
 FROM bb.event WHERE kind = 1 AND created_at >= 1790812800 AND content ILIKE '%negentropy%';
 ```
 
-### Events that a request marks
+### 11. Events that a request marks { #11 }
 
 The events of one month that a deletion request (NIP-09) or a request to vanish (NIP-62) of their author marks, by
 kind. The record keeps them; the marks say what was asked.
@@ -221,7 +221,7 @@ FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200
 GROUP BY kind ORDER BY events DESC, kind LIMIT 10;
 ```
 
-### Active authors at an earlier cut
+### 12. Active authors at an earlier cut { #12 }
 
 The authors with an event in the month, as the record was at the end of an insert day. A group message (kind
 445) and a gift wrap (kind 1059) are each signed by a fresh random key, so they make no author. For the record as it is
@@ -234,7 +234,7 @@ FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kin
   AND insert_day <= DATE '2026-12-01';
 ```
 
-### Events that two relays share, at an earlier cut
+### 13. Events that two relays share, at an earlier cut { #13 }
 
 The events of the month that both relays had, as this installation had seen it at the end of an insert day. For the
 record as it is now, `bb.overlap` answers in less than a second.
@@ -248,7 +248,7 @@ SELECT count(*) AS shared FROM (
   GROUP BY id HAVING count(DISTINCT relay) = 2) AS both_had;
 ```
 
-### Restricted kinds served without a login
+### 14. Restricted kinds served without a login { #14 }
 
 The relays that gave restricted kinds (4 direct messages, 1059 gift wraps, 78 and 30078 application data) to this
 installation with no login (NIP-42 AUTH), by relay and kind. That a relay serves them to a stranger is itself something to

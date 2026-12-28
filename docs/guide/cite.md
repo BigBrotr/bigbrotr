@@ -34,8 +34,8 @@ month after that. Some keep only their newest state: `authors`, `author-volume`,
 `no-holder-left`, `selective-absence`, `relay-reach`, `relay-census`, `one-group`, the ranking, and `replication` with a
 `--count-by` of `held_at_last_audit` or `content_groups`. Their line has no `--as-of`. To have such a number later, save the
 document today (`--json`). Two of them can also be counted from the record: the
-[authors](sql-recipes.md#active-authors-at-an-earlier-cut), and the
-[events that two relays share](sql-recipes.md#events-that-two-relays-share-at-an-earlier-cut).
+[authors](sql-recipes.md#12), and the
+[events that two relays share](sql-recipes.md#13).
 
 ## A folder of data
 

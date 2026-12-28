@@ -17,6 +17,7 @@ use super::go::{self, Rule};
 use super::head::Visit;
 use super::html::Html;
 use super::page::{Page, Place};
+use super::question::Recipe;
 use super::relay_cells as cells;
 use super::relay_facts;
 use super::relay_page::{self, Of};
@@ -242,10 +243,10 @@ impl Pair {
         });
         let word = state::word("items", &overlap.doc.missing);
         let none = match (overlap.doc.not_stored.first(), word) {
-            (Some(month), _) => fmt::said(&format!(
-                "not in the stored set; recipe {} of the SQL recipes counts the pair from the record",
-                month.recipe
-            )),
+            (Some(month), _) => Html::of(&Recipe {
+                what: "not in the stored set; the record has the pair",
+                n: month.recipe,
+            }),
             (None, Some(word)) => state::unknown(word.label()),
             (None, None) => state::unknown(MissingWord::NotYet.label()),
         };
