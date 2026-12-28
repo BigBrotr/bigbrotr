@@ -121,7 +121,7 @@ struct Kept {
 /// The chart of the months, and the events outside it.
 struct Activity {
     chart: Chart,
-    /// The months of the chart whose numbers the page does not have.
+    /// The months of the document before those that the table has.
     older: usize,
     outside: u64,
 }
@@ -839,11 +839,11 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
     };
     let mut chart = chart::columns(&frame, &plot(first), &values);
     // the page has no bytes for a row of each month (docs/spec/web.md#speed)
-    let newest = (values.len() > TWO_FORMS).then(|| values.split_off(values.len() - NEWEST));
-    if let Some(newest) = newest {
-        let from = now - i64::try_from(NEWEST).unwrap_or(0) + 1;
+    if values.len() > TWO_FORMS {
+        let newest = values.split_off(values.len() - NEWEST);
+        let from = first + i64::try_from(values.len()).unwrap_or(0);
         chart.numbers = chart::columns(&frame, &plot(from), &newest).numbers;
-        older = values.len();
+        older = known.iter().filter(|(month, _)| *month < from).count();
     }
     Some(Activity {
         chart,
@@ -1390,7 +1390,7 @@ mod tests {
     }
 
     // Property: the months run without a hole to the month of the data, at most 120 of them, the table has the newest 24
-    // of more than 60 and the number of the older ones, and the events that an author dated before or after them are
+    // of more than 60 and the number of the older ones that the document has, and the events that an author dated before or after them are
     // counted apart. Source of truth: by hand (2026-12-09 is the time of the data).
     #[test]
     fn the_months_end_now() {
@@ -1418,9 +1418,11 @@ mod tests {
             name("2026-10", 3, 0, 0)
         );
         let odd = [at("1970-01", 3), at("2026-11", 1), at("2099-05", 4)];
-        assert_eq!(of(&odd), name("2025-01", 24, 96, 7));
+        assert_eq!(of(&odd), name("2025-01", 24, 1, 7));
+        let edge = [at("2016-12", 5), at("2017-01", 1), at("2024-12", 1)];
+        assert_eq!(of(&edge), name("2025-01", 24, 3, 5));
         assert_eq!(of(&[at("2022-01", 1)]), name("2022-01", 60, 0, 0));
-        assert_eq!(of(&[at("2021-12", 1)]), name("2025-01", 24, 37, 0));
+        assert_eq!(of(&[at("2021-12", 1)]), name("2025-01", 24, 1, 0));
         assert_eq!(of(&[at("2099-05", 4)]), None);
         assert_eq!(of(&[]), None);
     }
