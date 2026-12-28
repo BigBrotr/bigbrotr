@@ -377,6 +377,7 @@ async fn a_visitor_misses_no_number() {
         let mut target = path
             .replace("{relay}", "wss/r1.example")
             .replace("{pubkey}", AUTHOR)
+            .replace("{kind}", "1")
             .replace("{id}", &recorded::id(3))
             .replace("{sha256}", &recorded::id(3))
             .replace("/static/{build}/{*file}", file);
