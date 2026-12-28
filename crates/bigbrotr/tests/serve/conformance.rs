@@ -158,11 +158,13 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
         format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
         format!(
             "relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
+             ({day}, 'known', 'software', 'khatru', 1, 2, 1, 0), \
              ({day}, 'answered', 'all', '', 1, 1, 1, 0)"
         ),
         format!(
             "holder_month VALUES ('2026-11-01', 'cover', '1', 1, 12, 9, 3, {day}), \
-             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day})"
+             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day}), \
+             ('2026-11-01', 'no_other_country', 'DE', 0, 5, 4, 2, {day})"
         ),
         format!(
             "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \

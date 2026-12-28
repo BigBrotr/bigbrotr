@@ -235,6 +235,9 @@ async fn author(q: &Query, key: [u8; 32]) -> AuthorDoc {
     q.author(&PubKey(key), ANSWER).await.unwrap()
 }
 
+/// The word of an author with events, of which no sighting names a relay.
+const NO_RELAY: (&str, MissingWord) = ("relays_per_event", MissingWord::NotRecorded);
+
 fn missing(doc: &AuthorDoc) -> Vec<(&str, MissingWord)> {
     let words = doc.missing.0.iter();
     words.map(|(field, word)| (field.as_str(), *word)).collect()
@@ -1487,16 +1490,17 @@ async fn provenance_off_is_no_miss() {
     let doc = author(&q, A).await;
     assert_eq!(
         (outbox(&doc), missing(&doc)),
-        (vec!["r1 0/1".to_owned()], vec![])
+        (vec!["r1 0/1".to_owned()], vec![NO_RELAY])
     );
     assert_eq!(doc.found_on, Some(vec![]));
 
     // off since the insert day of the event
+    let not_recorded = [("found_on", MissingWord::NotRecorded), NO_RELAY];
     config(ago(0), "off").await;
     let doc = author(&q, A).await;
     assert_eq!(outbox(&doc), ["r1 NotRecorded"]);
     assert_eq!(doc.found_on, None);
-    assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
+    assert_eq!(missing(&doc), not_recorded);
 
     // on again from the next day: an event of that day may miss sightings, one of the day after does not
     config(ago(0) + DAY, "all").await;
@@ -1518,18 +1522,21 @@ async fn provenance_off_is_no_miss() {
     let doc = author(&q, A).await;
     assert_eq!(outbox(&doc), ["r1 0/1"]);
     assert_eq!(doc.found_on, None);
-    assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
+    assert_eq!(missing(&doc), not_recorded);
     config(ago(0) + 4 * DAY, "off").await;
     config(ago(0) + 4 * DAY + 1, "all").await;
     for key in [b, c] {
         let doc = author(&q, key).await;
-        assert_eq!((&doc.found_on, missing(&doc)), (&Some(vec![]), vec![]));
+        assert_eq!(
+            (&doc.found_on, missing(&doc)),
+            (&Some(vec![]), vec![NO_RELAY])
+        );
     }
 
     // `c` when that day is closed
     close(&db, D + 4).await;
     let doc = author(&q, c).await;
-    assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
+    assert_eq!(missing(&doc), not_recorded);
 }
 
 // Property: a key with only events of kinds 445 and 1059 is a one-time key and still shows its kinds; any other key is
@@ -1747,8 +1754,7 @@ async fn parts_and_their_words() {
     // the list names no relay by the URL rules
     assert_eq!(doc.relay_list, Some(vec![]));
     // the record names no relay of its events, which is no 0
-    let not_recorded = [("relays_per_event", MissingWord::NotRecorded)];
-    assert_eq!(missing(&doc), not_recorded);
+    assert_eq!(missing(&doc), [NO_RELAY]);
     assert_eq!(doc.deletions.unwrap().requests, 0);
 
     let doc = author(&q, b).await;
@@ -1784,7 +1790,7 @@ async fn parts_and_their_words() {
         ("wss://r1.example", Some(new)),
     ];
     assert_eq!(waits, list);
-    assert_eq!(missing(&doc), not_recorded);
+    assert_eq!(missing(&doc), [NO_RELAY]);
     let doc = author(&q, d).await;
     assert_eq!((doc.events, doc.found_on.clone()), (None, None));
     let of_its_own = [
@@ -1813,7 +1819,7 @@ async fn parts_and_their_words() {
             ("follows", MissingWord::NotCollected),
             ("counts.followers", MissingWord::NotCollected),
             ("follows_change", MissingWord::NotCollected),
-            ("relays_per_event", MissingWord::NotRecorded),
+            NO_RELAY,
         ]
     );
     let skipped = KindPolicy::new(&[(Selector::Kind(Kind(5)), Level::Skip)], Level::Full).unwrap();
@@ -1823,7 +1829,7 @@ async fn parts_and_their_words() {
         missing(&doc),
         [
             ("marked.deletion_requested", MissingWord::NotCollected),
-            ("relays_per_event", MissingWord::NotRecorded),
+            NO_RELAY,
             ("deletions", MissingWord::NotCollected),
         ]
     );
@@ -1930,7 +1936,7 @@ async fn counts_with_marks() {
         replaced,
     };
     assert_eq!(doc.marked, Some(marked(Some(10), Some(0), 2, 3)));
-    assert_eq!(missing(&doc), []);
+    assert_eq!(missing(&doc), [NO_RELAY]);
     // the note and the request itself, not the note after it
     assert_eq!(
         author(&q, c).await.marked,
@@ -1950,7 +1956,10 @@ async fn counts_with_marks() {
     .await;
     let doc = author(&q, A).await;
     assert_eq!(doc.marked, Some(marked(None, Some(0), 2, 3)));
-    let words = [("marked.deletion_requested", MissingWord::NotMeasured)];
+    let words = [
+        ("marked.deletion_requested", MissingWord::NotMeasured),
+        NO_RELAY,
+    ];
     assert_eq!(missing(&doc), words);
 }
 
@@ -2119,7 +2128,7 @@ async fn rank_and_counts() {
         let doc = author(&q, key).await;
         assert_eq!(numbers(&doc).1, expected);
         assert_eq!(doc.rank_state, Some(RankState::NoConvergedRun));
-        assert_eq!(doc.missing.0, []);
+        assert_eq!(missing(&doc), [NO_RELAY]);
     }
     let over = json!({"as_of": "2026-12-09", "nodes": 6, "edges": 9, "need_bytes": 180, "bound_bytes": 100});
     let over = json!({"state": "over_memory_bound", "in_force": null, "last": null, "over": over});
@@ -2319,7 +2328,8 @@ async fn a_lowered_list() {
     let q = query(&db).await;
     let unknown = |doc: &AuthorDoc| {
         let words = missing(doc).into_iter().map(|(field, _)| field.to_owned());
-        let of_lists = words.filter(|field| !["profile", "relay_list"].contains(&field.as_str()));
+        let others = ["profile", "relay_list", "relays_per_event"];
+        let of_lists = words.filter(|field| !others.contains(&field.as_str()));
         of_lists.collect::<Vec<_>>()
     };
     for (key, follows, followers) in [(b, None, 2), (x, None, 0), (y, Some(1), 0)] {

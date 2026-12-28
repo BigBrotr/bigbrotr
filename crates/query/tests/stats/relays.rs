@@ -254,8 +254,5 @@ async fn events_in_one_group() {
     );
     let of = |n: usize| doc["items"][n]["missing"].clone();
     assert_eq!(of(1), json!({"notes": "not_collected"}));
-    assert_eq!(
-        of(2),
-        json!({"events": not, "notes": "not_collected", "share": not})
-    );
+    assert_eq!(of(2), json!({"events": not, "notes": not, "share": not}));
 }
