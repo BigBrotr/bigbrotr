@@ -60,7 +60,7 @@ mod status_hours;
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
     DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
-    OutboxError, OutboxReason, Profile, RankState,
+    OutboxError, OutboxReason, Profile, RankState, declared,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::page::costed;
-use super::{Links, Page};
+use super::{Links, Missing, Page};
 
 format_word!(RankFormat, "bigbrotr.rank/1");
 costed!(RankDoc: page.cost);
@@ -24,6 +24,8 @@ pub struct RankDoc {
     pub ended_ms: i64,
     /// The seeds as npubs, in the byte order of their keys.
     pub seeds: Vec<String>,
+    /// The `name` of each of `seeds`, in the same order, as in an item.
+    pub seed_names: Vec<Option<String>>,
     /// SHA-256 of the concatenated seed keys in that order, hex.
     pub seeds_hash: String,
     // docs/spec/statistics.md#rank.
@@ -55,6 +57,8 @@ pub struct RankDoc {
     pub service_key: Option<String>,
     /// By `position`.
     pub items: Vec<RankedKey>,
+    /// Why a name is null: `items.name` and `seed_names`.
+    pub missing: Missing,
     #[serde(flatten)]
     pub page: Page,
 }
@@ -64,6 +68,9 @@ pub struct RankDoc {
 pub struct RankedKey {
     /// Hex, lower case.
     pub pubkey: String,
+    /// The `name` of the current profile of the key, which nobody checked: one line of at most 64 characters. Null when no
+    /// profile is stored, or when it has none.
+    pub name: Option<String>,
     /// 1: the largest score; equal scores by key, ascending.
     pub position: u32,
     /// The scaled rank, 0 to 100.
@@ -75,7 +82,7 @@ pub struct RankedKey {
 }
 
 /// The personalized PageRank from the one key `from` over the graph of the newest converged run, estimated by seeded
-/// walks: the same key and run give the same document, so it has no `as_of_ms`.
+/// walks: the same key and run give the same keys and scores, so it has no `as_of_ms`; a name is the one of now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RankEstimateDoc {
     pub format: RankEstimateFormat,
@@ -89,6 +96,8 @@ pub struct RankEstimateDoc {
     pub visits: u64,
     /// By `position`.
     pub items: Vec<EstimatedKey>,
+    /// Why a name is null: `items.name`.
+    pub missing: Missing,
     pub links: Links,
 }
 
@@ -118,6 +127,8 @@ pub struct EstimateRun {
 pub struct EstimatedKey {
     /// Hex, lower case.
     pub pubkey: String,
+    /// The `name` of the current profile of the key, as in the items of the ranking.
+    pub name: Option<String>,
     /// 1: the most visits; equal visits by key, ascending.
     pub position: u32,
     /// The scaled rank with n of the run and the largest score of this answer.

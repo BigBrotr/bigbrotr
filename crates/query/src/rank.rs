@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Page, RankDoc,
-    RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface, RankedKey,
-    Sought,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Missing, Page,
+    RankDoc, RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface,
+    RankedKey, Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
@@ -24,6 +24,7 @@ use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
+use crate::names::Names;
 use crate::status::RANK;
 use crate::{Budget, Query, ReadError};
 
@@ -188,14 +189,15 @@ struct Node {
     pubkey: [u8; 32],
 }
 
-impl From<Key> for RankedKey {
-    fn from(key: Key) -> RankedKey {
+impl Key {
+    fn item(self, names: &Names) -> RankedKey {
         RankedKey {
-            pubkey: hex::encode(key.pubkey),
-            position: key.position,
-            rank: key.rank,
-            score: key.score,
-            followers: key.followers,
+            pubkey: hex::encode(self.pubkey),
+            name: names.of(&self.pubkey),
+            position: self.position,
+            rank: self.rank,
+            score: self.score,
+            followers: self.followers,
         }
     }
 }
@@ -260,6 +262,13 @@ impl Query {
                     self.keys(&run, least, from, limit, rest).await?
                 }
             };
+            let named = keys.iter().map(|key| key.pubkey);
+            let names = self.names(named.chain(run.seeds.iter().copied()), rest);
+            let names = names.await.map_err(|e| of_rank(e, budget))?;
+            let missing = [
+                names.missing("seed_names", run.seeds.iter()),
+                names.missing("items.name", keys.iter().map(|key| &key.pubkey)),
+            ];
             Ok(RankDoc {
                 format: RankFormat::V1,
                 run: run.run,
@@ -267,6 +276,7 @@ impl Query {
                 started_ms: run.started_ms,
                 ended_ms: run.ended_ms,
                 seeds: run.seeds(),
+                seed_names: run.seeds.iter().map(|seed| names.of(seed)).collect(),
                 seeds_hash: hex::encode(run.seeds_hash),
                 algorithm: run.algorithm,
                 nodes: run.nodes,
@@ -280,7 +290,8 @@ impl Query {
                 floor: run.floor,
                 max_score: run.max_score,
                 service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
-                items: keys.into_iter().map(RankedKey::from).collect(),
+                items: keys.into_iter().map(|key| key.item(&names)).collect(),
+                missing: Missing(missing.into_iter().flatten().collect()),
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),
                     plan: "rank".to_owned(),
@@ -378,14 +389,17 @@ impl Query {
             run.run,
             nodes.join(", ")
         );
-        let found: Result<Vec<Node>, LookupError> = self
-            .read(&sql, "keys of an estimate", Rest::of(budget))
-            .await;
+        let rest = Rest::of(budget);
+        let found: Result<Vec<Node>, LookupError> =
+            self.read(&sql, "keys of an estimate", rest).await;
         let keys: HashMap<u32, [u8; 32]> = found
             .map_err(|e| of_rank(e, budget))?
             .into_iter()
             .map(|n| (n.node, n.pubkey))
             .collect();
+        let names = self.names(keys.values().copied(), rest).await;
+        let names = names.map_err(|e| of_rank(e, budget))?;
+        let missing = names.missing("items.name", keys.values());
         let most = walks.first.first().map_or(0.0, |(_, score)| *score);
         let items = (1..).zip(&walks.first).map(|(position, &(node, score))| {
             let key = keys.get(&node).ok_or_else(|| ReadError::Row {
@@ -394,6 +408,7 @@ impl Query {
             })?;
             Ok(EstimatedKey {
                 pubkey: hex::encode(key),
+                name: names.of(key),
                 position,
                 rank: scale(score, run.nodes, most),
                 score,
@@ -412,6 +427,7 @@ impl Query {
             walks: WALKS.get(),
             visits: walks.visits,
             items: items.collect::<Result<_, ReadError>>()?,
+            missing: Missing(missing.into_iter().collect()),
             links: Link::to("/v1/rank")
                 .with("from", &hex::encode(walks.from.0))
                 .page(walks.limit.into(), None)

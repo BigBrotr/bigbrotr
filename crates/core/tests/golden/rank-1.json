@@ -16,6 +16,18 @@
     "npub1mhcr4j594hsrnen594d7700n2t03n8gdx83zhxzculk6sh9nhwlq7uc226",
     "npub1ml8k4eq3rsdm98vvm9kls7f6ahknfau8vj6s38dr9c8nahm6nchsz2nu2l"
   ],
+  "seed_names": [
+    "olma",
+    "tern",
+    null,
+    "selkie",
+    "corvid",
+    null,
+    "mara",
+    "wren",
+    null,
+    "lumen"
+  ],
   "seeds_hash": "be68fc87747462f452c6b8c0d94caf27a6e33a82d066567260b570d929b7fa61",
   "algorithm": 1,
   "nodes": 6728225,
@@ -32,6 +44,7 @@
   "items": [
     {
       "pubkey": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+      "name": "mara",
       "position": 1,
       "rank": 100,
       "score": 0.01902,
@@ -39,12 +52,14 @@
     },
     {
       "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+      "name": null,
       "position": 2,
       "rank": 96,
       "score": 0.0131,
       "followers": 180977
     }
   ],
+  "missing": {},
   "next": "eyJrIjpbNDEyLDJdLCJmIjoiOWY0YzFkN2EyMGJlNjM1OCJ9",
   "plan": "rank",
   "cost": {

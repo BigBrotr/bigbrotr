@@ -22,6 +22,7 @@ pub mod live;
 mod marks;
 pub mod meta;
 pub mod missing;
+mod names;
 mod party;
 pub mod plan;
 mod presence;
