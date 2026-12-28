@@ -448,6 +448,7 @@ async fn unserved_id_covers_window() {
     let inputs = |covered| Inputs {
         clock: DEC_1 + 600,
         since: OCT_1,
+        present: false,
         relays: vec![plan::Relay {
             id: relay,
             class: Class::Nip77,
@@ -455,6 +456,7 @@ async fn unserved_id_covers_window() {
             served: 0,
             depth_limit: None,
             covered,
+            present: Vec::new(),
             revisited: None,
             broad_filters: false,
             probed_at: None,

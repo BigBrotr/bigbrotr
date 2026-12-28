@@ -699,9 +699,16 @@ async fn v08_month_views_latest_state() {
         format!("INSERT INTO selective_absence VALUES (202610, 1, 1, 2, 0, 1, 1, {D2})"),
         format!(
             "INSERT INTO selective_absence_author VALUES (202610, 1, {a}, 1, 40, 9, 40, 0, 0, {D1}), \
-             (202610, 1, {a}, 1, 20, 5, 15, 3, 4, {D2}), (202610, 1, {b}, 1, 25, 6, 0, 0, 25, {D2})",
+             (202610, 1, {a}, 1, 20, 5, 15, 3, 4, {D2}), (202610, 1, {b}, 1, 25, 6, 0, 0, 25, {D2}), \
+             (202610, 1, {gone}, 1, 25, 6, 0, 0, 25, {D2})",
             a = key(0xa1),
-            b = key(0xb0)
+            b = key(0xb0),
+            gone = key(0xc0)
+        ),
+        // the author 0xc0, whom a person removed by name
+        format!(
+            "INSERT INTO prune_log VALUES (1, now64(3), 'author', '\"{}\"', ['events'], 'running', 0, 0, now64(3))",
+            hex(0xc0)
         ),
     ] {
         run(&db, &sql).await;

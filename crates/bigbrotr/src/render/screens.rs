@@ -988,13 +988,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.checks/1",
-        "the row has the result of the check, `--json` its parts",
-        "/items/*/family /items/*/ip /items/*/phases_ms",
-    ),
-    (
-        "bigbrotr.checks/1",
-        "of the checks of v0.5",
-        "/items/*/a /items/*/aaaa /items/*/as_org /items/*/asn /items/*/cdn /items/*/conformance_errors \
+        "the row has the result of the check, `relay show` the parts of the last one of each type",
+        "/items/*/family /items/*/ip /items/*/phases_ms /items/*/a /items/*/aaaa /items/*/as_org /items/*/asn /items/*/cdn /items/*/conformance_errors \
          /items/*/country /items/*/declared_nips /items/*/edge /items/*/events /items/*/http_status \
          /items/*/issuer /items/*/limitation /items/*/not_after_ms /items/*/prefix /items/*/probe_age_s \
          /items/*/probe_event /items/*/retention /items/*/rule_version /items/*/server \
@@ -1041,30 +1036,69 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.relay/1",
-        "the statistics of v0.4 and the removals of v0.5",
-        "/collection/events_30d /collection/days /collection/complete_to /collection/removals \
-         /collection/seen_on_no_other",
+        "`stats relay` and `stats relay-reach` print the days",
+        "/collection/complete_to /collection/days /health_days",
     ),
     (
         "bigbrotr.relay/1",
-        "the checks of v0.5",
-        "/health_days /latest/dns /latest/geo /latest/http /latest/net /latest/nip11 /latest/ssl \
-         /latest/write /latest/open/cdn /tested_nips",
+        "the line has the share, `stats relay` what it is a share of",
+        "/collection/arrived_first/as_of /collection/arrived_first/events /collection/arrived_first/first \
+         /collection/seen_on_no_other/as_of /collection/seen_on_no_other/declared/unknown \
+         /collection/seen_on_no_other/events /collection/seen_on_no_other/relays_collected \
+         /collection/seen_on_no_other/weighted_share /reach/unknown_s",
     ),
     (
         "bigbrotr.relay/1",
-        "the facts of a choice, the reach and the first arrivals: no line of the text yet (#2670)",
-        "/access/asks /access/seen /access/stated /writes /dm_without_auth \
-         /keeps/audited_ms /keeps/horizon_s /keeps/observed_ms /keeps/declared/*/kinds/* /keeps/declared/*/time \
-         /declared_by/as_of /declared_by/authors /declared_by/events_share \
-         /reach/measured_s /reach/place /reach/places /reach/reachable_share /reach/unknown_s \
-         /collection/arrived_first/as_of /collection/arrived_first/events /collection/arrived_first/first \
-         /collection/arrived_first/month /collection/arrived_first/share",
+        "a count of the statistics goes up to the last closed day, which `stats relay` cites",
+        "/declared_by/as_of /dm_without_auth/as_of",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `keeps` has the last audit, not the one that found the limit",
+        "/keeps/observed_ms",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the last check of its type is at most a day old, and `relay show --checks` has the time of each",
+        "/latest/dns/at_ms /latest/geo/at_ms /latest/http/at_ms /latest/net/at_ms",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `dns · http` has the addresses and the CDN, and the AS says whose they are",
+        "/latest/geo/cdn /latest/geo/ip /latest/net/ip /latest/net/prefix",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `keeps` has what the document states, and the errors are in words",
+        "/latest/nip11/retention /latest/nip11/rule_version",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the line `writes` joins the checks of the last event of the write probe",
+        "/latest/write",
     ),
     (
         "bigbrotr.relays/1",
-        "the facts of a choice: no column of the text yet (#2670)",
-        "/items/*/access /items/*/declared_by /items/*/dm_without_auth /items/*/keeps /items/*/writes",
+        "`-v` has each fact of a choice, `relay show` what it rests on",
+        "/items/*/access/seen /items/*/access/stated /items/*/declared_by/as_of /items/*/declared_by/events_share \
+         /items/*/dm_without_auth/as_of /items/*/dm_without_auth/events /items/*/dm_without_auth/last \
+         /items/*/keeps/audited_ms /items/*/keeps/declared/*/kinds /items/*/keeps/observed_ms \
+         /items/*/writes/at_ms /items/*/writes/reason",
+    ),
+    (
+        "bigbrotr.relay.probe/1",
+        "the command makes the checks now, in no round",
+        "/checks/*/at_ms /checks/*/round",
+    ),
+    (
+        "bigbrotr.relay.probe/1",
+        "the line `class` says it in words",
+        "/no_class/format /no_class/status /no_class/type",
+    ),
+    (
+        "bigbrotr.relay.probe/1",
+        "the errors are in words, and the write probe by hand reads its event back at once",
+        "/checks/*/probe_age_s /checks/*/probe_event /checks/*/rule_version",
     ),
     (
         "bigbrotr.relay/1",
@@ -1099,7 +1133,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relays/1",
         "`relay show` prints it for one relay",
-        "/items/*/collected /items/*/last_check_ms /items/*/last_check_reason /items/*/network \
+        "/items/*/cdn /items/*/country /items/*/declared_nips /items/*/history /items/*/removals \
+         /items/*/software /items/*/tested_nips /items/*/version /items/*/collected /items/*/last_check_ms /items/*/last_check_reason /items/*/network \
          /items/*/state_reason",
     ),
     (
@@ -1110,9 +1145,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.relays/1",
-        "of v0.5 and later",
-        "/items/*/cdn /items/*/country /items/*/declared_nips /items/*/history /items/*/reach \
-         /items/*/removals /items/*/software /items/*/tested_nips /items/*/version",
+        "the column has the share, `stats relay-reach` its parts",
+        "/items/*/reach",
     ),
     (
         "bigbrotr.relays/1",
@@ -1124,7 +1158,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "a part of `status` prints it",
         "/backup/verify/cycle_done /lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
          /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
-         /roles/collect/history/bytes_per_s_1h /roles/collect/history/held_by \
+         /roles/collect/history/bytes_per_s_1h /roles/collect/history/held_by /roles/collect/history/present \
          /roles/collect/history/reached /roles/collect/history/received_bytes \
          /roles/collect/history/received_events /roles/collect/history/waits \
          /roles/collect/ingest/dedupe_hit_share \
@@ -1141,6 +1175,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status/1",
         "the line `setup` names one page with every step, and an alert has its fix",
         "/setup/*/fix /alerts/*/doc /warnings/*/doc",
+    ),
+    (
+        "bigbrotr.status/1",
+        "the sum of the three counts that the line has",
+        "/roles/maintain/refetch/ended/events",
     ),
     (
         "bigbrotr.status/1",
@@ -1176,7 +1215,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.collect/1",
         "`status` and `status history` print it",
-        "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/reached \
+        "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/present \
+         /collect/history/reached \
          /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
          /collect/relays/history /collect/relays/history_done",
     ),
@@ -1268,13 +1308,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status.census/1",
-        "the lines of v0.5",
-        "/networks /last_24h /no_relay_30d /probe",
-    ),
-    (
-        "bigbrotr.status.census/1",
-        "the rows `publish` have the counts of each relay",
-        "/publish/on /publish/events /publish/acknowledged /publish/waiting",
+        "the line `active` has the relays that refuse this installation and those with no word",
+        "/networks/*/unknown /networks/*/refusing",
     ),
     (
         "bigbrotr.backups/1",

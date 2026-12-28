@@ -47,6 +47,7 @@ use crate::{Error, Store, ch_error};
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
+pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
@@ -55,7 +56,7 @@ pub use evidence::{LimitedCount, limited_rounds};
 pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays, silent};
-pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
+pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, place, silent_word};
 pub use relays::{RelayFilter, Socket, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.

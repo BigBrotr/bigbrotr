@@ -1236,6 +1236,7 @@ fn value_without_source_is_null() {
                 "/roles/collect/history/held_by",
                 "/roles/collect/history/days_left",
                 "/roles/collect/history/end",
+                "/roles/collect/history/present",
                 "/roles/collect/governor/credit_share",
                 "/roles/collect/governor/parts_max",
                 "/roles/collect/governor/merge_pool_share",
@@ -5550,7 +5551,7 @@ fn rank_state_words() {
     assert_eq!(states.len(), 5, "{states:?}");
     words::<RankState>(&states);
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
-    assert_eq!(ranks.len(), 5, "{ranks:?}");
+    assert_eq!(ranks.len(), 6, "{ranks:?}");
     words::<RankSurface>(&ranks);
     let search = quoted_words("res-meta", "`search` is ", ";");
     assert_eq!(search.len(), 3, "{search:?}");

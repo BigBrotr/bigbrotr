@@ -173,6 +173,8 @@ pub(super) struct Setup {
     pub(super) since: Option<u64>,
     /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
     pub(super) keep: Keep,
+    /// The policy keeps a kind of the present state of people (docs/spec/collect.md#present-state).
+    pub(super) present: bool,
     /// The `config_log` row of the file, but its time and its bottom (`Setup::log`).
     pub(super) logged: ConfigStart,
     pub(super) provenance: bool,
@@ -266,6 +268,8 @@ struct Run {
     stopped: bool,
     /// The session is a revisit, no session of the plan.
     revisit: Option<Revisit>,
+    /// `Start::present`.
+    present: bool,
 }
 
 /// An `ok` audit whose rows of what is gone are read: its final row waits for them.
@@ -305,6 +309,8 @@ struct Coming {
     of: Class,
     /// `None`: a session of the plan.
     revisit: Option<Revisit>,
+    /// `Start::present`.
+    present: bool,
     /// The bytes that it takes for its local set before the read, which gives back what the set does not need.
     set: u64,
 }
@@ -1408,6 +1414,7 @@ impl Runner {
                 served: self.served.get(&relay).copied().unwrap_or(0),
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
                 covered: of.covered(probed_at),
+                present: of.present(probed_at),
                 revisited: of.revisited,
                 broad_filters: p.probe.broad_filters_refused == Some(true),
                 probed_at,
@@ -1422,6 +1429,7 @@ impl Runner {
         let mut inputs = Inputs {
             clock,
             since,
+            present: self.setup.present,
             relays,
             busy: (self.runs.values().map(|r| r.relay))
                 .chain(self.coming.keys().copied())
@@ -1529,6 +1537,7 @@ impl Runner {
             relay,
             window,
             class,
+            present,
         } = start;
         let alone = self.alone(class, false);
         let Some((charge, most)) = self.charge(relay, class, alone) else {
@@ -1539,11 +1548,13 @@ impl Runner {
                 window,
                 of,
                 revisit: None,
+                present,
                 set: 0,
             };
             self.prepare(relay, coming, charge, most);
         } else {
-            self.launch(relay, (window, window), (class, of), None, charge, None)
+            let of = (class, of, present);
+            self.launch(relay, (window, window), of, None, charge, None)
                 .await;
         }
         true
@@ -1590,13 +1601,13 @@ impl Runner {
     }
 
     /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the
-    /// first class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge`
-    /// counts. `false`: the relay has no actor; a later step starts it.
+    /// first class; the second is that of the relay. `present`: it is `Start::present`. `local` is the local set of a
+    /// NIP-77 session, which `charge` counts. `false`: the relay has no actor; a later step starts it.
     async fn launch(
         &mut self,
         relay: RelayId,
         (window, range): (Window, Window),
-        (class, of): (Class, Class),
+        (class, of, present): (Class, Class, bool),
         local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
@@ -1621,6 +1632,7 @@ impl Runner {
             .map(|h| match &revisit {
                 Some(r) if r.audit => h.audit(window, session, local.unwrap_or_default()),
                 Some(r) => h.recent(window, class, session, local, r.pages),
+                None if present => h.present(window, class, session, local),
                 None => h.history(window, class, session, local),
             });
         if sent.is_none() {
@@ -1634,6 +1646,7 @@ impl Runner {
             t_to = window.t_to,
             session = session.0,
             revisit = revisit.is_some(),
+            present,
             "history session starts"
         );
         self.runs.insert(
@@ -1647,6 +1660,7 @@ impl Runner {
                 own_close: false,
                 stopped: false,
                 revisit,
+                present,
             },
         );
         true
@@ -1780,6 +1794,7 @@ impl Runner {
                 window,
                 of: class,
                 revisit: Some(revisit),
+                present: false,
                 set: 0,
             };
             self.prepare(r.id, coming, charge, most);
@@ -1847,7 +1862,10 @@ impl Runner {
         let provenance = self.setup.provenance;
         let asks = read_actors(&self.parts.actors)
             .get(&relay)
-            .map(|h| h.asks());
+            .map(|h| match coming.present {
+                true => h.asks_present(),
+                false => h.asks(),
+            });
         tokio::spawn(async move {
             let Some(asks) = asks else {
                 let _ = tx.send((relay, coming, Ready::Nothing, charge));
@@ -1896,11 +1914,12 @@ impl Runner {
             window,
             of,
             revisit,
+            present,
             ..
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set, asks), revisit) if may => {
-                let class = (Class::Nip77, of);
+                let class = (Class::Nip77, of, present);
                 let local = Some((set, asks));
                 self.launch(relay, (part, window), class, local, charge, revisit)
                     .await
@@ -1962,7 +1981,7 @@ impl Runner {
             // What the quarter cut stays unknown: no walk asks it.
             revisit.window = part;
         }
-        let class = (Class::Paged, Class::Paged);
+        let class = (Class::Paged, Class::Paged, false);
         self.launch(relay, (part, part), class, None, charge, Some(revisit))
             .await;
     }
@@ -2082,6 +2101,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                present: run.present,
                 retry: e.retry.is_some(),
                 since: Some(e.asked_from),
                 window: e.window,
@@ -2147,7 +2167,7 @@ impl Runner {
             && status != Status::Violation
             && retry.is_none()
             && in_the_end.spans_months();
-        if history && e.method == Method::Neg {
+        if history && !run.present && e.method == Method::Neg {
             let started = u64::try_from(e.started_ms.div_euclid(1_000)).unwrap_or(0);
             match status {
                 Status::Ok => self.compared(run.relay, written, started),
@@ -2569,7 +2589,8 @@ impl Checker {
         if !back.is_empty() {
             self.hub.proves(check.session, |p| p.back.extend(back));
         }
-        if window.is_empty() {
+        // A pool that holds no id to ask is read on over its whole month.
+        if window.is_empty() || !check.stretch.kinds.has_checked() {
             return Ok((known, Vec::new()));
         }
         let stretch = (&check.stretch, window);

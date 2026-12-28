@@ -6,7 +6,7 @@ plan     kind 4 full → meta · 12,804,117 rows in 61 partitions
 frees    about 12 GB (estimate), as maintain compacts
          61 partitions (2021-11 → 2021-12, 2022-07 → 2027-05),
          one at a time at its daily heavy hour, above the history guard
-         statistics keep these rows until the next rebuild
+         statistics keep these rows until bigbrotr rebuild <table>
 check    bigbrotr.toml stores kind 4 as meta ✓
 check    bigbrotr.toml stores kind 1059 as meta ✓
 backup   there is none: what goes is gone for good

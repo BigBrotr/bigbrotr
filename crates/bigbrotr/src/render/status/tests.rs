@@ -2,10 +2,11 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, Publish, PublishRelay, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, HistoryWaits, Imported, Missing, MissingWord,
-    NextJob, Pending, RoleState, Sightings, StatusDoc,
+    NextJob, Pending, PresentLeft, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings,
+    StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -93,6 +94,31 @@ fn paused() -> StatusDoc {
     });
     doc.traffic = None;
     doc.alerts_ended = Some(Vec::new());
+    doc
+}
+
+/// A refetch that runs, with two kinds behind it, and one that ended two days ago.
+fn refetching() -> StatusDoc {
+    let mut doc = first_screen();
+    let maintain = doc.roles.maintain.as_mut().unwrap();
+    maintain.refetch = Some(Refetches {
+        open: Some(RefetchOpen {
+            kind: 30_023,
+            started_ms: Some(doc.as_of_ms - 86_400_000),
+            events: Some(481_220),
+            done: 120_000,
+            no_holder: 2_317,
+        }),
+        behind: vec![1, 0],
+        ended: Some(RefetchEnded {
+            kind: 7,
+            ended_ms: doc.as_of_ms - 2 * 86_400_000,
+            events: 9_012,
+            raised: 9_000,
+            not_served: 10,
+            no_holder: 2,
+        }),
+    });
     doc
 }
 
@@ -413,6 +439,22 @@ fn full_memory(is_late: bool) -> HistoryDoc {
         late(&mut doc.collect);
         doc.verdict = late_verdict();
     }
+    doc
+}
+
+/// The months of every relay are done, and 12 of them still give the newest profiles and lists from before `since`.
+fn history_of_profiles() -> HistoryDoc {
+    let mut doc = full_speed(|p| {
+        p["relays"]["history_done"] = json!(1_800);
+        let h = &mut p["history"];
+        h["since"] = json!("2026-11-13");
+        (h["months"], h["months_done"]) = (json!(12_684), json!(12_684));
+        (h["reached"], h["ends"]) = (Value::Null, Value::Null);
+        h["present"] = json!({ "before": "2026-11-13", "relays": 12, "alone": true });
+        h["waits"] = json!({ "asked": 9, "host_pace": 2, "host_pace_at_key": 0, "hourly_connections": 0,
+                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0 });
+    });
+    doc.since = Some("2026-11-13".to_owned());
     doc
 }
 
@@ -750,6 +792,7 @@ fn census_refused() -> CensusStatusDoc {
         events: Some(41),
         acknowledged: Some(39),
         waiting: Some(43),
+        not_announced: Some(0),
         relays,
     };
     doc
@@ -828,6 +871,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
+        first("status/refetch", &refetching()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
@@ -875,6 +919,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/history-first", "", first_history()),
         ("status/history-bandwidth", "", history_at_bandwidth()),
         ("status/history-pace", "", history_at_the_pace()),
+        ("status/history-profiles", "", history_of_profiles()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -931,13 +976,75 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census-stopped", "", census_now(false)),
         ("status/census-refused", "", census_refused()),
         ("status/census-largest", "", largest_census()),
-        ("status/census-detail", " -v", census_doc()),
+        ("status/census-detail", " -v", publishing_census()),
         ("status/census-detail-largest", " -v", largest_census()),
     ] {
         let typed = format!("bigbrotr status census{typed}");
         all.push(Reference::new(name, typed, &doc, census::status));
     }
     all
+}
+
+/// The census of an installation that has the write probe and publication on, with a host of more relays than it can
+/// announce.
+fn publishing_census() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let p = &mut doc.probe;
+    p.on = true;
+    (p.relays_24h, p.ok_24h) = (Some(412), Some(388));
+    (p.fail_24h, p.skip_24h, p.unknown_24h) = (Some(20), Some(3), Some(1));
+    let p = &mut doc.publish;
+    p.on = true;
+    (p.events, p.acknowledged, p.waiting) = (Some(2_115), Some(4_230), Some(12));
+    p.not_announced = Some(68);
+    let took = |relay: &str| PublishRelay {
+        relay: relay.to_owned(),
+        taken: 2_115,
+        refused: 0,
+        untried: 6,
+        answer: None,
+        next_try_ms: None,
+    };
+    p.relays = ["wss://relay.damus.io", "wss://relay.primal.net"]
+        .map(took)
+        .to_vec();
+    let url = |reason: &str, urls| NoRelay {
+        reason: reason.to_owned(),
+        urls,
+    };
+    doc.no_relay_30d = vec![
+        url("no-name", 812),
+        url("timeout", 240),
+        url("http", 96),
+        url("tls", 56),
+    ];
+    doc
+}
+
+// status::census_not_announced. Property: the screen says how many relays get no event, with `-v` beside the counts of
+// the publication, and is silent when each of them gets one, as when publication is off. Source of truth:
+// docs/spec/nip66.md#cadence.
+#[test]
+fn census_not_announced() {
+    let text = |doc: &CensusStatusDoc, detail: bool| {
+        let text = census::status(doc, &Style { detail, ..TTY });
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ")
+    };
+    let why = "68 active relays not announced: checked less often than every 2 h, no live socket";
+    let mut doc = publishing_census();
+    let counts = "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting";
+    assert!(text(&doc, true).contains(&format!("{counts} {why} publish wss://")));
+    assert!(text(&doc, false).contains(&format!("publish {why} publish wss://")));
+    doc.publish.not_announced = Some(1);
+    assert!(text(&doc, false).contains(" 1 active relay not announced: "));
+    doc.publish.not_announced = Some(0);
+    for detail in [false, true] {
+        assert!(!text(&doc, detail).contains("announced"));
+    }
+    let off = "publish off ([census.publish] enabled = false)";
+    assert!(text(&census_doc(), true).contains(off));
+    assert!(!text(&census_doc(), false).contains("publish"));
 }
 
 // render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
@@ -1184,6 +1291,7 @@ fn largest_census() -> CensusStatusDoc {
     let p = &mut doc.publish;
     p.on = true;
     (p.events, p.acknowledged, p.waiting) = (most, most, most);
+    p.not_announced = most;
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
@@ -1577,6 +1685,45 @@ fn text_index_on_the_maintain_line() {
         of("ready", 100),
         status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
     );
+}
+
+// render::refetch_on_the_maintain_line. Property: a refetch that waits or runs is on the line of maintain with its kind,
+// the events below the level at its start, those done, those with no known holder and the kinds behind it; one that ended
+// is there for a week with the rows made richer, those that no relay gave and those with no holder. Source of truth: the line
+// `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn refetch_on_the_maintain_line() {
+    let as_of = cli_status()["as_of_ms"].as_i64().unwrap();
+    let with = |refetch: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["refetch"] = refetch;
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let day = 86_400_000;
+    let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 9_003, "raised": 9_000, "not_served": 2, "no_holder": 1 });
+    let runs = with(json!({
+        "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "done": 120_000, "no_holder": 2_317 },
+        "behind": [1, 0], "ended": ended(2 * day),
+    }));
+    for fact in [
+        "refetch of kind 30023: 120,000 of 481,220 events done",
+        "started 24 h ago · 2,317 with no known holder",
+        "behind it: kind 1, 0",
+        "refetch of kind 1 ended 2 d ago: 9,000 richer",
+        "2 that no relay gave · 1 with no known holder",
+    ] {
+        assert!(runs.contains(fact), "{runs}");
+    }
+    let waits = json!({ "kind": 7, "started_ms": null, "events": null, "done": 0, "no_holder": 0 });
+    let waits = with(json!({ "open": waits, "behind": [], "ended": null }));
+    assert!(waits.contains("refetch of kind 7 waits"), "{waits}");
+    assert!(
+        !waits.contains("behind it") && !waits.contains("holder"),
+        "{waits}"
+    );
+    let old = with(json!({ "open": null, "behind": [], "ended": ended(7 * day) }));
+    assert_eq!(old, with(json!(null)));
 }
 
 // Property: a run that the disk has no room for is a fact of the line of maintain, with its table, the space that it needs
@@ -2125,6 +2272,61 @@ fn a_credit_that_stands_gets_no_faster() {
     ] {
         says(signals, &format!("{stays}{why}"));
     }
+}
+
+// render::what_comes_after_the_notes. Property: with the months of every relay done and the second range open, the row
+// `end` says so, with the day and the relays, and the first screen does not leave the relays that are not done with no
+// reason; while months are left it stands after the days, which do not count it; with nothing of it left the row is as
+// before. Source of truth: docs/spec/collect.md#present-state, docs/spec/flow.md#history-progress, the values here.
+#[test]
+fn what_comes_after_the_notes() {
+    let mut doc = history_of_profiles();
+    let end = |doc: &HistoryDoc| {
+        let screen = super::history::history(doc, &PIPE);
+        lines_of(&screen, "end\t").join("\n")
+    };
+    let done = "end\tthe notes since 2026-11-13 are done; the newest profiles and lists from before still come from ";
+    assert_eq!(end(&doc), format!("{done}12 relays"));
+    let first = |doc: &HistoryDoc| {
+        let mut all = first_screen();
+        all.roles.collect.clone_from(&doc.collect);
+        lines_of(&status(&all, &PIPE), "history\t").join("\n")
+    };
+    let left = "\tonly the newest profiles and lists from before 2026-11-13 are left";
+    assert_eq!(
+        first(&doc),
+        format!("history\t1800 of 1812 relays done{left}")
+    );
+    let set = |doc: &mut HistoryDoc, relays, alone| {
+        let before = "2026-11-13".to_owned();
+        doc.collect.as_mut().unwrap().history.present = Some(PresentLeft {
+            before,
+            relays,
+            alone,
+        });
+    };
+    set(&mut doc, 1, true);
+    assert_eq!(end(&doc), format!("{done}1 relay"));
+
+    set(&mut doc, 1, false);
+    doc.months_done = Some(12_000);
+    let h = &mut doc.collect.as_mut().unwrap().history;
+    (h.days_left, h.end) = (Some(6), Some("bandwidth".to_owned()));
+    let after =
+        "then the newest profiles and lists from before 2026-11-13, which 1 relay already gives";
+    let days = end(&doc);
+    assert!(
+        days.starts_with("end\tat least 6 days left\tbandwidth sets the end"),
+        "{days}"
+    );
+    assert!(days.ends_with(after), "{days}");
+    assert!(!first(&doc).contains("profiles"), "{}", first(&doc));
+
+    let c = doc.collect.as_mut().unwrap();
+    (c.history.present, c.history.days_left, c.history.end) = (None, None, None);
+    c.relays.history_done = c.relays.history;
+    doc.months_done = doc.months;
+    assert_eq!(end(&doc), "");
 }
 
 // Property: beside the days stands what sets the end, a host or the limit that all relays share, and under such a limit

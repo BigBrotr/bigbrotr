@@ -1,0 +1,17 @@
+$ bigbrotr relay check wss://nos.lol
+wss://nos.lol · relay 17 · clearnet
+  open     ✗ failed: timeout: no TCP connect in 10 s · 10 s
+  read     not run: a check before it gave nothing
+  write    not run: write_probe = false
+  nip11    ✗ failed: timeout · 10 s
+  http     not run: a check before it gave nothing
+  dns      ✓ 18 ms · A 203.0.113.45 · no AAAA
+  ssl      ✗ failed: timeout · 10 s
+  net      not run: no address database is set
+  geo      not run: no address database is set
+  host     ✓ 3 of 3 well-known relays and DNS answered
+           one-off check: printed, not stored
+  class    ✗ no class: wss://nos.lol gave no answer to measure
+           the connection failed or closed before an answer was read; no class
+           was written; its connections, requests and refusals are counted
+           bigbrotr relay check wss://nos.lol -v

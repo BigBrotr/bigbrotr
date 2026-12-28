@@ -237,9 +237,9 @@ async fn write_relay_span_swap() {
 }
 
 // Property: a list that comes again after its month was removed has its spans, whichever other authors the record
-// holds: `current` leaves such a version out, so an author with no other list is not in it. No rebuild of the table comes
-// between, because it keeps the lists of a removed month. Source of truth: the rows written here, once with that author
-// alone and once beside a list of another author with the same first byte.
+// holds, and is the current one of its author when no newer one is there. No rebuild of the table comes between, because
+// it keeps the lists of a removed month. Source of truth: the rows written here, once with that author alone and once
+// beside a list of another author with the same first byte.
 #[tokio::test]
 async fn a_list_that_came_again_has_its_spans() {
     let november = T - 20 * DAY;
@@ -266,7 +266,10 @@ async fn a_list_that_came_again_has_its_spans() {
         rig.write(&lists).await;
         rig.run(D).await;
         let current = "SELECT count() FROM current WHERE kind = 10002";
-        assert_eq!(rig.read(current).await, [u8::from(beside).to_string()]);
+        assert_eq!(
+            rig.read(current).await,
+            [(1 + u8::from(beside)).to_string()]
+        );
         let row = |author: &str, url: &str, from: u64, n: u64| {
             format!("{author} {url}  {from} {NONE} {} 1", hex32(0x40, n))
         };

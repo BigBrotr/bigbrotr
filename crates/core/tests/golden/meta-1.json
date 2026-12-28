@@ -49,6 +49,14 @@
     "name": "Example Observatory",
     "contact": "mailto:ops@example.org"
   },
+  "vantage": {
+    "families": [
+      "v4",
+      "v6"
+    ],
+    "geohash": "u0",
+    "asn": 24940
+  },
   "surfaces": {
     "api": true,
     "web": true,
