@@ -46,7 +46,7 @@ async fn raised(db: &TempDb) {
     db.clickhouse().query(sql).execute().await.unwrap();
 }
 
-fn job<'a>(db: &'a TempDb, url: &'a str) -> Job<'a> {
+pub(super) fn job<'a>(db: &'a TempDb, url: &'a str) -> Job<'a> {
     Job {
         store: db.store(),
         postgres_url: url,
