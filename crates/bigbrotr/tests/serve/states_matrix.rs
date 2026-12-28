@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::MissingWord;
-use bigbrotr_core::nip19;
+use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_serve::Surface;
@@ -173,7 +173,8 @@ async fn reads(name: &str) {
     let pairs = pairs(&event, &author, record::now_ms() / 1000);
     let dump = std::path::Path::new("/work/scratch/816/matrix").join(name.replace([',', ' '], "-")); // TEMP
     std::fs::create_dir_all(&dump).unwrap(); // TEMP
-    let npub = nip19::encode(&nip19::Input::Author(author.parse().unwrap()));
+    let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
+    let npub = nip19::encode(&nip19::Input::Author(key));
     let mut wrong = String::new();
     for (n, row) in matrix.page.iter().enumerate() {
         let none = Case::default();
