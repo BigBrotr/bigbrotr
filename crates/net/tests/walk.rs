@@ -3700,7 +3700,8 @@ fn answered_by(
 /// Rules 2 and 7: the credit stops a walk right after a second came twice, with 10 events and no larger answer before. The
 /// walk looks below it with one small page first. A relay that cuts at 10 has more below, so the walk does not cover that
 /// second; one that has no more is read to the end of the window. With no answer to that page, or none allowed, the second
-/// is not covered. Source of truth: the two relays, by hand.
+/// is not covered. What is read above it is covered, whatever ends the small page, as its check goes before that page.
+/// Source of truth: the two relays, by hand.
 #[test]
 fn stop_after_a_second_of_few_events() {
     let s = 1_000;
@@ -3729,21 +3730,39 @@ fn stop_after_a_second_of_few_events() {
             Step::Request(f) => panic!("one page more: {f:?}"),
         }
     };
+    let look = |walk: &mut Walk| {
+        walk.on_no_credit();
+        let Step::Check { stretch, .. } = walk.next() else {
+            panic!("no check of what is read: {:?}", walk.next())
+        };
+        assert_eq!(stretch, above);
+        walk.on_check(CheckResult::Passed);
+        let look = request(walk);
+        assert_eq!((look.since, look.until, look.limit), (0, s - 1, 20));
+        look
+    };
     for (relay, want) in [(&cut, (Status::NoCredit, above)), (&whole, (Status::Ok, w))] {
         let mut walk = in_doubt(relay);
-        walk.on_no_credit();
-        let look = request(&walk);
-        assert_eq!((look.since, look.until, look.limit), (0, s - 1, 20));
-        walk.on_page(&relay.answer(&look), true);
+        let small = look(&mut walk);
+        walk.on_page(&relay.answer(&small), true);
         if matches!(walk.next(), Step::Request(_)) {
             walk.on_no_credit();
         }
         assert_eq!(end(&mut walk), want);
 
-        let mut walk = in_doubt(relay);
-        walk.on_no_credit();
-        walk.on_no_credit();
-        assert_eq!(end(&mut walk), (Status::NoCredit, above));
+        let ends: [(fn(&mut Walk), Status); 5] = [
+            (Walk::on_no_credit, Status::NoCredit),
+            (Walk::on_silence, Status::Interrupted),
+            (Walk::on_unsent, Status::Interrupted),
+            (Walk::on_refused, Status::Refused),
+            (Walk::on_notice, Status::Refused),
+        ];
+        for (ends, status) in ends {
+            let mut walk = in_doubt(relay);
+            look(&mut walk);
+            ends(&mut walk);
+            assert_eq!(end(&mut walk), (status, above));
+        }
 
         let mut walk = in_doubt(relay);
         walk.on_last_page();

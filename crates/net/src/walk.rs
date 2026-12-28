@@ -521,12 +521,19 @@ impl Walk {
     /// which goes out at credit 0 from what is left of the reservation of the last page
     /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
     ///
-    /// With a second in doubt above the next request, that request becomes a small one first (`looks`): its answer says
-    /// whether the relay has more below. When it cannot go out either, a second call stops the walk above that second.
+    /// With a second in doubt above the next request, that request becomes a small one (`looks`), after the check of what is
+    /// read above that second: its answer says whether the relay has more below. When it cannot go out either, a second
+    /// call stops the walk above that second.
     pub fn on_no_credit(&mut self) {
-        let walks = matches!(self.mode, Mode::Walk { .. });
-        if walks && !self.looks && self.doubt().is_some() {
+        if let Mode::Walk { until } = self.mode
+            && !self.looks
+            && self.doubt().is_some()
+        {
             self.looks = true;
+            let read = self.read_from(until + 1);
+            if read < self.checked {
+                self.check(read, After::Walk(until));
+            }
             return;
         }
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
@@ -551,12 +558,19 @@ impl Walk {
         if walked >= self.checked {
             return self.stop(Status::NoCredit);
         }
+        self.check(walked, After::NoCredit);
+    }
+
+    /// The spot check of what is read from `t_from` on and not checked yet.
+    fn check(&mut self, t_from: u64, after: After) {
+        self.pages_since_check = 0;
+        self.events_since_check = 0;
         self.mode = Mode::Check {
             stretch: Window {
-                t_from: walked,
+                t_from,
                 t_to: self.checked,
             },
-            after: After::NoCredit,
+            after,
         };
     }
 
@@ -836,25 +850,15 @@ impl Walk {
     /// end and every `CHECK_EVERY` pages or `CHECK_EVENTS` events.
     fn advance(&mut self, until: Option<u64>) {
         let until = until.filter(|u| *u >= self.window.t_from);
-        // [t_from, to) is read now, but for the gaps. At the end of the window no page follows that could show a
+        // [read, checked) is read now, but for the gaps. At the end of the window no page follows that could show a
         // cut, so no second is in doubt there: the next walk would come to the same end.
-        let stretch = Window {
-            t_from: until.map_or(self.window.t_from, |u| self.read_from(u + 1)),
-            t_to: self.checked,
-        };
+        let read = until.map_or(self.window.t_from, |u| self.read_from(u + 1));
         let due = self.pages_since_check >= CHECK_EVERY || self.events_since_check >= CHECK_EVENTS;
-        self.mode = match until {
-            Some(until) if !due || stretch.t_from >= stretch.t_to => Mode::Walk { until },
-            _ if stretch.t_from >= stretch.t_to => Mode::End(self.finished()),
-            resume => {
-                self.pages_since_check = 0;
-                self.events_since_check = 0;
-                Mode::Check {
-                    stretch,
-                    after: resume.map_or(After::End, After::Walk),
-                }
-            }
-        };
+        match until {
+            Some(until) if !due || read >= self.checked => self.mode = Mode::Walk { until },
+            _ if read >= self.checked => self.mode = Mode::End(self.finished()),
+            resume => self.check(read, resume.map_or(After::End, After::Walk)),
+        }
     }
 
     fn finished(&self) -> Status {
