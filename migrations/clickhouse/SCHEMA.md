@@ -1646,11 +1646,11 @@ SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY rel
 
 Statistics view.
 
-One row per audit session that found a horizon of a relay: it held nothing older in the audited window. The newest per relay: bb.retention_horizon.
+One row per horizon that an audit session found on a relay: it held nothing older in the audited window of the kinds that the row speaks of (kinds_skipped). An audit has one row for the whole relay, and one for each kind that the relay drops sooner. The newest per relay: bb.retention_horizon.
 
 Answers: What did each audit find as the oldest event of a relay?
 
-Cost: ms: one row per audit session that found a horizon.
+Cost: ms: one row per horizon that an audit session found.
 
 ```sql
 SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observed_at DESC, relay LIMIT 20
@@ -1663,32 +1663,36 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 | observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for. |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
 | gone_events | UInt64 | Known events of the relay in [t_from, t_min): gone since the horizon before. |
-| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them. |
+| kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped. |
+| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
 
 ## bb.retention_horizon
 
 Scan view.
 
-The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.
+The newest horizon of the latest audit day of each relay and access, and of each kind that the relay drops sooner than the rest, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.
 
 Answers: How far back does a relay still hold events, and which retention does it declare?
 
-Cost: ms: one row per audit session that found a horizon.
+Cost: ms: one row per horizon that an audit session found.
 
 ```sql
-SELECT relay, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHERE access = 'anon' ORDER BY horizon_s LIMIT 20
+SELECT relay, kind, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHERE access = 'anon' ORDER BY horizon_s LIMIT 20
 ```
 
 | Column | Type | Comment |
 |---|---|---|
 | relay | String | The canonical relay (relay map). |
 | access | String | anon, or auth for a session after NIP-42 AUTH. |
+| kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every other kind. |
 | observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
+| session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for (bb.retention). |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
 | horizon_s | Int64 | observed_at less t_min in whole seconds: how far back the relay reached. |
+| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
 | declared | Nullable(String) | The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none. |
 
 ## bb.seen_day

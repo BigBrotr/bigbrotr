@@ -149,7 +149,7 @@ struct Beside {
     samples: Vec<SampleRow>,
     /// Written only when the final row is `ok`, as `retention`.
     transitions: Vec<Transition>,
-    retention: Option<Retention>,
+    retention: Vec<Retention>,
 }
 
 /// A final row that waits, the change of its relay's live `pos` that rides with it, and the rows beside it.
@@ -169,7 +169,7 @@ impl Held {
 /// A final row, the change of its relay's live `pos` and the rows beside it into one epoch: the change commits in the
 /// transaction that acknowledges the row (docs/spec/collect.md#live), and the samples are written with it
 /// (docs/spec/data.md#samples). A sample of another relay than its session's is a fault of collect: it is logged and
-/// not written. The transitions and the retention row of a session that did not end `ok` are dropped: what the session
+/// not written. The transitions and the retention rows of a session that did not end `ok` are dropped: what the session
 /// found missing is no proof (docs/spec/data.md#transitions).
 fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
     if pos != Change::Keep {
@@ -190,7 +190,7 @@ fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
         for t in beside.transitions {
             open.push_transition(t);
         }
-        if let Some(r) = beside.retention {
+        for r in beside.retention {
             open.push_retention(r);
         }
     }
@@ -383,10 +383,10 @@ impl Cold {
             .push(t);
     }
 
-    /// The horizon of a session, under the rule of `transition`.
+    /// A horizon of a session, under the rule of `transition`.
     pub fn retention(&mut self, r: Retention) {
         let beside = self.beside.entry(r.session).or_default();
-        beside.retention = Some(r);
+        beside.retention.push(r);
     }
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every

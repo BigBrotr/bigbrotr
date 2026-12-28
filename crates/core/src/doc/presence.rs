@@ -19,12 +19,12 @@ pub struct PresenceCounts {
     pub announced: u64,
     /// The relays that are proven not to have it.
     pub absent: u64,
-    /// The relays among `absent` whose proof is a removal after they served the event; null before the audit.
-    pub gone: Option<u64>,
+    /// The relays among `absent` whose proof is a removal after they served the event.
+    pub gone: u64,
     /// The relays of which nothing tells.
     pub unknown: u64,
-    /// `gone` by removal cause; null with `gone`.
-    pub gone_by_cause: Option<GoneByCause>,
+    /// `gone` by removal cause.
+    pub gone_by_cause: GoneByCause,
     pub unknown_by_reason: UnknownByReason,
 }
 
@@ -47,6 +47,14 @@ impl From<Presence> for PresenceCounts {
     }
 }
 
+impl Presence {
+    /// The same where the requests to delete are not known.
+    pub fn without_requests(mut self) -> Presence {
+        self.0.gone_by_cause.deleted = None;
+        self
+    }
+}
+
 impl TryFrom<PresenceCounts> for Presence {
     type Error = CountError;
 
@@ -65,21 +73,13 @@ impl TryFrom<PresenceCounts> for Presence {
             r.removed,
         ];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
-        match (c.gone, &c.gone_by_cause) {
-            (None, None) => {}
-            (Some(gone), Some(s)) => {
-                let causes = [
-                    s.retention,
-                    s.superseded,
-                    s.deleted,
-                    s.expired,
-                    s.unexplained,
-                ];
-                add_up("gone_by_cause", "gone", gone, &causes)?;
-            }
-            // The audit gives both or neither.
-            _ => return Err(CountError::OneNull),
-        }
+        let g = &c.gone_by_cause;
+        let known = [g.retention, g.superseded, g.expired, g.unexplained];
+        // with no number of `deleted` it can be what is left
+        let left = || sum(&known).and_then(|known| c.gone.checked_sub(known));
+        let deleted = g.deleted.or_else(left).unwrap_or(0);
+        let causes = [&known[..], &[deleted]].concat();
+        add_up("gone_by_cause", "gone", c.gone, &causes)?;
         Ok(Presence(c))
     }
 }
@@ -102,18 +102,27 @@ pub struct UnknownByReason {
 
 // docs/spec/statistics.md#removal-causes.
 /// The relays that dropped the event, by cause.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoneByCause {
     /// The relays that dropped it with every older event: it was older than they keep.
     pub retention: u64,
     /// The relays that dropped it after a newer version came.
     pub superseded: u64,
-    /// The relays that dropped it after a deletion or vanish request.
-    pub deleted: u64,
+    /// The relays that dropped it after a deletion or vanish request; null while the targets of these requests are not
+    /// known here, and those relays are then in `expired` or `unexplained`.
+    pub deleted: Option<u64>,
     /// The relays that dropped it after its expiration time.
     pub expired: u64,
     /// The relays that dropped it for no cause that this installation can show.
     pub unexplained: u64,
+}
+
+impl GoneByCause {
+    /// Whether a request to delete that is not known here can be the cause of some removal: `retention` and `superseded`
+    /// come before it.
+    pub fn can_be_deleted(&self) -> bool {
+        self.expired > 0 || self.unexplained > 0
+    }
 }
 
 /// The author's write relays at the event's `created_at` as given; `WriteRelays::try_from` checks them.
@@ -208,8 +217,6 @@ pub enum CountError {
         /// `None`: the sum is past u64.
         sum: Option<u64>,
     },
-    /// One of `gone` and `gone_by_cause` is null and the other is not.
-    OneNull,
 }
 
 impl fmt::Display for CountError {
@@ -227,9 +234,6 @@ impl fmt::Display for CountError {
                     "{parts} add up to more than u64 holds, not to {total} ({want})"
                 ),
             },
-            CountError::OneNull => {
-                f.write_str("gone and gone_by_cause are both null or both counts")
-            }
         }
     }
 }

@@ -863,8 +863,8 @@ x-bigbrotr-as-of-ms: 1812014043104
   "sightings": { "rows": 7, "first_seen_ms": 1812013900418, "first_live_ms": 1812013900418,
                  "by_method": { "live": 5, "req": 1, "neg": 1 } },
   "presence": { "at_ms": 1812014043104, "relays": 2104,
-                "served": 6, "announced": 1, "absent": 12, "gone": null, "unknown": 2085,
-                "gone_by_cause": null,
+                "served": 6, "announced": 1, "absent": 12, "gone": 0, "unknown": 2085,
+                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "marks": { "deletion_requested": false, "vanish_requested": false,
              "expired": false, "replaced": false },
@@ -872,7 +872,7 @@ x-bigbrotr-as-of-ms: 1812014043104
   "links": { "relays": "/v1/events/5c8e04b7…6071/relays" },
   "as_of_ms": 1812014043104
 }</pre><!-- /term -->
-<p><span class="tag mock">mockup</span> The sample event. The path takes hex, <code>note1</code>, <code>nevent1</code>, <code>naddr1</code> or <code>kind:pubkey:d</code>; the answer is always hex. At <code>lean</code>, <code>content</code> is <code>null</code>; at <code>meta</code>, <code>tags</code>, <code>content</code> and <code>sig</code> are <code>null</code>. The four presence counts add up to <code>relays</code>, and <code>unknown_by_reason</code> adds up to <code>unknown</code>. <code>gone</code> is <code>null</code> before the first audit.</p>
+<p><span class="tag mock">mockup</span> The sample event. The path takes hex, <code>note1</code>, <code>nevent1</code>, <code>naddr1</code> or <code>kind:pubkey:d</code>; the answer is always hex. At <code>lean</code>, <code>content</code> is <code>null</code>; at <code>meta</code>, <code>tags</code>, <code>content</code> and <code>sig</code> are <code>null</code>. The four presence counts add up to <code>relays</code>, and <code>unknown_by_reason</code> adds up to <code>unknown</code>. <code>gone_by_cause</code> adds up to <code>gone</code>.</p>
 
 <h3>Sightings and presence</h3>
 <pre class="code" data-lang="http">GET /v1/events/5c8e04b7f1d09a3c6e2b77a0c41f58d29be07a4416c3d85f0a1b2c3d4e5f6071/relays?limit=2</pre>
@@ -886,8 +886,8 @@ x-bigbrotr-as-of-ms: 1812014043104
       "first_seen_ms": 1812013901030, "delay_ms": 1030, "session": 9100402, "transitions": [] }
   ],
   "provenance": "all",
-  "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12, "gone": null, "unknown": 2085,
-                "gone_by_cause": null,
+  "presence": { "relays": 2104, "served": 6, "announced": 1, "absent": 12, "gone": 0, "unknown": 2085,
+                "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
                 "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 } },
   "next": "eyJrIjpbMTgxMjAxMzkwMTAzMCwid3NzOi8vbm9zLmxvbCJdLCJmIjoiN2MxYSJ9",
   "plan": "id_index",
@@ -961,7 +961,7 @@ GET /v1/events/5c8e04b7…6071/relays?presence=unknown&amp;limit=1</pre>
 <thead><tr><th>Field</th><th><code>0</code> means</th><th><code>null</code> means</th></tr></thead>
 <tbody>
 <tr><td><code>presence.absent</code></td><td data-label="0 means">no closed session proves that a relay lacked it</td><td data-label="null means"><code>presence</code> itself is <code>null</code> when provenance was off (<code>missing</code>: <code>not_recorded</code>)</td></tr>
-<tr><td><code>presence.gone</code></td><td data-label="0 means">no relay that served it stopped serving it</td><td data-label="null means">no audit has run yet (before v0.5)</td></tr>
+<tr><td><code>presence.gone</code></td><td data-label="0 means">no audit found it gone from a relay that served it</td><td data-label="null means">as <code>presence.absent</code></td></tr>
 <tr><td><code>delay_ms</code></td><td data-label="0 means">first seen in the same millisecond as <code>created_at</code></td><td data-label="null means">the sighting is not <code>live</code></td></tr>
 <tr><td><code>events_30d</code></td><td data-label="0 means">sessions were open and saw nothing</td><td data-label="null means">the statistics do not exist yet (before v0.4)</td></tr>
 <tr><td><code>latest.write</code></td><td data-label="0 means">–</td><td data-label="null means">the check did not run</td></tr>
