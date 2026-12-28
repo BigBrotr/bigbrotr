@@ -9,7 +9,9 @@
 - [Try it small](try.md)
 - [Install](install.md)
 - [First answers](answers.md)
+- [The pages in a browser](pages.md)
 - [Set up backup and alerts](setup.md)
+- [Check relays, store nothing](monitor-only.md)
 
 # Ask
 

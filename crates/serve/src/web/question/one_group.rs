@@ -12,7 +12,7 @@ use super::one_month::{ByMonth, if_counted};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
-use super::table::{Cell, Head, Table};
+use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::one_group_of;
 use crate::http::params::Params;
@@ -440,9 +440,9 @@ impl Alone {
                 // the answer says that the property is not known
                 doc.items.as_ref()?;
                 let named = counted(doc).map(|item| (group(context, item), item));
-                let is_cut = counted(doc).nth(ROWS).is_some();
-                let more = is_cut.then(|| self.own.of_month(&of.month, &[("by", by.as_str())]));
-                (named.take(ROWS).map(row).collect(), more)
+                let first = table::first(named.map(row).collect(), ROWS);
+                let document = || self.own.of_month(&of.month, &[("by", by.as_str())]);
+                (first.rows, (first.more > 0).then(document))
             }
             (None, Some(_)) => return None,
             (_, None) => {
