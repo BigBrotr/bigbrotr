@@ -11,7 +11,7 @@ first sentence of a block is the definition that each answer carries with it, on
 |---|---|
 | **the date of an event** | `created_at`: its author writes it, and can write any date. A day, a week (from Monday) and a month are in UTC |
 | **insert day** | the day on which the event reached this installation, by the clock of its host |
-| `as of` | the last insert day that is in the number. A day is counted a short time after its end |
+| `as of` | the last insert day that is in the number. A day is counted a short time after its end, so a new installation has its first numbers on its second day; before that the answer says when |
 | **published** | every event that was stored, once each, also when it was replaced, deleted or expired later |
 | **standing** | the events that count now: no newer version, no deletion, not expired |
 | **author** | a key, and no person: one person can hold many, and a program signs too. The keys that sign one event and are never used again (group messages, kind 445, and gift wraps, kind 1059) are no authors in any count |
