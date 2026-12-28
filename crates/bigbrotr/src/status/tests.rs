@@ -826,7 +826,7 @@ fn history_says_when_traffic_goes_on() {
         "{out}"
     );
     assert!(
-        out.contains("history waits at 18.2 GB now, at 41.6 GB in the day"),
+        out.contains("history waits at 18 GB now, at 42 GB in the day"),
         "{out}"
     );
     let out = capped(may_10, [1_000, 4, 40, 4]);

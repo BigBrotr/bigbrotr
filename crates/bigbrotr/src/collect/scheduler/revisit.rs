@@ -464,8 +464,9 @@ mod tests {
     // live is asked each hour, all of two days, and the backlog gets the rest of the quota. The revisits that are due take
     // their places first, as in the runner. Source of truth: docs/spec/flow.md#transfer, the counts here: with the whole
     // quota at 00:00 UTC the backlog uses it in minutes, and each relay is asked once a day. Hostile: 30 relays on 4 places,
-    // so the revisits of an hour take some minutes, and a start of collect within a half hour. Restricted: the quota of a
-    // half hour is what the revisits of an hour take, and a third more.
+    // so the revisits of an hour take some steps, a start of collect within a half hour, and a backlog whose last step takes
+    // half a part too much: then a relay waits once for the part after, and keeps its hour from there. Restricted: the quota
+    // of a half hour is what the revisits of an hour take, and a third more.
     #[test]
     fn revisits_go_on_beside_a_backlog() {
         const PLACES: u64 = 4;
@@ -474,7 +475,12 @@ mod tests {
         // A month of 31 days, of whose cap history plans with 99%.
         let cap = 48 * PART * 31 * 100 / 99 + 1_000;
         let day = 20_788 * DAY_S;
-        for start in [day, day + 700] {
+        for (start, speed, late) in [
+            (day, 2, 0),
+            (day + 700, 2, 0),
+            (day, 5, 1),
+            (day + 700, 5, 1),
+        ] {
             let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
             let mut count = MonthCount::start(at(start));
             let mut relays = vec![(start - 2 * HOUR_S, Vec::new()); 30];
@@ -501,14 +507,19 @@ mod tests {
                     revisits += REVISIT;
                     count = count.add(0, REVISIT);
                 }
-                backlog += 5 * REVISIT * free;
-                count = count.add(0, 5 * REVISIT * free);
+                backlog += speed * REVISIT * free;
+                count = count.add(0, speed * REVISIT * free);
             }
             for (_, starts) in &relays {
                 assert!(starts.len() >= 47, "{start}: {starts:?}");
                 let gaps = starts.windows(2).map(|w| w[1] - w[0]);
-                let hour = HOUR_S - EARLY_S..=HOUR_S + 120;
-                assert!(gaps.clone().all(|gap| hour.contains(&gap)), "{starts:?}");
+                let half = HOUR_S / 2;
+                let of =
+                    |from: u64, to| gaps.clone().filter(|gap| (from..=to).contains(gap)).count();
+                let longer = of(HOUR_S + 121, HOUR_S + half + 120);
+                assert!(longer <= late, "{start}: {starts:?}");
+                let hourly = of(HOUR_S - EARLY_S, HOUR_S + 120);
+                assert_eq!(hourly + longer, starts.len() - 1, "{starts:?}");
             }
             let quota = 2 * 48 * PART;
             assert!(

@@ -1273,14 +1273,14 @@ fn largest_history() -> HistoryDoc {
     let mut held = slow_history();
     (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
-    // Live alone uses the rest of the month: the longest sentence.
+    // Live alone uses the rest of the month: the longest sentence, beside the longest numbers.
     held.transfer = Some(DayTransfer {
         today_bytes: LARGEST,
-        quota_bytes: 0,
-        come_bytes: 0,
+        quota_bytes: LARGEST,
+        come_bytes: LARGEST,
         month_bytes: LARGEST,
         cap_bytes: 999_000_000_000_000,
-        goes_on_ms: Some(NOW),
+        goes_on_ms: Some(NOW + 2 * 86_400_000),
     });
     held
 }
@@ -2053,7 +2053,9 @@ fn each_hold_has_its_fix() {
     }
     let transfer = history(&doc, &detailed(TTY));
     assert!(
-        transfer.contains("  traffic     80 GB today (history waits at 80 GB) !\n"),
+        transfer.contains(
+            "  traffic     80 GB today (history waits at 80 GB now, at 80 GB in the day) !\n"
+        ),
         "{transfer}"
     );
     doc.held_by.clear();
