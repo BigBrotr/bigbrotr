@@ -4,7 +4,7 @@ The whole product as an ordered train: every goal has a row or a trigger. Mechan
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The releases and what is free until `1.0.0`: `DECISIONS.md`, "Everything may change until `1.0.0`".
+Not in the product: a data service for others, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The releases and what is free until `1.0.0`: `DECISIONS.md`, "Everything may change until `1.0.0`".
 
 ## Release train
 
@@ -77,7 +77,7 @@ v0.1 to v0.10 are build stages; v1.0 "validate" is the harden phase and ends wit
 | data | `crates/jobs/` | job SQL, the day job, rebuilds, the graph job | yes | v0.4 |
 | data-io | `crates/jobs/src/io/`, `crates/jobs/tests/io/` | export and import formats, `export`, `import`, `keep`, `refetch` (`IoCmd`) | yes | v0.4 |
 | serve | `crates/query/`, `crates/serve/`, `deploy/serve.yaml` | the query core; the API, `openapi.json`, access, the archive relay | no | v0.4 |
-| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/tests/web/` | the web pages, templates, charts, the demo | no | v0.6 |
+| web | `crates/serve/src/web/`, `crates/serve/templates/`, `crates/serve/tests/web/` | the web pages, templates, charts | no | v0.6 |
 
 A file is in one lane, that of the longest path that holds it ([code.md](docs/spec/code.md#lanes)). A lane takes at most its `lane_cap` of `tools/project.json` in workers at once; from cap 2, one defect more. From: the stage of the first own issue of the lane; its paths are in force now. Critical areas in any lane (label `critical`): the list in `docs/spec/code.md`, "Mechanisms that need an independent review".
 

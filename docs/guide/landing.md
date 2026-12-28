@@ -94,11 +94,6 @@ In a browser, on the command line, in SQL, over HTTP, or in files that other pro
 
 <p class="cap">The first page of our own test installation, 27 December 2026. More in <a href="how/index.html">How it works</a>.</p>
 
-<!-- with a demo -->
-<p class="go"><a class="btn" href="demo/index.html">Open the demo</a></p>
-<!-- with no demo -->
-<!-- end of the demo -->
-
 </div>
 
 <div class="land">
