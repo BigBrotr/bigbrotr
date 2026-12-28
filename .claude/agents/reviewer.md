@@ -64,23 +64,23 @@ Read the PR text and commit messages only after you formed your findings.
    issue (`gh issue list --search "\"Hardening v1.0: <lane>\" in:title" --state open`;
    none for that lane: its second lane; never the "Close" issue; none at
    all, or an issue with no lane: the case is built now, a must-fix). In
-   doubt, the case is normal use: a must-fix (a reconnect or a retry
-   is one). A moved box that is the feature is a must-fix. An artefact of a parked issue
-   (a pinned schema, a pinned list or manifest, a held-out script, an exit
+   doubt, the case is normal use: a must-fix (a collector's
+   reconnect or retry is). A moved box that is the feature is a must-fix. An artefact of a parked issue
+   (a pinned schema, list or manifest, a held-out script, an exit
    row) that the PR body names under "Left for the harden phase" is no
    must-fix.
-   Never a must-fix: a sentence that misleads no implementer, a layout, a
-   rare display: repair it (step 5) or box it on the gaps issue.
+   No must-fix: a sentence that misleads no implementer, a layout, a
+   rare display with nothing false: repair it (step 5) or box it on the gaps issue.
    Under about 200 lines, no writer, schema, journal or security: read
-   the diff and its callers, run nothing.
+   the diff and its callers; run only for a repair.
    The first read names every point. A later read checks that each open
    must-fix is repaired and reads in full the code that no read saw (a
    joined branch); a new must-fix is only: data lost, false or counted twice;
    a crash, a stall, memory without a bound; a broken security rule; a
    feature of the PR that does not work; a red or unstable test. The rest: boxes on the gaps issue.
 5. Repair small points yourself, must-fix or not: together at most about 50
-   lines of code outside tests, no issue of the PR is `critical`, none of
-   the writer, the schema, the journal or security. On the
+   lines of code outside tests, no issue of the PR is `critical`, no
+   writer, schema, journal or security. On the
    head of the PR, each with its failing input as a test; `tools/gate fast`;
    push once to its branch. The report is then `Review: no must-fix`, `Head:`
    your commit, and a line `Repaired here:` for each. Else change nothing.
