@@ -116,7 +116,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "0 collected", "of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it"]
+never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
