@@ -14,6 +14,9 @@ use crate::config::live_cap::{Priced, live, out_of_live};
 /// opens again asks its gap first (start value).
 const PACE: Duration = Duration::from_secs(3_600);
 const DAY_S: u64 = 86_400;
+/// So long a relay out of live keeps the number that a measure of live gave it; and after so long with no relay live, one
+/// is live again to be measured (start value).
+const OLD_DAYS: u64 = 7;
 
 /// What each relay sends live in a day, and whether it was measured. `said`: the word of the seed list for each. A relay
 /// that is not in `measured` sends its word in the proportion of what the measured ones send to their words, so a list
@@ -70,6 +73,11 @@ pub(super) struct Choice {
     /// The first measure of live after it, and the last.
     first: Option<Mark>,
     last: Option<Mark>,
+    /// What relays out of live count for by a measure of live above the sum, each with the UTC day of it: their own
+    /// sessions, which ended before it, cannot show it.
+    kept: HashMap<RelayId, (u64, u64)>,
+    /// The UTC day of the last choice before which a relay was live, or of the first one of this run.
+    live_on: Option<u64>,
 }
 
 impl Choice {
@@ -82,6 +90,8 @@ impl Choice {
             day: None,
             first: None,
             last: None,
+            kept: HashMap::new(),
+            live_on: None,
         }
     }
 
@@ -120,8 +130,9 @@ impl Choice {
     }
 
     /// The choice from `relays` for the UTC day `day`. When live was measured above what the live ones of them count for
-    /// together (`pace`), each counts for more in the same measure. A second choice of one day follows a measure that was
-    /// too high, so it takes no relay in to be measured: only the first one of a day does.
+    /// together (`pace`), each counts for more in the same measure, and those out of live keep that for `OLD_DAYS`. A
+    /// second choice of one day follows a measure that was too high, so it takes no relay in to be measured: only the
+    /// first one of a day does. With no relay live for `OLD_DAYS` it takes in one that was measured before too.
     pub(super) fn choose(
         &mut self,
         mut relays: Vec<Priced>,
@@ -130,24 +141,37 @@ impl Choice {
         now: SystemTime,
     ) {
         let counted = live(relays.iter().filter(|r| !self.is_out(r.relay)));
-        if let Some(pace) = pace.filter(|p| *p > counted && counted > 0) {
-            for r in &mut relays {
+        let above = pace.filter(|p| *p > counted && counted > 0);
+        self.kept.retain(|_, (_, since)| day < *since + OLD_DAYS);
+        let live_on = match self.live_on {
+            Some(last) if relays.iter().all(|r| self.is_out(r.relay)) => last,
+            _ => day,
+        };
+        let is_second = self.day == Some(day);
+        for r in &mut relays {
+            if let Some(pace) = above {
                 let more = u128::from(r.day) * u128::from(pace) / u128::from(counted);
                 r.day = u64::try_from(more).unwrap_or(u64::MAX);
             }
-        }
-        if self.day == Some(day) {
-            for r in &mut relays {
-                r.is_measured = true;
+            match self.kept.get(&r.relay) {
+                Some((bytes, _)) if *bytes >= r.day => r.day = *bytes,
+                _ if above.is_some() => _ = self.kept.insert(r.relay, (r.day, day)),
+                _ => {}
             }
+            r.is_measured = is_second || (r.is_measured && day < live_on + OLD_DAYS);
         }
+        let out = out_of_live(&relays, left, &self.out);
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.retain(|relay, _| out.contains(relay));
         *self = Choice {
-            out: out_of_live(&relays, left, &self.out),
+            out,
             of: relays.iter().map(|r| r.relay).collect(),
             at: now,
             day: Some(day),
             first: None,
             last: None,
+            kept,
+            live_on: Some(live_on),
         };
     }
 
@@ -161,6 +185,8 @@ impl Choice {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::collections::BTreeMap;
 
     use bigbrotr_core::Class;
 
@@ -184,6 +210,42 @@ mod tests {
         restarts: Vec<u64>,
     }
 
+    /// The live sessions of a run: a relay has a new one each day, and one ends when the relay leaves live and at a stop.
+    struct Sessions {
+        true_day: TrueDay,
+        open: BTreeMap<RelayId, u64>,
+        /// The end of each closed one, its seconds and its bytes.
+        closed: HashMap<RelayId, Vec<(u64, u64, u64)>>,
+    }
+
+    impl Sessions {
+        fn close(&mut self, relay: RelayId, now: u64) {
+            let Some(from) = self.open.remove(&relay) else {
+                return;
+            };
+            let days = from / DAY_S..=now / DAY_S;
+            let bytes = days.map(|d| {
+                let s = now.min((d + 1) * DAY_S) - from.max(d * DAY_S);
+                (self.true_day)(relay.0, d) / DAY_S * s
+            });
+            let row = (now, now - from, bytes.sum());
+            self.closed.entry(relay).or_default().push(row);
+        }
+
+        /// `Store::live_day_bytes`: the mean of the sessions that ended in the 7 days before the last end of each relay.
+        fn measured(&self) -> HashMap<RelayId, u64> {
+            let day = |rows: &Vec<(u64, u64, u64)>| {
+                let last = rows.last()?.0;
+                let of = rows.iter().filter(|(end, _, _)| end + 7 * DAY_S > last);
+                let (s, bytes) = of.fold((0, 0), |(s, b), row| (s + row.1, b + row.2));
+                (s >= 3_600).then(|| bytes / s * DAY_S)
+            };
+            let rows = self.closed.iter();
+            rows.filter_map(|(r, rows)| Some((*r, day(rows)?)))
+                .collect()
+        }
+    }
+
     /// The bytes of each month, the seconds at which the relays out of live changed, each with their number, and how often
     /// the relay that moved most left live or came back.
     fn run(net: &Net) -> (Vec<u64>, Vec<(u64, usize)>, usize) {
@@ -192,17 +254,25 @@ mod tests {
         let mut choice = Choice::new(BTreeSet::new());
         let (mut months, mut changes) = (vec![0], Vec::new());
         let mut moves: HashMap<RelayId, usize> = HashMap::new();
-        let mut measured = HashMap::new();
+        let mut sessions = Sessions {
+            true_day: net.true_day,
+            open: BTreeMap::new(),
+            closed: HashMap::new(),
+        };
         let said: Vec<_> = (1..=net.relays)
             .map(|r| (RelayId(r), net.said_day))
             .collect();
         let mut live = 0;
         for s in (0..net.days * DAY_S).step_by(usize::try_from(STEP_S).unwrap()) {
             let now = from + Duration::from_secs(s);
-            if net.restarts.contains(&s) {
-                // A stop closes each live session, and its row says what it took.
-                let live = said.iter().filter(|(r, _)| !choice.is_out(*r));
-                measured.extend(live.map(|(r, _)| (*r, (net.true_day)(r.0, s / DAY_S))));
+            let is_stop = net.restarts.contains(&s);
+            for (relay, start) in sessions.open.clone() {
+                if is_stop || s >= start + DAY_S {
+                    sessions.close(relay, s);
+                    sessions.open.insert(relay, s);
+                }
+            }
+            if is_stop {
                 choice = Choice::new(choice.out);
             }
             let next = count.at(now);
@@ -211,11 +281,10 @@ mod tests {
             }
             count = next;
             let left = count.day_part(net.cap, now);
-            let of = |r: &RelayId| (net.true_day)(r.0, s / DAY_S);
             let due = choice.due(&count, left, now);
             if let Some(pace) = due {
                 let was = choice.out.clone();
-                let days = day_bytes(&said, &measured);
+                let days = day_bytes(&said, &sessions.measured());
                 let priced = days.into_iter().map(|(relay, (day, is_measured))| Priced {
                     relay,
                     day,
@@ -231,14 +300,17 @@ mod tests {
                         *moves.entry(*relay).or_default() += 1;
                     }
                 }
-            }
-            let now_live = || said.iter().map(|(r, _)| r).filter(|r| !choice.is_out(**r));
-            // A live session closes each day, and says what it took.
-            if s % DAY_S == DAY_S / 2 {
-                measured.extend(now_live().map(|r| (*r, of(r))));
+                for (relay, _) in &said {
+                    if choice.is_out(*relay) {
+                        sessions.close(*relay, s);
+                    } else {
+                        sessions.open.entry(*relay).or_insert(s);
+                    }
+                }
             }
             if due.is_some() || s % DAY_S == 0 {
-                live = now_live().map(of).sum::<u64>() * STEP_S / DAY_S;
+                let day = |r: &RelayId| (net.true_day)(r.0, s / DAY_S);
+                live = sessions.open.keys().map(day).sum::<u64>() * STEP_S / DAY_S;
             }
             let wants = if count.spent(net.cap) { 0 } else { live / 2 };
             count = count.add(live, wants);
@@ -271,11 +343,12 @@ mod tests {
         assert_eq!(zero[&RelayId(2)], (7, false));
     }
 
-    // Property: whatever the relays send, the bytes of each month stay under the cap, live stays on part of the relays to
-    // its end, the relays out of live change at most once a day but on the first two, and no relay goes in and out again and
-    // again: it leaves or comes back at most five times in two months. The seed list says a tenth of what they send, or ten
-    // times it; they send three times as much from the tenth day on; collect starts again five times. Source of truth: the
-    // sums of the bytes here, against the cap. Restricted: a cap that holds no relay.
+    // Property: whatever the relays send, the bytes of each month stay under the cap, and live is never off all relays for
+    // more than a day. No relay goes in and out again and again: the relays out of live change at most once a day but on the
+    // first two and on one day of a week, and each leaves or comes back at most six times in two months with no restart.
+    // The seed list says a tenth of what they send, or ten times it; they send three times as much from the tenth day on;
+    // collect starts again five times. Source of truth: the sums of the bytes here, against the cap. Restricted: a cap
+    // that holds no relay.
     #[test]
     fn the_cap_holds_for_a_month() {
         const GB: u64 = 1_000_000_000;
@@ -303,16 +376,21 @@ mod tests {
                 assert!(months.iter().all(|m| *m <= net.cap), "{said}");
                 // The cap is used, not feared: live and the history beside it take most of it.
                 assert!(months.iter().all(|m| *m >= net.cap / 10 * 8), "{said}");
-                assert!(changes.iter().all(|(_, out)| *out < 100), "{said}");
+                let is_short = |w: &[(u64, usize)]| w[0].1 < 100 || w[1].0 - w[0].0 <= DAY_S;
+                assert!(changes.windows(2).all(is_short), "{said}");
+                assert!(changes.last().is_none_or(|(_, out)| *out < 100), "{said}");
                 let mut days: Vec<u64> = changes.iter().map(|(s, _)| s / DAY_S).collect();
                 days.retain(|d| *d > 1 && !restarts.iter().any(|r| r / DAY_S == *d));
-                let all = days.len();
-                days.dedup();
-                assert_eq!(days.len(), all, "{said}");
-                assert!(most <= 5, "{said}");
+                let twice = days.windows(2).filter(|d| d[0] == d[1]).map(|d| d[0]);
+                let twice: Vec<u64> = twice.collect();
+                assert!(twice.windows(2).all(|d| d[1] >= d[0] + 7), "{said}");
+                // A stop forgets what the relays out of live keep, so each one can cost a relay two moves more.
+                let of_stops = if restarts.is_empty() { 0 } else { 2 };
+                assert!(most <= 6 + of_stops, "{said}");
             }
         }
-        // One relay sends more than the day has: only one with no measure is live, for some hours of a day.
+        // One relay sends more than the day has: one is live for two hours of a week, to be measured, until the days that
+        // are left have room for it.
         let (months, changes, _) = run(&Net {
             relays: 5,
             said_day: GB,
@@ -322,7 +400,7 @@ mod tests {
             restarts: Vec::new(),
         });
         let said = format!("{months:?} {changes:?}");
-        assert!(months.iter().all(|m| *m <= 400 * GB), "{said}");
+        assert!(months.iter().all(|m| *m <= 1_000 * GB), "{said}");
         let days: BTreeSet<u64> = changes.iter().map(|(s, _)| s / DAY_S).collect();
         assert!(changes.len() <= 2 * days.len() + 1, "{said}");
     }
