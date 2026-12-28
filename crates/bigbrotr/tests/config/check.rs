@@ -2354,7 +2354,7 @@ fn the_connections_follow_the_registry() {
     assert_eq!(check("memory = \"5GB\"", 20, url.clone()).0, [20, 20, 20]);
     let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
     let (limit, whole) = (
-        "memory = \"5GB\"\ntransfer_per_month = \"300GB\"",
+        "memory = \"5GB\"\ntransfer_per_month = \"500GB\"",
         usize::MAX,
     );
     let ([listed, live, _], short) = check(limit, whole, url.clone());
