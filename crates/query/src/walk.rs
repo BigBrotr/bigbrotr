@@ -1429,16 +1429,9 @@ impl<'q> Reads<'q> {
         let whole = slicer.whole(start.at);
         let mut slice = slicer.next(start.at);
         let is_long = whole.from < slice.from;
-        // Of a way of months only the slices are asked, so a way in key order cannot be compared with it here.
-        let is_known = !w.ways.iter().any(Way::is_of_months);
         let is_asked = w.ways.iter().any(|way| !way.is_of_months());
         if slicer.is_new() && is_long && is_asked {
-            if w.ways.len() > 1 && w.ways.iter().any(|way| !way.path.holds_all()) {
-                w.kin = self.kin(w.f, &whole).await?;
-            }
-            w.rest = self
-                .costs(w, &whole, start, |way| !way.is_of_months())
-                .await?;
+            self.rest(w, &whole, start).await?;
             self.count_events(w, &whole, start).await?;
             // a way that leads to no event shows that the range has none
             let none = |c: &&Cost| w.ways[c.way].events == 0;
@@ -1449,7 +1442,9 @@ impl<'q> Reads<'q> {
                 };
                 return Ok(self.take(w, slicer, whole, cost));
             }
-            // In key order the engine stops near the last row of the page, so such a way goes first.
+            // In key order the engine stops near the last row of the page, so such a way goes first; but of a way of months
+            // only the slices are asked, so it cannot be compared with one here.
+            let is_known = !w.ways.iter().any(Way::is_of_months);
             let is_lazy = |c: &&Cost| w.ways[c.way].source.is_lazy();
             let lazy = w.rest.iter().find(is_lazy).copied().filter(|_| is_known);
             w.lazy = lazy.map(|c| c.way).filter(|_| w.ways.len() > 1);

@@ -55,6 +55,8 @@ pub(super) struct Cost {
     pub(super) parts: u64,
     /// The same with the weight of each (`Path::read`).
     pub(super) read: u64,
+    /// The most events that its rows can be.
+    pub(super) events: u64,
     /// With what the open conditions cost (`Path::follow`), to compare the ways.
     pub(super) all: u64,
 }
@@ -73,6 +75,7 @@ impl Cost {
             parts: estimates.first().copied().flatten().map_or(0, |e| e.parts),
             rows: rows.map(|rows| rows.iter().fold(0, |sum, n| n.saturating_add(sum))),
             read,
+            events,
             all: read.saturating_add(w.path.follow(events, kin)),
         }
     }
@@ -272,6 +275,30 @@ impl Reads<'_> {
         }
         costs.sort_by_key(|c| c.all);
         Ok(costs)
+    }
+
+    /// What the ways of `w` cost in `whole`, the least first (`Walk::rest`). The rows of the kinds over all months open
+    /// files in each part of `events`, so they are asked only where they can change the order.
+    pub(super) async fn rest(
+        &mut self,
+        w: &mut Walk<'_>,
+        whole: &Slice,
+        start: &Start,
+    ) -> Result<(), ReadError> {
+        w.rest = self
+            .costs(w, whole, start, |way| !way.is_of_months())
+            .await?;
+        let least = w.rest.iter().map(|c| c.all).min().unwrap_or(0);
+        let needs_kin = |c: &Cost| c.read < least && w.ways[c.way].path.needs_kin();
+        if w.ways.len() > 1 && w.rest.iter().any(needs_kin) {
+            w.kin = self.kin(w.f, whole).await?;
+            for cost in &mut w.rest {
+                let of = w.ways[cost.way].path.follow(cost.events, w.kin);
+                cost.all = cost.read.saturating_add(of);
+            }
+        }
+        w.rest.sort_by_key(|c| c.all);
+        Ok(())
     }
 
     /// The same of one way. `known`: the estimates of the statements so far, since the ways share their tables.

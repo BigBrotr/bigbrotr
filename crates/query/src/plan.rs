@@ -141,6 +141,11 @@ impl Path {
         !self.has_open_tags && !self.has_open_relay
     }
 
+    /// Whether its cost hangs on the rows of the kinds (`follow`): beside the sightings of its events their bodies are few.
+    pub(crate) fn needs_kin(&self) -> bool {
+        self.has_open_tags && !self.has_open_relay
+    }
+
     pub(crate) fn tables(&self) -> impl Iterator<Item = Table> {
         std::iter::once(self.main).chain(self.sets.iter().copied())
     }
