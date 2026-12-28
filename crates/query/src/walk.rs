@@ -1306,8 +1306,8 @@ impl<'q> Reads<'q> {
         let mut start = Start::first(page, f.until);
         // The rows of the next statement that none before it gave, and those of them that are decided together.
         let mut n = want.unwrap_or(BATCH).min(LISTED);
-        // and the row of the cursor again
-        let mut part = n + 1;
+        // and the row of the cursor again; more keys can be longer than the text that the engine takes
+        let mut part = (n + 1).min(TERMS.into());
         let mut have = 0;
         let mut index = None;
         'slices: while slicer.reaches(start.at) {
@@ -1321,6 +1321,7 @@ impl<'q> Reads<'q> {
             }
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
+            let before = have;
             while more {
                 let n_rows = if by_words {
                     FOUND
@@ -1362,7 +1363,7 @@ impl<'q> Reads<'q> {
                     part = want.map_or(BATCH, |want| {
                         // an eighth more, for a row that gives no event
                         let lacks = want.saturating_sub(have);
-                        let more = lacks.saturating_add(lacks / 8 + 1);
+                        let more = lacks.saturating_add(lacks / 8 + 1).min(TERMS.into());
                         match rows.len() * 2 < read {
                             true => more.max((read * 2).min(BATCH)),
                             false => more,
@@ -1397,7 +1398,8 @@ impl<'q> Reads<'q> {
                 }
             }
             self.at = Some(end_of(&(slice.from, String::new())));
-            match slicer.below(&slice) {
+            let lacks = want.unwrap_or(usize::MAX).saturating_sub(have);
+            match slicer.below(&slice, Slicer::is_near(have - before, lacks)) {
                 Some(top) => start = Start::at(Some(top)),
                 None => break,
             }

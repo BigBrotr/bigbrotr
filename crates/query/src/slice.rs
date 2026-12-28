@@ -8,8 +8,9 @@ use crate::error::first_of_month;
 const HOUR: u64 = 3_600;
 /// Each slice of a page is this many times as long as the one before it.
 const GROWTH: u64 = 16;
-/// The same for a slice longer than a month of a table that is cut by months (start value): the engine opens files in each
-/// part of a month, so a slice costs the months that it reaches behind the last row of the page.
+/// The same for a slice longer than a month of a table that is cut by months, where so many times as long is enough
+/// (`is_near`): the engine opens files in each part of a month, so a slice costs the months that it reaches behind the last
+/// row of the page (start value).
 const GROWTH_OF_MONTHS: u64 = 4;
 const MONTH: u64 = 30 * 86_400;
 /// The same for a count, whose slices are as long as its memory lets them be.
@@ -216,10 +217,19 @@ impl Slicer {
         self.len = Some(s.len);
     }
 
+    /// Whether a page that lacks `lacks` rows more is near its end after a slice that gave `gave`: as many in each second
+    /// before it fill the page with a slice of `GROWTH_OF_MONTHS` times the length.
+    pub(crate) fn is_near(gave: usize, lacks: usize) -> bool {
+        let gave = u64::try_from(gave).unwrap_or(u64::MAX);
+        let lacks = u64::try_from(lacks).unwrap_or(u64::MAX);
+        gave.saturating_mul(GROWTH_OF_MONTHS) >= lacks
+    }
+
     /// The newest second below `s`, which was read to its end; `None` when the range of the filter ends with `s`.
-    pub(crate) fn below(&mut self, s: &Slice) -> Option<u64> {
+    /// `is_near`: whether the page is near its end.
+    pub(crate) fn below(&mut self, s: &Slice, is_near: bool) -> Option<u64> {
         let next = s.len.saturating_mul(self.growth);
-        self.len = Some(match self.is_cut && next > MONTH {
+        self.len = Some(match self.is_cut && is_near && next > MONTH {
             true => s.len.saturating_mul(GROWTH_OF_MONTHS),
             false => next,
         });
@@ -341,13 +351,18 @@ mod tests {
     const NOW: u64 = 1_800_000_000;
 
     /// The slices of a walk from `top` that reads each to its end, with no halving.
-    fn walk(s: &mut Slicer, mut top: Option<u64>) -> Vec<Slice> {
+    fn walk(s: &mut Slicer, top: Option<u64>) -> Vec<Slice> {
+        walk_near(s, top, false)
+    }
+
+    /// The same for a page that is near its end after each slice, or after none.
+    fn walk_near(s: &mut Slicer, mut top: Option<u64>, is_near: bool) -> Vec<Slice> {
         let mut out = Vec::new();
         while s.reaches(top) {
             let slice = s.next(top);
             s.take(&slice, 0);
             out.push(slice);
-            match s.below(&slice) {
+            match s.below(&slice, is_near) {
                 Some(t) => top = Some(t),
                 None => break,
             }
@@ -357,8 +372,8 @@ mod tests {
 
     // Property: the slices of a walk follow each other with no gap and no second twice, the first is an hour, each next
     // one 16 times as long, five reach back 8 years less 10 days and six the second 0; those of a table that is cut by
-    // months grow slower; `since` cuts the last one, and a range with no second gives none. Source of truth:
-    // docs/spec/api.md#read-paths ("The first slice", "The next slice"), the lengths added by hand.
+    // months grow slower near the end of a page; `since` cuts the last one, and a range with no second gives none. Source
+    // of truth: docs/spec/api.md#read-paths ("The first slice", "The next slice"), the lengths added by hand.
     #[test]
     fn slices_reach_back() {
         let all = walk(&mut Slicer::new(None, NOW, 100), Some(NOW));
@@ -378,8 +393,9 @@ mod tests {
         for pair in all.windows(2) {
             assert_eq!(pair[1].to, Some(pair[0].from - 1));
         }
-        // a table that is cut by months: 4 times as long once 16 times would be more than a month
-        let cut = walk(&mut Slicer::of_cut(None, NOW, 100), Some(NOW));
+        // a table that is cut by months, near the end of the page: 4 times as long once 16 times is more than a month
+        assert_eq!(walk(&mut Slicer::of_cut(None, NOW, 100), Some(NOW)), all);
+        let cut = walk_near(&mut Slicer::of_cut(None, NOW, 100), Some(NOW), true);
         let from: Vec<u64> = cut.iter().map(|s| s.from).collect();
         let back = [1, 17, 273, 1_297, 5_393, 21_777, 87_313, 349_457];
         assert_eq!(from[..8], back.map(hours));
@@ -416,7 +432,7 @@ mod tests {
             assert!(halves.iter().all(|h| h.to == top));
             // read as half an hour: the next one is 8 hours
             s.take(&halves[1], 0);
-            let below = s.below(&halves[1]);
+            let below = s.below(&halves[1], false);
             assert_eq!(below, Some(NOW - 1_800));
             assert_eq!(s.next(below).from, NOW - 1_800 - 16 * 1_800 + 1);
         }
@@ -433,11 +449,16 @@ mod tests {
     // quarter. Source of truth: the partition key of docs/spec/data.md#events, the calendar by hand.
     #[test]
     fn slices_of_months() {
-        // 2027-01-15, 2027-01-01, 2026-11-01, 2026-04-01, 2026-03-01, 2023-06-01, 2020-01-01
-        let (jan, nov, apr) = (1_798_761_600, 1_793_491_200, 1_775_001_600);
-        let (mar, june, old) = (1_772_323_200, 1_685_577_600, 1_577_836_800);
+        // 2027-01-15, 2027-01-01, 2026-11-01, 2026-05-01, 2026-04-01, 2026-03-01, 2023-06-01, 2020-01-01
+        let (jan, nov, may) = (1_798_761_600, 1_793_491_200, 1_777_593_600);
+        let (apr, mar, june) = (1_775_001_600, 1_772_323_200, 1_685_577_600);
+        let old = 1_577_836_800;
         assert_eq!(NOW, jan + 14 * 86_400 + 8 * 3_600);
         let all = walk(&mut Slicer::of_months(None, NOW, 100), None);
+        let from: Vec<u64> = all.iter().map(|s| s.from).collect();
+        // 14.3 days, 229 days back to 2026-05-16, 3,920 days back to 2015
+        assert_eq!(from, [jan, may, 0]);
+        let all = walk_near(&mut Slicer::of_months(None, NOW, 100), None, true);
         let from: Vec<u64> = all.iter().map(|s| s.from).collect();
         // 14.3 days, 57 days back to 2026-11-04, 244 days back to 2026-03-02, 980 back to 2023-06-25, 4,016 back to 2012
         assert_eq!(from, [jan, nov, mar, june, 0]);
