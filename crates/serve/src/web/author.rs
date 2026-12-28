@@ -962,7 +962,7 @@ mod tests {
         );
     }
 
-    // Property: each target of a deletion request stands with its three numbers of relays; one that this installation
+    // Property: each target of a deletion request stands with its four numbers of relays; one that this installation
     // does not store has its text and no number, and a request without its tags says so; the page has 30 of them.
     // Source of truth: the document of the core.
     #[test]
