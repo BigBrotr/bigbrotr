@@ -37,6 +37,7 @@ pub struct OneGroupDoc {
     pub page: StatsPage,
 }
 
+/// The read parameters of `one-group`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OneGroupParams {
     /// The property whose groups the items are; absent when an item is a whole month and one property.

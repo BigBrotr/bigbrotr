@@ -846,7 +846,7 @@ mod tests {
         text.starts_with(|c: char| c.is_ascii_lowercase()) && text.chars().all(of_name)
     }
 
-    /// Whether `a.b` is a file, a view, a table or a counter of the kernel.
+    /// Whether `a.b` is a file, a view, a table, a column or a counter of the kernel.
     fn is_of_another(name: &str) -> bool {
         const FILES: [&str; 9] = [
             ".toml",
@@ -860,7 +860,7 @@ mod tests {
             ".sql",
         ];
         const NAMESPACES: [&str; 2] = ["bb.", "system."];
-        const OTHERS: [&str; 2] = ["memory.current", "users.d"];
+        const OTHERS: [&str; 3] = ["memory.current", "users.d", "collect_stop.clean"];
         FILES.iter().any(|end| name.ends_with(end))
             || NAMESPACES.iter().any(|start| name.starts_with(start))
             || OTHERS.contains(&name)
@@ -886,7 +886,7 @@ mod tests {
         }
         let web = include_str!("../../../docs/spec/web.md");
         let cli = include_str!("../../../docs/spec/cli.md");
-        let mut read = 0;
+        let (mut read, mut none) = (0, Vec::new());
         for (file, text) in [("web.md", web), ("cli.md", cli)] {
             assert!(!text.contains("provisional"), "{file}");
             let dotted = names(text)
@@ -895,14 +895,15 @@ mod tests {
                     name.contains('.') && name.split('.').all(is_name) && !is_of_another(name)
                 });
             for name in dotted {
-                assert!(paths.contains(&name), "{file} names the field {name}");
                 read += 1;
+                none.extend((!paths.contains(&name)).then(|| format!("{file}: {name}")));
             }
         }
         for name in columns_read(web) {
-            assert!(paths.contains(name), "web.md reads the field {name}");
             read += 1;
+            none.extend((!paths.contains(name)).then(|| format!("web.md reads {name}")));
         }
+        assert!(none.is_empty(), "no document has them: {none:#?}");
         assert!(read > 100, "{read}");
     }
 

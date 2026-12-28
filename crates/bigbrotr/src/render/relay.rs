@@ -411,9 +411,9 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     if let Some(now) = shown.now.as_ref().filter(|_| style.detail) {
         sockets_now(&mut s, now, style);
     }
-    let has_received =
-        |c: &Received| c.total + c.announced.total + c.rejected + c.open_sessions > 0;
-    if has_every_row || has_received(&doc.received) {
+    let c = &doc.received;
+    let all = [c.total, c.announced.total, c.rejected, c.open_sessions];
+    if has_every_row || all.into_iter().any(|n| n > 0) {
         s.row("received", &received(style, &doc.received));
     }
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {

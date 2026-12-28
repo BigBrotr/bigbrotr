@@ -453,7 +453,7 @@ pub(crate) struct UnblockDoc {
     pub(crate) next: Option<NextAsk>,
 }
 
-/// What asks a relay after its unblock.
+/// What asks a relay after its unblock. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum NextAsk {

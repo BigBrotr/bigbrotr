@@ -35,7 +35,7 @@ const QUESTIONS: [&str; 21] = [
     "no-holder-left --month 2026-11 --kinds 1",
     "selective-absence --month 2026-11 --author-share 0.8",
     "relay-reach --days 7 --min-checks 2 --network clearnet",
-    "relay-census --by software --scope known",
+    "relay-census --since 2026-11-28 --until 2026-11-28 --by software --scope known",
     "one-group --month 2026-11 --by country",
     "zaps --month 2026-11 --target-type p",
 ];

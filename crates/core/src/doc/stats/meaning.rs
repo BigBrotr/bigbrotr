@@ -412,7 +412,7 @@ meanings! {
             params: &[words("by", "all", FACTS), words("scope", "answered", &["answered", "known"])],
             denominator: Some("counted, per day and fact"),
             views: &["bb.relay_census_day"],
-            field: Some("relays"),
+            field: None,
             headline: None,
         });
     OneGroupMeaning = "one_group", Spread, Published, "How many events are on one host only?",
@@ -424,7 +424,7 @@ meanings! {
             params: &[one_of("by", COMMON)],
             denominator: PER_MONTH,
             views: &["bb.holder_month", "bb.coverage_month"],
-            field: Some("share"),
+            field: None,
             headline: None,
         });
     ZapsMeaning = "zaps", Money, Published, "How much do zap receipts state?",

@@ -30,6 +30,7 @@ pub struct RelayCensusDoc {
     pub page: StatsPage,
 }
 
+/// The read parameters of `relay-census`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayCensusParams {
     /// The fact whose values the relays are counted by.

@@ -2281,7 +2281,7 @@ pub(crate) mod tests {
              ssl\tok verify ok\tLet's Encrypt\texpires 2027-01-28\n\
              net\tok AS64500\tExample Hosting\t203.0.113.0/24\n\
              geo\tnot run: no address database is set\n\
-             host\tok 3 of 3 well-known relays and DNS answered\n\
+             host\tok this relay answered, so the network of this host works\n\
              live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
              nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
              history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"
