@@ -16,8 +16,6 @@ use bigbrotr_net::addr::Reach;
 pub(crate) struct Ways {
     /// The places of the history pool that no work uses.
     places: usize,
-    /// More relays have work than the pool has places: it got smaller.
-    is_over: bool,
     /// The relays with a way. Not in it: a relay with no actor, and one at `Reach::Wait`.
     relays: BTreeMap<RelayId, Way>,
     /// The relays whose history socket is in its visit.
@@ -59,7 +57,6 @@ impl Ways {
                 *left = left.saturating_sub(1);
             }
             *way = Way::Used;
-            self.is_over |= self.places == 0;
             self.places = self.places.saturating_sub(1);
         }
     }
@@ -104,8 +101,7 @@ impl Ways {
 
     /// Whether `take` would give work for `relay` out.
     pub(crate) fn fits(&self, relay: RelayId) -> bool {
-        let is_used = self.relays.get(&relay) == Some(&Way::Used);
-        self.can(relay) && (self.places > 0 || (is_used && !self.is_over))
+        self.can(relay) && (self.places > 0 || self.relays.get(&relay) == Some(&Way::Used))
     }
 
     /// Gives work for `relay` out, when it fits; whether it did.
@@ -213,23 +209,5 @@ mod tests {
         assert_eq!(host(2, 3), 1);
         assert_eq!(host(3, 3), 0);
         assert_eq!(host(5, 3), 0);
-    }
-
-    // Property: a pool that got smaller than the work on it gives no more, also not to a relay with work, until its work
-    // fits: else a refetch and the sessions of a relay, each begun beside the other, keep a place that is to go. A full
-    // pool still gives a relay with work more. Source of truth: docs/spec/flow.md#sizes-follow ("starts no new work").
-    #[test]
-    fn a_pool_above_its_size_gives_nothing() {
-        let of = |places: usize| {
-            let mut ways = Ways::new(places);
-            for relay in [A, B] {
-                ways.works(relay, Reach::Open, "a");
-            }
-            ways.add(C, Reach::Open, "c");
-            [A, B, C].map(|relay| ways.take(relay))
-        };
-        assert_eq!(of(1), [false; 3]);
-        assert_eq!(of(2), [true, true, false]);
-        assert_eq!(of(3), [true; 3]);
     }
 }

@@ -711,7 +711,12 @@ async fn registry_grows_while_collect_runs() {
         live(0..100) == 100
     })
     .await;
+    // The row of an open session comes with an epoch.
     for (relay, _) in &relays[..10] {
+        role.until("the row of its live session", || async {
+            !live_sessions(&db, *relay).await.is_empty()
+        })
+        .await;
         let sessions = live_sessions(&db, *relay).await;
         assert!(
             matches!(&sessions[..], [(status, _, 0)] if status == "open"),

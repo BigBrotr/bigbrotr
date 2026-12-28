@@ -2414,7 +2414,7 @@ fn the_connections_follow_the_registry() {
 
     // A cap leaves about half of them live: both warnings count the relays of the registry.
     let capped = "memory = \"5GB\"\nbandwidth = \"20MB/s\"\ntransfer_per_month = \"900GB\"";
-    let ([_, live, _], short) = check(capped, 300, url.clone());
+    let ([_, live, _], short) = check(capped, 500, url.clone());
     let says = "every relay that transfer_per_month leaves live gets a live socket";
     let counts = format!("about {live} of the 1,000 relays are live");
     assert!(

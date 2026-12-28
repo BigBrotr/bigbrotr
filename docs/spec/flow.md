@@ -158,7 +158,7 @@ rule           sockets held ≥ history floor, else config check error
 
 - What a queue holds above a smaller size stays until its holder ends: an epoch, a request, a session. Until it fits, the queue gives nothing more. The dedupe map lets its larger halves go when it turns ([collect.md#dedupe-map](collect.md#dedupe-map)): to drop them at once would ask the record again for every id with each new relay. Meanwhile the new sockets open one by one, at the pace of the new connections.
 - No live socket closes for it, also where a small `connections` gives the history floor one more socket with each relay.
-- No session of history is cut. A history pool that gets smaller closes its idle sockets and starts no new work; live gets the places that it leaves only as they come free, so both together never pass `most`.
+- No session of history is cut. A history pool that gets smaller closes its idle sockets and gives no relay a new place. A relay with work keeps its place until that work has ended, a refetch that begins beside its session included. Live gets the places only as they come free, so both together never pass `most`.
 
 `status collect` says how many of the live and of the history connections are open, and how many may be ([#status](#status)).
 
