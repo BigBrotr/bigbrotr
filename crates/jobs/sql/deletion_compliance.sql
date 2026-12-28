@@ -70,7 +70,7 @@ WITH
             AND notEmpty(copy.2)) AS s
     INNER JOIN asked AS q ON q.created_at = s.created_at AND q.id = s.id AND q.r = s.r
     WHERE arrayMin(s.seen) < q.t_req),
-  -- walk: the relay gave the event to a session that walked its pages
+  -- served: the relay gave the event to the session, in its pages or by its id
   moves AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
            groupArray((at, toString(state), (relay, session) IN (
@@ -78,7 +78,11 @@ WITH
              WHERE method = 'req' AND (relay, id) IN (
                SELECT relay, session FROM transitions
                WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-                 AND state = 'back')))) AS rows
+                 AND state = 'back'))
+             OR (created_at, id, relay, session) IN (
+               SELECT created_at, id, relay, session FROM samples FINAL
+               WHERE claim = 'deleted_target' AND outcome = 'served' AND ins <= {d:UInt16}
+                 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})))) AS rows
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
