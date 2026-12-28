@@ -14,7 +14,7 @@ and the traffic are the cost.
 - Outgoing connections to relays, mostly on port 443. With fewer than nine relays, also with your own one alone, BigBrotr
   asks three others of the list that comes with it every 5 minutes: when none answers, the fault is your network and not
   the relay. `canary` in `[census]` of `bigbrotr.toml` names the relays to ask in their place.
-- No port has to be open to the internet, but 80 and 443 when you give the [pages](operate.md#pages) a public name.
+- No port has to be open to the internet, but 80 and 443 when you give the pages [a public name](public.md#internet).
 - A clock that is right (`chrony` or `systemd-timesyncd`): the first sighting of an event is a time of your host.
 
 A hard disk is not supported: the engine writes and joins many files, and a disk with a moving head does not keep up. `init`

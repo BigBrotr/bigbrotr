@@ -39,6 +39,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d --no-recreate serve`, and `docker compose logs serve` has the reason |
+| most visitors of the pages get `429` | your own proxy is not named in `trusted_proxies`, so all of them count as one address | [Behind a proxy that you have](public.md#own-proxy) |
 | the backup is late | the target is full, not mounted, or refuses the key | `./bigbrotr backup run` prints the error. After you mount a disk again: `docker compose restart --no-deps clickhouse maintain` |
 | the backup target holds the backups of another installation | this one was restored, or two share one target | the other one is gone: `./bigbrotr backup run --take-over`. It still runs: [a target of its own](setup.md#backup) |
 | a proof of a backup failed | a file at the target is damaged | `./bigbrotr backup run`, then `./bigbrotr backup verify` |
@@ -76,7 +77,7 @@ Compose. First delete what is left of the block, with its two marks. Then:
 <!-- test: run:install -->
 ```sh
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
+  -e BIGBROTR_SECRETS_DIR=/run/bigbrotr/secrets ghcr.io/bigbrotr/bigbrotr:0.1.0 -c bigbrotr.toml config env
 docker compose up -d
 ```
 

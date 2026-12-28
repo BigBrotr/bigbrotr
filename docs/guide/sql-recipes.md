@@ -211,11 +211,12 @@ FROM bb.event WHERE kind = 1 AND created_at >= 1790812800 AND content ILIKE '%ne
 ### Events that a request marks
 
 The events of one month that a deletion request (NIP-09) or a request to vanish (NIP-62) of their author marks, by
-kind. The record keeps them; the marks say what was asked.
+kind. The record keeps them; the marks say what was asked. An empty value is "not known": a job reads the requests once a
+day, and it has not read a day yet.
 
 ```sql
 -- 11. Events of one month in the record that a deletion (NIP-09) or vanish (NIP-62) request marks
-SELECT kind, countIf(deletion_requested) AS deletion_requested, countIf(vanish_requested) AS vanish_requested,
+SELECT kind, sum(deletion_requested) AS deletion_requested, sum(vanish_requested) AS vanish_requested,
        count(*) AS events
 FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200
 GROUP BY kind ORDER BY events DESC, kind LIMIT 10;
