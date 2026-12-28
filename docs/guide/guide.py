@@ -855,9 +855,8 @@ def number(tag):
     return tuple(map(int, tag_version(tag).split(".")))
 
 
-def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
-    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, and /demo/ from the folder
-    demo."""
+def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL):
+    """The whole site in out: the pages of front.py, /docs/dev/ and /docs/X.Y/ for each tag."""
     import front  # beside this file; the book of a tag needs none of it
     out = Path(out).resolve()
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
@@ -871,7 +870,7 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
         site = tmp / "out"
         versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
                           key=lambda v: [int(n) for n in v.split(".")], reverse=True)
-        front.build(root, site, commit, tmp / "site", mdbook_bin, url, demo is not None, versions)
+        front.build(root, site, commit, tmp / "site", mdbook_bin, url, versions)
         released = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
         known = [number(tag) for tag in git(root, "tag", "-l", "v*.*.0").split() if TAG.fullmatch(tag)]
 
@@ -897,8 +896,6 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
             shutil.copytree(site / "docs/dev", site / "docs" / coming)
         # A page that the newest release lacks counts in the version that brings it.
         front.for_machines(root, site, url, [*versions[:1], coming])
-        if demo is not None:
-            shutil.copytree(demo, site / "demo")
         dead = front.dead_links(site, url)
         if dead:
             raise SystemExit("build: links to nothing:\n" + "\n".join(dead))
@@ -923,7 +920,6 @@ def main_build(argv):
                    help="also build /docs/X.Y/ from the tag's tree and this binary of the tag (repeatable)")
     p.add_argument("--mdbook", help="the mdBook binary (default: $MDBOOK, else mdbook on PATH)")
     p.add_argument("--url", default=URL, help="the address where the site will be (default: %(default)s)")
-    p.add_argument("--demo", help="the folder of the pages of /demo/; one that is not there: the site has no demo")
     a = p.parse_args(argv)
     binary = find("bigbrotr", a.bin, "BIGBROTR_BIN")
     mdbook_bin = str(find("mdbook", a.mdbook, "MDBOOK"))
@@ -936,8 +932,7 @@ def main_build(argv):
     m = re.fullmatch(r"https?://([a-z0-9.-]+(?:/[A-Za-z0-9._/-]*)?)", a.url)
     if not m:
         raise SystemExit("--url %s: give the address of the site, as %s" % (a.url, URL))
-    demo = Path(a.demo).resolve() if a.demo and Path(a.demo).is_dir() else None
-    out = build(a.out, binary, tags, mdbook_bin, url="https://%s/" % m.group(1).rstrip("/"), demo=demo)
+    out = build(a.out, binary, tags, mdbook_bin, url="https://%s/" % m.group(1).rstrip("/"))
     print("site: %s" % out)
 
 

@@ -3053,11 +3053,6 @@ def host_cell(relay):
     return fmt.relay(relay).replace(".", ".<wbr>")
 
 
-def _web():
-    import web                                # web.py does not import this file: no cycle
-    return web
-
-
 def src_line(entry, name=""):
     """The source line: the views, "as of", the JSON link and the SQL, as the blocks of the web pages; then the mockup tag."""
     views = "".join(f"<span>{esc(v)}</span>" for v in entry.get("src", []))
@@ -3076,10 +3071,8 @@ def src_line(entry, name=""):
         if sql and "{day}" in sql:
             sql = sql.replace("{day}", f"{entry['data']['day']:%Y-%m-%d}")
         # href None: the API has no resource with these figures yet, so the chart has no JSON link
-        # a snapshot is static files: the JSON twin is not among them, so its resource is named as text
-        # a snapshot names the file it has; a store that does not answer: the twin answers 503, so no link
-        json = (f'<span class="json-text">JSON {_web().wbr(href)}</span>' if entry.get("snapshot") else
-                '<span class="muted">JSON</span>' if entry.get("stale") else f'<a href="{esc(href)}">JSON</a>')
+        # a store that does not answer: the twin answers 503, so no link
+        json = '<span class="muted">JSON</span>' if entry.get("stale") else f'<a href="{esc(href)}">JSON</a>'
         link = ('<span class="twins">' + (json if href else '<span class="w">no JSON</span>')
                 + (f"<details><summary>SQL</summary><pre>{esc(sql)}</pre></details>" if sql else '<span class="w">no SQL</span>')
                 + "</span>")

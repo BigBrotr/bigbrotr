@@ -20,7 +20,6 @@ POST = re.compile(r"(\d{4}-\d\d-\d\d)-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 TITLE = re.compile(r"^# (.+)$", re.M)
 SUMMARY = re.compile(r"^<!-- summary: (.+?) -->$", re.M | re.S)
 PART = re.compile(r"^<!-- (example|picture|posts)(?:: (.+?))? -->$", re.M)
-DEMO = re.compile(r"<!-- with a demo -->\n(.*?)<!-- with no demo -->\n(.*?)<!-- end of the demo -->\n", re.S)
 BLOG = re.compile(r"<!-- with a post -->\n(.*?)<!-- end of the blog -->\n", re.S)
 CANONICAL = '<link rel="canonical" href="%s">'
 # The list of a landing page has this many posts.
@@ -136,7 +135,7 @@ def example(guide_dir):
     for n, says in ((count["served"], "relays gave it"), (count["absent"], "were asked for that time, and did not have it"),
                     (count["unknown"], "nobody knows: not asked for that time, or they refused")):
         out.append("<div><dt>%s</dt><dd>%s</dd></div>" % (format(n, ","), says))
-    out += ["</dl>", "<p>What <code>bigbrotr event %s --relays</code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
+    out += ["</dl>", "<p>What <code>bigbrotr event %s <span>--relays</span></code> answered on %s.</p>" % (files[0].stem, when(doc["at_ms"])),
             "</figure>"]
     return "\n".join(out)
 
@@ -169,11 +168,9 @@ def picture(guide_dir, said):
     return "\n".join(out)
 
 
-def landing(root, text, found, demo):
+def landing(guide_dir, text, found):
     """docs/guide/landing.md with its parts in their places. A part comes from a file that something else holds true:
     the example, a picture, the posts."""
-    guide_dir = root / "docs/guide"
-    text = DEMO.sub(lambda m: m.group(1 if demo else 2), text)
     text = BLOG.sub(lambda m: m.group(1) if found else "", text)
 
     def part(m):
@@ -196,9 +193,8 @@ def versions_page(versions, version):
     return "\n".join(out) + "\n"
 
 
-def build(root, out, commit, work, mdbook_bin, url, demo, versions):
-    """These pages into out. url: the address of the site; demo: it has /demo/; versions: the releases with documents,
-    the newest first."""
+def build(root, out, commit, work, mdbook_bin, url, versions):
+    """These pages into out. url: the address of the site; versions: the releases with documents, the newest first."""
     guide_dir, src = root / "docs/guide", work / "src"
     found = posts(root)
     version = guide.workspace_version(root)
@@ -207,7 +203,7 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
         text = (guide_dir / name).read_text(encoding="utf-8")
         title, summary = head_of("docs/guide/" + name, text)
         if name == "landing.md":
-            title, text = "BigBrotr, the Nostr network observatory", landing(root, text, found, demo)
+            title, text = "BigBrotr, the Nostr network observatory", landing(guide_dir, text, found)
         pages[dst] = (title, summary, text, "")
     if found:
         says = "What we find in the Nostr network, and how BigBrotr is made."
@@ -347,13 +343,10 @@ def markdown(file):
 
 def dead_links(site, url):
     """Every link of a page of the site to a page, a file or a place that the site does not have, as "page: link". A
-    link to the domain of the project is one to this site. The demo is built and checked elsewhere."""
-    pages = {}
-    for file in site.rglob("*.html"):
-        if file.relative_to(site).parts[0] != "demo":
-            pages[file] = Links(file.read_text(encoding="utf-8"))
+    link to the domain of the project is one to this site."""
+    pages = {file: Links(file.read_text(encoding="utf-8")) for file in site.rglob("*.html")}
     for file in [*site.rglob("*.md"), site / "llms.txt"]:
-        if not {"demo", "assets"} & set(file.relative_to(site).parts):
+        if "assets" not in file.relative_to(site).parts:
             pages[file] = markdown(file)
     out = []
     for file, page in sorted(pages.items()):

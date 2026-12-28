@@ -81,6 +81,7 @@
 .docs .example figcaption { font-weight: 650; }
 .docs .example > p { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); margin-top: var(--s-1); }
 .docs .example > p code { overflow-wrap: anywhere; white-space: normal; background: none; padding: 0; }
+.docs .example > p code span { white-space: nowrap; }   /* a flag stays whole */
 .docs .example table { border-collapse: collapse; width: 100%; margin-top: var(--s-3); font: 400 var(--text-sm)/var(--lh-sm) var(--font-mono); }
 .docs .example thead th { font-family: var(--font-text); color: var(--muted); }
 .docs .example th { font-weight: 400; text-align: left; padding: 5px var(--s-3) 5px 0; white-space: nowrap; }
