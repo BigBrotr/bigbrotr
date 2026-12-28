@@ -3,14 +3,20 @@
 //! record, read with SQL of these tests.
 
 use std::sync::atomic::AtomicBool;
+use std::time::SystemTime;
 
-use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::doc::{GoneByCause, Provenance, Removals, Source};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
+use bigbrotr_jobs::stats::rebuild::{self as statistics, Removed};
+use bigbrotr_query::stats::{self, Range, RelayAsk};
+use bigbrotr_query::{Budget, Collect, Query, Relays};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::dedupe::known::known_ids;
+use bigbrotr_store::ops::prune;
 
 use super::neg::canon_loader;
+use super::refetch::job;
 use super::samples::{fronted, samples_of};
 use super::spot::{
     deletion, elsewhere, ends_ok, hidden, hidden_at, of_kinds, shown_at, targets_of,
@@ -1177,10 +1183,12 @@ async fn what_auth_alone_gave_is_not_gone() {
     assert_eq!(transitions(&db, r, "gone").await, vec![]);
 }
 
-// Property: an audit does not bring back what `prune --author` and `prune --id` removed, and does not count it as lost by
-// the relay, which still lists it: no body, no sighting, no `gone` row, no horizon. The audit ends `ok` over its month,
-// and an event of another author that the relay got since then comes in. Source of truth: docs/spec/data.md#stays-removed;
-// `events` and `sightings`, read with SQL of this test.
+// Property: what `prune --author` and `prune --id` removed is no removal by the relay, which still lists it. An audit saw
+// it there before; the next one brings nothing of it back, and writes no `gone` row and no horizon for it. The relay
+// document has no horizon, and the statistics of the month have the one event that the relay did drop, with the ids of
+// the first audit. The audits end `ok` over the month, and an event of another author that the relay got since then
+// comes in. Sources of truth: the events that the relay holds and dropped; docs/spec/data.md#stays-removed; the record,
+// read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pruned_author_stays_removed() {
     let db = TempDb::new().await;
@@ -1189,16 +1197,22 @@ async fn a_pruned_author_stays_removed() {
     let of = |i: u64| fixtures::signed(author, at(i), Kind(1), Vec::new(), format!("bad {i}"));
     let mut bad: Vec<Event> = (0..5).map(of).collect();
     let holds: Vec<Event> = (10..22).map(|i| shown_at(at(i))).collect();
-    let named = shown_at(at(30));
+    let (named, dropped) = (shown_at(at(30)), shown_at(at(25)));
     let corpus: Vec<Event> = holds.iter().chain(&bad).chain([&named]).cloned().collect();
     let net = replay(corpus, Vec::new(), ReplayClass::Nip77(Nip77::default())).await;
     let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
     let r = relays[0].0;
+    given(&db, &[(&dropped, r)]).await;
     let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
     covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
     let first_step = role.steps();
     role.stop().await;
-    let pubkey = hex::encode(bad[0].pubkey.0);
+    let removals = [
+        prune::Action::Author(bad[0].pubkey),
+        prune::Action::Id(named.id),
+    ];
     bad.push(named);
     let ids: Vec<String> = bad.iter().map(|e| hex::encode(e.id.0)).collect();
     let held = async |table: &str, ids: &[String]| -> u64 {
@@ -1213,17 +1227,10 @@ async fn a_pruned_author_stays_removed() {
     };
     let of_bad = async || (held("events", &ids).await, held("sightings", &ids).await);
     assert_eq!(of_bad().await, (6, 6));
-    let (list, of_id) = (ids.join("','"), &ids[5]);
-    for sql in [
-        format!(
-            "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
-             (1, now64(3), 'author', '\"{pubkey}\"', 'done', now64(3)), \
-             (2, now64(3), 'id', '[\"{of_id}\"]', 'done', now64(3))"
-        ),
-        format!("DELETE FROM sightings WHERE lower(hex(id)) IN ('{list}')"),
-        format!("DELETE FROM events WHERE lower(hex(id)) IN ('{list}')"),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
+    for action in removals {
+        let name = action.name();
+        let done = prune::apply(db.store(), action, Some(&name), false).await;
+        done.unwrap();
     }
     let late = shown_at(at(31));
     net.publish(0, late.clone());
@@ -1232,15 +1239,69 @@ async fn a_pruned_author_stays_removed() {
         ..on_the_plan()
     };
     let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
-    audited(&mut role, &db, r, 1).await;
+    audited(&mut role, &db, r, 2).await;
     role.stop().await;
     assert_eq!(of_bad().await, (0, 0));
     assert_eq!(held("events", &[hex::encode(late.id.0)]).await, 1);
-    let gone = transitions(&db, r, "gone").await;
-    assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
     let audits = audits(&db, r).await;
-    let first = (audits[0].status.as_str(), audits[0].compared);
-    assert_eq!((first, audits[0].covered.0), (("ok", 12), DEC_1));
+    let two = [&audits[0], &audits[1]].map(|a| (a.status.as_str(), a.compared, a.covered.0));
+    assert_eq!(two, [("ok", 19, DEC_1), ("ok", 12, DEC_1)]);
+    let gone = transitions(&db, r, "gone").await;
+    assert_eq!(gone, [(hex::encode(dropped.id.0), audits[0].id)]);
+    assert_eq!(horizons(&db, r).await, []);
+
+    canon_loader(&db).await;
+    let url = db.postgres_url();
+    let closed = SystemTime::now() + Duration::from_secs(2 * DAY_S);
+    // the causes read the other two
+    for tables in [&["current", "deletion"][..], &["relay_removal_month"]] {
+        let run = statistics::run(job(&db, &url), tables, Removed::Keep, closed, 1_000_000_u64);
+        let ran = run.await.unwrap().unwrap();
+        assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    }
+    let q = reader(&db).await;
+    let ask = RelayAsk {
+        url: relays[0].1.clone(),
+        range: Range::month(202_312),
+        as_of: None,
+    };
+    let of_month = stats::relay(&q, &ask, Budget::OPERATOR).await.unwrap();
+    let cause = GoneByCause {
+        retention: 0,
+        superseded: 0,
+        deleted: Some(0),
+        expired: 0,
+        unexplained: 1,
+    };
+    let want = Removals::new("2023-12".to_owned(), &cause, 0, 19);
+    assert_eq!(of_month.removals, Some(vec![want]));
+    let keeps = q.relay(&ask.url, Budget::OPERATOR).await.unwrap().keeps;
+    let keeps = keeps.unwrap();
+    assert!(keeps.audited_ms.is_some(), "{keeps:?}");
+    assert_eq!((keeps.horizon_s, keeps.kinds), (None, vec![]));
+}
+
+/// The core as the reader of `db`, for a collect that reads every relay.
+async fn reader(db: &TempDb) -> Query {
+    let collect = Collect {
+        runs: true,
+        own_hosts: OwnHosts::default(),
+        relays: Relays::Discovered,
+    };
+    let source = Source {
+        name: None,
+        npub: None,
+    };
+    let store = db.store_as(&db.reader().await).await;
+    let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let core = Query::new(
+        store,
+        coordination,
+        collect,
+        KindPolicy::all(Level::Full),
+        source,
+    );
+    core.await.unwrap()
 }
 
 // Property: a relay that drops a kind goes on dropping it: the few ids of the kind that it lost since the audit that

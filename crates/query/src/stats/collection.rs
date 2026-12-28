@@ -41,7 +41,7 @@ const TABLES: [&str; 5] = [
 /// The kinds of direct messages: a relay that follows NIP-17 and NIP-42 gives them to a party alone.
 const DIRECT: [u16; 2] = [4, 1059];
 /// The relay list of an author (NIP-65).
-const RELAY_LIST: u16 = 10_002;
+pub(super) const RELAY_LIST: u16 = 10_002;
 const DAY_MS: i64 = 86_400_000;
 
 /// The relays whose values a document asks for.

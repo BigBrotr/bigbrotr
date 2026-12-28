@@ -241,6 +241,28 @@ async fn delay_buckets() {
     );
 }
 
+// Property: the arrival delay counts a copy by the relay list of its author, so where no list has its tags here a relay
+// with no bucket has no number and the word, never an empty list; the buckets that are known stand. Source of truth:
+// docs/spec/statistics.md#not-known, and the rows of `fill` by hand: relay B has buckets, relay C has none.
+#[tokio::test]
+async fn delays_need_the_relay_lists() {
+    let db = world().await;
+    let lists = |level| KindPolicy::new(&[(Selector::Kind(Kind(10_002)), level)], Level::Full);
+    for (level, of_none, word) in [
+        (Level::Full, json!([]), Value::Null),
+        (Level::Skip, Value::Null, json!("not_collected")),
+        (Level::Meta, Value::Null, json!("not_measured")),
+    ] {
+        let q = query_storing(&db, lists(level).unwrap()).await;
+        let doc = whole(&db, &q, &format!("relay {C}")).await;
+        assert_eq!(doc["arrival_delay"], of_none, "{level:?}");
+        assert_eq!(doc["missing"]["arrival_delay"], word, "{level:?}");
+        let doc = whole(&db, &q, &format!("relay {B}")).await;
+        assert!(!doc["arrival_delay"].as_array().unwrap().is_empty());
+        assert_eq!(doc["missing"]["arrival_delay"], Value::Null);
+    }
+}
+
 // Property: `count_by=held_at_last_audit` counts the relays that no removal takes out, from its own rows of the month's
 // run: an event that every relay removed is in the bucket 0. Source of truth: the rows by hand.
 #[tokio::test]

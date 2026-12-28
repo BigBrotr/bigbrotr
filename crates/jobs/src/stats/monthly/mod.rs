@@ -647,7 +647,7 @@ async fn locked(
     // The rows go in place only while the lock is held: a rebuild could fill the same `<table>_next`.
     session.prove().await?;
     for next in nexts {
-        place::replace_partition(job.store, next, partition).await?;
+        place::replace_partition(job.store, next, partition, day).await?;
     }
     for name in table.step() {
         session

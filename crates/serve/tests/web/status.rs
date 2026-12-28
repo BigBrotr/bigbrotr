@@ -52,7 +52,7 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 }
 
 // Property (`web::status_clickhouse_down`): once ClickHouse refuses every connection the page still answers `200` with
-// the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the time of its row,
+// the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the age of its row,
 // and how the installation went. An hour with no row is a gap in its words, never a zero. Source of truth: the rows
 // written here, and `/v1/status/hours` over the same socket. Each job of maintain that waits has a line that says for
 // what. The end of history is the least that it takes, with the limit that sets it in the words of a person.

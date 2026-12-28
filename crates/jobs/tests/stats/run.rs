@@ -15,7 +15,6 @@ use tokio_postgres::Client;
 
 use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
-use crate::memory::crowd;
 use crate::monthly::{self as months, TABLE};
 use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, WORKING, after, hex32};
@@ -389,75 +388,128 @@ async fn one_second_is_cut_by_id() {
     }
 }
 
-// Property: the events that a day cites, the requests of its events and its relay lists have the same rows when their
-// statements do not fit: each goes in parts of its targets, its events and its authors, and an event that has a place in
-// one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+/// Writes the events of `select` on the insert day `D`: the columns `number`, `by` (one author for each value), `kind` and
+/// `tags`.
+async fn events(rig: &Rig, select: &str) {
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT kind, toFixedString(unhex(hex(sipHash128('author', by))), 32), {T} + number % {DAY}, \
+                toFixedString(unhex(hex(sipHash128(kind, by, number))), 32), tags, '', 0, 'full', {D} FROM ({select})"
+    ))
+    .await;
+}
+
+/// Rebuilds `table` with no limit, then with half of the memory that its largest statement took and no spill: the rows are
+/// the same, and the engine refused a statement. Half, because the peak of one statement moves by a quarter with the timing
+/// of its threads: a limit near it can refuse nothing. The events of a test must make a part take much less than the whole,
+/// or its parts are refused down to the smallest ones, which takes minutes.
+async fn cut_equals_whole(rig: &Rig, table: &str) {
+    // A rebuild first counts the days that wait, for every table.
+    for table in rig::TABLES {
+        rig.checkpoint(table, D, "ok").await;
+    }
+    let made = async |limit: u64| {
+        let store = limited(rig, &format!("max_memory_usage = {limit}")).await;
+        let names = [table];
+        let run = rebuild::run(rig.job_on(&store), &names, Removed::Keep, after(D), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+        rig.read(&of).await
+    };
+    let whole = made(0).await;
+    let peak: Vec<u64> = (rig.db)
+        .query_log(
+            &format!(
+                "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
+                 AND current_database = ? AND match(query_id, '^bulk:[^:]+:{table}[.][0-9a-f]{{16}}$') HAVING peak > 0"
+            ),
+            1,
+        )
+        .await;
+    assert_eq!(made(peak[0] / 2).await, whole);
+    // The whole, the one refused and its two parts.
+    let sent = sent(rig, table, 4).await;
+    assert!(sent.iter().all(Sent::whole_or_cut), "{sent:?}");
+    assert!(sent.iter().any(|sent| sent.code != 0), "{sent:?}");
+}
+
+// Property: the most cited events of a day are the same when their count does not fit and goes in ranges of its targets,
+// and an event that has a place in one range alone is in no row. Source of truth: the rebuild with no limit, and the codes
+// in `system.query_log`.
 #[tokio::test]
-async fn a_statement_that_does_not_fit_is_cut() {
+async fn cited_day_in_parts() {
     let rig = Rig::new().await;
-    crowd(&rig, 200_000, T).await;
-    // Events with many references, so that the statements under test take more than the copy of the bodies does.
-    rig.ch(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
-         SELECT [1, 5][number % 2 + 1] AS kind, toFixedString(unhex(hex(sipHash128('many', number))), 32), {T} + number % {DAY}, \
-                toFixedString(unhex(hex(sipHash128('many of', number))), 32), \
-                arrayMap(i -> [if(kind = 1, 'q', 'e'), lower(hex(SHA256(toString(number * 400 + i))))], range(400)), \
-                '', 0, 'full', {D} FROM numbers(2000)"
-    ))
-    .await;
-    // The lists of more authors: no part is smaller than one author, and one has half of the relays above.
-    rig.ch(&format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
-         SELECT 10002, toFixedString(unhex(hex(sipHash128('more', number))), 32), {T} + number % {DAY}, \
-                toFixedString(unhex(hex(sipHash128('list of more', number))), 32), \
-                arrayMap(i -> ['r', concat('wss://relay', toString((number + i) % 5000), '.example/')], range(4)), \
-                '', 0, 'full', {D} FROM numbers(100000)"
-    ))
-    .await;
+    let id = |n: &str| format!("lower(hex(SHA256(toString({n}))))");
+    let quotes = format!(
+        "arrayMap(i -> ['q', {}], range(100))",
+        id("number * 100 + i")
+    );
+    let one = format!("[['e', {}]]", id("number % 9973"));
+    for select in [
+        format!("SELECT number, number AS by, 1 AS kind, {quotes} AS tags FROM numbers(3000)"),
+        format!(
+            "SELECT number, number AS by, [1, 7][number % 2 + 1] AS kind, {one} AS tags FROM numbers(40000, 40000)"
+        ),
+    ] {
+        events(&rig, &select).await;
+    }
     // A third of the authors stand in a ranking.
     rig.ch("INSERT INTO rank_runs (run, converged) VALUES (7, 1)")
         .await;
     rig.ch("INSERT INTO rank (run, below, pubkey) \
          SELECT 7, 0, pubkey FROM events GROUP BY pubkey HAVING cityHash64(pubkey) % 3 = 0")
         .await;
-    let made = async |table: &str, store: &Store| {
-        let names = [table];
-        let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
-        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
-        assert!(report.failed.is_empty(), "{:?}", report.failed);
-        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
-        rig.read(&of).await
-    };
-    for table in ["cited_day", "deletion", "write_relay_span"] {
-        let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
-        // `cited_day` keeps 1,000 events by all references, the replies, the quotes and the reactions.
-        assert!(
-            table != "cited_day" || whole[0].starts_with("4000 "),
-            "{whole:?}"
-        );
-        if table == "cited_day" {
-            let ranked = "SELECT sum(ranked) > 0 AND sum(ranked) < sum(authors), min(run), max(run) FROM cited_day";
-            assert_eq!(rig.read(ranked).await, ["1 7 7"]);
-        }
-        // With three quarters of what the largest statement took, and no spill.
-        let peak: Vec<u64> = (rig.db)
-            .query_log(
-                &format!(
-                    "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
-                     AND current_database = ? AND match(query_id, '^bulk:[^:]+:{table}[.][0-9a-f]{{16}}$') \
-                     HAVING peak > 0"
-                ),
-                1,
-            )
-            .await;
-        let store = limited(&rig, &format!("max_memory_usage = {}", peak[0] / 4 * 3)).await;
-        assert_eq!(made(table, &store).await, whole, "{table}");
-        let refused = sent(&rig, table, 1).await;
-        assert!(
-            refused.iter().any(|s| matches!(s.code, 241 | 734)),
-            "{table}"
-        );
+    cut_equals_whole(&rig, "cited_day").await;
+    // The count itself was cut, not only the slices that it reads.
+    assert!(!sent(&rig, "cited_day_places", 1).await.is_empty());
+    // 1,000 events by all references, the replies, the quotes and the reactions.
+    let found = "SELECT count(), sum(ranked) > 0 AND sum(ranked) < sum(authors), min(run), max(run) FROM cited_day FINAL";
+    assert_eq!(rig.read(found).await, ["4000 1 7 7"]);
+}
+
+// Property: the requests to delete and to vanish of a day are the same when their two statements do not fit and go in parts
+// of its events, also where one author asks for the same twice and the two events are in two parts: the last one counts.
+// Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+#[tokio::test]
+async fn deletion_in_parts() {
+    let rig = Rig::new().await;
+    // Some of the authors ask again, 25 minutes or 4 hours later. The two statements take about the same memory.
+    for select in [
+        "SELECT number, number % 1500 AS by, 5 AS kind, \
+                arrayMap(i -> ['e', lower(hex(SHA256(toString(by * 100 + i))))], range(100)) AS tags \
+         FROM numbers(1750)",
+        "SELECT number, number % 16000 AS by, 62 AS kind, \
+                arrayMap(i -> ['relay', concat('wss://relay', toString((by + i) % 5000), '.example/')], range(20)) AS tags \
+         FROM numbers(20000)",
+    ] {
+        events(&rig, select).await;
     }
+    cut_equals_whole(&rig, "deletion").await;
+    let sent = sent(&rig, "deletion", 4).await;
+    for requests in ["(kind = 5)", "(kind = 62)"] {
+        let refused = |s: &Sent| s.code != 0 && s.query.contains(requests);
+        assert!(sent.iter().any(refused), "{requests}: {sent:?}");
+    }
+}
+
+// Property: the relay lists of a day have the same spans when their statement does not fit and goes in parts of its authors.
+// No part is smaller than one author, and one has a fifth of the relays. Source of truth: the rebuild with no limit, and
+// the codes in `system.query_log`.
+#[tokio::test]
+async fn write_relay_span_in_parts() {
+    let rig = Rig::new().await;
+    let lists = |lists: u64, relays: u64, by: &str| {
+        format!(
+            "SELECT number, {by} AS by, 10002 AS kind, \
+                    arrayMap(i -> ['r', concat('WSS://relay', toString((number * 7 + i) % 5000), '.example/'), \
+                                   ['', 'read', 'write', 'both'][i % 4 + 1]], range({relays})) AS tags \
+             FROM numbers({lists})"
+        )
+    };
+    events(&rig, &lists(80_000, 4, "number")).await;
+    events(&rig, &lists(400, 200, "1000000")).await;
+    cut_equals_whole(&rig, "write_relay_span").await;
 }
 
 // Property: a copy of 35,000 bodies of two months in statements of 10,000 rows at most gives each body once and the rows
