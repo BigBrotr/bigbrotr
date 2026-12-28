@@ -477,14 +477,17 @@ class Build(unittest.TestCase):
         self.assertEqual({p.relative_to(book).with_suffix(".html") for p in book.rglob("*.md")
                           if p.name != "SUMMARY.md" and "assets" not in p.parts},
                          {p.relative_to(book) for p in html_files(book) if "assets" not in p.parts})
-        # The source of truth: the page as it is written. Its blocks are the same, and what only the site reads is gone.
+        # The source of truth: the page as it is written. Its blocks are the same, with those that the binary fills, and what
+        # only the site reads is gone.
+        document = json.loads(guide.run(BIN, "schema", "openapi"))
         for page in guide.pages(GUIDE):
             name = page.name
             if name in ("landing.md", "SUMMARY.md"):
                 continue
             made = (self.site / guide.SITE_PAGES[name] if name in guide.SITE_PAGES else book / name).read_text()
             with self.subTest(name):
-                self.assertEqual([b[1:3] for b in guide.blocks(made)], [b[1:3] for b in guide.blocks(page.read_text())])
+                written = guide.filled(ROOT, document, page.read_text())
+                self.assertEqual([b[1:3] for b in guide.blocks(made)], [b[1:3] for b in guide.blocks(written)])
                 self.assertNotRegex(guide.prose(made), r"<!--|\{ *#")
         # A reference has tables and blocks of Markdown, and the place that a link names.
         for page in (book / "reference").glob("*.md"):
@@ -666,8 +669,8 @@ class Build(unittest.TestCase):
         """A repository of its own with the files that the build reads, none committed, and the git command for it."""
         repo = self.tmp / name
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "design", "docs/guide", "migrations/clickhouse",
-                     "tests/acceptance"):
+        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "crates/jobs/tests/io/golden/jsonl", "design",
+                     "docs/guide", "migrations/clickhouse", "tests/acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)

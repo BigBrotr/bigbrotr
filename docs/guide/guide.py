@@ -145,6 +145,11 @@ def filling(root, document, what, name):
     return None
 
 
+def filled(root, document, text):
+    """The text of a page with each of its lines FILL filled."""
+    return FILL.sub(lambda m: filling(root, document, *m.groups()), text)
+
+
 def fill_errors(guide, root, document):
     """The lines FILL of a guide that nothing fills, and in the guide of the tree the statistics that no page defines."""
     errors, defined = [], []
@@ -842,8 +847,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
         rel = page.relative_to(guide).as_posix()
         if rel not in SITE_PAGES:
             (src / rel).parent.mkdir(parents=True, exist_ok=True)
-            text = FILL.sub(lambda m: filling(root, document, *m.groups()), page.read_text(encoding="utf-8"))
-            (src / rel).write_text(text, encoding="utf-8")
+            (src / rel).write_text(filled(root, document, page.read_text(encoding="utf-8")), encoding="utf-8")
     ref = src / "reference"
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
