@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    IndexItem, MissingWord, Now, Question as Of, Reference, StatsIndexDoc, Theme, Unit, labels,
-    questions_of_the_build,
+    IndexItem, MissingWord, Now, Period, Question as Of, Reference, StatsIndexDoc, Theme, Unit,
+    labels, questions_of_the_build,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Level, unix_ms};
@@ -38,6 +38,10 @@ const THEMES: [Theme; 9] = [
     Theme::Protocol,
     Theme::Money,
 ];
+
+/// Why the answer of a question by month is not there yet.
+const OF_A_MONTH: &str =
+    "it is the number of a whole month, and is counted after the end of the month";
 
 const HOW: [&str; 2] = [
     "The answer now is that of the last month that has ended, as this installation counted it after its last closed day.",
@@ -132,12 +136,14 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
                 Part::Record
             };
             let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, question));
-            let is_of_week = *word == MissingWord::NotYet
-                && question == Of::ArrivalSpread.word()
-                && doc.first_count.is_none();
+            let own = doc.items.iter().find(|item| item.question == question);
+            let is_of_week = own.is_some_and(|item| item.first_day.is_some());
             let why = match at_meta.flatten() {
                 Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
                 None if is_of_week => FIRST_WEEK.to_owned(),
+                None if *word == MissingWord::NotYet && is_of_months(question) => {
+                    OF_A_MONTH.to_owned()
+                }
                 None => missing::reason(*word, part, &here).text,
             };
             // the label says "after the next count"
@@ -158,6 +164,16 @@ pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, 
         ..visit.page("Statistics")
     };
     Ok(page(visit.context(), base, &doc, &silent))
+}
+
+/// Whether the answer of `question`, or each item of it, is of a whole month. The arrival spread has its month while it
+/// runs, from the first week on.
+fn is_of_months(question: &str) -> bool {
+    if question == Of::ArrivalSpread.word() {
+        return false;
+    }
+    let built = named(&question.replace('-', "_")).and_then(|of| of.built.as_ref());
+    built.is_some_and(|built| built.headline.is_some() || built.periods == [Period::Month])
 }
 
 /// The kinds that `question` reads and that are stored without their tags.

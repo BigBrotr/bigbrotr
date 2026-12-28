@@ -712,6 +712,8 @@ impl Checked {
 
 /// The rule of the error of a seed list that is missing or cannot be read.
 const NO_SEEDS: &str = "seeds";
+/// The rule of the error of a file with no `memory`, the one required key.
+pub(crate) const NO_MEMORY: &str = "required";
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
@@ -988,12 +990,15 @@ impl File {
 
     /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
     /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
-    /// serve only shows what it gives.
+    /// serve only shows what it gives. A file with no `memory` has its error already, and no second phase.
     fn derived(
         &mut self,
         config: &Config,
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
+        if !self.errors.is_empty() {
+            return None;
+        }
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
@@ -1175,6 +1180,8 @@ impl File {
                 name => self.other_key("", name, key.span().start, &tables),
             }
         }
+        // before the error of no `memory`, with which the other keys can still be read
+        let kinds = self.kinds(config.kinds.clone());
         if config.memory.is_none()
             && self.reads(&[keys::REQUIRED])
             && self.at(keys::REQUIRED).is_none()
@@ -1182,7 +1189,7 @@ impl File {
             let f = self.finding(
                 keys::REQUIRED,
                 None,
-                "required",
+                NO_MEMORY,
                 format!(
                     "memory in [resources] is the one required key; write memory = \"{}\" or more (bigbrotr init \
                      writes the computed need)",
@@ -1191,7 +1198,7 @@ impl File {
             );
             self.errors.push(f);
         }
-        config.kinds = self.kinds(config.kinds)?;
+        config.kinds = kinds?;
         Some(config)
     }
 

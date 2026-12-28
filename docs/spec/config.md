@@ -1156,7 +1156,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the parts of ClickHouse and collect ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5), serve |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |
-| `provenance` | from now on; rows already written stay | collect |
+| `provenance` | from now on; rows already written stay; `status` in the container of each role says that nobody writes the relays down | collect, census, maintain, serve |
 | `default`, `[collect.kinds]` | new levels and filters for new copies; when every kind becomes `skip` or stops being `skip`, the `collect` service stops or starts (`scale`), the parts change ([Shares](#shares)), and maintain writes the `governor` row and does not judge collect while none is to run ([flow.md#governor](flow.md#governor), [flow.md#alerts](flow.md#alerts)); the census opens its own subscription when kinds 10002 and 30166 are not stored with tags ([census.md#sources](census.md#sources)) | collect, census (from v0.5), maintain, migrate, serve |
 | `content_max` | for new copies; a content that is stored stays, and one that was left out comes back only with `refetch` ([Large contents](#content-max)) | collect, census, maintain |
 | `max_event_size`, `auth` | from now on | collect |

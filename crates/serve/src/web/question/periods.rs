@@ -52,6 +52,15 @@ impl Point {
     }
 }
 
+/// The day up to which a table has the months that ended, when its last insert day is `as_of`: one that has a month after its
+/// end alone (`is_after_end`) counts it when the first day after it is closed (docs/spec/statistics.md#monthly).
+pub(super) fn ended_by(as_of: &str, is_after_end: bool) -> String {
+    match Date::parse_day(as_of) {
+        Some(day) if is_after_end => fmt::day(day.days() - 1),
+        _ => as_of.to_owned(),
+    }
+}
+
 /// What a document says of its periods.
 #[derive(Clone, Copy)]
 pub(super) struct Periods<'a> {
@@ -69,19 +78,14 @@ pub(super) struct Periods<'a> {
 }
 
 impl Periods<'_> {
-    /// The period that starts on `start` has ended, and its table has it: the job of the months counts one when the first
-    /// day after it is closed (docs/spec/statistics.md#monthly).
+    /// The period that starts on `start` has ended, and its table has it.
     pub(super) fn is_closed(&self, start: &str) -> bool {
         let end = Date::parse_day(self.as_of).map_or(0, Date::days);
         match self.period {
             Period::Day => true,
             Period::Week => Date::parse_day(start).is_some_and(|day| day.days() + 6 <= end),
             Period::Month => {
-                let counted = Date::parse_day(self.as_of).map(|day| match self.is_after_end {
-                    true => fmt::day(day.days() - 1),
-                    false => self.as_of.to_owned(),
-                });
-                let last = last_month(&counted.unwrap_or_default());
+                let last = last_month(&ended_by(self.as_of, self.is_after_end));
                 start
                     .get(..7)
                     .zip(last.as_deref())
@@ -218,6 +222,8 @@ mod tests {
             let periods = of(as_of, is_after_end);
             assert_eq!(periods.is_closed("2026-11"), is_closed, "{as_of}");
             assert_eq!(periods.none(Some(1), november), none, "{as_of}");
+            let last = last_month(&ended_by(as_of, is_after_end));
+            assert_eq!(last.as_deref() == Some("2026-11"), is_closed, "{as_of}");
         }
     }
 }

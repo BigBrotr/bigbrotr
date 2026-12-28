@@ -384,6 +384,10 @@ pub struct OpenPrune {
 pub struct Sightings {
     /// Null with its word in `missing`, as each of the values below.
     pub count: Option<u64>,
+    /// The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is
+    /// null then, and never above it. An event that came again from the same relay, by another method or in another
+    /// session, can be in it twice. Null else.
+    pub count_at_most: Option<u64>,
     /// The relays that they are on.
     pub relays: Option<u64>,
     /// When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.
@@ -410,6 +414,7 @@ impl Sightings {
         let paths = [Self::COUNT].into_iter().chain(Self::ARRIVALS);
         Sightings {
             count: None,
+            count_at_most: None,
             relays: None,
             first_seen_ms: None,
             last_seen_ms: None,
@@ -426,6 +431,21 @@ impl Sightings {
         doc.missing.0.retain(|(path, _)| path != Self::COUNT);
         (doc.count, doc.as_of) = (Some(count), Some(as_of));
         doc
+    }
+
+    /// No more than `rows` at `now_ms`, before the first closed day: all the rest waits for it.
+    pub fn at_most(rows: u64, now_ms: i64) -> Sightings {
+        Sightings {
+            count_at_most: Some(rows),
+            so_far_ms: Some(now_ms),
+            ..Sightings::none(MissingWord::NotYet)
+        }
+    }
+
+    /// The number that a text gives, and what it says before it: nothing for the count.
+    pub fn number(&self) -> Option<(&'static str, u64)> {
+        let count = self.count.map(|n| ("", n));
+        count.or(self.count_at_most.map(|n| ("at most ", n)))
     }
 
     /// Why there is no count; `None` with one.

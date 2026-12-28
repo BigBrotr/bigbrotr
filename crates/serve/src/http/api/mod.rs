@@ -7,7 +7,7 @@ pub(crate) mod events;
 mod given;
 mod index;
 mod installation;
-mod rank;
+pub(crate) mod rank;
 pub(crate) mod relays;
 pub(crate) mod stats;
 

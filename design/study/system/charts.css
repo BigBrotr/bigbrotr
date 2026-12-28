@@ -128,6 +128,7 @@
 /* marks */
 .ch .mk { fill: var(--c, var(--ink)); }
 .ch .line { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.ch .line.alone { stroke-width: 5; }   /* a value between two gaps: a point that is seen */
 .ch .l-p50 { stroke: var(--ink); stroke-width: 2; }
 .ch .l-p95 { stroke: var(--muted); stroke-width: 1.5; }
 .ch .dot-p50 { fill: var(--ink); }

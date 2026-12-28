@@ -9,8 +9,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted,
-    thousands, without_tags,
+    EventBody, EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface,
+    quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -539,17 +539,18 @@ struct Row {
 }
 
 /// The content in its row.
-enum Content {
+pub(super) enum Content {
     Text(String),
     /// No text: why.
     Not(&'static str),
 }
 
-fn content(item: &EventItem) -> Content {
-    let is_encrypted = Kind(item.event.kind).is_encrypted();
-    match &item.event.content {
+/// The content of `event` in one line of `most` bytes; `marks`: what is known of it.
+pub(super) fn content(event: &EventBody, marks: Option<&Marks>, most: usize) -> Content {
+    let is_encrypted = Kind(event.kind).is_encrypted();
+    match &event.content {
         _ if is_encrypted => Content::Not("encrypted"),
-        None if item.marks.deletion_requested == Some(true) => {
+        None if marks.is_some_and(|marks| marks.deletion_requested == Some(true)) => {
             Content::Not("content not kept: the author asked to delete this event")
         }
         None => Content::Not("content not kept"),
@@ -561,7 +562,7 @@ fn content(item: &EventItem) -> Content {
             });
             let text: Vec<String> = lines.filter(|line| !line.is_empty()).collect();
             let text = text.join(" · ");
-            match cut(&text, SNIPPET) {
+            match cut(&text, most) {
                 _ if text.is_empty() => Content::Not("empty"),
                 Some(head) => Content::Text(format!("{}…", fmt::visible(head))),
                 None => Content::Text(fmt::visible(&text)),
@@ -571,7 +572,7 @@ fn content(item: &EventItem) -> Content {
 }
 
 /// The marks that the event has.
-fn marks(marks: &Marks) -> Vec<&'static str> {
+pub(super) fn marks(marks: &Marks) -> Vec<&'static str> {
     let given = [
         ("deletion requested", marks.deletion_requested == Some(true)),
         ("vanish requested", marks.vanish_requested == Some(true)),
@@ -623,7 +624,7 @@ fn row(context: &Context, item: &EventItem) -> Row {
         kind_name: kind.name(),
         kind_path: context.kind(kind.0),
         author: Person::of(&item.event.pubkey, None),
-        content: content(item),
+        content: content(&item.event, Some(&item.marks), SNIPPET),
         level: level(item.level),
         marks: marks(&item.marks),
     }
@@ -872,16 +873,18 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     Some(notice.into())
 }
 
-/// The notice in the place of the list, for a filter whose every kind needs a token.
+/// The kinds of the filter that need a token, where there is no list with a line for them.
 fn restricted(list: &EventsDoc) -> Option<Html> {
-    let is_else = list.items.is_some() || !list.untagged_kinds.is_empty();
-    if is_else || list.restricted_kinds.is_empty() {
-        return None;
-    }
+    let kinds: Vec<String> = list.restricted_kinds.iter().map(u16::to_string).collect();
+    let kinds = match (&list.items, kinds.as_slice()) {
+        (Some(_), _) | (None, []) => return None,
+        (None, [kind]) => format!("kind {kind}"),
+        (None, kinds) => format!("kinds {}", kinds.join(", ")),
+    };
     let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
                 are any.";
     let notice = Notice {
-        lead: "Events of these kinds are shown only with a token".to_owned(),
+        lead: format!("Events of {kinds} are shown only with a token"),
         lines: vec![Html::text(line)],
         ..Notice::default()
     };
@@ -1227,6 +1230,15 @@ mod tests {
         let lead = format!("Not measured by this installation: {why}");
         assert!(page.contains(&lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
+        assert!(!page.contains("only with a token"), "{page}");
+        // with no list the page still names the kinds that need a token
+        let beside = |doc: &mut EventsDoc| {
+            none(doc);
+            doc.restricted_kinds = vec![4];
+        };
+        let page = page_of("kinds=1,4,7", beside, None);
+        let token = "Events of kind 4 are shown only with a token";
+        assert!(page.contains(&lead) && page.contains(token), "{page}");
         let some = |doc: &mut EventsDoc| doc.untagged_kinds = vec![KindRange::One(7)];
         let page = page_of("kinds=1,7", some, Some(Total::AtLeast(2)));
         let lead = format!("There can be more events with this tag: {why}");
@@ -1258,7 +1270,7 @@ mod tests {
             doc.items = None;
         };
         let page = page_of("kinds=4", none, None);
-        let lead = "Events of these kinds are shown only with a token";
+        let lead = "Events of kind 4 are shown only with a token";
         assert!(page.contains(lead), "{page}");
         assert!(
             !page.contains("id=\"list\"") && !page.contains("not collected"),
