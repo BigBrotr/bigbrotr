@@ -18,7 +18,7 @@
 #   run and the push run of dev do not cancel each other.
 # - The full gate in parallel jobs (docs/spec/code.md#ci): "tests", a matrix of N shares of the test binaries
 #   (tools/gate tests --part I/N, each on its own runner and engines; N is the length of the list part, and lives
-#   only here), and "checks" (tools/gate checks: full without the tests; it builds no test binary).
+#   only here), and "checks" (tools/gate checks: full without the tests, then the tests of the site, docs/guide/test).
 # - The result of a run is its conclusion on GitHub: success when no job failed. No job sums the others: it would wait
 #   for a runner after the last test, minutes when the 20 of the plan are busy. So a job that hangs must fail, not end
 #   as cancelled: each long step has a timeout-minutes of its own, which fails its job; the one of the job is longer.
@@ -247,7 +247,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.tests != 'false'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 57
     steps:
       - uses: actions/checkout@v7
       - id: profile                           # the build profiles, which the action's own hash does not read
@@ -270,6 +270,35 @@ jobs:
         run: |
           git config --global user.name ci && git config --global user.email ci@example.com
           tools/gate checks
+      # The site, before a merge: its tests need the binary of the same commit, whose texts and addresses they read. They
+      # were in pages.yml alone, after the merge, and a green train stopped the site of dev (#2978). Here, as this job is
+      # the shortest that each train has. The second cache holds the dependencies as cargo build needs them, not clippy.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: workspace-${{ steps.profile.outputs.key }}
+          save-if: false
+      - id: mdbook
+        run: |
+          echo "version=$(sed -n 's/^  MDBOOK_VERSION: //p' .github/workflows/pages.yml)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook@${{ steps.mdbook.outputs.version }}
+      - name: The tests of the site build and of docs/guide/check, each class at the same time
+        timeout-minutes: 20
+        env:
+          BIGBROTR_BIN: ${{ github.workspace }}/target/debug/bigbrotr
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          # The test of the offline build needs an unprivileged network namespace, which AppArmor of the runner refuses.
+          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          BIGBROTR_BUILD_COMMIT=$GITHUB_SHA cargo build --locked --bin bigbrotr
+          classes=$(sed -n 's/^class \(.*\)(unittest.TestCase):$/\1/p' docs/guide/test)
+          for class in $classes; do docs/guide/test "$class" > "$RUNNER_TEMP/site-$class.log" 2>&1 & done
+          red=0; for class in $classes; do wait -n || red=1; done
+          cat "$RUNNER_TEMP"/site-*.log
+          [ -n "$classes" ] && exit "$red"
 
   # The dependencies of the jobs above, saved for every later run: the push run of dev may skip those jobs, and a cache
   # of another branch serves no other run and takes room from dev's. With an entry for the key (a full match) the job
