@@ -286,7 +286,7 @@ pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
         gone_by_cause: GoneByCause {
             retention: gone(RemovalCause::Retention),
             superseded: gone(RemovalCause::Superseded),
-            deleted: gone(RemovalCause::Deleted),
+            deleted: Some(gone(RemovalCause::Deleted)),
             expired: gone(RemovalCause::Expired),
             unexplained: gone(RemovalCause::Unexplained),
         },

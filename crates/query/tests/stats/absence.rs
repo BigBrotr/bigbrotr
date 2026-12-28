@@ -64,8 +64,10 @@ const REMOVED: [&str; 9] = [
 
 // Property: the removals of a relay have a month for each month of its audits, with the causes added up, and `audited`
 // is the largest pass over each month of `created_at`, the share is of these ids; an earlier cut has the audits up to
-// it; a relay with no audit has its counts and no share, and one with neither says `not_audited`. Source of truth: the
-// sums of `fill` by hand, docs/spec/statistics.md#relay-removal-month, and the view `bb.relay_removal_month`.
+// it; a relay with no audit has its counts and no share, and one with neither says `not_audited`. A month with a day on
+// which the requests to delete did not come has no number of `deleted`, and the other months keep theirs. Source of
+// truth: the sums of `fill` by hand, docs/spec/statistics.md#relay-removal-month and #not-known, and the view
+// `bb.relay_removal_month`.
 #[tokio::test]
 async fn removals_by_month() {
     let db = world().await;
@@ -75,7 +77,7 @@ async fn removals_by_month() {
     let december = json!(["2026-12", 0, 0, 0, 0, 3, 2, 990, 3.0 / 990.0]);
     assert_eq!(
         rows(&doc["removals"], &REMOVED),
-        json!([november, december])
+        json!([november, december.clone()])
     );
     let of_view = async |url: &str| {
         #[derive(clickhouse::Row, serde::Deserialize)]
@@ -120,6 +122,51 @@ async fn removals_by_month() {
         (&never["removals"], &never["missing"]["removals"]),
         (&Value::Null, &json!("not_audited"))
     );
+    assert_eq!(doc["missing"]["removals.deleted"], Value::Null);
+
+    // 2026-11-20 and the day after
+    for (day, levels) in [
+        (20_777, r#"{"default":"full","5":"skip"}"#),
+        (20_778, r#"{"default":"full"}"#),
+    ] {
+        let start = format!("{}, 'all', '{levels}', 0", day * DAY);
+        insert(
+            &db,
+            "config_log",
+            "at, provenance, levels, since",
+            &[&start],
+        )
+        .await;
+    }
+    let old = whole(&db, &q, "relay wss://old.example.com").await;
+    let november = json!(["2026-11", 40, 3, null, 1, 4, 1, 1500, 4.0 / 1500.0]);
+    assert_eq!(
+        rows(&old["removals"], &REMOVED),
+        json!([november, december.clone()])
+    );
+    assert_eq!(old["missing"]["removals.deleted"], "not_collected");
+    let of_december = whole(&db, &q, "relay wss://old.example.com --month 2026-12").await;
+    assert_eq!(rows(&of_december["removals"], &REMOVED), json!([december]));
+    assert_eq!(of_december["missing"]["removals.deleted"], Value::Null);
+
+    // a request that is here without its tags is as unknown on each day after it
+    for (hour, levels) in [
+        (1, r#"{"default":"full","62":"meta"}"#),
+        (2, r#"{"default":"full"}"#),
+    ] {
+        let start = format!("{}, 'all', '{levels}', 0", 20_778 * DAY + hour * 3_600);
+        insert(
+            &db,
+            "config_log",
+            "at, provenance, levels, since",
+            &[&start],
+        )
+        .await;
+    }
+    let of_december = whole(&db, &q, "relay wss://old.example.com --month 2026-12").await;
+    let want = json!([["2026-12", 0, 0, null, 0, 3, 2, 990, 3.0 / 990.0]]);
+    assert_eq!(rows(&of_december["removals"], &REMOVED), want);
+    assert_eq!(of_december["missing"]["removals.deleted"], "not_measured");
 }
 
 // Property (`query::delay_buckets`): the buckets of each month and kind of `stats delay` are the rows of

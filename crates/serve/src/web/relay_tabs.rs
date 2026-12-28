@@ -7,8 +7,8 @@ use askama::Template;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     ArrivalDelay, CheckItem, CheckStatus, CheckType, ChecksDoc, CoverageDoc, CoverageItems,
-    MissingWord, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, RelayDoc, Removals, SessionItem,
-    SessionsDoc, StatsRelayDoc,
+    Missing, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, OpenCheck, RelayDoc, Removals,
+    SessionItem, SessionsDoc, StatsRelayDoc,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
@@ -503,22 +503,24 @@ struct Collection {
 struct Removed {
     month: String,
     /// Retention, superseded, deleted, expired, no cause, back.
-    causes: [u64; 6],
+    causes: [Html; 6],
     audited: u64,
     share: Option<Html>,
 }
 
 impl Removed {
-    fn new(r: &Removals) -> Removed {
+    /// `missing`: that of the document of the relay.
+    fn new(r: &Removals, missing: &Missing) -> Removed {
+        let deleted = r.deleted.map(fmt::number);
         Removed {
             month: r.month.clone(),
             causes: [
-                r.retention,
-                r.superseded,
-                r.deleted,
-                r.expired,
-                r.unexplained,
-                r.back,
+                fmt::number(r.retention),
+                fmt::number(r.superseded),
+                state::value(deleted, "collection.removals.deleted", missing),
+                fmt::number(r.expired),
+                fmt::number(r.unexplained),
+                fmt::number(r.back),
             ],
             audited: r.audited,
             share: r.unexplained_share.map(fmt::share),
@@ -595,7 +597,7 @@ fn of_collection(
         removals: removals
             .into_iter()
             .take(MONTHS)
-            .map(Removed::new)
+            .map(|r| Removed::new(r, &doc.missing))
             .collect(),
         declared,
         delays: delays(
@@ -955,9 +957,12 @@ mod tests {
     }
 
     fn collection(removals: &[Removals], buckets: &[ArrivalDelay]) -> Html {
+        let path = "collection.removals.deleted".to_owned();
+        let missing = Missing(vec![(path, MissingWord::NotCollected)]);
+        let removals = removals.iter().map(|r| Removed::new(r, &missing));
         Html::of(&Collection {
             missing: None,
-            removals: removals.iter().map(Removed::new).collect(),
+            removals: removals.collect(),
             declared: None,
             delays: delays(buckets),
             vantage: None,
@@ -967,19 +972,30 @@ mod tests {
         })
     }
 
-    // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, and
-    // a month with no audit has no share. Source of truth: by hand, from docs/spec/web.md#relay ("Removals").
+    // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, a
+    // month with no audit has no share, and one with no known request no number of deletions. Source of truth: by hand,
+    // from docs/spec/web.md#relay ("Removals").
     #[test]
     fn removals_stand_by_cause() {
         let gone = GoneByCause {
             retention: 41,
             superseded: 7,
-            deleted: 5,
+            deleted: Some(5),
             expired: 2,
             unexplained: 3,
         };
         let audited = Removals::new("2026-11".to_owned(), &gone, 11, 1_000);
         let not = Removals::new("2026-10".to_owned(), &gone, 0, 0);
+        let of_no_request = GoneByCause {
+            deleted: None,
+            ..gone.clone()
+        };
+        let unknown = Removals::new("2026-11".to_owned(), &of_no_request, 11, 1_000);
+        let of_unknown = rows(&collection(&[unknown], &[]));
+        assert_eq!(
+            of_unknown[0],
+            "2026-11|41|7|not collected|2|3|11|1,000|0.3 %|"
+        );
         let found = rows(&collection(&[audited, not], &[]));
         assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
         assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");

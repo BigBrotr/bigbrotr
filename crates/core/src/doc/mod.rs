@@ -120,7 +120,7 @@ pub use relay::{
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
-    WriteProbe, YesNoUnknown,
+    WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, KindKept, ProbeRead, ProbeWrite, RelayAccess,
@@ -156,7 +156,8 @@ pub use stats::{
     StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat, StatsSummaryDoc,
     StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Targets, Theme,
     Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat,
-    ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
+    ZapsMeaning, known_removed, known_share, not_audited, params_slot, questions_of_the_build,
+    share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,

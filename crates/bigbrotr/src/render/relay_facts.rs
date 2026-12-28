@@ -124,17 +124,16 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
         let not = MissingWord::NotAudited.label();
         return Some(("removals", vec![vec![format!("{month}: {not}")]]));
     }
-    let causes = [
-        ("superseded", r.superseded),
-        ("deleted", r.deleted),
-        ("expired", r.expired),
-        ("retention", r.retention),
+    let deleted = r.deleted.map(|n| count(style, n)).unwrap_or_else(|| {
+        let why = missing(doc, "collection.removals.deleted");
+        why.map_or(DASH, |word| word.label()).to_owned()
+    });
+    let told = vec![
+        format!("{month}: superseded {}", count(style, r.superseded)),
+        format!("deleted {deleted}"),
+        format!("expired {}", count(style, r.expired)),
+        format!("retention {}", count(style, r.retention)),
     ];
-    let mut told: Vec<String> = causes
-        .iter()
-        .map(|(name, n)| format!("{name} {}", count(style, *n)))
-        .collect();
-    told[0].insert_str(0, &format!("{month}: "));
     // A small share is no 0: these are rows that were lost.
     let share = match r.unexplained_share {
         Some(share) if share > 0.0 && share < 0.001 => "under 0.1 %".to_owned(),

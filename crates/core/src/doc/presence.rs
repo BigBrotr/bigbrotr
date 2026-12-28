@@ -47,6 +47,14 @@ impl From<Presence> for PresenceCounts {
     }
 }
 
+impl Presence {
+    /// The same where the requests to delete are not known.
+    pub fn without_requests(mut self) -> Presence {
+        self.0.gone_by_cause.deleted = None;
+        self
+    }
+}
+
 impl TryFrom<PresenceCounts> for Presence {
     type Error = CountError;
 
@@ -66,13 +74,11 @@ impl TryFrom<PresenceCounts> for Presence {
         ];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
         let g = &c.gone_by_cause;
-        let causes = [
-            g.retention,
-            g.superseded,
-            g.deleted,
-            g.expired,
-            g.unexplained,
-        ];
+        let known = [g.retention, g.superseded, g.expired, g.unexplained];
+        // with no number of `deleted` it can be what is left
+        let left = || sum(&known).and_then(|known| c.gone.checked_sub(known));
+        let deleted = g.deleted.or_else(left).unwrap_or(0);
+        let causes = [&known[..], &[deleted]].concat();
         add_up("gone_by_cause", "gone", c.gone, &causes)?;
         Ok(Presence(c))
     }
@@ -102,12 +108,21 @@ pub struct GoneByCause {
     pub retention: u64,
     /// The relays that dropped it after a newer version came.
     pub superseded: u64,
-    /// The relays that dropped it after a deletion or vanish request.
-    pub deleted: u64,
+    /// The relays that dropped it after a deletion or vanish request; null while the targets of these requests are not
+    /// known here, and those relays are then in `expired` or `unexplained`.
+    pub deleted: Option<u64>,
     /// The relays that dropped it after its expiration time.
     pub expired: u64,
     /// The relays that dropped it for no cause that this installation can show.
     pub unexplained: u64,
+}
+
+impl GoneByCause {
+    /// Whether a request to delete that is not known here can be the cause of some removal: `retention` and `superseded`
+    /// come before it.
+    pub fn can_be_deleted(&self) -> bool {
+        self.expired > 0 || self.unexplained > 0
+    }
 }
 
 /// The author's write relays at the event's `created_at` as given; `WriteRelays::try_from` checks them.

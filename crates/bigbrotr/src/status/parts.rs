@@ -84,6 +84,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) collect: Option<CollectStatus>,
     /// `since` as the configuration resolves it: `all`, `none` or a day.
     pub(crate) since: Option<String>,
+    /// The configuration has a history to ask for: `since` is not `none`, and some kind that it stores is not live only.
+    pub(crate) asks: bool,
     /// The months of `created_at` that history asks its relays, each relay counting its own; null without its part of
     /// the row.
     pub(crate) months: Option<u32>,
@@ -344,6 +346,7 @@ impl Parts for View {
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             since: c.map(|c| c.history.since.clone()),
+            asks: self.limits.asks_history && c.is_none_or(|c| c.history.since != "none"),
             months: c.map(|c| c.history.months),
             months_done: c.map(|c| c.history.months_done),
             memory_bytes: c.map(|c| c.memory.used_bytes),

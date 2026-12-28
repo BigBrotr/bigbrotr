@@ -3,7 +3,7 @@
 
 use bigbrotr_core::doc::{
     Cost, CountBasis, CountCoverage, CountDoc, CountFormat, Cut, Denominator, GroupBy, Missing,
-    MissingWord, ProblemField,
+    MissingWord, ProblemField, without_tags,
 };
 use bigbrotr_core::time::at_second;
 use tokio::sync::oneshot;
@@ -198,6 +198,7 @@ impl Query {
             cut: None,
             cite: None,
             skipped_kinds: self.skipped(f),
+            untagged_kinds: Vec::new(),
             restricted_kinds: self.left_out(&f.kinds),
             missing: Missing::default(),
             plan: plan.as_str().to_owned(),
@@ -209,6 +210,7 @@ impl Query {
             doc.missing = Missing(vec![("count".to_owned(), word)]);
             return Ok(Number { doc, cited: None });
         }
+        doc.untagged_kinds = self.untagged(f, rest).await?;
         let is_of_all = f.is_of_all() && by.is_none() && path.is_none();
         // the number and all that is said of it are of the kinds that this caller gets
         let f = &self.open_part(f);
@@ -221,6 +223,10 @@ impl Query {
             Some(n) => Counted::stored(n),
             None => reads.count(f, by, path).await?,
         };
+        if counted.count == 0 && doc.is_at_least() {
+            doc.missing = Missing(vec![("count".to_owned(), MissingWord::NotMeasured)]);
+            return Ok(Number { doc, cited: None });
+        }
         doc.count = Some(counted.count);
         doc.basis = counted.basis;
         doc.items = counted.items;
@@ -231,9 +237,13 @@ impl Query {
             None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), None),
             None => (at_second(doc.as_of_ms), None),
         };
+        let words = match without_tags(&doc.untagged_kinds) {
+            Some(why) => format!("{} (at least: {why})", f.words()),
+            None => f.words(),
+        };
         let cited = Cited {
             cut,
-            words: f.words(),
+            words,
             at,
             command: f.command(by),
         };
