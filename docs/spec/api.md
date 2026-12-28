@@ -23,7 +23,7 @@ Release: v0.2 to v0.10, as in [Releases](#releases).
 
 The first stage that installs (v0.3) is read with the CLI and SQL. The HTTP API and the web pages arrive together at v0.6, with `public` mode, so they are built once on a complete query core, are settled at the tag `0.1.0` and freeze at v1.0.
 
-The project runs no instance. Every surface reads the user's own installation.
+Every surface reads the user's own installation.
 
 Release: as in the table.
 
@@ -1851,7 +1851,7 @@ agent     bbt_c0ffee19…3b19                                    200M           
 - **Other origins.** In `public` mode an anonymous `GET` or `HEAD` of a public resource, and an anonymous `POST /v1/events/query`, answers `access-control-allow-origin: *`, with no `access-control-allow-credentials`, on a `200` and on a problem alike, and `access-control-expose-headers: etag, link, retry-after, ratelimit, ratelimit-policy, x-request-id, x-bigbrotr-as-of-ms`, without which a page of another origin reads none of them. A preflight (`OPTIONS`) of such a request gets `204` with `access-control-allow-origin: *`, `access-control-allow-methods: GET, HEAD, POST`, `access-control-allow-headers: content-type` and `access-control-max-age: 600`; it never allows `authorization`. A request with a token or a cookie, every operator resource, and every request in `private` mode, is allowed across origins only for an origin of `[serve] allowed_origins` (empty by default): the answer then names that origin with `access-control-allow-credentials: true`, so that its page can send the session cookie too, and allows `authorization`; each preflight of a listed origin gets this answer, because a preflight does not say whether a cookie comes. A preflight of any other origin gets `204` with no allow header. Why: most Nostr clients are web applications, and a public API that every origin but a listed one cannot read is closed to them. Why it is safe: `*` with no credentials makes the browser send no cookie, and the session cookie is `SameSite=Strict`; a page of another origin gets exactly the anonymous answer, under the anonymous budget, the quota of the visitor's own address and the global anonymous cap. The one thing it adds: a page of any site, opened by a visitor, can read an installation that only the visitor's network reaches (a `public` installation on a LAN or behind a VPN). That installation serves the same anonymous answer to every device of that network already; an operator who wants no anonymous reader keeps `private`, the default ([security.md#public-mode](security.md#public-mode)).
 - TLS is the job of a reverse proxy. The optional `proxy` Compose profile runs Caddy with automatic HTTPS from `BIGBROTR_DOMAIN` on a declared internal network ([deploy.md](deploy.md)). The path to a public dashboard: set the domain, `access = "public"`, add the profile, `docker compose up -d`.
 
-Why `public` exists: a user who wants a public dashboard of their own instance sets one key and one profile. The risk is a stranger who spends CPU and disk; the anonymous budget, the separate reader user, the per-address quota and the global cap bound it. The project itself runs no public instance.
+Why `public` exists: a user who wants a public dashboard of their own instance sets one key and one profile. The risk is a stranger who spends CPU and disk; the anonymous budget, the separate reader user, the per-address quota and the global cap bound it.
 
 Release: v0.6.
 
