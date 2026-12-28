@@ -542,6 +542,7 @@ impl World {
     pub(crate) async fn refused(&self, r: &Relay) -> Refused {
         let collect = lookup::Collect {
             runs: true,
+            networks: bigbrotr_core::url::Network::ALL.to_vec(),
             own_hosts: Default::default(),
             relays: lookup::Relays::Discovered,
         };

@@ -1069,6 +1069,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/next",
     ),
     (
+        "bigbrotr.relays/1",
+        "the footer has the collected relays and the known ones beside those that match, and the command a scope of its own",
+        "/scope",
+    ),
+    (
         "bigbrotr.candidates/1",
         "the row has what comes next, `--json` what was",
         "/items/*/discovered_ms /items/*/last_mentioned_ms",
@@ -1421,7 +1426,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
+        "/backoff/*/relay_id /no_live/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
     ),
 ];
 

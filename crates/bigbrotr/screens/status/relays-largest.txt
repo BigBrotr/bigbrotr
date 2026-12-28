@@ -8,6 +8,11 @@ not live  2 relays read each hour or each day
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address
+refuse    3 relays refuse what live asks: the next probe asks again
+  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+          lets only a known key read
+  wss://narrow.example.org · refuses a question for all events
+  wss://moody.example.org · blocked the last live question
 waiting   2 hosts that refused
   hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh…
           waits (rate limit) · rate-limited · rate-limited · rate-limited

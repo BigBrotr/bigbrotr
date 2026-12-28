@@ -277,7 +277,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             &format!("event {event} --relays --at {at}"),
             format!("/v1/events/{event}/relays?at={at}"),
             "/items/0/relay",
-            "wss://relay.example.com".into(),
+            // both relays that have a sighting are in the list, by URL; collect read the other one alone
+            "wss://quiet.example.com".into(),
         ),
         of(
             "events",

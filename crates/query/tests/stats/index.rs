@@ -328,6 +328,7 @@ async fn available_as_the_documents() {
     assert_eq!(missing, requests);
     let census = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };

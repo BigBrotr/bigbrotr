@@ -89,8 +89,7 @@ async fn the_month_stays_under_the_cap() {
     .await;
     assert_eq!(live(), [1, 1, 0, 0]);
     role.tick_rows(&db).await;
-    let sql =
-        "SELECT relay FROM relay_status WHERE revisit_reason = 'traffic_limit' ORDER BY relay";
+    let sql = "SELECT relay FROM relay_status WHERE no_live = 'traffic_limit' ORDER BY relay";
     let reasons = db.postgres().query(sql, &[]).await.unwrap();
     let reasons: Vec<i32> = reasons.iter().map(|r| r.get(0)).collect();
     let ids = [2, 3].map(|i: usize| i32::try_from(relays[i].0.0).unwrap());

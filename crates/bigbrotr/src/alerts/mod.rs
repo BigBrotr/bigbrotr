@@ -1121,17 +1121,7 @@ pub(crate) fn inputs(
         .is_some_and(|g| g.live != Live::Closed);
     let live = collect.filter(|_| open).and_then(|c| {
         let r = &c.relays;
-        let others = [
-            r.beyond_live_budget,
-            r.beyond_traffic,
-            r.connecting,
-            r.spent,
-            r.backoff,
-            r.paused,
-            r.refusing,
-        ];
-        let live = u64::from(r.live);
-        let asked = others.iter().fold(live, |sum, n| sum + u64::from(*n));
+        let (live, asked) = (u64::from(r.live), r.collected());
         let starts = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
         (asked > 0 || !starts).then_some((live, asked))
     });

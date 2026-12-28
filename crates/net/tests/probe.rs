@@ -19,7 +19,7 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{
     Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window,
 };
-use bigbrotr_net::actor::status::ReqFilter;
+use bigbrotr_net::actor::status::{NoLive, ReqFilter};
 use bigbrotr_net::actor::{Report, Stop, Stored};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
 use bigbrotr_net::probe::{Answers, End, Form, History, Live, Probe, Probed, Reconciliation, Step};
@@ -774,7 +774,8 @@ async fn steps_wait_for_the_ceiling() {
 /// A relay flagged `broad filters refused` (replay `EmptyAnswer` with a known id: every broad filter gets an empty
 /// answer, the id is served): four requests, class `nip77` kept since its NIP-77 set is empty but served, the live
 /// session ends at the result, and no live `REQ` goes out after it, for an hour. A later probe of the same relay,
-/// now normal, clears the flag and the live subscription comes back. Source of truth: the replay counters.
+/// now normal, clears the flag and the live subscription comes back. Between the two the status names the flag as the
+/// cause (`no_live`). Source of truth: the replay counters.
 #[tokio::test(start_paused = true)]
 async fn flagged_relay_has_no_live_req() {
     let corpus = old_events(10);
@@ -807,6 +808,8 @@ async fn flagged_relay_has_no_live_req() {
     turn().await;
     assert_eq!(lives(&net), before, "a live REQ after the flag");
     assert_eq!(net.counters(0).requests.len() - asked, 4);
+    let why = |run: &Run| run.actor.status().no_live;
+    assert_eq!(why(&run), Some(NoLive::BroadFiltersRefused));
 
     net.set_hostile(0, None).unwrap();
     let got = probe(&run, vec![known]).await.unwrap();
@@ -825,6 +828,7 @@ async fn flagged_relay_has_no_live_req() {
     );
     assert_eq!(run.open().await.method, Method::Live);
     assert_eq!(lives(&net), before + 1);
+    assert_eq!(why(&run), None);
 }
 
 /// The probe measures again whether the relay ignores `limit:0` (docs/spec/collect.md#live), and the live part asks by
@@ -2240,7 +2244,7 @@ async fn no_class_while_the_clock_is_wrong() {
 /// What the status row says of a relay with this `history_filter`, whose live part keeps out of the way of the counts.
 fn shut(history_filter: Option<ReqFilter>) -> Stored {
     Stored {
-        shut: true,
+        no_live: Some(NoLive::AuthRequired),
         history_filter,
         ..Stored::default()
     }

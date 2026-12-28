@@ -224,7 +224,7 @@ Release: v0.6.
 <a id="relay-list"></a>
 ### Relay list
 
-Two scopes: `collected`, the relays that collect reads now (`collected: true`, [api.md#res-relays](api.md#res-relays)), and `known`, every relay of the registry, the collected ones included. The `scope` filter chooses one; the default is `collected`, with the count of `known` next to it and one click to switch. With collect off (a monitor-only installation, `collection.roles` is `["census"]`) `scope=collected` holds no relay: the relay list and the home then open on `scope=known` and say "checked by the census" in place of "collected" ([#states](#states)). The filters are URL parameters, the same as `GET /v1/relays`.
+Two scopes: `collected`, the relays that collect reads now (`collected: true`, [api.md#res-relays](api.md#res-relays)), and `known`, every relay of the registry, the collected ones included. The `scope` filter chooses one; the default is that of [api.md#res-relays](api.md#res-relays), with the count of the other next to it and one click to switch. With collect off (a monitor-only installation, `collection.roles` is `["census"]`, or one that only imports) `scope=collected` holds no relay: the relay list and the home then open on `scope=known`, the home says "checked by the census" in place of "collected" ([#states](#states)), and the list has the events of the whole record on each relay (`events`) in place of those of 30 days, and is sorted by them. The filters are URL parameters, the same as `GET /v1/relays`.
 
 Two views of the one list, chosen by `view`. **Directory** answers what a relay offers, for a person who chooses a relay: does it answer, how fast from here, does it take writes, does it keep events, who writes there. **Collection** answers what this installation has from it. An anonymous reader opens on `view=directory`, a token holder on `view=collection`.
 
@@ -380,7 +380,7 @@ The page that no other Nostr tool gives: one event, whether it is where its auth
 ```text
 http://localhost:7070/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b
 Event · kind 1 (text note)   id recomputed ✓  signature ✓   note1n5ku2g4lx5m8…p4sp9yzg7
-26 of 1,482   collected relays had it
+26 of 1,482   relays had it
 < 2 s   after its date, first seen live
 24 served it, 2 announced it · absent at the last check on 1,204 · not asked 230 · unknown: refused 14 · cannot be proved 8
 On 3 of the author's 4 write relays (their kind 10002 of 2026-10-01, the list of that time stored here) · absent as of 2026-12-01 on 1: wss://nostr.example.org
@@ -402,7 +402,7 @@ Signed event (exactly as stored) · one click selects it
 How it is counted · Cite, download, query
 ```
 
-- **The answer** is on how many of the collected relays the event was seen. Under it stands the presence line, whose parts add up to that number of relays; no part is hidden because it is unknown.
+- **The answer** is on how many of the relays that have a word on it the event was seen: those that collect read, and each other one that an import says had it. Under it stands the presence line, whose parts add up to that number of relays; no part is hidden because it is unknown.
 - The next line says whether the event is on the relays where its author writes. It reads `write_relays` of the event document ([api.md#res-event](api.md#res-event)): the author's kind 10002 version that held at the event's `created_at`, never the current list. It names that version with its date, says that only the versions stored here count, and names each declared relay where the event is `absent` (with its date, "absent as of D") or `unknown`. Without a stored version for that time it says "the author's relay list of that time is not stored here".
 - Under the presence line stands a meter of four parts (served, announced, absent, unknown), so that the share that is unknown is seen at once; with a relay that was not asked for the time of the event, one line says how many: "230 relays were not asked for the time of this event, so nobody knows here whether they have it." It promises no later answer: a relay whose history is off, or whose first asked day is later, is one of them.
 - The presence line is in words, with its denominator and its instant: "served by", "announced by", "absent with proof on", "absent at the last check on" (each relay's proof has its own date, `absent_as_of_ms`), then `unknown` split by its reason from `presence.unknown_by_reason` ([api.md#presence](api.md#presence)): "not asked" (`not_asked`), "unknown: refused", "unknown: cannot be proved" (`not_provable`), "unknown: restricted kind" (`restricted_kind`), "unknown: removed here" (`removed`). A reason with 0 relays is not printed. The parts add up to the denominator. The page never says that a relay lacks the event only because it is missing from the list.
@@ -841,7 +841,7 @@ Every public page carries a title, a description, `og:title`, `og:description`, 
 | home | `Nostr as seen by Example Observatory · BigBrotr` | `58.2 M events seen and 431,877 keys that signed an event in 2027-05. 1,301 of 1,482 collected relays up, on 1,103 addresses and 58 CDN addresses. Data to 2027-06-01.` |
 | relay | `relay.damus.io · relay · Example Observatory` | `up · reachable 99.2 % of 696 h measured in 30 days · 31.4 M events seen in 30 days. As of 2027-06-02.` |
 | statistics question | the question, then the name of the installation | the answer now, the sentence of the index |
-| event | `Event 9d2d…f06b · kind 1` | `Served by 24 and announced by 2 of 1,482 collected relays at 2026-12-02.` |
+| event | `Event 9d2d…f06b · kind 1` | `Served by 24 and announced by 2 of 1,482 relays at 2026-12-02.` |
 | author | `npub1wj67…gemf6` | `1,840 events seen, 2023-01-01 to 2026-12-08, on 37 relays.` |
 | kind | `Kind 30023 · long-form content` | the events and the keys of the last complete month |
 

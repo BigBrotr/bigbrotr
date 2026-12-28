@@ -212,6 +212,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | network | `clearnet`, `tor`, `i2p`, `loki` (the NIP-66 `n` values); `import` for placeholder relays of an import. | `network` | the word | `--network` | all | "transport" |
 | collected | collect reads this relay now | `collected` (a boolean), `scope=collected`, `counts.collected`, `relays_collected` | "collected"; in a sentence "the relays it collects from" | `--scope collected`; head `collected` of `coverage` | all | "read", "monitored", "tracked", "crawled"; a second meaning |
 | known | in the registry, collected or not | `scope=known`, `counts.known` | "known", never as a headline number | `--scope known` | all | "discovered" (a value of the file), "total relays" |
+| not asked | no role of this installation asks the relay, whatever the relay does: an import brought it (`imported`), or its network is off (`network_off`) | `not_asked` | "not asked by this installation"; "its network is off: …" | the state line of `relay show` | A C W | "down", "unknown" |
 | check | One measurement of a relay or host in a round (`open`, `read`, `write`, `stored`, `retained`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`; and `live`, the deliveries of collect's sockets in a 5-min bucket), with a status (`ok`, `fail`, `skip`, `unknown`) and a reason from a closed list. | `type`; `bigbrotr.checks/1`; `latest.<type>` | the type word | `relay show --checks --type T`, `relay check` | A C S X | "probe" (the write probe has the word), "test", "ping" |
 | check status · reason | how a check ended: `ok`, `fail`, `skip`, `unknown` · why, from one closed list with hyphens | `status`, `reason`, `reason_text` | the word; the reason in words | the same | A C S X | "result", "error" |
 | round | One pass of the census checks over the relays due at that time. | `round`; `health_days[].rounds` | "rounds" | `status census` | A C S | "cycle", "tick" (a role has ticks) |
@@ -447,6 +448,7 @@ client accepts a value that it does not know.
 | relay state | `state` | `active`, `dormant`, `alias`, `blocked` | no |
 | state reason | `state_reason` | `validated`, `down-7d`, `refused-30d`, … (hyphens) | yes |
 | health | `health` | `up`, `down`, `unknown` | no |
+| why no role asks a relay | `not_asked` | `imported`, `network_off` | yes |
 | round outcome | `round_outcome` | `answered`, `limited`, `failed`, `refused`, `unknown` | yes |
 | relay class | `class` | `nip77`, `paged`, `live` | yes |
 | history state | `history.state` | `asking`, `stopped`, `done`, `refused_age`, `refused_auth`, `refused_size`, `depth_limit`, `not_asked` | yes |

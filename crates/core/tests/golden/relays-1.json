@@ -1,5 +1,6 @@
 {
   "format": "bigbrotr.relays/1",
+  "scope": "known",
   "matching": 693,
   "counts": {
     "collected": 1482,
@@ -22,6 +23,7 @@
       "state": "active",
       "state_reason": "validated",
       "health": "up",
+      "not_asked": null,
       "down_since_ms": null,
       "failing": null,
       "collected": true,
@@ -131,6 +133,7 @@
       "state": "dormant",
       "state_reason": "down-7d",
       "health": "unknown",
+      "not_asked": null,
       "down_since_ms": null,
       "failing": null,
       "collected": false,

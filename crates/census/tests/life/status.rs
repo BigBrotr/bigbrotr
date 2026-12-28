@@ -24,7 +24,8 @@ async fn document(db: &TempDb, outward: &Outward) -> Value {
 async fn document_of(db: &TempDb, outward: &Outward, relays: &Relays) -> Value {
     let store = db.store_as("census").await;
     db.census_measures(world::at(T0)).await;
-    let read = store.census_status(relays, world::at(T0), false);
+    let networks = bigbrotr_core::url::Network::ALL;
+    let read = store.census_status(relays, &networks, world::at(T0), false);
     let read = read.await.unwrap();
     let mut pools = Pools::new(&[], &[]);
     let beside = status::beside(&store, &read, &mut pools, (outward, relays), T0)

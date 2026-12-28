@@ -213,7 +213,10 @@ fn each_number_is_a_field() {
             "paused",
             "refusing",
         ];
-        let collected: u64 = states.iter().filter_map(|s| relays[s].as_u64()).sum();
+        let no_live = relays["no_live"].as_object().into_iter().flatten();
+        let no_live = no_live.filter_map(|(_, n)| n.as_u64());
+        let states = states.iter().filter_map(|s| relays[s].as_u64());
+        let collected: u64 = states.chain(no_live).sum();
         let not_asked = collected.saturating_sub(relays["history"].as_u64().unwrap_or(0));
         forms(&collected.into(), &mut fields);
         forms(&not_asked.into(), &mut fields);

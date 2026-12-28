@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CensusRelays, Health, Network, RelayState, Vantage, Verdict};
 use bigbrotr_core::pace::{self, OPEN_READ_S, OwnHosts};
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{self, canonical};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::day::{Life, Writes};
@@ -186,11 +186,11 @@ async fn not_announced(
 
 /// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):
 /// the time of the newest check and the end of the newest round as given (`CensusStatus`), the offset of the clock
-/// (`Net::clock_offset_s`), and the addresses of the `active` relays of the registry that `measured` holds
+/// (`Net::clock_offset_s`), and the addresses of the `active` relays of the registry that `measured` holds, on `networks`
 /// (`lookup::address_counts`). The counts by health are of the time of the reader (`Coordination::relay_words`).
 pub async fn role_fields(
     store: &Store,
-    measured: &Relays,
+    (measured, networks): (&Relays, &[url::Network]),
     (last_check_ms, last_round_ms): (Option<i64>, Option<i64>),
     clock_offset_s: Option<i64>,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
@@ -200,6 +200,7 @@ pub async fn role_fields(
         .iter()
         .filter(|r| r.state == RelayState::Active)
         .filter(|r| listed.as_ref().is_none_or(|l| l.contains(r.url.as_str())))
+        .filter(|r| networks.contains(&r.url.network()))
         .map(|r| r.id)
         .collect();
     let on = address_counts(store, &[active])

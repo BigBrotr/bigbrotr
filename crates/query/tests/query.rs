@@ -126,6 +126,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     .await;
     let collect = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::List([0, 2, 3].map(|i| urls[i].clone()).to_vec()),
     };
@@ -193,7 +194,7 @@ async fn relay_doors_equal_lookup() {
         of(|f| f.q = Some("B.EXAMPLE".to_owned())),
     ];
     for f in &mut filters {
-        f.scope = Scope::Known;
+        f.scope = Some(Scope::Known);
     }
     for scope in [Scope::Collected, Scope::Known] {
         for sort in [
@@ -203,8 +204,8 @@ async fn relay_doors_equal_lookup() {
             Sort::LastCheckMs,
         ] {
             filters.push(RelayFilter {
-                scope,
-                sort,
+                scope: Some(scope),
+                sort: Some(sort),
                 ..RelayFilter::default()
             });
         }
@@ -331,7 +332,7 @@ async fn relay_door_errors() {
     let absent = url(ABSENT);
     let (every, all) = (CheckFilter::default(), SessionFilter::default());
     let known = RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         ..RelayFilter::default()
     };
 
@@ -467,8 +468,8 @@ async fn relay_list_walk_takes_a_new_relay() {
     world::registry(&db, &[of(1, "b"), of(2, "d"), of(3, "f"), of(4, "h")]).await;
     let q = Arc::new(query(&db).await);
     let by_url = RelayFilter {
-        scope: Scope::Known,
-        sort: Sort::Relay,
+        scope: Some(Scope::Known),
+        sort: Some(Sort::Relay),
         ..RelayFilter::default()
     };
     let page = async |after: Option<String>| {

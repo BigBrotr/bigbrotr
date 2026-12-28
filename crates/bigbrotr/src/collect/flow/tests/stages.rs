@@ -4,7 +4,7 @@
 
 use std::io::BufRead;
 
-use bigbrotr_core::doc::CollectRelays;
+use bigbrotr_core::doc::{CollectRelays, NoLiveRelays};
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_net::addr::LIVE_SOCKETS;
 use bigbrotr_replay::ServedLog;
@@ -12,6 +12,7 @@ use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
 use crate::collect::stages::{Progress, Wait};
+use crate::metrics::{OutOfLive, OutOfLiveLabel};
 use crate::status::stages::Collect;
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
@@ -32,7 +33,8 @@ async fn sockets_by_sql(db: &TempDb, relays: &[RelayId], at: SystemTime) -> BTre
     db.postgres()
         .query(
             "SELECT CASE WHEN socket = 'refused' AND refused_since <= $2::timestamptz - interval '7 days' \
-             THEN 'refusing' ELSE socket END, count(*) FROM relay_status WHERE relay = ANY($1) GROUP BY 1",
+             THEN 'refusing' WHEN socket = 'probe' AND no_live IS NOT NULL THEN no_live ELSE socket END, count(*) \
+             FROM relay_status WHERE relay = ANY($1) GROUP BY 1",
             &[&ids, &at],
         )
         .await
@@ -52,7 +54,8 @@ fn sockets_now(role: &Role) -> BTreeMap<&'static str, usize> {
 }
 
 // stages::relay_counts_from_rows. Property: the relay counts of the summary are, per socket state, the relay status
-// rows that the same tick wrote: `connected` is live, `revisit` beyond the live budget, `probe` connecting, `backoff`,
+// rows that the same tick wrote: `connected` is live, `revisit` beyond the live budget, `probe` connecting, but for one
+// that refuses what live asks, which has its own count from the first tick after a start, `backoff`,
 // and `refused` paused, or refusing with a run of refused rounds of 7 days or more; the hosts and the paused hosts are
 // those of the running relays, and the host that refused is one refusal of the last 24 h. Source of truth: `relay_status` by SQL after the tick, with the 7 days of
 // docs/spec/census.md#refusals in the SQL; docs/spec/flow.md#status; the hosts by hand. Hostile: a relay answers each
@@ -109,6 +112,8 @@ async fn relay_counts_from_rows() {
     urls.push(own(1, silent.local_addr().unwrap().port()));
     // Flagged `broad filters refused` before the start, on the host of the one with a closed port.
     urls.push(own(0, replay));
+    // It asked for a login before the start.
+    urls.push(canonical(&format!("ws://r0{OWN_ADDRESS}:{replay}/login")).unwrap());
     let mut ids = Vec::new();
     for u in &urls {
         ids.push(db.store().relay_id(u, "operator").await.unwrap());
@@ -160,10 +165,15 @@ async fn relay_counts_from_rows() {
     // Its dial waits up to 10 s for an upgrade that never comes: `probe` for the tick that follows at once.
     role.spawn(mute, &urls[n + 3]);
     let flagged = actor::Stored {
-        broad_filters_refused: true,
+        no_live: Some(net_status::NoLive::BroadFiltersRefused),
         ..actor::Stored::default()
     };
     role.spawn_from(ids[n + 4], &urls[n + 4], 0, flagged);
+    let shut = actor::Stored {
+        no_live: Some(net_status::NoLive::AuthRequired),
+        ..actor::Stored::default()
+    };
+    role.spawn_from(ids[n + 5], &urls[n + 5], 0, shut);
     // The refusal is counted before its pause is written, and the socket says it before both.
     reached("the pause of the refusing host is written", || async {
         let sql = "SELECT refused_until IS NOT NULL FROM relay_status WHERE relay = $1";
@@ -183,9 +193,14 @@ async fn relay_counts_from_rows() {
             live: of("connected"),
             beyond_live_budget: of("revisit"),
             beyond_traffic: 0,
+            no_live: NoLiveRelays {
+                auth_required: of("auth_required"),
+                blocked: 0,
+                broad_filters_refused: of("broad_filters_refused"),
+            },
             connecting: of("probe"),
-            // The relay whose upgrade never comes: no connection of it has ended yet. The flagged one waits for no
-            // connection, but for its next probe, which can be a week away.
+            // The relay whose upgrade never comes: no connection of it has ended yet. The two that refuse what live asks
+            // wait for no connection, but for their next probe, which can be a week away.
             first_dial: 1,
             first_dial_s: Some(1),
             spent: of("spent"),
@@ -205,6 +220,9 @@ async fn relay_counts_from_rows() {
     for state in ["connected", "revisit", "backoff", "refused", "refusing"] {
         assert!(of(state) > 0, "no relay {state}: {rows:?}");
     }
+    for one in ["probe", "auth_required", "broad_filters_refused"] {
+        assert_eq!(of(one), 1, "{one}: {rows:?}");
+    }
     // 33 hosts h and the hosts of the three own addresses; the host of the refusing relay is paused.
     assert_eq!(
         (
@@ -215,8 +233,18 @@ async fn relay_counts_from_rows() {
         (36, 1, 1)
     );
     assert_eq!(c.stages.sockets.live, c.relays.live);
-    // The gauge of the tick: the one relay beyond the live sockets of the shared address.
-    assert_eq!(role.gauges.relays_without_live.get(), 1);
+    // The gauge of the tick: the one relay beyond the live sockets of the shared address, and the two that refuse.
+    for (reason, n) in [
+        (OutOfLive::BeyondLiveBudget, 1),
+        (OutOfLive::BeyondTraffic, 0),
+        (OutOfLive::AuthRequired, 1),
+        (OutOfLive::Blocked, 0),
+        (OutOfLive::BroadFiltersRefused, 1),
+    ] {
+        let of = OutOfLiveLabel { reason };
+        let gauge = &role.gauges.relays_without_live;
+        assert_eq!(gauge.get_or_create(&of).get(), n, "{reason:?}");
+    }
     // What a full network holds are the live sockets on its path: none at a host of the user.
     let rows = Coordination::connect(&db.postgres_url()).await.unwrap();
     let on_path = async || rows.collect_opens().await.unwrap().unwrap().live;

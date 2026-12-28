@@ -248,7 +248,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// (docs/spec/collect.md#live): both wait for their slot (`asked`). None while the relay is flagged `broad
     /// filters refused`: the read loop then ends the socket.
     pub(super) fn subscribe(&self, c: &mut Conn) {
-        if *self.ctx.broad.borrow() {
+        if self.ctx.no_live.borrow().is_some() {
             return;
         }
         c.want_live |= !c.live.subscribed;
@@ -351,7 +351,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return Ok(());
         };
         // The flag came while the slot waited: the read loop ends the socket at its next turn.
-        if *self.ctx.broad.borrow() {
+        if self.ctx.no_live.borrow().is_some() {
             return Ok(());
         }
         if std::mem::take(&mut c.want_live) {

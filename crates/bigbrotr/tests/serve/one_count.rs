@@ -233,9 +233,9 @@ async fn sightings_are_one_count() {
 /// Property: before the first closed day each surface gives the number so far, with the time of its
 /// read: each event once for each relay, by whatever methods it came, an alias counted as its relay and the pseudo
 /// relay of an import not at all; an empty record has 0. With more rows than that read takes, as an installation has
-/// after some minutes, no count is there, and each says that it is at most the number of the rows. Restricted: with an import from a dump that
-/// names no relay, whose rows are none of a relay, each says `not_yet` there. After the first closed day the number is
-/// that of the statistics. Source of truth: the pairs written here by hand.
+/// after some minutes, no count is there, and each says that it is at most the number of the rows; then no surface starts
+/// that read. Restricted: with an import from a dump that names no relay, whose rows are none of a relay, each says
+/// `not_yet` there. After the first closed day the number is that of the statistics. Source of truth: the pairs written here by hand, and `system.query_log`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_day_so_far() {
     let db = record::database().await;
@@ -307,6 +307,15 @@ async fn first_day_so_far() {
     let no_user = format!("http://{}/{}", db.clickhouse_addr(), db.name());
     let no_login = [("BIGBROTR_CLICKHOUSE_URL", &*no_user)];
     assert_eq!(surfaces.sightings_with(&no_login), none("no_login"));
+    // the reads of the pairs so far, by the join that no other statement has
+    let scans = async || -> usize {
+        let sql = "SELECT DISTINCT query_id FROM system.query_log WHERE event_date >= today() - 1 \
+                   AND current_database = ? AND query LIKE '%FROM sightings AS s LEFT ANY JOIN%' \
+                   AND query NOT LIKE '%system.query_log%'";
+        db.query_log::<String>(sql, 1).await.len()
+    };
+    let few = scans().await;
+    assert!(few > 0, "no read of the pairs in the log");
 
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
                 now64(3), 1, 1 FROM numbers(2000000)";
@@ -322,6 +331,7 @@ async fn first_day_so_far() {
         text.contains("\tat most 2000008 sightings so far, at "),
         "{text}"
     );
+    assert_eq!(scans().await, few, "a read of the pairs over its limit");
 
     let day = u64::try_from(now / DAY).unwrap();
     ch(&format!(

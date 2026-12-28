@@ -26,7 +26,7 @@ type Warning = (&'static str, &'static str, String);
 /// live place, or history fewer connections than `bandwidth` feeds. What it says to write is enough for both, in a file
 /// that this check takes.
 pub(crate) fn connections_short(config: &Config, derived: &Derived) -> Option<Warning> {
-    let (c, relays) = (&derived.collect, derived.reads);
+    let (c, relays, every) = (&derived.collect, derived.reads, derived.every_relay());
     let what = match config.relays {
         Relays::Discovered => "active relays",
         Relays::Listed(_) => "listed relays",
@@ -36,6 +36,11 @@ pub(crate) fn connections_short(config: &Config, derived: &Derived) -> Option<Wa
             n,
             format!("{what} that transfer_per_month leaves live"),
             "every relay that transfer_per_month leaves live",
+        ),
+        None if derived.refuse > 0 => (
+            every.live,
+            format!("{what} that can be live"),
+            "every relay that can be live",
         ),
         None => (relays, what.to_owned(), "every relay"),
     };
@@ -50,7 +55,7 @@ pub(crate) fn connections_short(config: &Config, derived: &Derived) -> Option<Wa
             write.push(format!("memory = \"{}GB\"", least.div_ceil(GB)));
         }
     };
-    let sockets = sockets_of_need(relays, config.bandwidth);
+    let sockets = sockets_of_need(every, config.bandwidth);
     let need = derived::need(sockets, &derived.layout);
     if let Some(need) = need {
         memory(need);

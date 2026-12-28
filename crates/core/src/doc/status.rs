@@ -394,8 +394,8 @@ pub struct Sightings {
     /// Null with its word in `missing`, as each of the values below.
     pub count: Option<u64>,
     /// The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is
-    /// null then, and never above it. An event that came again from the same relay, by another method or in another
-    /// session, can be in it twice. Null else.
+    /// null then, and never above it. A pair has more than one row when the event came by another method, by a second
+    /// address of the relay, or again before the engine merged its rows. Null else.
     pub count_at_most: Option<u64>,
     /// The relays that they are on.
     pub relays: Option<u64>,
@@ -844,7 +844,7 @@ pub struct RankOver {
 
 // docs/spec/api.md#res-status.
 /// Relay counts by what collect does with them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CollectRelays {
     /// An open live subscription and an EOSE received.
@@ -854,6 +854,8 @@ pub struct CollectRelays {
     // docs/spec/flow.md#live-cap.
     /// No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.
     pub beyond_traffic: u32,
+    /// No live connection by rule, until the next probe of the relay: it refuses what live asks.
+    pub no_live: NoLiveRelays,
     /// The relays that collect connects to now.
     pub connecting: u32,
     /// Of `connecting`: the relays that wait for their first connection since collect started.
@@ -885,6 +887,7 @@ impl CollectRelays {
             self.live,
             self.beyond_live_budget,
             self.beyond_traffic,
+            self.no_live.all(),
             self.connecting,
             self.spent,
             self.backoff,
@@ -913,6 +916,25 @@ impl CollectRelays {
             String::new()
         };
         format!("{} of {} {relays} done{next}", count(done), count(all))
+    }
+}
+
+// docs/spec/collect.md#backoff, rule 8, and #class.
+/// The relays that refuse what live asks, by what they refuse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoLiveRelays {
+    /// They let only a known key read.
+    pub auth_required: u32,
+    /// They closed the last live question with `blocked:`: one answer, and no rule of the relay.
+    pub blocked: u32,
+    /// They refuse a question for all events.
+    pub broad_filters_refused: u32,
+}
+
+impl NoLiveRelays {
+    pub fn all(self) -> u32 {
+        let two = self.auth_required.saturating_add(self.blocked);
+        two.saturating_add(self.broad_filters_refused)
     }
 }
 

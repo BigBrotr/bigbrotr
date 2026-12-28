@@ -1,0 +1,12 @@
+$ bigbrotr relay list
+RELAY                                                   STATE      HEALTH     CLASS  OPEN P50  SEEN        ON NO OTHER
+wss://relay.damus.io                                    ○ dormant  not asked  —      —         18,204,118  —
+wss://nos.lol                                           ○ dormant  not asked  —      —         16,912,005  —
+ws://b4voatfeb4voatfeb4voatfeb4voatfeb4voatfeb4voatfe…  ○ dormant  not asked  —      —              2,204  —
+… 19,283 more
+19,286 matching
+collected 0 · known 19,286
+wait (rate limit) 0 · refuse this installation 0
+candidates 0 (--candidates) · aliases 0 (--scope known --state alias)
+seen: events of the record that were seen on the relay, those of an import
+included.

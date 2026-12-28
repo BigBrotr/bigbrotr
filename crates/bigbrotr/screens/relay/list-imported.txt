@@ -1,0 +1,10 @@
+$ bigbrotr relay list
+RELAY                                    STATE      HEALTH     CLASS  OPEN P50
+wss://relay.damus.io                     ○ dormant  not asked  —      —
+wss://nos.lol                            ○ dormant  not asked  —      —
+ws://b4voatfeb4voatfeb4voatfeb4voatfeb…  ○ dormant  not asked  —      —
+… 19,283 more
+19,286 matching
+collected 0 · known 19,286
+wait (rate limit) 0 · refuse this installation 0
+candidates 0 (--candidates) · aliases 0 (--scope known --state alias)

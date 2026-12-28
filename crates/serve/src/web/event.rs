@@ -1007,16 +1007,13 @@ impl<'a> EventPage<'a> {
     }
 }
 
-/// How many of the collected relays had it, and how long it took to come here.
+/// How many of the relays that have a word on it had it, and how long it took to come here.
 fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let c = &presence.counts;
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         value: fmt::number(c.served + c.announced),
-        words: Html::text(&format!(
-            "of {} had it",
-            fmt::counted(c.relays, "collected relay")
-        )),
+        words: Html::text(&format!("of {} had it", fmt::counted(c.relays, "relay"))),
         change: None,
         also: late.into_iter().collect(),
     };
@@ -1036,6 +1033,10 @@ fn method(doc: &EventDoc) -> Vec<Html> {
             is_kept,
             "What was seen stays true. A relay is called absent only when this installation asked it for the whole \
              time around the event and did not get it, or asked again later and did not get it.",
+        ),
+        (
+            is_kept,
+            "The relays are those that collect read, and each other one that an import says had the event.",
         ),
         (
             is_kept,
@@ -1125,7 +1126,7 @@ fn meter(presence: &EventPresence) -> Html {
     let part = |share, name, count| Part { share, name, count };
     let what = format!(
         "Of {}: served {}, announced {}, absent {}, unknown {}",
-        fmt::counted(c.relays, "collected relay"),
+        fmt::counted(c.relays, "relay"),
         fmt::count(c.served),
         fmt::count(c.announced),
         fmt::count(c.absent),
@@ -1149,7 +1150,7 @@ fn description(doc: &EventDoc) -> String {
             "Served by {} and announced by {} of {} at {}.",
             fmt::count(p.counts.served),
             fmt::count(p.counts.announced),
-            fmt::counted(p.counts.relays, "collected relay"),
+            fmt::counted(p.counts.relays, "relay"),
             fmt::day_of(p.at_ms)
         ),
         None => format!(

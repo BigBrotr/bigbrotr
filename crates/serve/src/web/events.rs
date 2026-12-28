@@ -768,6 +768,11 @@ impl<'a> EventsPage<'a> {
         }
     }
 
+    /// What gets a reader of an empty page to the next event in fewer pages, as the refusal of a filter says it.
+    fn faster(&self) -> Option<String> {
+        self.list.fix.as_ref().map(|fix| fix.join(", "))
+    }
+
     /// The time from which on a search read the events, while its index is built.
     fn searched_from(&self) -> Option<Html> {
         self.list.searched_from.map(fmt::created_at)

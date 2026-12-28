@@ -56,7 +56,7 @@ pub(super) async fn map(
     tables: Tables,
     mut p: Params,
 ) -> Result<Html, Problem> {
-    let scope: RelayScope = p.one("scope", params::word).unwrap_or_default();
+    let scope: Option<RelayScope> = p.one("scope", params::word);
     p.one("tables", params::word::<String>);
     p.done()?;
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);

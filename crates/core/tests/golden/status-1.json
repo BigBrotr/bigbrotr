@@ -43,6 +43,11 @@
         "live": 0,
         "beyond_live_budget": 0,
         "beyond_traffic": 0,
+        "no_live": {
+          "auth_required": 0,
+          "blocked": 0,
+          "broad_filters_refused": 0
+        },
         "connecting": 1641,
         "first_dial": 0,
         "first_dial_s": null,

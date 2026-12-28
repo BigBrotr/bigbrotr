@@ -840,7 +840,9 @@ impl Role {
                     // What the role passes, but the gap start: these tests restart with no live recovery.
                     let stored = actor::Stored {
                         gap_from_ms: None,
-                        broad_filters_refused: flagged.contains(id),
+                        no_live: flagged
+                            .contains(id)
+                            .then_some(bigbrotr_net::actor::status::NoLive::BroadFiltersRefused),
                         ..actor::Stored::default()
                     };
                     let a = actor::spawn(

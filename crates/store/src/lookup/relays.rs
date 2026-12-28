@@ -37,6 +37,8 @@ pub enum Sort {
     #[default]
     #[serde(rename = "events_30d")]
     Events30d,
+    /// Highest first, relays with none last.
+    Events,
     Relay,
     /// Lowest first, relays with none last.
     OpenP50Ms,
@@ -51,7 +53,8 @@ pub enum Sort {
 /// The filters of `GET /v1/relays` and `relay list`; an empty set and `None` filter nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelayFilter {
-    pub scope: Scope,
+    /// `None`: the start value (`start_scope`).
+    pub scope: Option<Scope>,
     pub state: Vec<RelayState>,
     pub health: Vec<Health>,
     /// The socket state of collect (docs/spec/collect.md#backoff); a collected relay with no status row yet is
@@ -72,7 +75,8 @@ pub struct RelayFilter {
     pub url: Option<RelayUrl>,
     /// A part of the host, in any case; never of the path, which can be a credential.
     pub q: Option<String>,
-    pub sort: Sort,
+    /// `None`: the start value (`start_sort`).
+    pub sort: Option<Sort>,
 }
 
 /// The NIPs that the census tests (docs/spec/census.md#checks): a filter on one of them reads `tested_nips`.
@@ -82,6 +86,47 @@ const TESTED: [u16; 3] = [11, 42, 77];
 type Key = (Option<i64>, RelayPlace);
 
 impl RelayFilter {
+    /// The scope of a filter that names none: what collect reads, or the whole registry where that holds no relay of the
+    /// filter. So it is where collect does not run, as in an installation that only imports or only checks; for the relay
+    /// of one URL; and for the states other than `active`.
+    fn start_scope(&self, collect: &Collect) -> Scope {
+        let is_live = collect.runs
+            && self.url.is_none()
+            && self.state.iter().all(|state| *state == RelayState::Active);
+        if is_live {
+            Scope::Collected
+        } else {
+            Scope::Known
+        }
+    }
+
+    /// The order of a filter that names none: by the events of the last 30 days, or by those of the whole record where
+    /// collect does not run, so that nothing new comes.
+    fn start_sort(collect: &Collect) -> Sort {
+        if collect.runs {
+            Sort::Events30d
+        } else {
+            Sort::Events
+        }
+    }
+
+    /// This filter with its start values written in it.
+    pub fn started(&self, collect: &Collect) -> RelayFilter {
+        RelayFilter {
+            scope: self.scope.or_else(|| Some(self.start_scope(collect))),
+            sort: self.sort.or_else(|| Some(Self::start_sort(collect))),
+            ..self.clone()
+        }
+    }
+
+    fn scope(&self) -> Scope {
+        self.scope.unwrap_or_default()
+    }
+
+    fn sort(&self) -> Sort {
+        self.sort.unwrap_or_default()
+    }
+
     /// The filters that the caller gave, by the names of the API, without the two that have a start value.
     fn fields(&self) -> cursor::Fields {
         let mut f = cursor::Fields::new();
@@ -122,28 +167,28 @@ impl RelayFilter {
 
     fn hash(&self) -> String {
         let mut f = self.fields();
-        f.insert("scope", word(&self.scope));
-        f.insert("sort", word(&self.sort));
+        f.insert("scope", word(&self.scope()));
+        f.insert("sort", word(&self.sort()));
         cursor::hash(&f)
     }
 
     /// The path `path` with this filter and what `more` adds as its parameters; none where the reader sees no secret path
     /// and the filter names one.
-    fn links(&self, path: &str, hides_paths: bool, more: impl FnOnce(Link) -> Link) -> Links {
+    fn links(
+        &self,
+        path: &str,
+        (collect, hides_paths): (&Collect, bool),
+        more: impl FnOnce(Link) -> Link,
+    ) -> Links {
         if hides_paths && self.url.as_ref().is_some_and(RelayUrl::secret_path) {
             return Links::default();
         }
         let mut link = Link::to(path).fields(&self.fields());
-        // the relay of a URL is looked for in the whole registry
-        let start = match self.url {
-            Some(_) => Scope::Known,
-            None => Scope::default(),
-        };
-        if self.scope != start {
-            link = link.with("scope", &token(&self.scope));
+        if self.scope() != self.start_scope(collect) {
+            link = link.with("scope", &token(&self.scope()));
         }
-        if self.sort != Sort::default() {
-            link = link.with("sort", &token(&self.sort));
+        if self.sort() != Self::start_sort(collect) {
+            link = link.with("sort", &token(&self.sort()));
         }
         more(link).into()
     }
@@ -151,7 +196,7 @@ impl RelayFilter {
     /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` the `url` of a relay with
     /// a secret path matches nothing.
     fn matches(&self, r: &Registered, i: &RelayItem, hides_paths: bool) -> bool {
-        (self.scope == Scope::Known || i.collected)
+        (self.scope() == Scope::Known || i.collected)
             && any(&self.state, &i.state)
             && (self.health.is_empty() || i.health.is_some_and(|h| self.health.contains(&h)))
             && (self.socket.is_empty()
@@ -191,10 +236,12 @@ impl RelayFilter {
     }
 
     fn key(&self, id: u32, i: &RelayItem) -> Key {
-        let value = match self.sort {
-            Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+        let number = |n: Option<u64>| n.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+        let value = match self.sort() {
+            Sort::Events30d => number(i.events_30d),
+            Sort::Events => number(i.events.flatten()),
             Sort::Relay => None,
-            Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
+            Sort::OpenP50Ms => number(i.open_p50_ms),
             Sort::LastCheckMs => i.last_check_ms,
             Sort::ReachableShare => i.reach.as_ref().and_then(|r| of_share(r.reachable_share)),
             Sort::UnexplainedShare => {
@@ -208,7 +255,7 @@ impl RelayFilter {
     /// The order of two keys: the value in the direction of the sort, none last, then the URL.
     fn order(&self, a: &Key, b: &Key) -> Ordering {
         let by_value = match (a.0, b.0) {
-            (Some(x), Some(y)) if self.sort == Sort::OpenP50Ms => x.cmp(&y),
+            (Some(x), Some(y)) if self.sort() == Sort::OpenP50Ms => x.cmp(&y),
             (Some(x), Some(y)) => y.cmp(&x),
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
@@ -244,7 +291,7 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
 /// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
 pub async fn collected_relays(door: Door<'_>, collect: &Collect) -> Result<Vec<RelayUrl>, Error> {
     let now_ms = unix_ms(SystemTime::now());
-    let registry = registry::all(door.store, &collect.relays, now_ms, Log::LeftOut).await?;
+    let registry = registry::all(door.store, collect, now_ms, Log::LeftOut).await?;
     let mut relays: Vec<RelayUrl> = registry
         .iter()
         .filter(|r| r.is_collected(collect))
@@ -286,7 +333,7 @@ async fn matching(
         For::Items(collections) => (Log::Read, collections, true),
         For::Count { by_country } => (Log::LeftOut, None, by_country || !filter.country.is_empty()),
     };
-    let registry = registry::all(door.store, &collect.relays, now_ms, log).await?;
+    let registry = registry::all(door.store, collect, now_ms, log).await?;
     let candidates = registry::candidates(door.store).await?;
     let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
         .await?
@@ -332,8 +379,9 @@ pub(super) async fn relays(
     collections: Option<&Collections>,
 ) -> Result<RelaysDoc, LookupError> {
     let limit = limit.max(1);
+    let filter = &filter.started(collect);
     let hash = filter.hash();
-    let links = filter.links("/v1/relays", door.hides_paths, |link| {
+    let links = filter.links("/v1/relays", (collect, door.hides_paths), |link| {
         link.page(limit, after)
     });
     let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
@@ -354,6 +402,7 @@ pub(super) async fn relays(
     let next = next.map(|(key, _)| cursor::next(key, &hash));
     Ok(RelaysDoc {
         format: RelaysFormat::V1,
+        scope: filter.scope(),
         matching,
         counts: found.counts,
         items: items.into_iter().map(|(_, item)| item).collect(),
@@ -373,6 +422,7 @@ pub(super) async fn relay_counts(
     by: RelaysBy,
     now_ms: i64,
 ) -> Result<RelayCountsDoc, LookupError> {
+    let filter = &filter.started(collect);
     let by_country = by == RelaysBy::Country;
     let of = For::Count { by_country };
     let found = matching(door, collect, filter, now_ms, of).await?;
@@ -410,7 +460,7 @@ pub(super) async fn relay_counts(
     Ok(RelayCountsDoc {
         format: RelayCountsFormat::V1,
         by,
-        scope: filter.scope,
+        scope: filter.scope(),
         items: items.collect(),
         total: count(all.len()),
         addresses: of_all.map(|a| a.addresses),
@@ -420,11 +470,15 @@ pub(super) async fn relay_counts(
             known: found.counts.known,
         },
         as_of_ms: found.as_of_ms,
-        links: filter.links("/v1/relays/count", door.hides_paths, |link| match by {
-            // the start value
-            RelaysBy::State => link,
-            by => link.with("by", &token(&by)),
-        }),
+        links: filter.links(
+            "/v1/relays/count",
+            (collect, door.hides_paths),
+            |link| match by {
+                // the start value
+                RelaysBy::State => link,
+                by => link.with("by", &token(&by)),
+            },
+        ),
     })
 }
 
@@ -532,6 +586,7 @@ fn item(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health: r.health,
+        not_asked: r.not_asked,
         down_since_ms: r
             .silent_since_ms
             .filter(|_| r.health == Some(Health::Down) || r.state == RelayState::Dormant),
@@ -564,6 +619,7 @@ fn item(
         country: None,
         cdn: facts.map(|f| f.address.1.clone()).filter(|c| !c.is_empty()),
         events_30d: None,
+        events: None,
         seen_on_no_other: None,
         removals: None,
         history: None,
@@ -573,8 +629,20 @@ fn item(
             self_: relay_path(&r.url),
         }),
     };
-    if let Some(collections) = collections.filter(|_| collected) {
-        collections.fill(&mut item, r.id);
+    if let Some(collections) = collections {
+        match collections.events(r.id) {
+            None => {}
+            // the statistics count an address of a relay under the relay
+            Some(_) if r.state == RelayState::Alias => item.events = Some(None),
+            Some(Ok(events)) => item.events = Some(Some(events)),
+            Some(Err(word)) => {
+                item.events = Some(None);
+                item.missing.0.push(("events".to_owned(), word));
+            }
+        }
+        if collected {
+            collections.fill(&mut item, r.id);
+        }
     }
     let no_reach = choice.no_reach.map(|word| ("reach".to_owned(), word));
     item.missing.0.extend(no_reach);

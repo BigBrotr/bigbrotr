@@ -519,7 +519,7 @@ async fn read(
 #[utoipa::path(get, path = "/v1/find/{q}")]
 async fn find(caller: Caller, Path(q): Path<String>) -> Result<Document<Value>, Problem> {
     let filter = RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         q: Some(q),
         ..RelayFilter::default()
     };
@@ -535,7 +535,7 @@ async fn document(
     after: Option<&str>,
 ) -> Result<Value, ReadError> {
     let relays = |sort| RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         q: Some("example".to_owned()),
         sort,
         ..RelayFilter::default()
@@ -580,13 +580,15 @@ async fn document(
             let filter = Filter::parse(filter.as_bytes(), 0)?;
             serde_json::to_value(q.events(&filter, Newest::OfAnyDate, None, b).await?)
         }
-        "relays" => serde_json::to_value(q.relays(&relays(Sort::Relay), 2, after, b).await?),
-        "relays-by-events" => {
-            serde_json::to_value(q.relays(&relays(Sort::Events30d), 2, after, b).await?)
-        }
-        "relays-by-check" => {
-            serde_json::to_value(q.relays(&relays(Sort::LastCheckMs), 2, after, b).await?)
-        }
+        "relays" => serde_json::to_value(q.relays(&relays(Some(Sort::Relay)), 2, after, b).await?),
+        "relays-by-events" => serde_json::to_value(
+            q.relays(&relays(Some(Sort::Events30d)), 2, after, b)
+                .await?,
+        ),
+        "relays-by-check" => serde_json::to_value(
+            q.relays(&relays(Some(Sort::LastCheckMs)), 2, after, b)
+                .await?,
+        ),
         "event-relays" => serde_json::to_value(q.relays_of(&note, None, &all, 2, after, b).await?),
         "coverage" => {
             let filter = CoverageFilter::default();

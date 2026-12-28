@@ -396,6 +396,8 @@ pub(crate) struct FromKeys {
     pub(crate) provenance: bool,
     /// `[collect] relays`: the relays that collect reads and the census measures.
     pub(crate) relays: lookup::Relays,
+    /// `[collect] networks`: the networks that they dial.
+    pub(crate) networks: Vec<Network>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: u32,
@@ -418,12 +420,14 @@ pub(crate) struct Derived {
     /// The relays that `collect` and `need` are for: those of the list, or those that the registry has (`for_relays`);
     /// 0 where collect does not run.
     pub(crate) reads: u64,
+    /// Those of them that refuse what live asks (docs/spec/collect.md#no-live); 0 where no registry says it.
+    pub(crate) refuse: u64,
     /// About how many of them `transfer_per_month` leaves live; `None`: every one.
     pub(crate) live_relays: Option<u64>,
     traffic: LiveTraffic,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
+    /// The computed need (`every_relay`), or the fixed part where collect does not run.
     pub(crate) need: u64,
     /// The text that the index of the search reads; `None` with search off, and where collect does not run.
     pub(crate) text: Option<Result<Text, String>>,
@@ -461,6 +465,7 @@ impl FromKeys {
             runs_census: config.runs_census(),
             provenance: config.provenance,
             relays: config.measured(),
+            networks: config.networks.clone(),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -472,8 +477,8 @@ impl FromKeys {
         }
     }
 
-    /// The computed need for `relays`: every one live and the full history pool.
-    fn need(&self, relays: u64) -> u64 {
+    /// The computed need for `relays`: every one that can be live, live, and the full history pool.
+    fn need(&self, relays: Demand) -> u64 {
         let sockets = derived::sockets_of_need(relays, self.bandwidth);
         derived::need(sockets, &self.layout).unwrap_or_else(|| self.layout.least())
     }
@@ -496,6 +501,7 @@ impl FromKeys {
                 .is_none_or(|kinds| !kinds.is_empty()),
             records_relays: self.provenance,
             relays: self.relays.clone(),
+            networks: self.networks.clone(),
             disk: crate::machine::data_volume,
             rules: alerts::said(),
         }
@@ -545,7 +551,8 @@ impl Derived {
             traffic,
             load,
             reads,
-            need: keys.need(reads),
+            refuse: 0,
+            need: keys.need(Demand::of(reads)),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -554,23 +561,33 @@ impl Derived {
         }
     }
 
-    /// The connections and the computed need for `relays` in place of those of the list: collect sizes itself by the
-    /// registry.
-    pub(crate) fn for_relays(&mut self, relays: u64) {
+    /// The connections and the computed need for `relays` in place of those of the list, `refuse` of which refuse what
+    /// live asks: collect sizes itself by the registry.
+    pub(crate) fn for_relays(&mut self, relays: u64, refuse: u64) {
+        let can_be_live = relays.saturating_sub(refuse);
         let live = if relays > self.load.relays {
             // Those past the list count as relays outside it.
             let lines = 1..=usize::try_from(relays).unwrap_or(usize::MAX);
             self.traffic.live(lines.map(Some))
         } else {
-            self.live_relays.unwrap_or(relays).min(relays)
+            self.live_relays.unwrap_or(relays)
         };
-        self.reads = relays;
-        self.live_relays = (live < relays).then_some(live);
+        let live = live.min(can_be_live);
+        (self.reads, self.refuse) = (relays, refuse);
+        self.live_relays = (live < can_be_live).then_some(live);
         self.collect = self.share.split(Demand {
             live,
             ..Demand::of(relays)
         });
-        self.need = self.keys.need(relays);
+        self.need = self.keys.need(self.every_relay());
+    }
+
+    /// What the computed need is for: every relay that can be live, live, and the history of all.
+    pub(crate) fn every_relay(&self) -> Demand {
+        Demand {
+            live: self.reads.saturating_sub(self.refuse),
+            ..Demand::of(self.reads)
+        }
     }
 
     /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.

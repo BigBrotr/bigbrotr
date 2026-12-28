@@ -25,16 +25,17 @@ use bigbrotr_core::doc::{
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
     EventsDoc, GoneByCause, HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late,
     Limited, LimitedRounds, MetaDoc, MonthRelayCounts, MonthRelays, MonthRow, Network,
-    Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OneGroup, OneGroupDoc, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
-    RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc,
-    RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc,
-    ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket,
-    StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc,
-    StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts,
-    WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry, params_slot, quoted,
+    Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoLiveRelays,
+    NoParams, NotRecorded, OneGroup, OneGroupDoc, OverlapDoc, Pace, PaceFields, Page, Phases,
+    Presence, PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question,
+    RankDoc, RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams,
+    RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals,
+    ReplicationDoc, ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsence,
+    SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc,
+    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason,
+    WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry, params_slot,
+    quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -692,9 +693,9 @@ fn nullable(root: &Value, node: &Value) -> bool {
     errors.is_empty()
 }
 
-/// The keys that a request asks for (`with=relays`, `by`, `compare`), each with its type: absent when it does not, and `null` when
+/// The keys that a request asks for (`with=relays`, `by`, `compare`, `sort=events`), each with its type: absent when it does not, and `null` when
 /// it does and there is no value or it is not known.
-const ASKED: [&str; 13] = [
+const ASKED: [&str; 14] = [
     "AuthorVolume.change",
     "AuthorVolume.compared",
     "EventItem.relays",
@@ -708,6 +709,7 @@ const ASKED: [&str; 13] = [
     "AuthorVolume.nip",
     "Replication.change",
     "Replication.compared",
+    "RelayItem.events",
 ];
 
 /// The optional keys of the objects of the schema of `name`, each as `<type>.<key>`; every key that takes `null` is
@@ -770,7 +772,7 @@ fn no_value_absent_zero() {
     let compare = ["change", "compare", "compared", "coverage_changed"];
     for (name, mut want) in [
         ("event", vec![]),
-        ("relays", vec![]),
+        ("relays", vec!["events"]),
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
@@ -779,6 +781,7 @@ fn no_value_absent_zero() {
             vec![
                 "arrived_ms",
                 "behind_ms",
+                "fix",
                 "matching_at_most",
                 "not_found",
                 "relays",
@@ -1724,6 +1727,13 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.relays.live", "integer"),
     ("roles.collect.relays.beyond_live_budget", "integer"),
     ("roles.collect.relays.beyond_traffic", "integer"),
+    ("roles.collect.relays.no_live", "object"),
+    ("roles.collect.relays.no_live.auth_required", "integer"),
+    ("roles.collect.relays.no_live.blocked", "integer"),
+    (
+        "roles.collect.relays.no_live.broad_filters_refused",
+        "integer",
+    ),
     ("roles.collect.relays.connecting", "integer"),
     ("roles.collect.relays.first_dial", "integer"),
     ("roles.collect.relays.backoff", "integer"),
@@ -6225,9 +6235,14 @@ fn history_reach_words() {
 fn history_of_every_collected_relay() {
     let of = |history, history_done, history_begun| {
         let relays = CollectRelays {
-            live: 600,
+            live: 593,
             beyond_live_budget: 30,
             beyond_traffic: 20,
+            no_live: NoLiveRelays {
+                auth_required: 4,
+                blocked: 1,
+                broad_filters_refused: 2,
+            },
             connecting: 40,
             first_dial: 40,
             first_dial_s: None,

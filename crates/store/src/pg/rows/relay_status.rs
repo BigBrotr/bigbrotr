@@ -53,14 +53,21 @@ text_enum! {
 }
 
 text_enum! {
-    /// Why the socket state is `revisit` (docs/spec/collect.md#relays, rule 3).
-    RevisitReason {
+    /// Why collect keeps no live connection to a relay (docs/spec/collect.md#no-live): a limit leaves it no live place, or
+    /// the relay refuses what live asks, until a probe says otherwise.
+    NoLive {
         /// The collect share holds no more live sockets.
         LiveBudget = "live_budget",
         /// Each address of the relay has all its live sockets.
         AddressCap = "address_cap",
         /// `transfer_per_month` has no bytes for its live traffic (docs/spec/flow.md#live-cap).
         TrafficLimit = "traffic_limit",
+        /// It lets only a known key read.
+        AuthRequired = "auth_required",
+        /// It closed the last live `REQ` with `blocked:`.
+        Blocked = "blocked",
+        /// It refuses a question for all events (`broad_filters_refused`).
+        BroadFiltersRefused = "broad_filters_refused",
     }
 }
 
@@ -70,6 +77,16 @@ text_enum! {
         Nip77 = "nip77",
         Paged = "paged",
         Live = "live",
+    }
+}
+
+impl NoLive {
+    /// Whether the relay refuses what live asks, so that a live place is of no use to it.
+    pub fn refuses(self) -> bool {
+        match self {
+            NoLive::AuthRequired | NoLive::Blocked | NoLive::BroadFiltersRefused => true,
+            NoLive::LiveBudget | NoLive::AddressCap | NoLive::TrafficLimit => false,
+        }
     }
 }
 
@@ -141,7 +158,7 @@ const TICK: [(&str, &str); 31] = [
     ("invalid", "jsonb"),
     ("silence_closes", "integer"),
     ("seen_on_no_other", "real"),
-    ("revisit_reason", "text"),
+    ("no_live", "text"),
     ("history", "text"),
     ("open_found", "jsonb"),
 ];
@@ -178,7 +195,7 @@ pub struct Tick {
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
-    pub revisit_reason: Option<RevisitReason>,
+    pub no_live: Option<NoLive>,
     pub history: Option<HistoryState>,
     /// The copies so far of each open session, by its id.
     pub open_found: Option<serde_json::Value>,
@@ -217,7 +234,7 @@ impl Tick {
             invalid: None,
             silence_closes: None,
             seen_on_no_other: None,
-            revisit_reason: None,
+            no_live: None,
             history: None,
             open_found: None,
         }
@@ -383,7 +400,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| json_text(t.invalid.as_ref())),
         &column(&rows, |t| t.silence_closes),
         &column(&rows, |t| t.seen_on_no_other),
-        &column(&rows, |t| t.revisit_reason.map(RevisitReason::as_str)),
+        &column(&rows, |t| t.no_live.map(NoLive::as_str)),
         &column(&rows, |t| t.history.map(HistoryState::as_str)),
         &column(&rows, |t| json_text(t.open_found.as_ref())),
         &column(&rows, |t| asked(t).map(day)),
@@ -513,7 +530,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         invalid: json(r, t(25), at)?,
         silence_closes: get(r, t(26), at)?,
         seen_on_no_other: get(r, t(27), at)?,
-        revisit_reason: get(r, t(28), at)?,
+        no_live: get(r, t(28), at)?,
         history: history(get(r, t(29), at)?),
         open_found: json(r, t(30), at)?,
     };
@@ -737,7 +754,7 @@ pub async fn of_rules(c: &impl GenericClient, at: SystemTime) -> Result<Vec<List
 pub async fn out_of_live(c: &impl GenericClient, at: SystemTime) -> Result<Vec<Listed>, Error> {
     let step = "read the relays without a live socket";
     let filter = "WHERE r.state = 'active' \
-                    AND (s.socket IN ('backoff', 'spent', 'revisit') OR s.refused_until > $1)";
+                    AND (s.socket IN ('backoff', 'spent', 'revisit') OR s.no_live IS NOT NULL OR s.refused_until > $1)";
     c.query(select_sql(filter).as_str(), &[&at])
         .await
         .map_err(pg_error(step))?

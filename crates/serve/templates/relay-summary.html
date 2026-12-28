@@ -28,6 +28,7 @@
   <div class="head"><h2 id="h-operator">For the operator of this relay</h2></div>
   <ul class="oplines">
   {%- if let Some((line, pause)) = operator.refused %}<li class="first">{{ line }}{% if let Some(pause) = pause %} {{ pause }}{% endif %}</li>{% endif -%}
+  {%- if let Some(line) = operator.no_live %}<li>{{ line }}</li>{% endif -%}
   <li>This installation reads the relay as <code>{{ operator.agent }}</code></li><li>{{ operator.day }}</li>
   {%- if let Some(today) = operator.today %}<li>{{ today }}</li>{% endif -%}
   {%- if let Some(url) = operator.operators %}<li>What it asks, how often, and how to limit or block it: <a href="{{ url }}">{{ operator.short(url) }}</a></li>{% endif -%}

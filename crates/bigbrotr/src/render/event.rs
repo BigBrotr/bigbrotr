@@ -16,8 +16,8 @@ use bigbrotr_core::{Access, Kind, Method, PubKey};
 use bigbrotr_store::lookup::EventRelayFilter;
 
 use super::form::{
-    Columns, DASH, DOT, Listing, count, day, first_items, milli, minute, second, secs_ms, span,
-    table, thousands, word,
+    Columns, DASH, DOT, Listing, count, counted, day, first_items, milli, minute, second, secs_ms,
+    span, table, thousands, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
@@ -166,15 +166,15 @@ fn verified(v: &Verified, style: &Style) -> Vec<Vec<String>> {
     lines
 }
 
-/// `of 100 collected relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
+/// `of 100 relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
 /// that hold a relay.
 fn presence_lines(style: &Style, presence: &EventPresence, missing: &Missing) -> String {
     let (at_ms, p) = (presence.at_ms, &presence.counts);
     let n = |v: u64| count(style, v);
     let mut s = Screen::new(style, 2);
     s.line(&format!(
-        "of {} collected relays, at {} UTC",
-        n(p.relays),
+        "of {}, at {} UTC",
+        counted(style, p.relays, "relay", "relays"),
         second(at_ms)
     ));
     let reasons = reasons(p, style);

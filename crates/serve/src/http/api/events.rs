@@ -39,7 +39,7 @@ async fn event(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer<
     Ok(Document(doc))
 }
 
-/// The collected relays of one event, each with its presence word, its sightings and the proof of an absence
+/// The relays of one event, each with its presence word, its sightings and the proof of an absence
 #[utoipa::path(
     get,
     path = "/v1/events/{id}/relays",

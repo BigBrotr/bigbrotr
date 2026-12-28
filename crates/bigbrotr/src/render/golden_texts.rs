@@ -7,9 +7,9 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
-    RelayDoc, RelayState, RelaysDoc, RoleState, SessionsDoc,
+    Network, RelayDoc, RelayScope, RelayState, RelaysDoc, RoleState, SessionsDoc,
 };
-use bigbrotr_core::relay_state::{Failing, Words};
+use bigbrotr_core::relay_state::{Failing, NotAsked, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
@@ -170,6 +170,13 @@ fn relay_references() -> Vec<Reference> {
             &empty_page(),
             relays,
         ),
+        Reference::new("relay/list-imported", list, &imported_page(), relays),
+        Reference::new(
+            "relay/list-imported-detail",
+            format!("{list} -v"),
+            &imported_page(),
+            relays,
+        ),
         Reference::new(
             "relay/list-down",
             format!("{list} --health down"),
@@ -197,6 +204,7 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-largest", show_far, &largest, relay),
         Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new("relay/show-imported", show, &imported_relay(), relay),
         Reference::new(
             "relay/show-no-collect",
             show,
@@ -428,6 +436,56 @@ fn new_relay() -> RelayShown {
     }
 }
 
+/// A relay that an import brought, on an installation where no collect and no census runs.
+fn imported_relay() -> RelayShown {
+    let mut of = new_relay();
+    let doc = &mut of.relay;
+    (doc.state, doc.health) = (RelayState::Dormant, None);
+    "import:1".clone_into(&mut doc.state_reason);
+    doc.not_asked = Some(NotAsked::Imported);
+    "import:1".clone_into(&mut doc.discovered.source);
+    (doc.collected, doc.live, doc.page) = (false, None, None);
+    doc.missing = Missing(
+        ["access", "writes", "keeps", "declared_by"]
+            .map(|path| (path.to_owned(), MissingWord::NotCollected))
+            .into(),
+    );
+    of.collect = None;
+    of
+}
+
+/// The list of a record that only imports: each relay by the events that the record has of it. One is on a network that
+/// the installation does not ask.
+fn imported_page() -> RelaysDoc {
+    let mut page = relay_page(false);
+    (page.scope, page.matching, page.next) = (RelayScope::Known, 19_286, None);
+    let c = &mut page.counts;
+    (c.collected, c.known, c.candidates, c.aliases) = (0, 19_286, 0, 0);
+    (c.paused, c.refusing) = (0, 0);
+    let a = &mut c.addresses;
+    (a.collected, a.collected_cdn) = (Some(0), Some(0));
+    (a.known, a.known_cdn) = (None, None);
+    page.items.truncate(3);
+    for (item, events) in page.items.iter_mut().zip([18_204_118, 16_912_005, 2_204]) {
+        item.events = Some(Some(events));
+        (item.state, item.health) = (RelayState::Dormant, None);
+        "import:1".clone_into(&mut item.state_reason);
+        item.not_asked = Some(NotAsked::Imported);
+        item.collected = false;
+        (item.class, item.open_p50_ms, item.last_check_ms) = (None, None, None);
+        let words = ["access", "writes", "keeps", "declared_by"];
+        item.missing = Missing(
+            words
+                .map(|path| (path.to_owned(), MissingWord::NotCollected))
+                .into(),
+        );
+    }
+    let last = page.items.last_mut().unwrap();
+    last.url = format!("ws://{}.onion", "b4voatfe".repeat(7));
+    (last.network, last.not_asked) = (Network::Tor, Some(NotAsked::NetworkOff));
+    page
+}
+
 /// A relay of a collect that is in `state` and gave its last tick `age_s` ago; `chain` holds a late one.
 fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
     let mut doc = shown(golden("relay"));
@@ -503,7 +561,7 @@ fn alias() -> RelayShown {
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
-        "socket": "revisit", "revisit_reason": "address_cap", "sockets": { "live": 0, "history": 1 },
+        "socket": "revisit", "no_live": "address_cap", "sockets": { "live": 0, "history": 1 },
         "session": null, "since_ms": null
     });
     relay["limited"] = json!({
@@ -901,7 +959,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
         facts(&mut items);
     }
     serde_json::from_value(json!({
-        "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
+        "format": "bigbrotr.relays/1", "scope": "collected", "matching": 1482, "counts": excerpt["counts"], "items": items,
         "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
         "links": { "self": null }
     }))
@@ -1012,7 +1070,7 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         })
         .collect();
     serde_json::from_value(json!({
-        "format": "bigbrotr.relays/1", "matching": matching,
+        "format": "bigbrotr.relays/1", "scope": "collected", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
         "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0,
@@ -1386,6 +1444,52 @@ fn state_line_of_a_relay() {
         "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
          \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
+    // nothing asks it: no word of its answers, no daily check that does not come, and no way to a census that would not help
+    let mut brought = dormant_relay();
+    brought.relay.refused = shown.relay.refused.clone();
+    brought.relay.state_reason = "import:1".to_owned();
+    brought.relay.health = None;
+    brought.relay.not_asked = Some(NotAsked::Imported);
+    assert_eq!(
+        state(&brought),
+        "state       ○ dormant   not asked by this installation"
+    );
+    let text = relay(&brought, &TTY);
+    assert!(
+        text.starts_with("This relay was brought by an import, and nothing has checked it.\n"),
+        "{text}"
+    );
+    shown.relay.health = None;
+    shown.relay.not_asked = Some(NotAsked::NetworkOff);
+    let text = relay(&shown, &TTY).replace("\n                        ", " ");
+    let off =
+        "its network is off: this installation does not ask it; [collect] networks turns it on";
+    assert!(text.contains(&format!("active    {off}\n")), "{text}");
+}
+
+/// Property: `relay show` says of a relay that refuses what live asks that the next probe asks it again, in the socket
+/// state that its row has at first (`probe`) and in that of each later tick (`revisit`), and never that it is read each
+/// hour or each day: a `paged` relay with broad filters refused gets no walk. Source of truth:
+/// docs/spec/collect.md#no-live and #class.
+#[test]
+fn a_relay_that_refuses_live_waits_for_its_probe() {
+    for (word, what) in [
+        ("blocked", "blocked the last live question"),
+        ("broad_filters_refused", "refuses a question for all events"),
+    ] {
+        for socket in ["probe", "revisit"] {
+            let mut shown = limited_relay();
+            let live = shown.relay.live.as_mut().unwrap();
+            socket.clone_into(&mut live.socket);
+            live.no_live = Some(word.to_owned());
+            let text = relay(&shown, &TTY);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let answer = "This relay is up, but not always: it refuses what live asks, and the next probe asks it again.";
+            assert!(text.starts_with(answer), "{word} {socket}: {text}");
+            let line = format!("socket {socket} (the relay {what})");
+            assert!(text.contains(&line), "{word} {socket}: {text}");
+        }
+    }
 }
 
 // render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
