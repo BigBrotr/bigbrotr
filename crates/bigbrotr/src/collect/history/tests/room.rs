@@ -235,6 +235,45 @@ async fn slow_bodies_stop_no_other_relay() {
     role.stop().await;
 }
 
+// room::no_relay_waits_for_another (#2655). Property: four things that take longer than the test hold no other relay: a
+// walk whose spot check gets no answer, a session that never ends its month, the read of a local set, and a relay with
+// more ids in one day than a piece may have. A paged and a NIP-77 relay beside them go down to their oldest event, and
+// the relay of the large day covers it too, in pieces. Hostile: the first two relays. Race: the six are ready at the same
+// step. Restricted: a part of 2.4 MB. Source of truth: docs/spec/product.md#principles, `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_relay_waits_for_another() {
+    let db = TempDb::new().await;
+    let day = synthetic_at(10_000, DEC_1 + DAY);
+    let (_a, checked) = a_relay(&db, 0, one_a_month(), Class::Paged, None).await;
+    let stuck = synthetic_at(60, DEC_1 + 2 * DAY);
+    let (_b, stuck) = a_relay(&db, 1, stuck, Class::Nip77, None).await;
+    let (_c, large) = a_relay(&db, 2, day.clone(), Class::Nip77, None).await;
+    let (_d, paged) = a_relay(&db, 3, one_a_month(), Class::Paged, None).await;
+    let (_e, neg) = a_relay(&db, 4, one_a_month(), Class::Nip77, None).await;
+    let (slow, others) = ([checked.0, stuck.0], [paged.0, neg.0]);
+    let large_day = large.0;
+    let wiring = Wiring {
+        room: 2_400_000,
+        hold_from: vec![
+            (checked.0, Trigger::Check(START_S - 3_601)),
+            (stuck.0, Trigger::Need),
+        ],
+        slow_read: true,
+        ..Wiring::default()
+    };
+    let relays = [checked, stuck, large, paged, neg];
+    let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
+    let piece = role.account.of_piece();
+    assert!(u64::try_from(day.len()).unwrap() > piece, "{piece}");
+    covered(&db, &mut role, &others, HISTORY[1]).await;
+    covered(&db, &mut role, &[large_day], HISTORY[1]).await;
+    for relay in slow {
+        assert_eq!(ends(&role.tapped, relay), [], "{relay:?} is not held");
+        role.release(relay);
+    }
+    role.stop().await;
+}
+
 // room::slow_walks_stop_no_nip77_relay. Property: three paged relays whose walks do not end hold no more than half of
 // the room, so two of them walk, and a NIP-77 relay beside them covers three months. Hostile: the walks never end. Race:
 // the walks come first in the plan. Restricted: room for four walks, and the NIP-77 session brings a local set. Source of

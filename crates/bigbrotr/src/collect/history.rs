@@ -3171,13 +3171,8 @@ async fn relay_set(
     window: Window,
     of: (RelayId, Access),
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
-    let mut set = Vec::new();
-    for span in read_spans(window) {
-        let read = (span.t_from, span.t_to);
-        let part = dedupe::relay_ids(store, read, of, None, usize::MAX).await?;
-        set.extend(part.ids);
-    }
-    Ok(set)
+    let spans = read_spans(window).map(|span| (span.t_from, span.t_to));
+    dedupe::relay_set(store, (window.t_from, window.t_to), spans, of).await
 }
 
 /// The local set of a NIP-77 session of `relay` that asks only `kinds`: the ids of the newest part of `window` that has at
