@@ -88,7 +88,7 @@ There is no file to opt out. BigBrotr reads no `robots.txt`, and no NIP has such
 
 It stores the public events and that your relay had them. Of private messages and other encrypted kinds it keeps no
 content, unless its user chose to. Its user can search the events, export them and serve them to others. A request about
-data goes to the person who runs the installation: the project has none.
+data goes to the person who runs the installation: the project has only the data of its own one.
 
 ## How it shows your relay
 
