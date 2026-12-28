@@ -629,10 +629,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                     match self.reserve(need).await {
                         Ok(permit) => reserve = Some(permit),
-                        // The credit fell to 0 while the page waited for room: no reservation is left, so a check
-                        // would hold no permit (rule 7), and the walk ends `no_credit` at its last passed check.
+                        // The credit fell to 0 while the page waited for room. The pages before it are whole, so
+                        // what they read gets its check, which passes when it has no id to ask: no reservation is
+                        // left for one (rule 7).
                         Err(Answer::NoPermit) => {
-                            walk.on_spent();
+                            walk.on_no_credit();
                             continue;
                         }
                         // `stop`.
@@ -675,9 +676,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // The next request cannot go out: the walk ends `refused` at the point reached.
                         Answer::Refused { open: true } => walk.on_notice(),
                         Answer::Refused { open: false } | Answer::Paused => walk.on_refused(),
-                        // The reservation of the page is spent at credit 0, or did not come back after the dial: a
-                        // check would hold none (rule 7).
-                        Answer::Budget | Answer::NoPermit => walk.on_spent(),
+                        // The reservation of the page is spent at credit 0, or did not come back after the dial: the
+                        // page is lost, and the whole ones before it get their check as above. What is left of the
+                        // reservation goes back: the socket dropped with the rest of the answer, and a check at
+                        // credit 0 would dial for nothing.
+                        Answer::Budget | Answer::NoPermit => {
+                            drop(reserve.take());
+                            walk.on_no_credit();
+                        }
                     }
                 }
                 Step::Check { stretch, saturated } => {

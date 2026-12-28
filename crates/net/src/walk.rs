@@ -429,8 +429,9 @@ impl Walk {
         halves
     }
 
-    /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the last
-    /// spot check gets its check first, which goes out at credit 0 from the reservation of the last page
+    /// The governor removed the credit, or the monthly cap: the next page cannot go out, or the answer of the request out
+    /// is cut, and what came of it counts in no page. A stretch walked since the last spot check gets its check first,
+    /// which goes out at credit 0 from what is left of the reservation of the last page
     /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
     pub fn on_no_credit(&mut self) {
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
@@ -467,9 +468,8 @@ impl Walk {
         }
     }
 
-    /// At credit 0 the reservation does not cover the rest of an answer, of a page or of a check: the walk ends
-    /// `no_credit` at its last passed check, with no check of what it walked since. A check would hold no reservation
-    /// (docs/spec/collect.md#req-walk, rule 7).
+    /// At credit 0 the reservation does not cover the answer of a check: the stretch stays unproved, and the walk ends
+    /// `no_credit` at its last passed check (docs/spec/collect.md#req-walk, rule 7).
     pub fn on_spent(&mut self) {
         self.stop(Status::NoCredit);
     }
