@@ -25,6 +25,7 @@ use super::{
     SightingRow, Transition, Writer,
 };
 use crate::calendar::{Month, partition};
+use crate::chain::Quota;
 use crate::dedupe::{KnownId, Seen};
 
 /// A cold month goes out at this many rows in its larger table.
@@ -96,7 +97,7 @@ pub struct Cold {
     /// The bytes of each relay over all buffers.
     relays: HashMap<RelayId, u64>,
     total: u64,
-    quota: u64,
+    quota: Quota,
     hold: bool,
     /// Per relay, the final rows that wait for its cold rows, and those after one of them that change the `pos` as it
     /// does, in the order they came.
@@ -228,7 +229,7 @@ impl Cold {
             bodies: w.bodies.clone(),
             relays: HashMap::new(),
             total: 0,
-            quota: w.inputs.cold_quota,
+            quota: w.inputs.cold_quota.clone(),
             hold: false,
             held: HashMap::new(),
             beside: HashMap::new(),
@@ -432,7 +433,7 @@ impl Cold {
             }
             self.take(open, month);
         }
-        if self.total < self.quota / 4 * 3 {
+        if self.total < self.quota.get() / 4 * 3 {
             self.hold = false;
         }
         self.publish_all();
@@ -549,14 +550,15 @@ impl Cold {
         share.bytes += bytes;
         share.oldest_ms = share.oldest_ms.min(recv_ms);
         *self.relays.entry(relay).or_default() += bytes;
-        let fits = !self.hold && self.total.saturating_add(bytes) <= self.quota;
+        let quota = self.quota.get();
+        let fits = !self.hold && self.total.saturating_add(bytes) <= quota;
         if fits {
             buffer.counted += bytes;
             self.total += bytes;
         } else if let Some(permit) = permit {
             buffer.rows.keep(permit, bytes);
         }
-        if !fits || self.total >= self.quota {
+        if !fits || self.total >= quota {
             self.hold = true;
         }
         if buffer.rows.part_rows() >= COLD_ROWS && self.full.len() < self.lane.cold_parts() {

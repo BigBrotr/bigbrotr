@@ -270,10 +270,12 @@ async fn cold_total_holds_history() {
     let clock = Manual::new(now_ms());
     let start_ms = clock.now();
     let max = 64 << 20;
-    let limits = governor::Limits {
-        max,
-        disk_free_min: disk::DiskFreeMin::Bytes(0),
-        transfer_per_month: 0,
+    let limits = Governed {
+        cap: max,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
     };
     let wiring = Wiring {
         hot: Hot::Recent,
@@ -455,12 +457,12 @@ async fn cold_relay_quota_at_small_memory() {
 /// The collector share of a column of docs/spec/flow.md#permits: `memory` in GB, the relays and
 /// `bandwidth`.
 fn share_of(memory: u64, relays: u64, bandwidth: u64) -> config::Collect {
-    config::Collect::of(
-        config::Split::of(memory * config::GB, &config::Layout::default()).collect,
-        relays,
-        Some(bandwidth),
-        config::Connections::Auto,
-    )
+    let share = config::CollectShare {
+        bytes: config::Split::of(memory * config::GB, &config::Layout::default()).collect,
+        bandwidth: Some(bandwidth),
+        connections: config::Connections::Auto,
+    };
+    share.split(config::Demand::of(relays))
 }
 
 async fn heavy_relay(share: config::Collect) {

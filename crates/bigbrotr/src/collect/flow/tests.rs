@@ -281,7 +281,7 @@ async fn guard_closes_subscriptions() {
         watch::channel(()).0,
         Arc::clone(&actors),
         shares.clone(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
 
     let mut live_open = HashSet::new();
@@ -429,7 +429,7 @@ fn cold_hold_keeps_the_governor_credit() {
         watch::channel(()).0,
         Arc::default(),
         Shares::default(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
     wanted.set(800);
     steer.credit(false);
@@ -474,7 +474,7 @@ fn history_is_woken_when_it_may_start_more() {
         wake,
         Arc::default(),
         Shares::default(),
-        config::COLD_PER_RELAY,
+        Quota::new(config::COLD_PER_RELAY),
     );
     // What comes before the runner looks, each as the governor's credit, and whether the cold total holds; then whether
     // the runner is woken, and the credit that it finds.
@@ -1021,6 +1021,34 @@ fn history_on(clock: &Manual) -> Clocks {
     }
 }
 
+/// The limits of the governor, and the history cap that its credit climbs to.
+#[derive(Clone, Copy)]
+struct Governed {
+    cap: u64,
+    governor: governor::Limits,
+}
+
+impl Governed {
+    /// The parts of the role with `pool` and the cold quotas of `wiring`, and no bound of the lists that a test meets.
+    fn share(&self, pool: Pool, wiring: &Wiring) -> Share {
+        let of = config::CollectShare {
+            bytes: config::GB,
+            bandwidth: None,
+            connections: config::Connections::Auto,
+        };
+        let sizes = config::Collect {
+            map_bytes: 1 << 20,
+            live_bytes: pool.size(PoolKind::Live),
+            history_cap: self.cap,
+            lists: 1 << 40,
+            cold_total: 2 * wiring.cold_quota,
+            cold_per_relay: wiring.cold_per_relay,
+            ..of.split(config::Demand::of(1))
+        };
+        Share::new(of, sizes, (pool, ListRoom::of_rest(1 << 30)))
+    }
+}
+
 struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
@@ -1042,7 +1070,7 @@ struct Wiring {
 impl Role {
     /// `hot`: the hot months of the chain; the other months wait as cold rows, those of history until the stop. The
     /// chain has the largest cold quota and, but for that, the wall clock.
-    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
+    async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: Governed, hot: Hot) -> Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
@@ -1063,7 +1091,7 @@ impl Role {
     async fn start_with(
         db: &TempDb,
         ids: Arc<dyn Ids>,
-        limits: governor::Limits,
+        limits: Governed,
         wiring: Wiring,
     ) -> Role {
         Role::start_on(db, &db.postgres_url(), DEADLINE, ids, limits, wiring).await
@@ -1075,19 +1103,21 @@ impl Role {
         pg: &str,
         away: Duration,
         ids: Arc<dyn Ids>,
-        limits: governor::Limits,
+        limits: Governed,
         wiring: Wiring,
     ) -> Role {
         let store = Arc::new(db.store_on("collect", pg).await);
+        let pool = Pool::new(64 << 20, limits.cap, 64 << 20);
+        let share = limits.share(pool.clone(), &wiring);
         let inputs = |lane| store_chain::Inputs {
             hot: wiring.hot,
-            cold_quota: wiring.cold_quota,
+            cold_quota: share.cold_quota.clone(),
             clock: Arc::clone(wiring.clock.of(lane)),
         };
         let mut writers = db.writers_on(&store).await;
         writers.live = writers.live.with_inputs(inputs(Lane::Live));
         writers.bulk = writers.bulk.with_inputs(inputs(Lane::Bulk));
-        let out = ChainOut::of(&writers, wiring.cold_per_relay);
+        let out = ChainOut::of(&writers, share.cold_per_relay.clone());
         let Chains {
             rows: items,
             acks,
@@ -1096,7 +1126,7 @@ impl Role {
             ..
         } = testkit::chains(writers);
         let running = out.running.clone();
-        let map = admit::SharedMap::default();
+        let map = Arc::clone(&share.map);
         let shares = Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let board = Board::default();
@@ -1139,7 +1169,6 @@ impl Role {
         let actors: Actors = Arc::default();
         let stage_in = stage_tx.downgrade();
         let (tap, saw, forward) = tap(stage_tx, wiring.checks.then(|| Arc::clone(&actors)));
-        let pool = Pool::new(64 << 20, limits.max, 64 << 20);
         let lock = SchemaLock::shared(&store, super::ROLE)
             .await
             .unwrap()
@@ -1159,7 +1188,7 @@ impl Role {
         let store_metrics = StoreMetrics::default();
         let gauges = CollectMetrics::default();
         let flow = super::super::governed_flow(
-            (limits, board.clone()),
+            (limits.governor, board.clone()),
             Arc::clone(&actors),
             shares,
             (out, watch::channel(()).0),
@@ -1167,10 +1196,9 @@ impl Role {
             &store_metrics,
             Summary {
                 tally: tally.clone(),
-                pool: pool.clone(),
+                share,
+                table: shared.table.clone(),
                 net: net.clone(),
-                map: Arc::clone(&map),
-                account: Account::default(),
                 gauges: gauges.clone(),
                 verify: shared.verify.clone(),
             },
@@ -1364,11 +1392,13 @@ impl Role {
 }
 
 /// Governor limits under which every tick of an idle test database is calm: no disk guard, 1 MiB of credit.
-fn calm() -> governor::Limits {
-    governor::Limits {
-        max: 1 << 20,
-        disk_free_min: disk::DiskFreeMin::Bytes(0),
-        transfer_per_month: 0,
+fn calm() -> Governed {
+    Governed {
+        cap: 1 << 20,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(0),
+            transfer_per_month: 0,
+        },
     }
 }
 
@@ -1485,10 +1515,12 @@ async fn governor_row_after_a_postgres_restart() {
     .await
     .unwrap();
     let relays = relays(&db, &net, 1).await;
-    let limits = governor::Limits {
-        max: 1 << 20,
-        disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
-        transfer_per_month: 0,
+    let limits = Governed {
+        cap: 1 << 20,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(1 << 60),
+            transfer_per_month: 0,
+        },
     };
     let mut role = Role::start(&db, Counter::from(0), limits, Hot::Every).await;
     let (relay, url) = &relays[0];
@@ -2401,7 +2433,7 @@ async fn status_rows_pinned_and_invalid() {
     let start_ms = now_ms();
     let first = tokio::time::Instant::now();
     let mut climb = 0;
-    while role.pool.credit().get() < calm().max {
+    while role.pool.credit().get() < calm().cap {
         assert!(
             first.elapsed() < DEADLINE,
             "the credit is not at the cap after {climb} ticks"
@@ -2409,7 +2441,7 @@ async fn status_rows_pinned_and_invalid() {
         climb += 1;
         role.tick(tick_at(start_ms, climb)).await;
     }
-    assert_eq!(role.pool.credit().get(), calm().max);
+    assert_eq!(role.pool.credit().get(), calm().cap);
     let history = |role: &Role, relay: RelayId, session: u64| {
         read_actors(&role.actors)[&relay].history(
             bigbrotr_core::Window {

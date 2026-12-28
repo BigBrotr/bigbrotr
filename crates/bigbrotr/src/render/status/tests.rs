@@ -346,11 +346,10 @@ pub(in crate::render) fn stages() -> CollectDoc {
     doc.memory.postgres.limit_bytes = 265_575_491;
     doc.limits = StageLimits {
         bandwidth_bytes_per_s: Some(60_000_000),
-        live_pool_bytes: 152_000_000,
-        cold_quota_bytes: 512_000_000,
         new_connections_per_s: 20,
         wanted_max: 2_308_752,
     };
+    doc.sizes.as_mut().unwrap().cold_quota_bytes = 512_000_000;
     doc
 }
 
@@ -358,6 +357,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
 fn no_stages() -> CollectDoc {
     let mut doc = stages();
     (doc.collect, doc.stages, doc.epoch) = (None, None, None);
+    doc.sizes = None;
     (doc.lag.chain_s, doc.lag.live_p95_s) = (None, None);
     doc.memory.collect.used_bytes = None;
     doc
@@ -482,7 +482,7 @@ fn history_with_credit() -> HistoryDoc {
         .unwrap()
         .history_part()
         .unwrap();
-    doc.cold_quota_bytes = 512_000_000;
+    doc.cold_quota_bytes = Some(512_000_000);
     doc
 }
 
@@ -501,7 +501,7 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
         .unwrap()
         .history_part()
         .unwrap();
-    doc.cold_quota_bytes = 512_000_000;
+    doc.cold_quota_bytes = Some(512_000_000);
     doc
 }
 

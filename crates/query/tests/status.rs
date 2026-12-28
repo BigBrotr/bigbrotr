@@ -22,8 +22,6 @@ fn now() -> SystemTime {
 
 const LIMITS: Limits = Limits {
     bandwidth: None,
-    live_pool: 16_000_000,
-    cold_quota: 200_000_000,
     transfer_per_month: None,
     new_connections_per_second: 20,
     collect_memory: 2_000_000_000,

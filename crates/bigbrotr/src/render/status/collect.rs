@@ -20,7 +20,7 @@ use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
-    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages, at_bandwidth,
+    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Sizes, Stages, at_bandwidth,
 };
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
@@ -187,6 +187,19 @@ fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
 fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     if let Some(c) = &doc.collect {
         s.row("relays", &[relay_facts(style, &c.relays)]);
+        if let Some((stages, sizes)) = doc.stages.as_ref().zip(doc.sizes) {
+            let of = |open: u32, most: u32| {
+                format!("{} of {}", count(style, open.into()), count(style, most.into()))
+            };
+            let sockets = &stages.sockets;
+            s.row(
+                "connections",
+                &[vec![
+                    format!("live {}", of(sockets.live, sizes.live_connections)),
+                    format!("history {}", of(sockets.history, sizes.history_connections)),
+                ]],
+            );
+        }
         s.row(
             "events",
             &[vec![
@@ -381,7 +394,12 @@ fn rows(doc: &CollectDoc, style: &Style) -> Vec<Row> {
 fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
     let n = |v: u32| count(style, v.into());
     let none = || one(DASH);
-    let l = &doc.limits;
+    let (l, sizes) = (&doc.limits, doc.sizes);
+    let most = |of: fn(&Sizes) -> u32| format!("at most {}", or_dash(sizes, |s| n(of(&s))));
+    let held = |used: u64, of: fn(&Sizes) -> u64| {
+        let of = sizes.map_or(0, |s| of(&s));
+        meter(style, ratio(used, of), &bytes(of))
+    };
     let rate = |b: f64| format!("{:.1} MB/s", b.max(0.0) / 1e6);
     let (sockets, hosts) = (&st.sockets, &st.hosts);
     vec![
@@ -392,6 +410,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 none(),
                 vec![rate(sockets.live_bytes_per_s)],
                 vec![
+                    most(|s| s.live_connections),
                     format!("read pauses {:.0} s in 10 min", sockets.read_pause_s),
                     format!("{} relays out of live", n(sockets.out_of_live)),
                 ],
@@ -400,17 +419,23 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
         (
             "sockets",
             [
-                vec![format!("{} requests", n(sockets.history_requests))],
+                vec![format!("{} history", n(sockets.history))],
                 none(),
                 vec![rate(sockets.history_bytes_per_s)],
-                match l.bandwidth_bytes_per_s {
+                [
+                    most(|s| s.history_connections),
+                    format!("{} requests", n(sockets.history_requests)),
+                ]
+                .into_iter()
+                .chain(match l.bandwidth_bytes_per_s {
                     Some(b) => meter(
                         style,
                         sockets.history_bytes_per_s / float(b),
                         &format!("{}/s", size::text(b)),
                     ),
                     None => vec!["no bandwidth limit".to_owned()],
-                },
+                })
+                .collect(),
             ],
         ),
         (
@@ -436,11 +461,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                 vec![format!("live {}", bytes(st.permits.live_bytes))],
                 none(),
                 none(),
-                meter(
-                    style,
-                    ratio(st.permits.live_bytes, l.live_pool_bytes),
-                    &bytes(l.live_pool_bytes),
-                ),
+                held(st.permits.live_bytes, |s| s.live_pool_bytes),
             ],
         ),
         (
@@ -518,11 +539,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                         ""
                     }
                 ))
-                .chain(meter(
-                    style,
-                    ratio(st.writer.cold_bytes, l.cold_quota_bytes),
-                    &bytes(l.cold_quota_bytes),
-                ))
+                .chain(held(st.writer.cold_bytes, |s| s.cold_quota_bytes))
                 .collect(),
             ],
         ),

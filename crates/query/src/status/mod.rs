@@ -718,8 +718,6 @@ pub struct MonthsRow {
 pub struct Limits {
     /// Bytes a second; `None` for no limit.
     pub bandwidth: Option<u64>,
-    pub live_pool: u64,
-    pub cold_quota: u64,
     /// Bytes a calendar month; `None` for no limit.
     pub transfer_per_month: Option<u64>,
     /// The global pace of new connections, a second.
@@ -1353,7 +1351,7 @@ fn inputs(
         wanted: g.wanted,
         wanted_max: g.wanted_max,
         live_bytes: c.stages.permits.live_bytes,
-        live_pool: limits.live_pool,
+        live_pool: c.sizes.live_pool_bytes,
         history_bytes: c.stages.permits.history_bytes,
         credit: (state != RoleState::Stale).then_some(g.credit),
         hosts_holding: c.stages.hosts.holding,

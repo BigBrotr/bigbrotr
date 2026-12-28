@@ -769,6 +769,7 @@ pub(super) async fn runner_over(
     }
     let runner = Runner::new(
         Parts {
+            follow: super::SOCKETS.follow(),
             store: Arc::new(db.store_as("collect").await),
             bottom: None,
             hub,
@@ -790,7 +791,6 @@ pub(super) async fn runner_over(
             listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
             seeds: Arc::default(),
-            sockets: super::SOCKETS,
             since,
             keep: Keep::default(),
             present: false,

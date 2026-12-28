@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::stages::{
-    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
+    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Sizes, Stages, above, wanted_full,
 };
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
@@ -47,6 +47,8 @@ pub(crate) struct CollectDoc {
     /// The insert days whose locators maintain rebuilds.
     pub(crate) marked_days: u64,
     pub(crate) limits: StageLimits,
+    /// Null before the first tick of collect.
+    pub(crate) sizes: Option<Sizes>,
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
 
@@ -57,10 +59,6 @@ format_word!(CollectFormat, "bigbrotr.status.collect/1");
 pub(crate) struct StageLimits {
     /// Null for no limit.
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
-    /// The memory for live messages, in bytes.
-    pub(crate) live_pool_bytes: u64,
-    /// The most rows that wait in memory for an old month, in bytes.
-    pub(crate) cold_quota_bytes: u64,
     /// The most new connections in a second.
     pub(crate) new_connections_per_s: u64,
     /// The most ids that wait for their body, by the memory that history has for them now.
@@ -127,8 +125,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) history_guard_bytes: u64,
     /// The rows that wait in RAM for a cold month; null before the first tick of collect.
     pub(crate) cold_bytes: Option<u64>,
-    /// The most such bytes, half of them for live and half for history.
-    pub(crate) cold_quota_bytes: u64,
+    /// The most such bytes, half of them for live and half for history; null as `cold_bytes`.
+    pub(crate) cold_quota_bytes: Option<u64>,
     /// Null with no `transfer_per_month`, or when the row holds no count.
     pub(crate) transfer: Option<DayTransfer>,
 }
@@ -296,12 +294,11 @@ impl Parts for View {
             marked_days: self.marked_days,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
-                live_pool_bytes: self.limits.live_pool,
-                cold_quota_bytes: self.limits.cold_quota,
                 new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
                     .unwrap_or(u64::MAX),
                 wanted_max: g.wanted_max,
             },
+            sizes: self.collect.as_ref().map(|c| c.sizes),
         })
     }
 
@@ -368,7 +365,7 @@ impl Parts for View {
             disk_free_bytes: g.disk.free,
             history_guard_bytes: g.guards().history,
             cold_bytes: c.map(|c| c.stages.writer.cold_bytes),
-            cold_quota_bytes: self.limits.cold_quota,
+            cold_quota_bytes: c.map(|c| c.sizes.cold_quota_bytes),
             transfer,
         })
     }

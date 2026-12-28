@@ -116,9 +116,11 @@ pub(crate) fn part(at_ms: i64) -> Value {
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
         "history": { "since": "all", "months": 152208, "months_done": 98204 },
+        "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
+                   "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
-                         "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
+                         "history": 180, "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
             "hosts": { "paused": 3, "refusing_24h": 11, "hosts": 1240, "holding": 0 },
             "permits": { "live_bytes": 4_100_000u64, "history_bytes": 100_000_000u64 },
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
@@ -911,7 +913,7 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
-        let (collect, _) = relay_now(&url, &relay_url, (1, false), NOW).await.unwrap();
+        let (collect, _) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
         let ticks = collect.unwrap().state == RoleState::Running;
         assert_eq!(ticks, at_ms == NOW - 2_000);
         let v = view(&engines(&url), &d.limits(), no_file(), NOW)
@@ -935,8 +937,7 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part().unwrap(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let of_file = (d.collect.cold_per_relay, false);
-    let (collect, now) = relay_now(&url, &relay_url, of_file, NOW).await.unwrap();
+    let (collect, now) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
     let doc = crate::relay::RelayShown {
         relay: crate::render::examples::golden("relay"),
         now,
@@ -959,7 +960,7 @@ async fn renders_from_document() {
     db.store().relay_id(&added, "operator").await.unwrap();
     for none in [added, canonical("wss://no.such.example.org").unwrap()] {
         assert_eq!(
-            relay_now(&url, &none, (1, false), NOW).await.unwrap().1,
+            relay_now(&url, &none, false, NOW).await.unwrap().1,
             None
         );
     }
@@ -991,7 +992,7 @@ async fn an_own_host_shows_no_limit() {
         ),
         (true, None, None, None, "(your own host: no limit)"),
     ] {
-        let now = relay_now(&url, &relay, (1, own), NOW).await.unwrap().1;
+        let now = relay_now(&url, &relay, own, NOW).await.unwrap().1;
         let h = now.as_ref().unwrap().host;
         assert_eq!(h.host_connections_left.zip(h.host_connections_max), left);
         assert_eq!(
@@ -1233,7 +1234,6 @@ fn limits_and_chain() {
     let none = build(&r, &d.limits(), NOW).unwrap();
     assert_eq!(none.doc.lag.chain_s, None);
     assert_eq!(v.doc.disk.unwrap().used_bytes, 412_004_118_000);
-    assert_eq!(v.limits.cold_quota, d.collect.cold_total);
 }
 
 /// `g` as a governor with `disk_free_min = "auto"` writes it on the record of the first column of the table of

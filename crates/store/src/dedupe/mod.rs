@@ -98,6 +98,11 @@ impl Half {
     }
 }
 
+/// The ids at which a half of a map of `bytes` is full.
+fn full_of(bytes: u64) -> usize {
+    usize::try_from(bytes / ID_BYTES / 2).unwrap_or(usize::MAX)
+}
+
 /// The dedupe map, in two halves. A new id enters the young half. When that is full, the old half goes whole and the
 /// young one takes its place; a hit in the old half copies the id to the young one. So the ids that come again stay, and
 /// nothing removes one id: the lock of the map is never held for longer than one id takes.
@@ -125,12 +130,22 @@ impl Default for Recent {
 impl Recent {
     /// A map of `bytes`.
     pub fn new(bytes: u64) -> Recent {
-        let full = usize::try_from(bytes / ID_BYTES / 2).unwrap_or(usize::MAX);
+        let full = full_of(bytes);
         Recent {
             full,
             young: Half::sized(full),
             old: Half::sized(0),
         }
+    }
+
+    /// From now on the map is one of `bytes`: a smaller half is full at once, or sooner, and `turn` takes the other out.
+    /// Nothing leaves before it, so a map that gets a little smaller with each new relay keeps the ids that come again. A
+    /// map with no id takes its new size here: that of a start, whose first read of the registry finds more relays.
+    pub fn resize(&mut self, bytes: u64) {
+        if self.len() == 0 {
+            *self = Recent::new(bytes);
+        }
+        self.full = full_of(bytes);
     }
 
     fn get(&self, id: &EventId) -> Option<&Entry> {

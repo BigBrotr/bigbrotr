@@ -9,39 +9,6 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 
-use crate::config::{self, HISTORY_FLOOR};
-
-/// The sockets of the collect share (docs/spec/flow.md#permits, "Sockets are computed"), as `config check` prints
-/// them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Sockets {
-    pub(super) live: usize,
-    pub(super) history: usize,
-}
-
-impl Sockets {
-    pub(super) fn of(share: &config::Collect) -> Sockets {
-        let count = |n| usize::try_from(n).unwrap_or(usize::MAX);
-        Sockets {
-            live: count(share.live),
-            history: count(share.history_pool),
-        }
-    }
-
-    /// The live budget and the history pool with `relays` active relays. The configuration counts the relays of the
-    /// file or of the seed list; when the registry has more, live takes sockets of the history pool down to its floor,
-    /// and both together stay what the share holds.
-    pub(super) fn split(self, relays: usize) -> Sockets {
-        let all = self.live.saturating_add(self.history);
-        let floor = usize::try_from(HISTORY_FLOOR).unwrap_or(usize::MAX);
-        let live = relays.min(all.saturating_sub(floor)).max(self.live);
-        Sockets {
-            live,
-            history: self.history.min(all - live),
-        }
-    }
-}
-
 /// What the placement knows of a relay with regard to live sockets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Standing {
@@ -165,6 +132,7 @@ mod tests {
     use std::net::Ipv4Addr;
 
     use super::*;
+    use crate::config;
 
     const A: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1));
     const B: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 2));
@@ -388,37 +356,21 @@ mod tests {
     // machine that holds less than half of the relays live.
     #[test]
     fn live_first_under_memory() {
-        let share = config::Split::of(3_000_000_000, &config::Layout::default()).collect;
-        let auto = config::Connections::Auto;
-        let share = config::Collect::of(share, 1_812, Some(5_000_000), auto);
-        let sockets = Sockets::of(&share).split(1_812);
-        assert_eq!((sockets.live, sockets.history), (107, 20));
+        let share = config::CollectShare {
+            bytes: config::Split::of(3_000_000_000, &config::Layout::default()).collect,
+            bandwidth: Some(5_000_000),
+            connections: config::Connections::Auto,
+        };
+        let sockets = share.split(config::Demand::of(1_812));
+        assert_eq!((sockets.live, sockets.history_pool), (107, 20));
         // The registry ids go against the order of the seed list.
         let relays: Vec<Candidate> = (1..=1_812)
             .map(|line| free(2_000 - u32::try_from(line).unwrap(), 0.0, Some(line)))
             .collect();
-        let placed = place(&relays, sockets.live, 32);
+        let placed = place(&relays, 107, 32);
         let first: BTreeSet<RelayId> = relays[..107].iter().map(|c| c.relay).collect();
         assert_eq!(placed.live, first);
         assert_eq!(placed.revisit.len(), 1_705);
         assert!(placed.revisit.values().all(|r| *r == Reason::LiveBudget));
-    }
-
-    // Property: with more relays in the registry than the configuration counted, live takes sockets of the history pool
-    // down to 20, and both together stay what the share holds; with fewer, both keep the values that `config check`
-    // prints. Source of truth: docs/spec/flow.md#permits ("Live comes first", the history floor of 20 sockets); the
-    // numbers by hand. Restricted: `connections = 12`, below the floor, which leaves no live socket.
-    #[test]
-    fn sockets_follow_the_registry() {
-        let of = |live, history| Sockets { live, history };
-        let share = of(100, 50);
-        assert_eq!(share.split(0), share);
-        assert_eq!(share.split(100), share);
-        assert_eq!(share.split(101), of(101, 49));
-        assert_eq!(share.split(130), of(130, 20));
-        assert_eq!(share.split(5_000), of(130, 20));
-        assert_eq!(of(635, 20).split(1_812), of(635, 20));
-        assert_eq!(of(0, 12).split(1_812), of(0, 12));
-        assert_eq!(of(3, 3).split(9), of(3, 3));
     }
 }

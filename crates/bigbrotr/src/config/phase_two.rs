@@ -4,6 +4,7 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::walk::page_max;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
@@ -14,8 +15,109 @@ use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     AS_THE_LARGEST, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB,
     HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Part, Relays, SOCKET, Seeds, Setting, Split,
-    WORKING_MEMORY, build, census, derived, derived::history_wanted, keys, kinds, serve, size,
+    WORKING_MEMORY, build, census, derived,
+    derived::history_wanted, keys, kinds, serve, size, sockets_of_need,
 };
+
+/// The one warning about the connections of collect for the relays of `derived` (`Derived::reads`), with its key and its
+/// rule: some of them get no live place, or history fewer connections than `bandwidth` feeds. What it says to write is
+/// enough for both.
+pub(crate) fn connections_short(
+    config: &Config,
+    derived: &Derived,
+) -> Option<(&'static str, &'static str, String)> {
+    let (c, relays) = (&derived.collect, derived.reads);
+    let what = match config.relays {
+        Relays::Discovered => "active relays",
+        Relays::Listed(_) => "listed relays",
+    };
+    let sockets = sockets_of_need(relays, config.bandwidth);
+    let need = derived::need(sockets, &derived.layout);
+    let fixed = match config.connections {
+        Connections::Fixed(n) => Some(n),
+        Connections::Auto => None,
+    };
+    let mut write: Vec<String> = Vec::new();
+    write.extend(fixed.map(|_| "connections = \"auto\"".to_owned()));
+    match need {
+        Some(need) if need > derived.memory => {
+            write.push(format!("memory = \"{}GB\"", need.div_ceil(GB)));
+        }
+        Some(_) => {}
+        // No `memory` reaches the part that the file sets.
+        None => write.push(format!(
+            "collect = \"{}GB\" in [resources.memory_parts]",
+            derived::part_for(sockets).div_ceil(GB)
+        )),
+    }
+    let write = write.join(" and ");
+    let (whose, need) = match need {
+        Some(need) => (format!("memory {} GB", gb(derived.memory)), need),
+        None => (
+            format!("the collect part {} GB", gb(derived.split.collect)),
+            derived::part_for(sockets),
+        ),
+    };
+    let need = gb1(need);
+    if c.live < relays {
+        let ranking = derived.split.ranking();
+        let (of_ranking, no_ranking) = if ranking > 0 {
+            let part = format!(" ({} GB of it for the ranking)", gb(ranking));
+            (part, ", or set no [rank] seeds")
+        } else {
+            (String::new(), "")
+        };
+        let why = match fixed {
+            Some(n) => format!(
+                "connections = {n} gives {} live sockets and a history pool of {}",
+                c.live, c.history_pool
+            ),
+            None => format!(
+                "the collect part of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor of \
+                 {HISTORY_FLOOR}",
+                gb(derived.memory),
+                c.socket_room,
+                c.live
+            ),
+        };
+        let message = format!(
+            "{} of {} {what} get no live socket, only the daily req revisit: {why}; the computed need is \
+             {need} GB: write {write} for every relay live, or list fewer relays{no_ranking}",
+            thousands(relays - c.live),
+            thousands(relays),
+        );
+        return Some(("resources.connections", "out-of-live", message));
+    }
+    let wants = relays.min(history_wanted(config.bandwidth));
+    (fixed.is_none() && c.history_pool < wants).then(|| {
+        let message = format!(
+            "every relay gets a live socket, and history {} of the {} sockets that it would use: {whose} is below the \
+             computed need of {need} GB; write {write} for the full speed of history, or list fewer relays",
+            thousands(c.history_pool),
+            thousands(wants),
+        );
+        ("resources.memory", "history-pool", message)
+    })
+}
+
+/// The rules of `connections_short`.
+pub(crate) const CONNECTIONS_SHORT: [&str; 2] = ["out-of-live", "history-pool"];
+
+/// The values in force that follow the relays: what `config check` prints of the connections and of the page.
+pub(crate) fn sized_values(config: &Config, derived: &Derived) -> [(&'static str, Value); 2] {
+    let c = &derived.collect;
+    let page = page_max(c.history_cap, config.page_max);
+    [
+        (
+            "resources.connections",
+            json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
+        ),
+        (
+            "resources.page_max",
+            json!({"events": config.page_max, "at_this_memory": page}),
+        ),
+    ]
+}
 
 impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived) {
@@ -56,54 +158,8 @@ impl File {
         if collects && self.reads(&["collect.default", "collect.kinds"]) {
             self.levels(config);
         }
-        let c = &derived.collect;
-        let relays = derived.load.relays;
-        if sized && c.live < relays {
-            let what = match config.relays {
-                Relays::Discovered => "active relays",
-                Relays::Listed(_) => "listed relays",
-            };
-            let ranking = derived.split.ranking();
-            let (of_ranking, no_ranking) = if ranking > 0 {
-                let part = format!(" ({} GB of it for the ranking)", gb(ranking));
-                (part, ", or set no [rank] seeds")
-            } else {
-                (String::new(), "")
-            };
-            let why = match config.connections {
-                Connections::Fixed(n) if n < c.socket_room => format!(
-                    "connections = {n} gives {} live sockets and a history pool of {}",
-                    c.live, c.history_pool
-                ),
-                _ => format!(
-                    "the collect part of memory {} GB{of_ranking} holds {} sockets: {} live and the history floor \
-                     of {HISTORY_FLOOR}",
-                    gb(derived.memory),
-                    c.socket_room,
-                    c.live
-                ),
-            };
-            let message = format!(
-                "{} of {} {what} get no live socket, only the daily req revisit: {why}; the computed need is {} \
-                 GB: write memory = \"{}GB\" for every relay live, or list fewer relays{no_ranking}",
-                thousands(relays - c.live),
-                thousands(relays),
-                gb1(derived.need),
-                derived.need.div_ceil(GB),
-            );
-            self.warn("resources.connections", "out-of-live", message);
-        } else if sized && derived.memory < derived.need && c.sockets() >= c.socket_room {
-            let message = format!(
-                "every relay gets a live socket, and history {} of the {} sockets that it would use: memory {} GB is \
-                 below the computed need of {} GB; write memory = \"{}GB\" for the full speed of history, or list \
-                 fewer relays",
-                thousands(c.history_pool),
-                thousands(relays.min(history_wanted(config.bandwidth))),
-                gb(derived.memory),
-                gb1(derived.need),
-                derived.need.div_ceil(GB),
-            );
-            self.warn("resources.memory", "history-pool", message);
+        if let Some((key, rule, message)) = connections_short(config, derived).filter(|_| sized) {
+            self.warn(key, rule, message);
         }
         let live_month = derived.load.live_month();
         if let Some(cap) = derived.transfer_per_month
@@ -411,7 +467,7 @@ impl File {
                 level(rule),
             ));
         }
-        let c = &derived.collect;
+        let [(of_connections, connections_value), (of_page, page)] = sized_values(config, derived);
         let disk = match config.disk_free_min {
             DiskFreeMin::Auto => (
                 json!(AUTO_FLOOR),
@@ -488,11 +544,7 @@ impl File {
                     Cores::Fixed(n) => json!(n),
                 },
             ),
-            setting(
-                "resources.connections",
-                json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
-                connections,
-            ),
+            setting(of_connections, connections_value, connections),
             setting("resources.disk_free_min", disk.0, disk.1),
             plain("resources.bandwidth", json!(config.bandwidth.unwrap_or(0))),
             plain(
@@ -511,10 +563,7 @@ impl File {
                 "resources.requests_per_minute",
                 json!(config.requests_per_minute),
             ),
-            plain(
-                "resources.page_max",
-                json!({"events": config.page_max, "at_this_memory": c.page_max(config.page_max)}),
-            ),
+            plain(of_page, page),
             plain(
                 "resources.own_hosts",
                 json!(config.own_hosts.names().collect::<Vec<_>>()),

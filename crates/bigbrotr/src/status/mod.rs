@@ -75,8 +75,8 @@ pub(crate) struct RelayNow {
     pub(crate) credit_bytes: Option<i64>,
     /// The rows of the relay that wait in memory for an old month, in bytes; null when none was measured.
     pub(crate) cold_bytes: Option<i64>,
-    /// The most such bytes of one relay, in live and in history each.
-    pub(crate) cold_per_relay_bytes: u64,
+    /// The most such bytes of one relay, in live and in history each; null before the first tick of collect.
+    pub(crate) cold_per_relay_bytes: Option<u64>,
     /// The oldest receive time not acknowledged of a cold partition, Unix ms.
     pub(crate) pinned_ms: Option<i64>,
     /// The ids that the relay announced and whose body is missing; null when none was counted.
@@ -171,8 +171,8 @@ fn spot_checks(day: &serde_json::Value) -> BTreeMap<String, u64> {
 }
 
 impl RelayNow {
-    /// `cold_per_relay`: the quota of the file (`Collect::cold_per_relay`).
-    fn of(r: &RelayStatus, cold_per_relay: u64, host: HostDoc) -> RelayNow {
+    /// `cold_per_relay`: the quota that collect gives one relay (`stages::Sizes`).
+    fn of(r: &RelayStatus, cold_per_relay: Option<u64>, host: HostDoc) -> RelayNow {
         let t = &r.tick;
         RelayNow {
             at_ms: unix_ms(r.at),
@@ -297,13 +297,14 @@ const SCHEMA_REFUSED: &str = "SchemaRefused";
 pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
-    (cold_per_relay, own): (u64, bool),
+    own: bool,
     now_ms: i64,
 ) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
     let mut c = Coordination::connect(postgres_url).await?;
     let rows = read(&mut c, instant(now_ms)).await?;
-    let collect = rows.governor.as_ref().and_then(|g| {
-        let part = collect_part(g).ok()??;
+    let part = (rows.governor.as_ref()).and_then(|g| Some((g, collect_part(g).ok()??)));
+    let cold_per_relay = (part.as_ref()).map(|(_, part)| part.sizes.cold_per_relay_bytes);
+    let collect = part.and_then(|(g, part)| {
         let roles = roles::roles(&rows, Runs::EVERY, Some(&part), now_ms);
         let role = roles.iter().find(|r| r.role == "collect");
         Some(collect_now(&part, role, g.live, now_ms))

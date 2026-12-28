@@ -547,7 +547,7 @@ impl Run {
         let metrics = bigbrotr_store::metrics::register(&mut registry);
         let w = w.with_metrics(metrics).with_inputs(Inputs {
             hot,
-            cold_quota,
+            cold_quota: Quota::new(cold_quota),
             clock: Arc::new(clock.clone()),
         });
         let cold = w.cold();

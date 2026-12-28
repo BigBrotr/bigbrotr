@@ -87,10 +87,12 @@ async fn day_quota_counts_socket_bytes() {
     let noon =
         UNIX_EPOCH + Duration::from_secs(u64::try_from(today.days()).unwrap() * 86_400 + 43_200);
     let days_left = u64::try_from(today.next_month().days() - today.days()).unwrap();
-    let limits = governor::Limits {
-        max: CAP,
-        disk_free_min: disk::DiskFreeMin::Bytes(0),
-        transfer_per_month: QUOTA * days_left,
+    let limits = Governed {
+        cap: CAP,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(0),
+            transfer_per_month: QUOTA * days_left,
+        },
     };
     let wiring = Wiring {
         hot: Hot::Every,
@@ -224,10 +226,12 @@ async fn traffic_counts_what_no_session_has() {
     let (relay, url) = relays(&db, &net, 1).await.remove(0);
     let noon =
         UNIX_EPOCH + Duration::from_secs(u64::try_from(today().days()).unwrap() * 86_400 + 43_200);
-    let limits = governor::Limits {
-        max: CAP,
-        disk_free_min: disk::DiskFreeMin::Bytes(0),
-        transfer_per_month: 1_000_000_000_000,
+    let limits = Governed {
+        cap: CAP,
+        governor: governor::Limits {
+            disk_free_min: disk::DiskFreeMin::Bytes(0),
+            transfer_per_month: 1_000_000_000_000,
+        },
     };
     let wiring = Wiring {
         hot: Hot::Every,

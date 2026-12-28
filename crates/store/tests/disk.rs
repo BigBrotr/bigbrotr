@@ -180,7 +180,6 @@ async fn guard_within_two_ticks(db: &TempDb, min: DiskFreeMin, want: Disk, from:
     let mut g = Governor::new(
         pool.credit(),
         Limits {
-            max: GB,
             disk_free_min: min,
             transfer_per_month: 0,
         },

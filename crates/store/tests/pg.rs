@@ -925,7 +925,6 @@ async fn reopens_after_terminate() {
     let mut governor = Governor::new(
         pool.credit(),
         Limits {
-            max: 1 << 30,
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },
@@ -1469,7 +1468,6 @@ async fn governor_row_carries_the_commit_limit() {
     let mut g = Governor::new(
         pool.credit(),
         Limits {
-            max: 1_000_000_000,
             disk_free_min: DiskFreeMin::Bytes(0),
             transfer_per_month: 0,
         },

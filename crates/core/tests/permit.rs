@@ -347,6 +347,50 @@ fn credit_drop_wakes_every_waiter_of_other_threads() {
     assert_eq!(pool.in_use(PoolKind::History), 0);
 }
 
+/// Property: pools that get smaller take no permit back and give nothing until what is in use fits; the credit stays, at
+/// most at the new cap; a waiter that can never fit any more ends, and one that fits a larger pool gets its bytes; both
+/// gauges of the capacity follow. Source of truth: docs/spec/flow.md#permits, "The sizes follow the relays"; the bytes by
+/// hand.
+#[test]
+fn pools_take_a_new_size() {
+    let mut registry = Registry::default();
+    let metrics = bigbrotr_core::metrics::register(&mut registry);
+    let pool = Pool::with_metrics(100, 200, 50, &metrics);
+    pool.credit().set(180);
+    let live = pool.try_take(PoolKind::Live, 80).unwrap();
+    let history = pool.try_take(PoolKind::History, 150).unwrap();
+    let (wakes, waker) = counting_waker();
+    let mut cx = Context::from_waker(&waker);
+    for (kind, bytes) in [(PoolKind::Live, 60), (PoolKind::History, 120)] {
+        assert!(pool.poll_take(kind, bytes, &mut cx).is_pending());
+    }
+
+    pool.resize(50, 100);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 2);
+    assert_eq!((pool.credit().get(), pool.credit().cap()), (100, 100));
+    assert_eq!(pool.in_use(PoolKind::Live), 80);
+    assert_eq!(pool.in_use(PoolKind::History), 150);
+    for (kind, bytes) in [(PoolKind::Live, 60), (PoolKind::History, 120)] {
+        assert!(matches!(
+            pool.poll_take(kind, bytes, &mut cx),
+            Poll::Ready(None)
+        ));
+        assert!(pool.try_take(kind, 1).is_none());
+    }
+    let scraped = scrape(&registry);
+    assert_eq!(capacity_of(&scraped, PoolKind::Live), Some(50));
+    assert_eq!(capacity_of(&scraped, PoolKind::History), Some(100));
+    assert_eq!(capacity_of(&scraped, PoolKind::Message), Some(50));
+    drop((live, history));
+    drop(pool.try_take(PoolKind::Live, 50).unwrap());
+
+    pool.resize(300, 400);
+    assert_eq!(pool.credit().get(), 100, "only the governor raises it");
+    assert_eq!(pool.credit().set(u64::MAX), 400);
+    drop(pool.try_take(PoolKind::History, 400).unwrap());
+    drop(pool.try_take(PoolKind::Live, 300).unwrap());
+}
+
 /// A history request reserves its worst case, and each message of the answer is moved out of
 /// that reservation; at credit 0 a new take fails, but the move does not, so a spot check answer is read
 /// (docs/spec/flow.md#permits, item 3). Source of truth: the hand-made byte counts below.

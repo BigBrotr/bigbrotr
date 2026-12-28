@@ -92,7 +92,7 @@ use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
 use super::refetch::Refetch;
-use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
+use super::relays::{self, Candidate, Given, Placement, Reason, Standing};
 use super::removals::{self, Audited, Proved};
 use super::rows::Board;
 use super::scheduler::audit;
@@ -105,6 +105,7 @@ use super::scheduler::samples::{self, After, Known};
 use super::scheduler::ways::Ways;
 use super::spot::{self, Sampled};
 use super::stages;
+use crate::config::{self, Demand};
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
 use crate::probe;
@@ -163,8 +164,7 @@ pub(super) type Lookup =
 /// keep the wall clock.
 pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
-/// What the runner reads beside the store: the relays of `[collect] relays`, the networks, the sockets, `since` and
-/// provenance, and how often it reads and plans, on which clock.
+/// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance, and how often it reads and plans, on which clock.
 #[derive(Clone)]
 pub(super) struct Setup {
     /// `None`: `"discovered"`, every relay of the registry.
@@ -172,7 +172,6 @@ pub(super) struct Setup {
     pub(super) networks: Vec<Network>,
     /// The line of each URL in the seed list, for the order of the live places.
     pub(super) seeds: Arc<HashMap<String, usize>>,
-    pub(super) sockets: Sockets,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
     /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
@@ -229,8 +228,12 @@ impl Setup {
     }
 }
 
+/// The connections for the relays of now (`share::Share::follow`).
+pub(super) type Follow = Box<dyn Fn(Demand) -> config::Collect + Send + Sync>;
+
 /// The parts of the role that the runner drives.
 pub(super) struct Parts {
+    pub(super) follow: Follow,
     pub(super) store: Arc<Store>,
     /// The first second that history asks, as the start wrote it; `None`: not read, or it asks nothing.
     pub(super) bottom: Option<u64>,
@@ -361,6 +364,8 @@ pub(super) struct Runner {
     /// The relays that collect reads, and why each of them without a live place has none, at the last read of the
     /// registry.
     placed: Placement,
+    /// The most connections of history, for the relays of that read.
+    history_pool: usize,
     /// The first read of the registry has started its actors, which "collect starts" counts: from now on the start of
     /// an actor is a change, with a line of its own.
     started: bool,
@@ -451,6 +456,7 @@ impl Runner {
             parts,
             setup,
             placed: Placement::default(),
+            history_pool: 0,
             started: false,
             full: HashMap::new(),
             ending: HashMap::new(),
@@ -754,7 +760,6 @@ impl Runner {
         }
         self.parts.board.revisit(&placed.revisit);
         self.placed = placed;
-        self.parts.table.history_pool(self.history_pool());
         self.start_actors(start).await?;
         self.state_again().await;
         self.started = true;
@@ -838,7 +843,19 @@ impl Runner {
                 seed: self.setup.seeds.get(url.as_str()).copied(),
             });
         }
-        let budget = self.setup.sockets.split(candidates.len()).live;
+        let held = |c: &&Candidate| matches!(c.standing, Standing::Live(_));
+        let count = |n| u64::try_from(n).unwrap_or(u64::MAX);
+        let relays = Demand {
+            live: count(candidates.len()),
+            live_held: count(candidates.iter().filter(held).count()),
+            history: count(candidates.len()),
+        };
+        // A smaller pool takes no new session from here on; live gets its places as those that run end.
+        let sockets = (self.parts.follow)(relays);
+        self.history_pool = usize::try_from(sockets.history_pool).unwrap_or(usize::MAX);
+        self.parts.table.history_pool(self.history_pool);
+        let open = count(self.parts.table.history_sockets());
+        let budget = usize::try_from(sockets.live_beside(open)).unwrap_or(usize::MAX);
         let placed = relays::place(&candidates, budget, LIVE_SOCKETS);
         self.full.retain(|r, _| !placed.live.contains(r));
         placed
@@ -1168,7 +1185,7 @@ impl Runner {
     /// The ways to `relays` now. The places in use are those of the relays with a session, a probe or a request of a
     /// refetch: a socket that is open for no work closes for the next dial.
     fn ways(&self, relays: impl IntoIterator<Item = RelayId>) -> Ways {
-        let mut ways = Ways::new(self.history_pool());
+        let mut ways = Ways::new(self.history_pool);
         let works: BTreeSet<RelayId> = (self.runs.values().map(|r| r.relay))
             .chain(self.refetch.asked.keys().copied())
             .chain(self.probing.iter().copied())
@@ -1185,12 +1202,6 @@ impl Runner {
             }
         }
         ways
-    }
-
-    /// The sockets of the history pool for the relays that collect reads now.
-    fn history_pool(&self) -> usize {
-        let relays = self.placed.live.len() + self.placed.revisit.len();
-        self.setup.sockets.split(relays).history
     }
 
     /// The probe fields of the running relays; a probe waits (`unprobed`) for each relay with no class, an old probe, a run
@@ -1793,7 +1804,7 @@ impl Runner {
         let mut free = if left.is_empty() {
             usize::MAX
         } else {
-            (self.history_pool() / 2)
+            (self.history_pool / 2)
                 .max(1)
                 .saturating_sub(self.auditing())
         };

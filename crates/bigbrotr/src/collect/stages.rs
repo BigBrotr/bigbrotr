@@ -34,7 +34,7 @@ use super::rows::Seen;
 use super::scheduler::plan::Months;
 use crate::render::form::{float, ratio, whole};
 use crate::status::stages::{
-    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sockets, Stages,
+    Admission, Collect, Dedupe, Derived, History, Hosts, Lag, Memory, Permits, Sizes, Sockets, Stages,
     Wanted, Writer,
 };
 
@@ -109,6 +109,9 @@ pub(super) struct Queue {
 pub(super) struct Reading {
     /// What the relay status rows of the same tick hold of the running relays.
     pub(super) seen: Seen,
+    pub(super) sizes: Sizes,
+    /// The history connections that hold a place.
+    pub(super) history: usize,
     /// Bytes in use of the live pool and of the history pool.
     pub(super) live_bytes: u64,
     pub(super) history_bytes: u64,
@@ -707,12 +710,14 @@ impl Tally {
                 months: t.run.months.all,
                 months_done: t.run.months.done,
             },
+            sizes: reading.sizes,
             stages: Stages {
                 sockets: Sockets {
                     live: s.connected,
                     live_bytes_per_s: live_60s / window_s(MINUTE_MS),
                     read_pause_s: (now.pause_s - ten.pause_s).max(0.0),
                     out_of_live: s.revisit,
+                    history: count(reading.history),
                     history_requests: reading.seen.requests,
                     history_bytes_per_s: history_60s / window_s(MINUTE_MS),
                     history_bytes_60s: whole(history_60s),

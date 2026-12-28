@@ -41,6 +41,8 @@ struct Room {
     /// `bb_permits_bytes` of this pool. Set under the lock of the pool, so a scrape reads a count that the pool
     /// held, and no second counter can drift from `used`.
     gauge: BytesGauge,
+    /// `bb_permits_capacity_bytes` of this pool: `size`.
+    capacity: BytesGauge,
     /// The tasks that wait for bytes of this pool. All are woken when bytes come back: each polls again and takes
     /// what fits, so no waiter depends on the order of the others.
     waiters: Vec<Waker>,
@@ -49,16 +51,18 @@ struct Room {
 impl Room {
     fn new(kind: PoolKind, size: u64, metrics: &PermitMetrics) -> Self {
         let label = PoolLabel { pool: kind };
-        metrics
+        let capacity = metrics
             .permits_capacity_bytes
             .get_or_create(&label)
-            .set(size);
+            .clone();
+        capacity.set(size);
         let gauge = metrics.permits_bytes.get_or_create(&label).clone();
         gauge.set(0);
         Self {
             size,
             used: 0,
             gauge,
+            capacity,
             waiters: Vec::new(),
         }
     }
@@ -66,6 +70,11 @@ impl Room {
     fn set_used(&mut self, used: u64) {
         self.used = used;
         self.gauge.set(used);
+    }
+
+    fn resize(&mut self, size: u64) {
+        self.size = size;
+        self.capacity.set(size);
     }
 }
 
@@ -124,8 +133,8 @@ impl Pool {
         Self::with_metrics(live, history_cap, message, &PermitMetrics::default())
     }
 
-    /// As `new`, with the gauges of `metrics`: the capacity of each pool is set here once (for history: its cap), and
-    /// the bytes of each pool at each change of its count.
+    /// As `new`, with the gauges of `metrics`: the capacity of each pool (for history: its cap), and the bytes of each
+    /// pool at each change of its count.
     pub fn with_metrics(
         live: u64,
         history_cap: u64,
@@ -141,6 +150,23 @@ impl Pool {
         Self {
             state: Arc::new(Mutex::new(state)),
         }
+    }
+
+    /// From now on the live pool has `live` bytes and the history pool the cap `history_cap`; the credit stays, at most at
+    /// the cap. A permit that is out stays: under a smaller size a pool gives nothing until its bytes in use fit. Each
+    /// waiter of the two polls again, as its bytes may fit now, or never.
+    pub fn resize(&self, live: u64, history_cap: u64) {
+        let mut state = self.lock();
+        if (state.live.size, state.history.size) == (live, history_cap) {
+            return;
+        }
+        state.live.resize(live);
+        state.history.resize(history_cap);
+        state.credit = state.credit.min(history_cap);
+        let mut waiters = std::mem::take(&mut state.live.waiters);
+        waiters.append(&mut state.history.waiters);
+        drop(state);
+        wake(waiters);
     }
 
     // No code path panics while it holds the lock, so a poisoned lock still holds consistent numbers.
@@ -277,5 +303,10 @@ impl Credit {
 
     pub fn get(&self) -> u64 {
         self.pool.lock().credit
+    }
+
+    /// The most that the credit can be: the history cap.
+    pub fn cap(&self) -> u64 {
+        self.pool.size(PoolKind::History)
     }
 }

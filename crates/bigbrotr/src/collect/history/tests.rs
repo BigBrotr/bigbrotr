@@ -26,7 +26,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
-use bigbrotr_store::chain;
+use bigbrotr_store::chain::{self, Quota};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
@@ -45,7 +45,6 @@ use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
 use super::super::flow::{self, Acting, Actors, Shares, Steer, changed};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
-use super::super::relays::Sockets;
 use super::super::rows::Rows;
 use super::*;
 use crate::config;
@@ -234,7 +233,7 @@ struct Wiring {
     /// What the lists of the sessions may hold (`config::Collect::lists`).
     room: u64,
     /// The live budget and the history pool.
-    sockets: Sockets,
+    follow: Follow,
     /// The shares that the stage and the runner count.
     shares: flow::Shares,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
@@ -248,6 +247,30 @@ struct Wiring {
     hold_chain: bool,
     /// `false`: `provenance = "off"`.
     provenance: bool,
+}
+
+/// A live budget and a history pool by hand, whatever the relays: a test can have fewer than the history floor.
+#[derive(Clone, Copy)]
+struct Sockets {
+    live: usize,
+    history: usize,
+}
+
+impl Sockets {
+    fn follow(self) -> Follow {
+        let share = config::CollectShare {
+            bytes: config::GB,
+            bandwidth: None,
+            connections: config::Connections::Auto,
+        };
+        let [live, history] = [self.live, self.history].map(|n| u64::try_from(n).unwrap());
+        Box::new(move |relays| config::Collect {
+            live,
+            history_pool: history,
+            most: live + history,
+            ..share.split(relays)
+        })
+    }
 }
 
 /// More sockets than any test here has relays, but for the tests of the live budget.
@@ -321,7 +344,7 @@ impl Default for Wiring {
             policy: KindPolicy::all(Level::Full),
             auth: None,
             room: ROOM,
-            sockets: SOCKETS,
+            follow: SOCKETS.follow(),
             shares: flow::Shares::default(),
             runner_starts: false,
             discovered: false,
@@ -896,12 +919,13 @@ impl Role {
             wake_tx,
             Arc::clone(&actors),
             Shares::default(),
-            config::COLD_PER_RELAY,
+            Quota::new(config::COLD_PER_RELAY),
         ));
         let tasks = vec![forward, tap, finals_task];
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
+                follow: wiring.follow,
                 store: Arc::clone(&store),
                 bottom: None,
                 hub,
@@ -935,7 +959,6 @@ impl Role {
                         .map(|(i, u)| (u.as_str().to_owned(), i))
                         .collect(),
                 ),
-                sockets: wiring.sockets,
                 since: (since != NO_HISTORY).then_some(since),
                 keep: wiring.keep,
                 present: wiring.present,
