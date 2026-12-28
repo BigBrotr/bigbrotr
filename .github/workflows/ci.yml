@@ -40,8 +40,9 @@
 #   22 min, so none ended (2026-12-24, 11:42 to 12:35 UTC: 0 of 5). The merge train merges its PRs one by one, so
 #   a train of N is N pushes in some seconds: job "changed" ends the run of a commit that is no longer the tip of dev.
 #   A cancelled run is no green run and does not count (--status success).
-# - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
-#   the fuzz targets, one job per target. By hand, on one branch that is not train/*: gh workflow run ci.yml
+# - Nightly: the same jobs only when the head of dev has no push run that is green or still runs (job "changed"), and
+#   always the fuzz targets, one job per target, at most 5 at a time: GitHub can start a schedule hours late, and on
+#   2026-12-28 the run of 03:17 came at 11:25 UTC and its 17 targets kept a train from its runners. By hand, on one branch that is not train/*: gh workflow run ci.yml
 #   --ref BRANCH (every job, and the fuzz targets)
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
 # the release artefact. A green push run publishes the site from its artefact (pages.yml). Each failed job opens one
@@ -84,7 +85,7 @@ env:
 
 jobs:
   # What the run has to do. An answer that GitHub does not give means the job runs: never less by doubt.
-  # - run: false for a scheduled run whose commit has a green push run: it repeats nothing.
+  # - run: false for a scheduled run whose commit has a push run that is green or not at its end: it repeats nothing.
   # - tests: false for a push run whose tree is the tree of a green train run: the jobs tests and checks passed on it.
   # - release: false for a train that changes no file of the list below: what the image is built with, what the job
   #   reads, and the sources of the dial guard, whose rule in a release build no other job checks. The other sources of
@@ -113,8 +114,9 @@ jobs:
           run=true tests=true release=true
           case "$GITHUB_EVENT_NAME $GITHUB_REF" in
             schedule*)
-              green=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""') || green=
-              [ "$green" != "$GITHUB_SHA" ] || run=false tests=false release=false ;;
+              push=$(gh run list --workflow ci.yml --branch dev --event push --commit "$GITHUB_SHA" --json status,conclusion \
+                --jq 'any(.[]; .status != "completed" or .conclusion == "success")') || push=
+              [ "$push" != true ] || run=false tests=false release=false ;;
             push*)
               behind=$(gh api "repos/$GH_REPO/compare/$GITHUB_SHA...dev" --jq .status) || behind=
               if [ "$behind" = ahead ] && gh run cancel "$GITHUB_RUN_ID"; then  # dev is ahead of this commit; an old answer says "behind"
@@ -631,6 +633,7 @@ jobs:
     timeout-minutes: 40                       # one target: 25 minutes of fuzzing, the nightly toolchain, cargo-fuzz, the build
     strategy:
       fail-fast: false
+      max-parallel: 5                         # of the 20 runners of the plan: the trains and dev keep the others
       matrix:
         include: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     name: fuzz ${{ matrix.crate }}/${{ matrix.target }}
