@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cost, Cut, Links, Missing, MissingWord, thousands};
+use super::{Cost, Cut, KindRange, Links, Missing, MissingWord, thousands, without_tags};
 use crate::time::Date;
 
 use super::page::costed;
@@ -16,7 +16,8 @@ costed!(CountDoc: cost);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CountDoc {
     pub format: CountFormat,
-    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not_collected"}`.
+    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not_collected"}`, and with
+    /// `not_measured` when nothing is found and `untagged_kinds` names a kind.
     pub count: Option<u64>,
     pub basis: CountBasis,
     /// What the groups of `items` are; absent for the one number alone.
@@ -46,6 +47,11 @@ pub struct CountDoc {
     pub cite: Option<String>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
     pub skipped_kinds: Vec<u16>,
+    // docs/spec/statistics.md#untagged.
+    /// The kinds of which a stored event can have lost a tag that the filter asks for, as at `meta`: `count` is then
+    /// the least that it can be. Those of the filter, each a number; of every kind, as numbers and ranges, for a filter
+    /// with no `kinds`. `[]` when none.
+    pub untagged_kinds: Vec<KindRange>,
     // docs/spec/security.md#public-mode.
     /// The restricted kinds that the filter can match and that the count leaves out, stored or not, because the request
     /// has no token; `[]` with one.
@@ -141,7 +147,16 @@ impl CountDoc {
             let mut words = self.missing.0.iter();
             words.find_map(|(field, word)| (field == "coverage").then_some(*word))
         };
-        Behind(self.coverage.ok_or_else(word)).said(self.complete_to.as_deref())
+        let said = Behind(self.coverage.ok_or_else(word)).said(self.complete_to.as_deref());
+        match without_tags(&self.untagged_kinds) {
+            Some(why) => format!("{said}; {why}"),
+            None => said,
+        }
+    }
+
+    /// Whether the record can hold more events of the filter than `count`.
+    pub fn is_at_least(&self) -> bool {
+        !self.untagged_kinds.is_empty()
     }
 }
 

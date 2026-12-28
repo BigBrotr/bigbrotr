@@ -391,7 +391,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         }
     }
     match &r.census {
-        None => no_state(s, Service::Census, starts(Service::Census)),
+        None if doc.runs_census => no_state(s, Service::Census, starts(Service::Census)),
+        None => {}
         Some(c) => {
             let facts = census_facts(style, doc, c);
             role(
@@ -965,7 +966,7 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     let r = &c.relays;
     if r.history == 0 {
-        return vec!["no relay to ask".to_owned()];
+        return vec!["no relay asked".to_owned()];
     }
     let mut facts = vec![format!(
         "{} of {} done",

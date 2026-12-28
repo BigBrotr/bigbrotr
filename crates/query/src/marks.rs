@@ -7,11 +7,12 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{EventBody, EventDoc, EventRequest, MissingWord};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::periods::{Of, Periods};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::Query;
 use crate::doors::Rest;
-use crate::presence::{DELETION, Periods, VANISH};
+use crate::presence::{DELETION, VANISH};
 
 /// The most times of requests that one statement takes: their text is far under the 256 KiB of `max_query_size`. An event
 /// has more only when a stranger made keys that begin alike.
@@ -191,9 +192,10 @@ impl Query {
             // the job has read it, and the record has it no more, or without its tags
             Ok(None) if was => (Some(true), Err(MissingWord::NotMeasured)),
             Err(word) if was => (Some(true), Err(word)),
-            _ if !self.has_tags(kind, periods) => (None, Err(self.not_known(kind))),
-            Ok(None) => (Some(false), Ok(None)),
-            Err(word) => (None, Err(word)),
+            now => match periods.known(&self.kinds, kind, Of::Events).and(now) {
+                Ok(_) => (Some(false), Ok(None)),
+                Err(word) => (None, Err(word)),
+            },
         }
     }
 

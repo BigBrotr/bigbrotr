@@ -36,6 +36,7 @@ mod slice;
 mod so_far;
 pub mod stats;
 pub mod status;
+mod untagged;
 mod walk;
 mod windows;
 
@@ -338,6 +339,7 @@ impl Query {
                 matching_at_most: None,
                 searched_from,
                 skipped_kinds: self.skipped(f),
+                untagged_kinds: Vec::new(),
                 restricted_kinds: self.left_out(&f.kinds),
                 not_found: None,
                 restricted: None,
@@ -358,6 +360,7 @@ impl Query {
                 doc.missing = Missing(vec![("items".to_owned(), word)]);
                 return Ok(doc);
             }
+            doc.untagged_kinds = self.untagged(f, Rest::of(budget)).await?;
             let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
             let page = match fixed {
                 Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
@@ -385,7 +388,14 @@ impl Query {
                 doc.marks_to = (marked.to > 0).then(|| date(i32::from(marked.to)));
                 doc.missing = self.unknown_of(&page.items, marked);
             }
-            doc.items = Some(page.items);
+            let is_empty = after.is_none() && page.items.is_empty() && page.next.is_none();
+            match is_empty && !doc.untagged_kinds.is_empty() {
+                true => {
+                    let word = MissingWord::NotMeasured;
+                    doc.missing.0.push(("items".to_owned(), word));
+                }
+                false => doc.items = Some(page.items),
+            }
             doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
             Ok(self.give(doc))
         })
