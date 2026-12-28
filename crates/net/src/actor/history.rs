@@ -712,7 +712,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // next walk asks no more than that, with a reservation of its size, so it gets on.
                         Answer::Budget => {
                             let past = if events > 0 { self.past } else { 0 };
-                            self.measured(events.max(1), bytes.saturating_sub(past));
+                            let mut came = bytes.saturating_sub(past);
+                            if events < 2 {
+                                // The next page asks two, so its reservation holds the event that did not fit too.
+                                came = came.max(past);
+                            }
+                            self.measured(events.max(1), came);
                             self.came = Some(events);
                             walk.on_no_credit();
                         }
@@ -823,10 +828,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         measured.min(self.page_room()).max(least)
     }
 
-    /// The most that one page reserves for events above the start value: 1/16 of the pool, as `page_max` has it, but the
-    /// first page of a relay and any two messages fit in it.
+    /// The most that one page reserves for events above the start value: 1/20 of the pool, the first step of the credit
+    /// (docs/spec/flow.md#governor), as a part of the traffic quota can end within that step. The first page of a relay and
+    /// any two messages fit in it all the same.
     fn page_room(&self) -> usize {
-        let part = self.ctx.pool.size(PoolKind::History) / 16;
+        let part = self.ctx.pool.size(PoolKind::History) / 20;
         usize::try_from(part)
             .unwrap_or(usize::MAX)
             .max(PAGE_START.saturating_mul(EVENT_BYTES_START))

@@ -484,6 +484,10 @@ impl Walk {
             Mode::Split(split) => split.second.saturating_add(1),
             Mode::Check { .. } | Mode::End(_) => self.checked,
         };
+        // Only a page below a second in doubt can show that the relay cut it, and none goes out: the walk does not claim it.
+        let doubt = self.short.as_ref().filter(|s| self.in_doubt(s.count));
+        let doubt = doubt.and_then(|short| short.complete.as_ref());
+        let walked = doubt.map_or(walked, |(second, _)| walked.max(second.saturating_add(1)));
         if let Mode::Walk { until } = self.mode
             && (1..CUT_MIN).contains(&self.seen.len())
         {
@@ -621,13 +625,21 @@ impl Walk {
         self.begun |= acc.new > 0;
         let grows = full && self.page < self.most;
         self.still = grows && acc.new == 0;
+        // The full page before was of this second alone, and a larger one brought the same events.
+        let again = acc.new == 0 && self.full > 0 && acc.received >= self.full;
         if full && !grows && oldest == acc.newest {
             self.seen.clear();
             return self.saturated(oldest, &acc.kinds_at_oldest);
         }
         if grows {
-            self.page = self.page.saturating_mul(2).min(self.most);
-        } else if acc.new == 0 && self.full > 0 && acc.received >= self.full {
+            // From a smaller first page (`starts_at`) it comes to the usual one, and not past it.
+            let usual = if self.page < self.first {
+                self.first
+            } else {
+                self.most
+            };
+            self.page = self.page.saturating_mul(2).min(usual).min(self.most);
+        } else if again && self.full >= self.first.min(PAGE_START) {
             // Asked for more than the full page before, the relay gave the same events: it cut both there, in this
             // second.
             self.cuts(acc.received);
@@ -638,6 +650,8 @@ impl Walk {
             // page shows a cut.
             self.seen.clear();
             let count = acc.received;
+            // A page under the usual first one is full by its own size: that is a doubt, as two short pages are, and no cut.
+            let same = same || again;
             if same && until <= self.window.t_from && self.in_doubt(count) {
                 return self.split(until, &acc.kinds_at_oldest, count, Some(count));
             }

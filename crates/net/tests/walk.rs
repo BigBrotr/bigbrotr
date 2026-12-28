@@ -22,7 +22,8 @@ use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
 use bigbrotr_net::actor::{IdOutcome, Limits, LocalSet, Report};
 use bigbrotr_net::addr::Part;
 use bigbrotr_net::walk::{
-    CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_START, Step, Walk,
+    CHECK_EVERY, CheckResult, EVENT_BYTES_START, Fate, Filter, Gap, PAGE_MAX, PAGE_START, Step,
+    Walk,
 };
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
@@ -32,6 +33,7 @@ use common::actor::{
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
+use proptest::collection;
 use proptest::prelude::*;
 
 /// An id whose order among the events of one second is `n`.
@@ -169,6 +171,69 @@ proptest! {
         }
         for e in events.iter().filter(|e| asked(e, w, None)) {
             prop_assert!(ids.contains(&e.id), "lost {:?}", e);
+        }
+    }
+
+    /// Rules 2 and 7: whatever the relay cuts its answers at (20 events or more, unknown to the first walk), and wherever the
+    /// credit stops each walk, after some whole pages or in the middle of one, what the walks cover is read or named: every
+    /// event of a covered second came, or its second is a gap. A restart of collect loses where a walk stopped, at random.
+    #[test]
+    fn stopped_walks_claim_what_they_read(
+        events in relay_content(),
+        cut in 20..=600usize,
+        w in window(),
+        stops in collection::vec((0..5usize, proptest::option::of(0..600usize), any::<bool>()), 40),
+    ) {
+        let relay = FakeRelay::new(&events, cut);
+        let (mut left, mut ids, mut gaps) = (w, HashSet::new(), HashSet::new());
+        let (mut page, mut kept, mut came, mut seam) = (PAGE_START, None, None, None);
+        for (pages, half, restarts) in stops {
+            let mut walk = Walk::new(left, None, kept.unwrap_or(page));
+            if kept.is_none() {
+                walk = walk.up_to(PAGE_MAX);
+            }
+            walk = walk.starts_at(came.unwrap_or(usize::MAX));
+            if let Some(seam) = &seam {
+                walk = walk.goes_on(seam);
+            }
+            let mut whole = 0;
+            let end = loop {
+                match walk.next() {
+                    Step::Request(f) if whole >= pages => {
+                        if let Some(half) = half {
+                            let got = relay.answer(&f);
+                            let got = &got[..half.min(got.len().saturating_sub(1))];
+                            walk.on_page(got, false);
+                            came = Some(got.len());
+                        }
+                        walk.on_no_credit();
+                    }
+                    Step::Request(f) => {
+                        let got = relay.answer(&f);
+                        ids.extend(got.iter().map(|e| e.0));
+                        came = came.filter(|_| got.is_empty());
+                        walk.on_page(&got, true);
+                        whole += 1;
+                    }
+                    Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                    Step::Done(end) => break end,
+                }
+            };
+            gaps.extend(end.saturated.iter().map(|g| g.second));
+            for e in events.iter().filter(|e| end.window.contains(e.created_at)) {
+                prop_assert!(
+                    ids.contains(&e.id) || gaps.contains(&e.created_at),
+                    "{:?} covers {:?}, which did not come", end.window, e
+                );
+            }
+            if kept.is_none() {
+                (page, kept) = (end.page, end.cut);
+            }
+            left.t_to = end.window.t_from;
+            seam = end.seam.filter(|_| !restarts);
+            if left.is_empty() {
+                break;
+            }
         }
     }
 
@@ -4029,4 +4094,98 @@ async fn event_larger_than_a_part_of_the_quota() {
     let turns = &got[0];
     assert!(turns.iter().skip(1).all(|t| t.moved > 0), "{turns:?}");
     assert_eq!(turns.iter().map(|t| t.moved).sum::<u64>(), EVENTS);
+}
+
+/// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and its newest event has 10 kB and the one
+/// below it 100 kB. The first page brings one event and is cut at the other; the next walk asks two, and its reservation
+/// holds both, whatever the credit does meanwhile, so it gets below them. Source of truth: the corpus.
+#[tokio::test(start_paused = true)]
+async fn event_much_larger_than_the_one_before_it() {
+    const EVENTS: u64 = 20;
+    let sizes = |n| match EVENTS - n {
+        1 => 10_000,
+        2 => 100_000,
+        _ => 1_000,
+    };
+    let corpus: Vec<_> = (0..EVENTS)
+        .map(|n| fixtures::sized_at(sizes(n), SYNTHETIC_BASE + n))
+        .collect();
+    // Slow, so the credit is 0 before the second event comes.
+    let slow = Hostile::Slow {
+        bytes_per_s: 10_000,
+    };
+    let net = replay(config_replay(corpus, vec![slow])).await;
+    let mut run = spawn_kept(net.addr(0), 20, limits());
+    let mut left = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + EVENTS,
+    };
+    let mut ends = Vec::new();
+    for session in 101..109 {
+        run.pool.credit().set(POOL_BYTES);
+        run.actor
+            .history(left, Class::Paged, SessionId(session), None);
+        let end = loop {
+            match run.next().await {
+                Report::Copy { .. } => _ = run.pool.credit().set(0),
+                Report::Checkpoint { session, .. } => {
+                    run.actor.check(session, Vec::new());
+                }
+                Report::SessionEnd(end) => break end,
+                _ => {}
+            }
+        };
+        left.t_to = end.window.t_from;
+        ends.push(SYNTHETIC_BASE + EVENTS - left.t_to);
+        if left.is_empty() {
+            break;
+        }
+    }
+    assert!(ends[1] > 0, "the seconds covered after each walk: {ends:?}");
+    assert!(left.is_empty(), "{ends:?}");
+}
+
+/// Restricted: a part of the quota that is used within the first step of the credit, 5% of the smallest history cap of
+/// 60 MB (docs/spec/flow.md#governor), with a relay whose events have 8 kB: what a page of it reserves fits in that step, so
+/// each part covers more. Source of truth: the corpus, one event a second.
+#[tokio::test(start_paused = true)]
+async fn the_first_credit_holds_a_page_of_large_events() {
+    const CAP: u64 = 60_000_000;
+    const EVENTS: u64 = 1_500;
+    let net = replay(config_replay(events_of(8_000, EVENTS), Vec::new())).await;
+    let pool = Pool::new(POOL_BYTES, CAP, POOL_BYTES);
+    let mut run = spawn_in(net.addr(0), pool.clone(), limits());
+    let mut left = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + EVENTS,
+    };
+    let mut moved = Vec::new();
+    for session in 101..106 {
+        let mut held = Vec::new();
+        pool.credit().set(CAP / 20);
+        run.actor
+            .history(left, Class::Paged, SessionId(session), None);
+        // The next tick of the governor finds the part used.
+        let tick = tokio::time::sleep(Duration::from_secs(10));
+        tokio::pin!(tick);
+        let end = loop {
+            tokio::select! {
+                report = run.next() => match report {
+                    Report::Copy { permit, .. } => held.push(permit),
+                    Report::Checkpoint { session, .. } => {
+                        run.actor.check(session, Vec::new());
+                    }
+                    Report::SessionEnd(end) => break end,
+                    _ => {}
+                },
+                () = &mut tick, if pool.credit().get() > 0 => {
+                    pool.credit().set(0);
+                }
+            }
+        };
+        moved.push(left.t_to - end.window.t_from);
+        left.t_to = end.window.t_from;
+        drop(held);
+    }
+    assert!(moved[1..].iter().all(|s| *s > 0), "{moved:?}");
 }
