@@ -31,6 +31,7 @@ use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Stor
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::Look;
@@ -61,9 +62,9 @@ const LISTED: usize = 20_000;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
-/// The key ranges of one run in a read of `events`: neighbours in the key of the table. The engine holds each range
-/// against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the time of
-/// five runs (docs/spec/api.md#arrival, "Cost").
+/// The most key ranges of one run in a read of `events`: neighbours in the key of the table, in one month (`by_month`).
+/// The engine holds each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more
+/// than twice the time of five runs (docs/spec/api.md#arrival, "Cost").
 const RUN: usize = 100;
 /// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
 const KEY: &str = "kind, pubkey, created_at, id";
@@ -287,6 +288,14 @@ struct Loc {
     pk: String,
     /// A prefix of the id, lower-case hex.
     idp: String,
+}
+
+impl Loc {
+    /// Where its body is in `events`: the partition, then the key.
+    fn place(&self) -> (Partition, u16, &str, u64) {
+        let month = Partition::of(self.created_at);
+        (month, self.kind, &self.pk, self.created_at)
+    }
 }
 
 /// A sighting of the relay of a filter: the key of its body.
@@ -2109,9 +2118,17 @@ fn standing_of(runs: impl Iterator<Item = String>) -> String {
     )
 }
 
+/// The runs of `rows`, which are in the order of their months: up to `run` neighbours each, of one partition of `events`.
+/// The engine holds every row of a run against every part with the time of one of them, so a run over many months costs
+/// each of its rows in the parts of all of them.
+fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> impl Iterator<Item = &[T]> {
+    rows.chunk_by(move |a, b| Partition::of(at(a)) == Partition::of(at(b)))
+        .flat_map(move |month| month.chunks(run))
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
-/// condition of its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run` neighbours in one month.
+/// `words`: the condition of its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
@@ -2163,11 +2180,11 @@ fn body_reads<T: Item>(
     };
     let read = |chunk: &[Loc]| {
         let mut chunk: Vec<&Loc> = chunk.iter().collect();
-        chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
+        chunk.sort_by(|a, b| a.place().cmp(&b.place()));
         format!(
             "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
             T::COLUMNS,
-            standing_of(chunk.chunks(run).map(rows)),
+            standing_of(by_month(&chunk, run, |l| l.created_at).map(rows)),
             exact(f, page)
         )
     };
