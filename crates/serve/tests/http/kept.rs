@@ -152,10 +152,7 @@ async fn history_is_read_once_a_tick() {
     let targets = [
         ("/v1/coverage?limit=1", "/items/0/history"),
         ("/v1/relays/wss/r1.example", "/collection/history"),
-        (
-            "/v1/relays?relay=wss://r1.example",
-            "/items/0/collection/history",
-        ),
+        ("/v1/relays?relay=wss://r1.example", "/items/0/history"),
     ];
     let mark = "SELECT 'the next tick'";
     // a tick later than now does not grow old while the test runs
@@ -169,7 +166,9 @@ async fn history_is_read_once_a_tick() {
         db.clickhouse().query(mark).execute().await.unwrap();
         for (target, at) in [targets, targets].concat() {
             let doc = document(addr, target).await;
-            let history = doc.pointer(at).unwrap();
+            let Some(history) = doc.pointer(at) else {
+                panic!("{target} has no {at}: {doc}");
+            };
             let state = if stopped { "stopped" } else { "asking" };
             assert_eq!(
                 (&history["state"], &history["state_ms"]),
