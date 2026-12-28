@@ -15,18 +15,21 @@ mod schema;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{DOCUMENTS, EventRelay, Presence, PresenceWord, RelaySighting, Sought};
+use bigbrotr_core::doc::{
+    DOCUMENTS, EventRelay, Missing, MissingWord, Presence, PresenceWord, RelaySighting, Sought,
+};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url;
+use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_query::{Budget, EventRelayFilter, Query};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use common::whole::Whole as _;
-use common::{ANSWER, done, query, run, too_broad};
-use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of, instant};
+use common::{ANSWER, done, query, query_storing, run, too_broad};
+use fixture::{Ev, HOUR, Mv, Rec, Sg, Ss, database, hex_of, instant};
 
 /// The two insert days of the record: 2026-12-09 and the day after.
 const D: u16 = 20_796;
@@ -571,6 +574,91 @@ async fn counts_add_up() {
         unknown += summary.counts.unknown;
     }
     assert!(unknown > 0);
+}
+
+// Property: where a relay removed an event and a request that is not known here can be the cause, `deleted` is null with
+// the word of its kind, in the event document and in the page of its relays, and the relay stays in `unexplained`. A
+// removal with a cause that goes before (a newer version) and an event that no relay removed keep their 0, and so does
+// each event while every request is known. Source of truth: the record below by hand, docs/spec/statistics.md#not-known
+// and #removal-causes.
+#[tokio::test]
+async fn a_removal_with_no_known_request() {
+    let db = database().await;
+    let event = |n, kind, day| Ev::new(&hex_of(1, n), &hex_of(2, 1), kind, MARCH + day * DAY_S);
+    let mut rec = Rec {
+        relays: vec![(1, "wss://r1.example".to_owned())],
+        // gone with no cause, replaced and then gone, the version after it, never gone
+        events: vec![
+            event(1, 1, 1),
+            event(2, 0, 2),
+            event(3, 0, 3),
+            event(4, 1, 4),
+        ],
+        checks: vec![(1, at(1))],
+        ..Rec::default()
+    };
+    rec.sightings = rec
+        .events
+        .iter()
+        .map(|e| Sg::of(e, 1, "live", at(2)))
+        .collect();
+    let gone = rec.events[..2].iter().map(|e| Mv {
+        id: e.id.clone(),
+        created_at: e.created_at,
+        relay: 1,
+        at: at(5),
+        state: "gone",
+        session: 9,
+    });
+    rec.moves = gone.collect();
+    rec.write(&db).await;
+    let winner = "INSERT INTO current SELECT kind, pubkey, '', max((created_at, bitNot(id))), 2 FROM events \
+                  WHERE kind = 0 GROUP BY ALL";
+    run(&db, winner).await;
+
+    let why = |missing: &Missing| {
+        let mut words = missing.0.iter();
+        let of = words.find(|(path, _)| path == "presence.gone_by_cause.deleted");
+        of.map(|(_, word)| *word)
+    };
+    let levels = |kind, level| KindPolicy::new(&[(Selector::Kind(Kind(kind)), level)], Level::Full);
+    for (kinds, word) in [
+        (KindPolicy::all(Level::Full), None),
+        (
+            levels(5, Level::Skip).unwrap(),
+            Some(MissingWord::NotCollected),
+        ),
+        (
+            levels(62, Level::Meta).unwrap(),
+            Some(MissingWord::NotMeasured),
+        ),
+    ] {
+        let q = query_storing(&db, kinds).await;
+        for (e, (gone, superseded, unexplained)) in
+            rec.events
+                .iter()
+                .zip([(1, 0, 1), (1, 1, 0), (0, 0, 0), (0, 0, 0)])
+        {
+            let id = event_id(&e.id);
+            let word = word.filter(|_| unexplained > 0);
+            let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
+            let counts = doc.presence.unwrap().counts;
+            let by = &counts.gone_by_cause;
+            assert_eq!(
+                (counts.gone, by.superseded, by.unexplained, by.deleted),
+                (gone, superseded, unexplained, word.is_none().then_some(0)),
+                "{} {word:?}",
+                e.id
+            );
+            assert_eq!(why(&doc.missing), word);
+            let all = EventRelayFilter::default();
+            let page = q
+                .relays_of(&id, None, &all, 10, None, ANSWER)
+                .await
+                .unwrap();
+            assert_eq!((why(&page.missing), page.presence), (word, Some(counts)));
+        }
+    }
 }
 
 /// One row of `bb.presence_of`: the relay, its word, reason, `absent_as_of` in ms and proof.

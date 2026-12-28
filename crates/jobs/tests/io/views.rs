@@ -935,7 +935,9 @@ async fn v05_on_duckdb() {
     rig.ch(&format!(
         "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
          (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3, [(4, 4), (20000, 29999)]), \
-         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, [])",
+         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, []), \
+         (2, {a}, 15, 'anon', {NOV}, {NOV} + 9, 4, [(0, 6), (8, 65535)]), \
+         (2, {a}, 16, 'anon', {NOV}, {NOV} + 9, 5, [(1, 65535)]), (2, {a}, 17, 'anon', {NOV}, {NOV} + 9, 6, [(0, 65534)])",
         ms(NEXT + DAY),
         a = ms(NEXT)
     ))
@@ -955,16 +957,29 @@ async fn v05_on_duckdb() {
         change(&post, B, "2026-12-10 00:00:00", "gone", 13),
         change(&old, A, "2026-12-10 00:00:00", "gone", 11),
     ];
+    let of_kind = |session: u64, n: u64, kind: u16, skipped: &str| {
+        let to = NOV + 9;
+        format!("{B} anon 2026-12-10 00:00:00.250 {session} {NOV} {to} {n} {kind} {skipped}")
+    };
     let horizons = [
         format!(
-            "{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3 [(4,4),(20000,29999)]",
+            "{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3 \\N [(4,4),(20000,29999)]",
             NOV + 9
         ),
-        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0 []", NOV - 9),
+        format!(
+            "{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0 \\N []",
+            NOV - 9
+        ),
+        of_kind(15, 4, 7, "[(0,6),(8,65535)]"),
+        of_kind(16, 5, 0, "[(1,65535)]"),
+        of_kind(17, 6, u16::MAX, "[(0,65534)]"),
     ];
     let late = [
         change(&note, B, "2026-12-11 00:00:00", "gone", 14),
-        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0 []", NOV + 9),
+        format!(
+            "{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0 \\N []",
+            NOV + 9
+        ),
     ];
     let views = [
         ("transition", &transitions[..], &late[0]),
@@ -993,7 +1008,7 @@ async fn v05_on_duckdb() {
     let columns = [
         format!("id, created_at, relay, change, {at}, session"),
         format!(
-            "relay, access, {at}, session, t_from, t_min, gone_events, \
+            "relay, access, {at}, session, t_from, t_min, gone_events, coalesce(CAST(kind AS VARCHAR), '\\N'), \
              concat('[', array_to_string(list_transform(kinds_skipped, \
                                                         lambda r: concat('(', r.first, ',', r.last, ')')), ','), ']')"
         ),
@@ -1010,7 +1025,9 @@ async fn v05_on_duckdb() {
     assert_eq!(of(&folder, 0), sorted(transitions.to_vec()));
     assert_eq!(of(&folder, 1), sorted(horizons.to_vec()));
     assert_eq!(of(&part, 0), sorted(transitions[..2].to_vec()));
-    assert_eq!(of(&part, 1), sorted(horizons[..1].to_vec()));
+    // the second one ends where the month starts
+    let meet = [&horizons[..1], &horizons[2..]].concat();
+    assert_eq!(of(&part, 1), sorted(meet));
     assert_eq!(
         duckdb(
             &folder,

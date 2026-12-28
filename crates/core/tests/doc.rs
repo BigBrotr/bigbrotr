@@ -1126,15 +1126,15 @@ fn counts() -> PresenceCounts {
         served: 4,
         announced: 1,
         absent: 3,
-        gone: Some(1),
+        gone: 1,
         unknown: 2,
-        gone_by_cause: Some(GoneByCause {
+        gone_by_cause: GoneByCause {
             retention: 0,
             superseded: 0,
-            deleted: 0,
+            deleted: Some(0),
             expired: 0,
             unexplained: 1,
-        }),
+        },
         unknown_by_reason: UnknownByReason {
             not_asked: 1,
             refused: 1,
@@ -1176,22 +1176,20 @@ fn presence_counts_add_up() {
         })
     ));
     let mut causes = counts();
-    causes.gone = Some(2);
+    causes.gone = 2;
     assert!(matches!(
-        Presence::try_from(causes),
+        Presence::try_from(causes.clone()),
         Err(CountError::Sum {
             parts: "gone_by_cause",
             total: "gone",
             ..
         })
     ));
-    let mut one_null = counts();
-    one_null.gone_by_cause = None;
-    assert_eq!(Presence::try_from(one_null), Err(CountError::OneNull));
-    let mut both_null = counts();
-    both_null.gone = None;
-    both_null.gone_by_cause = None;
-    assert!(Presence::try_from(both_null).is_ok());
+    // with no number of `deleted`, the other causes may leave some relays to it, and never more than there are
+    causes.gone_by_cause.deleted = None;
+    assert!(Presence::try_from(causes.clone()).is_ok());
+    causes.gone = 0;
+    assert!(Presence::try_from(causes).is_err());
     // A sum past u64 never equals the total.
     let mut huge = counts();
     huge.served = u64::MAX;
@@ -1231,7 +1229,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 9] = [
+    let cases: [(&str, &[&str]); 8] = [
         (
             "status",
             &[
@@ -1244,8 +1242,13 @@ fn value_without_source_is_null() {
                 "/schema/postgres",
                 "/seen",
                 "/traffic/month_bytes",
+                "/roles/collect/history/received_events",
+                "/roles/collect/history/received_bytes",
+                "/roles/collect/history/reached",
+                "/roles/collect/history/held_by",
                 "/roles/collect/history/days_left",
                 "/roles/collect/history/end",
+                "/roles/collect/history/present",
                 "/roles/collect/governor/credit_share",
                 "/roles/collect/governor/parts_max",
                 "/roles/collect/governor/merge_pool_share",
@@ -1271,13 +1274,7 @@ fn value_without_source_is_null() {
                 "/marks/expired",
                 "/marks/vanish_requested",
                 "/references",
-                "/presence/gone",
-                "/presence/gone_by_cause",
             ],
-        ),
-        (
-            "event_relays",
-            &["/presence/gone", "/presence/gone_by_cause"],
         ),
         (
             "relays",
@@ -3723,7 +3720,7 @@ fn gone(rest: u32, unexplained: u32) -> GoneByCause {
     GoneByCause {
         retention: n,
         superseded: n,
-        deleted: n,
+        deleted: Some(n),
         expired: n,
         unexplained: u64::from(unexplained),
     }

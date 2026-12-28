@@ -11,6 +11,7 @@
 //! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
 //! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
+mod causes;
 mod deletion;
 mod denominators;
 mod history;
@@ -32,7 +33,7 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
 pub use denominators::{Count, Denominators, denominators, weighed};
-pub use history::{Closed, Coverage, History, Refused};
+pub use history::{Closed, Coverage, History, Pace, Received, Refused};
 pub(crate) use history::{Note, Row};
 pub use window::{CoverageAt, Covered};
 
@@ -78,16 +79,6 @@ pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('In
 /// bind, is none of them, and no kind with versions is (`Kind::has_versions`).
 const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN 10000 AND 19999 \
      AND kind NOT BETWEEN 30000 AND 39999";
-
-/// The closed history sessions of one relay in one month: the sums of their `found`, `bytes` and `pages`, and their
-/// number (docs/spec/data.md#sessions). A sum stops at `u64::MAX`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HistorySum {
-    pub found: u64,
-    pub bytes: u64,
-    pub pages: u64,
-    pub sessions: u64,
-}
 
 /// One id of `sightings`.
 #[derive(clickhouse::Row, Deserialize)]
@@ -396,9 +387,10 @@ impl Store {
         Ok(out)
     }
 
-    /// The NIP-77 sessions that ended `ok` at or after `since` and compared the set of their relay down to one of
-    /// `bottoms`, the first seconds that history asks of the months, or below it: an audit or a session of history. Per
-    /// relay and bottom the start of the newest, in Unix seconds.
+    /// The passes over the months of `bottoms`, the first seconds that history asks of each, by the audits and the
+    /// NIP-77 sessions of history that ended at or after `since` (docs/spec/collect.md#audit-schedule): one that ended
+    /// `ok` and compared the set of its relay down to that second or below it, or that the relay refused and that asked
+    /// that month alone. Per relay and bottom the start of the newest, in Unix seconds.
     pub async fn compared_since(
         &self,
         since: SystemTime,
@@ -407,11 +399,17 @@ impl Store {
         let rows: Vec<(u32, u64, u32)> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, CAST(? AS Array(UInt64)))) AS bottom, \
+                "WITH CAST(? AS Array(UInt64)) AS bottoms, {ASKED} AS asked, \
+                   arrayMax(arrayFilter(b -> b <= asked.1, bottoms)) AS first, \
+                   arrayMax(arrayFilter(b -> b < asked.2, bottoms)) AS last \
+                 SELECT relay, \
+                   arrayJoin(arrayFilter(b -> if(status = 'ok', t_from <= b AND b < t_to, b = first AND b = last), bottoms)) \
+                     AS bottom, \
                    toUnixTimestamp(max(started)) \
                  FROM sessions FINAL \
-                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
-                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) AND NOT {PRESENT} AND NOT {SYNC} \
+                 WHERE method = 'neg' AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
+                   AND NOT {PRESENT} AND NOT {SYNC} \
+                   AND (status = 'ok' AND t_from < t_to OR status IN ('refused_age', 'refused_auth', 'refused_size')) \
                  GROUP BY relay, bottom"
             ))
             .bind(bottoms)
@@ -546,49 +544,5 @@ impl Store {
             ))
         };
         Ok(rows.into_iter().filter_map(row).collect())
-    }
-
-    /// Per relay and month, the sums of `found`, `bytes` and `pages` of its closed history sessions and their number:
-    /// what history has received (docs/spec/data.md#sessions). No revisit counts: it asks again what live or history
-    /// brought. A month is the partition of rule 2 of
-    /// docs/spec/collect.md#scheduler, as `events` names it: 0 before 2020, 1 from 2040, else `YYYYMM` of the UTC
-    /// month. A session counts in the month of `t_to − 1`, the top second that it asked, also when it covered nothing:
-    /// its final row then sets `t_from = t_to`. So a range of several months counts in its newest one, and its answer was
-    /// one page or one list (docs/spec/collect.md#ranges).
-    /// `FINAL`: an open row and its final row count once. One statement over all of `sessions`, as `covered`.
-    pub async fn history_sums(
-        &self,
-    ) -> Result<BTreeMap<RelayId, BTreeMap<u32, HistorySum>>, Error> {
-        type Raw = (u32, u32, u64, u64, u64, u64);
-        // The sums have no alias: with `sum(found) AS found`, the `found` in it would name the alias.
-        let rows: Vec<Raw> = self
-            .clickhouse()
-            .query(&format!(
-                "WITH if(t_to = 0, 0, t_to - 1) AS top \
-                 SELECT relay, toUInt32(multiIf(top < 1577836800, 0, top >= 2208988800, 1, \
-                     toYYYYMM(toDateTime(least(top, 4294967295), 'UTC')))) AS month, \
-                   toUInt64(least(sum(toUInt128(found)), toUInt128(18446744073709551615))), \
-                   toUInt64(least(sum(toUInt128(bytes)), toUInt128(18446744073709551615))), \
-                   toUInt64(least(sum(toUInt128(pages)), toUInt128(18446744073709551615))), \
-                   count() \
-                 FROM sessions FINAL WHERE {HISTORY} AND NOT {REVISIT} AND status != 'open' \
-                 GROUP BY relay, month ORDER BY relay, month"
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the history sums"))?;
-        let mut out: BTreeMap<RelayId, BTreeMap<u32, HistorySum>> = BTreeMap::new();
-        for (relay, month, found, bytes, pages, sessions) in rows {
-            out.entry(RelayId(relay)).or_default().insert(
-                month,
-                HistorySum {
-                    found,
-                    bytes,
-                    pages,
-                    sessions,
-                },
-            );
-        }
-        Ok(out)
     }
 }

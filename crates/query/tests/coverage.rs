@@ -130,7 +130,7 @@ async fn refused(q: &Query, by: By, f: CoverageFilter) -> Vec<String> {
 #[tokio::test]
 async fn document_words() {
     let db = database().await;
-    relays(&db, 15).await;
+    relays(&db, 16).await;
     run(
         &db,
         "INSERT INTO relay_canon VALUES (11, 1, 1, now64(3), 'alias-test')",
@@ -148,19 +148,19 @@ async fn document_words() {
     let doc = page(&q, By::Month, &CoverageFilter::default(), 10, None).await;
     assert_eq!((months(&doc), doc.complete_to), (vec![], None));
 
-    // the relays 1 to 11 and 13 have a session of December, 10 only a try of collect; 14 was read in November only; the
-    // census alone knows 12
-    for relay in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13] {
+    // the relays 1 to 11, 13 and 15 have a session of December, 10 only a try of collect; 14 was read in November only;
+    // the census alone knows 12
+    for relay in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 15] {
         let method = if relay == 8 { "live" } else { "req" };
         session(&db, relay, relay, method, "ok", DECEMBER + 4).await;
     }
     session(&db, 14, 14, "live", "ok", NOVEMBER + 14).await;
-    // no request went to 15: the row of a month that a restore lost
+    // no request went to 16: the row of a month that a restore lost
     run(
         &db,
         &format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-             VALUES (15, 15, 'anon', 'req', '{{\"since\":0,\"lost\":true}}', 0, 0, {at}, {at}, 'ok')",
+             VALUES (16, 16, 'anon', 'req', '{{\"since\":0,\"lost\":true}}', 0, 0, {at}, {at}, 'ok')",
             at = start(4)
         ),
     )
@@ -183,10 +183,12 @@ async fn document_words() {
         (1, "req", whole, "'ok': 3"),
         (2, "req", whole, "'ok': 1"),
         (2, "neg", 0, "'refused_auth': 1"),
-        // covered, but less; whole, by a relay that is younger than the month, or that keeps less, or without a kind
+        // covered, but less; whole, by a relay that is younger than the month, or that keeps less, of all kinds or of
+        // the kind 1; without a kind: 13
         (3, "req", whole / 2, "'interrupted': 1, 'refused_age': 1"),
         (4, "req", whole, "'ok': 1"),
         (5, "req", whole, "'ok': 1"),
+        (15, "req", whole, "'ok': 1"),
         // refused comes before paused
         (6, "req", 0, "'refused': 1, 'refused_size': 2"),
         (7, "req", 0, "'refused': 1, 'interrupted': 1"),
@@ -206,9 +208,10 @@ async fn document_words() {
     run(
         &db,
         &format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (5, {}, 1, 'anon', 0, {}, 1)",
-            start(1),
-            (NOVEMBER + 10) * DAY
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+             (5, {at}, 1, 'anon', 0, {to}, 1, []), (15, {at}, 1, 'anon', 0, {to}, 1, [(0, 0), (2, 65535)])",
+            at = start(1),
+            to = (NOVEMBER + 10) * DAY
         ),
     )
     .await;
@@ -218,7 +221,8 @@ async fn document_words() {
         (2, OCTOBER, 20),
         (3, OCTOBER, 10),
         (4, DECEMBER, 1),
-        (5, OCTOBER, 5),
+        (5, OCTOBER, 3),
+        (15, OCTOBER, 2),
         (13, OCTOBER, 5),
     ] {
         run(
@@ -248,9 +252,9 @@ async fn document_words() {
 
     let november = MonthRelayCounts {
         month: "2026-11".to_owned(),
-        relays_collected: 12,
+        relays_collected: 13,
         relays_covered: 2,
-        partial: 4,
+        partial: 5,
         refused: 1,
         paused: 1,
         not_asked: 4,
@@ -271,8 +275,8 @@ async fn document_words() {
         low_coverage: true,
         events,
     };
-    let december = unasked("2026-12", 11, Some(0.0), 2);
-    let october = unasked("2026-10", 12, None, 0);
+    let december = unasked("2026-12", 12, Some(0.0), 2);
+    let october = unasked("2026-10", 13, None, 0);
     let all = CoverageFilter::default();
     let doc = page(&q, By::Month, &all, 10, None).await;
     let want = [&december, &november, &october].map(Clone::clone);

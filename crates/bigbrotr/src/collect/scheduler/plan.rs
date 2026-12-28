@@ -166,12 +166,15 @@ impl Inputs {
 /// (#present-state). `None`: the relay is done.
 pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     let every = gaps(&asks(relay, inputs), &relay.covered).pop();
-    every.or_else(|| {
-        let of_present = present(relay, inputs);
-        let mut covered = relay.covered.clone();
-        covered.extend(&relay.present);
-        gaps(of_present.as_slice(), &covered).pop()
-    })
+    every.or_else(|| present_left(relay, inputs))
+}
+
+/// The newest stretch left of the range of the present state, whole.
+fn present_left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    let range = present(relay, inputs);
+    let mut covered = relay.covered.clone();
+    covered.extend(&relay.present);
+    gaps(range.as_slice(), &covered).pop()
 }
 
 /// The months of `created_at` that history asks for every kind, and those of them with no second left to ask. Each relay
@@ -189,10 +192,23 @@ impl std::ops::AddAssign for Months {
     }
 }
 
-/// The months of `relay`, by the same rule as `left` but for those of the present state.
-pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
-    let asks = asks(relay, inputs);
-    // Two windows, sorted and apart, can have one month in common: the last of the one, the first of the other.
+/// How far a relay is in its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Far {
+    pub(crate) months: Months,
+    /// The top of the newest seconds left to ask; 0 with none.
+    pub(crate) top: u64,
+    /// None is left, and the relay still gives the present state of people from below.
+    pub(crate) present: bool,
+}
+
+/// How far `relay` is, for all that `status` says of it: the months, the day reached and the days left
+/// (docs/spec/flow.md#history-progress). It counts the range of every kind alone. The recovery windows are no measure of
+/// history: they are above it, and after a restart each live relay has one. The range of the present state is below it.
+pub(crate) fn how_far(relay: &Relay, inputs: &Inputs) -> Far {
+    let range = merged(range(relay, inputs).into_iter());
+    let gaps = gaps(&range, &relay.covered);
+    // Two gaps, sorted and apart, can have one month in common: the last of the one, the first of the other.
     let count = |windows: &[Window]| {
         let all: u32 = windows.iter().map(|w| w.month_count()).sum();
         let shared = windows.windows(2).filter(|pair| {
@@ -204,35 +220,46 @@ pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
         });
         all - shared.map(|_| 1).sum::<u32>()
     };
-    let (all, open) = (count(&asks), count(&gaps(&asks, &relay.covered)));
-    Months {
-        all,
-        done: all - open,
+    let all = count(&range);
+    Far {
+        months: Months {
+            all,
+            done: all - count(&gaps),
+        },
+        top: gaps.last().map_or(0, |w| w.t_to),
+        present: gaps.is_empty() && present_left(relay, inputs).is_some(),
     }
 }
 
 /// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps
-/// or touches as one. The range goes from `top`, the start of its first history session, down to `since` or to where the
-/// relay stops history (`stop`); a recovery window is clipped to the same bottom and to the clock, and on a NIP-77 relay
-/// it waits until its end is settled (`newest`): asked up to there, the rest would be one more session at each step.
-/// Nothing is asked of a relay that walks no history (`Relay::walks_history`).
+/// or touches as one. A recovery window is clipped to the bottom of the range and to the clock, and on a NIP-77 relay it
+/// waits until its end is settled (`newest`): asked up to there, the rest would be one more session at each step.
 fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
-    if !relay.walks_history {
+    let Some(range) = range(relay, inputs) else {
         return Vec::new();
-    }
-    let bottom = inputs.since.max(stop(relay));
-    let newest = newest(relay.class, inputs.clock);
-    let range = Window {
-        t_from: bottom,
-        // Never above the clock.
-        t_to: relay.top.map_or(newest, |t| t.min(newest)),
     };
+    let newest = newest(relay.class, inputs.clock);
     let settled = |w: &&Window| relay.class != Class::Nip77 || w.t_to <= newest;
     let recovered = relay.recovered.iter().filter(settled).map(|w| Window {
-        t_from: w.t_from.max(bottom),
+        t_from: w.t_from.max(range.t_from),
         t_to: w.t_to.min(newest),
     });
     merged(std::iter::once(range).chain(recovered))
+}
+
+/// The range of `relay` for every kind, from `top`, the start of its first history session, down to `since` or to where
+/// the relay stops history (`stop`); empty when these are above `top`. `None`: the relay walks no history
+/// (`Relay::walks_history`).
+fn range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    if !relay.walks_history {
+        return None;
+    }
+    let newest = newest(relay.class, inputs.clock);
+    Some(Window {
+        t_from: inputs.since.max(stop(relay)),
+        // Never above the clock.
+        t_to: relay.top.map_or(newest, |t| t.min(newest)),
+    })
 }
 
 /// The second below which history asks `relay` nothing, whatever the kind: its depth limit, and the highest top of a
@@ -354,7 +381,7 @@ mod tests {
 
     use super::super::range::{End, Range, Ranges};
     use super::{
-        Inputs, Months, Part, Refused, Relay, Start, Ways, left, months, next, walked_by_reference,
+        Inputs, Months, Part, Refused, Relay, Start, Ways, how_far, left, next, walked_by_reference,
     };
 
     const DAY: u64 = 86_400;
@@ -945,7 +972,8 @@ mod tests {
     // Property: below `since` history asks the present state of people alone, from `since` to the bottom of the relay, once
     // the rest is covered, and each month once; a policy that keeps none of its kinds asks nothing there. A session of the
     // present state covers no second for the other kinds: when `since` moves back over it, the month is asked again, for
-    // every kind. What a session of every kind covered is not asked again. The months of history count none of it. Source
+    // every kind. What a session of every kind covered is not asked again. The months of history count none of it, and a
+    // relay whose months are done is known to give it still, until it is done too. Source
     // of truth: docs/spec/collect.md#present-state, windows by hand.
     #[test]
     fn present_state_is_asked_below_since() {
@@ -977,11 +1005,19 @@ mod tests {
         assert_eq!(of(&input), [(w(NOV + 10 * DAY, DEC), true)]);
         input.relays[0].present = vec![w(NOV + 10 * DAY, DEC)];
         assert_eq!(of(&input), [(w(OCT, NOV), true)]);
-        assert_eq!(months(&input.relays[0], &input), Months { all: 1, done: 1 });
+        let far = |input: &Inputs| {
+            let far = how_far(&input.relays[0], input);
+            (far.months, far.top, far.present)
+        };
+        let done = Months { all: 1, done: 1 };
+        assert_eq!(far(&input), (done, 0, true));
+        assert_eq!(far(&kept_none), (done, 0, false));
         input.relays[0].present.push(w(SEP, NOV));
         assert_eq!(of(&input), []);
+        assert_eq!(far(&input), (done, 0, false));
         input.since = OCT;
         assert_eq!(of(&input), [(w(NOV + 10 * DAY, DEC), false)]);
+        assert!(!far(&input).2, "the range of every kind has seconds left");
     }
 
     // Property: hostile inputs end in a step that keeps every rule: reversed and overlapping covered windows, a top
@@ -1252,7 +1288,7 @@ mod tests {
     // comes in one page or one list: 1, 2, 4, 8, 16, 32 and 22 of its 84 months and the partition before 2020. When no
     // answer does, it gets 85, one a month. With two full months, the 21st and the 51st, it is done in 16: a range ends
     // at a full month, and the next one is one month. Each time the union of what it asked is `[0, clock)`, and
-    // `months` goes from none done to all. Source of truth: docs/spec/collect.md#ranges and #scheduler rule 2 ("85
+    // `how_far` goes from no month done to all. Source of truth: docs/spec/collect.md#ranges and #scheduler rule 2 ("85
     // months at 2026-12, not 684"); the counts by hand: 7 years of 12 months and partition 0.
     #[test]
     fn to_the_bottom() {
@@ -1284,7 +1320,7 @@ mod tests {
 
         let mut r = fresh.relays[0].clone();
         r.top = Some(NOW);
-        let done = |r: &Relay| months(r, &fresh);
+        let done = |r: &Relay| how_far(r, &fresh).months;
         assert_eq!(done(&r), Months { all: 85, done: 0 });
         // A month that is covered to its half is not done.
         r.covered = vec![w(NOV + DAY, NOW)];

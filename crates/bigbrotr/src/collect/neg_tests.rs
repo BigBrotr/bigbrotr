@@ -306,7 +306,8 @@ impl<'a> Harness<'a> {
                         .copied()
                         .collect();
                     let ids = samples::elsewhere(&missing, stretch, 1480);
-                    handle.check(session, ids.iter().map(|k| k.id).collect());
+                    let ids = ids.iter().take(samples::SAMPLE).map(|k| k.id);
+                    handle.check(session, ids.collect());
                 }
                 Report::SessionEnd(e) if e.session == session => break e,
                 other => self.flow.pass(other).await,

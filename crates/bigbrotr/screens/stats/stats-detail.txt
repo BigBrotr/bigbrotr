@@ -7,8 +7,9 @@ events         How many events were published?      56,204,118  +7.7 %
 replication    How many notes are on one relay?         46.6 %  -3.0 %
   Published events by kind and by the month that their author wrote in them, by
   the number of relays on which this installation saw each one at any time;
-  counted by content group, by the number of distinct content groups of these
-  relays.
+  counted at the last audit, by the number of these relays less those where an
+  audit found it gone; counted by content group, by the number of distinct
+  content groups of these relays.
 authors        How many keys published?                431,877  +4.8 %
   Authors with a published event in a day, week or month, by the date that they
   wrote in it, among the authors that this installation stored; a key with only
