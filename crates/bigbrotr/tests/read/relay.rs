@@ -948,19 +948,40 @@ async fn list_all_pages() {
         assert!(row.starts_with(&format!("{url}\tactive\t")), "{row}");
     }
     let args = [&list[..], &["--all"]].concat();
-    let (code, shown) = terminal::run(&args, "", |c| {
-        c.envs(env.iter().map(|(k, v)| (*k, v)));
-    });
-    assert_eq!(code, Some(0), "{shown}");
+    let on_a_terminal = |args: &[&str]| {
+        let (code, shown) = terminal::run(args, "", |c| {
+            c.envs(env.iter().map(|(k, v)| (*k, v)));
+        });
+        assert_eq!(code, Some(0), "{shown}");
+        shown
+    };
+    let shown = on_a_terminal(&args);
     let lines: Vec<&str> = shown.lines().collect();
-    // The header, the rows, and the four lines of the footer.
-    assert_eq!(lines.len(), 255, "{shown}");
+    // The header, the rows, and the footer: no relay waits, refuses, is a candidate or an alias.
+    assert_eq!(lines.len(), 253, "{shown}");
     assert!(lines[0].starts_with("RELAY "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")
             && lines[250].starts_with("wss://r250.example ")
     );
-    assert!(lines[251].starts_with("250 matching"), "{shown}");
+    assert_eq!(
+        lines[251..],
+        ["250 matching", "collected 250 · known 250"],
+        "{shown}"
+    );
+    // With `-v` the counts of 0 and the addresses too: no check of these relays has ended.
+    let shown = on_a_terminal(&[&args[..], &["-v"]].concat());
+    let lines: Vec<&str> = shown.lines().collect();
+    assert_eq!(
+        lines[lines.len() - 4..],
+        [
+            "250 matching",
+            "collected 250 on addresses that are not checked yet · known 250",
+            "wait (rate limit) 0 · refuse this installation 0",
+            "candidates 0 (--candidates) · aliases 0 (--scope known --state alias)"
+        ],
+        "{shown}"
+    );
 
     let next = walk[0]["next"].as_str().unwrap();
     let out = bigbrotr(&["relay", "list", "--json", "--cursor", next], &env, "");

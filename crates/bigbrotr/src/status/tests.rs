@@ -956,7 +956,12 @@ async fn renders_from_document() {
         let first = text::status(&v.doc, &TTY);
         assert!(first.contains("1,642 of 1,812 relays answer"), "{first}");
         let stages = text::collect(&v.collect_part().unwrap(), &TTY);
-        assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
+        // a tick of 2 min ago is of a collect that does not run
+        let now = match at_ms == NOW - 2_000 {
+            true => "bottleneck now: engine.\n",
+            false => "bottleneck now: not known, collect does not run.\n",
+        };
+        assert!(stages.ends_with(now), "{stages}");
     }
     let of_file = (d.collect.cold_per_relay, false);
     let (collect, now) = relay_now(&url, &relay_url, of_file, NOW).await.unwrap();

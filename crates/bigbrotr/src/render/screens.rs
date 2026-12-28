@@ -505,9 +505,8 @@ fn no_empty_row() {
     for screen in all() {
         let asked = screen.typed.ends_with(" -v");
         // a key that is not there is what `key show` tells, and the rows of `relay show` come with #2670
-        let is_apart = ["bigbrotr key", "bigbrotr relay show"]
-            .iter()
-            .any(|c| screen.typed.starts_with(c));
+        let typed: Vec<&str> = screen.typed.split(' ').skip(1).collect();
+        let is_apart = matches!(typed[..], ["key", ..] | ["relay", "show", ..]);
         if !asked && !is_apart {
             let text = screen.text(&TTY);
             let rows = text.lines().filter(|line| says_nothing(line));
