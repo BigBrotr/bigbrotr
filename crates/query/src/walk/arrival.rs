@@ -51,9 +51,20 @@ struct Arrivals {
 /// start again, so few take many rows. A row takes about 40 bytes.
 const ROWS: usize = 8_192;
 
+/// The fewest rows of a batch that a page needs (start value). The bodies of the first one say how large the events are, so
+/// that the next one has those that the page has room for, and not a body of each row.
+const FIRST: usize = 100;
+
 /// Whether two rows are of one (epoch, `id8`) group.
 fn is_one(a: &Arrival, b: &Arrival) -> bool {
     a.at() == b.at()
+}
+
+/// How many of the first `n` of `rows` their `bodies` decide, in the order of `rows`: up to the last one with room.
+fn decided(rows: &[Arrival], n: usize, bodies: &[Body]) -> usize {
+    let last = last_with_room(bodies).map(|last| prefix(&last.id));
+    let last = last.and_then(|last| rows.iter().position(|r| r.idp == last));
+    last.map_or(n, |last| whole_groups(rows, last + 1, is_one))
 }
 
 /// What a client changes when its request was refused and its position did not move. The time can be enough at the next
@@ -330,8 +341,9 @@ impl Reads<'_> {
             self.budget.max_rows_to_read.saturating_sub(self.spent),
         );
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
-        // batches that grow, so a page whose first rows match reads no body more.
-        let (mut n, mut batch) = (want + again, want + again);
+        // batches, so a page whose first rows match or fill it reads few bodies more.
+        let (mut n, mut batch) = (want + again, (want + again).min(FIRST));
+        let mut rows_decided = 0;
         while let Some(at) = from.filter(|from| epochs.reaches(*from)) {
             let (span, estimate) = self.span(&c, &mut epochs, at).await?;
             // with an estimate of 0 no granule can hold a row of the slice
@@ -352,10 +364,13 @@ impl Reads<'_> {
                         return Ok(());
                     }
                     rest = &rest[n..];
+                    rows_decided += n;
                     batch = if n < now.len() {
                         n * 2
                     } else {
-                        batch.max((batch * 2).min(BATCH))
+                        self.with_room(rows_decided)
+                            .min((batch * 2).max(want))
+                            .min(BATCH)
                     };
                 }
                 left = rows
@@ -378,6 +393,15 @@ impl Reads<'_> {
             out.at = None;
         }
         Ok(())
+    }
+
+    /// The rows of the next batch, when the `rows` decided so far filled the page to where it is: those that fill the rest
+    /// of it, and an eighth more, for the sizes differ.
+    fn with_room(&self, rows: usize) -> usize {
+        let rows = u64::try_from(rows).unwrap_or(u64::MAX);
+        let fits = self.room().saturating_mul(rows).checked_div(self.held);
+        let fits = fits.and_then(|n| usize::try_from(n + n / 8).ok());
+        fits.map_or(usize::MAX, |fits| fits.max(FIRST))
     }
 
     /// The first epoch of the record; 0 for an empty one. The engine answers it from the smallest key of each part,
@@ -444,7 +468,7 @@ impl Reads<'_> {
         let bodies = |n: usize, run: usize| {
             body_read::<Body>(f, Order::Asked, "", (&locs[..n], run), &member, room)
         };
-        let (mut n, run) = self
+        let (n, run) = self
             .fitting(
                 f,
                 &groups,
@@ -459,11 +483,7 @@ impl Reads<'_> {
             // the first event is over the room, so it is for the next page
             return Ok(0);
         }
-        let last = last_with_room(&found).map(|last| prefix(&last.id));
-        let last = last.and_then(|last| rows.iter().position(|r| r.idp == last));
-        if let Some(last) = last {
-            n = whole_groups(rows, last + 1, is_one);
-        }
+        let n = decided(rows, n, &found);
         let found = self.seen_on_relay(f, found).await?;
 
         let mut of: HashMap<(String, u16, u64, String), Vec<&Body>> = HashMap::new();

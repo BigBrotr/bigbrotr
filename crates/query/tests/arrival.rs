@@ -490,43 +490,52 @@ async fn bodies_are_halved() {
     assert_eq!(got, expected[..got.len()]);
 }
 
-// Property: a page that its bytes end has the first events by arrival that 1 MiB holds, or one larger event alone, and it
-// reads their bodies in one statement; the next page goes on after them. The later an event arrives, the older it is, so
-// the first ones by `created_at` are others. Source of truth: the sizes written here, 99 events of 10 kB with 512 bytes
-// beside each content are the most in 1 MiB, and `system.query_log`, as admin.
+// Property: a page that its bytes end has the first events by arrival that 1 MiB holds, or one larger event alone, and the
+// next page goes on after them. It reads the bodies of its first 100 rows, and then those that it has room for, so no body
+// of a page is read twice. The later an event arrives, the older it is, so the first ones by `created_at` are others.
+// Source of truth: the sizes written here, each content with 516 bytes beside it, of which 1 MiB holds 99 events of 10 kB
+// and 298 of 3 kB; and `system.query_log`, as admin.
 #[tokio::test]
 async fn a_page_of_large_events_reads_them_once() {
-    const N: u64 = 250;
-    const LARGE: u64 = 120;
     let db = database().await;
     let q = query(&db).await;
-    run(
-        &db,
-        &format!(
-            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             SELECT 1, SHA256(toString(number % 97)), {T0} - number * 40000, \
-             unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('ab', 28))), unhex(repeat('00', 64)), [], \
-             repeat('x', if(number = {LARGE}, 1200000, 10000)) AS text, length(text), 'full', {INS} FROM numbers({N})"
+    let mut epoch = E0;
+    let mut after = None;
+    for (n, bytes, want) in [
+        (
+            250,
+            "if(number = 120, 1200000, 10000)",
+            vec![(99, 1), (21, 1), (1, 1), (99, 1), (30, 1)],
         ),
-    )
-    .await;
-    arrive(
-        &db,
-        &format!("{E0} + intDiv({T0} - created_at, 4000000) * {STEP}"),
-        "1",
-    )
-    .await;
-    let want = stored(&db, "1").await;
-    let (mut items, mut after, mut pages) = (Vec::new(), None, Vec::new());
-    while items.len() < want.len() {
-        let reads = Reads::from_now(&db).await;
-        let (of_page, next) = page(&q, &by_arrival("", 500), after.as_ref()).await;
-        pages.push((of_page.len(), reads.of(&db, "events").await.len()));
-        items.extend(of_page);
-        after = next;
+        (300, "3000", vec![(298, 2), (2, 1)]),
+    ] {
+        let id =
+            format!("unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('{n:02x}', 28)))");
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, SHA256(toString(number % 97)), {T0} - number * 40000, {id}, unhex(repeat('00', 64)), [], \
+                 repeat('x', {bytes}) AS text, length(text), 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+        let cond = format!("id IN (SELECT {id} FROM numbers({n}))");
+        let number = format!("{epoch} + intDiv({T0} - created_at, 4000000) * {STEP}");
+        arrive(&db, &number, &cond).await;
+        let stored = stored(&db, &format!("epoch >= {epoch}")).await;
+        epoch += 1_000 * STEP;
+        let (mut items, mut pages) = (Vec::new(), Vec::new());
+        while items.len() < stored.len() {
+            let reads = Reads::from_now(&db).await;
+            let (of_page, next) = page(&q, &by_arrival("", 500), after.as_ref()).await;
+            pages.push((of_page.len(), reads.of(&db, "events").await.len()));
+            items.extend(of_page);
+            after = next;
+        }
+        assert_eq!(items, stored, "{bytes} bytes");
+        assert_eq!(pages, want, "{bytes} bytes");
     }
-    assert_eq!(items, want);
-    assert_eq!(pages, [(99, 1), (21, 1), (1, 1), (99, 1), (30, 1)]);
 }
 
 /// The rows of `relay_month` that relay 1 has seen, too many pages for one test: 2,000 events of the whole month, 21
@@ -1363,7 +1372,7 @@ async fn a_page_over_many_months() {
         sent.push(reads.of(&db, "events").await.len());
         after = next;
     }
-    assert_eq!(sent, [1, 1]);
+    assert_eq!(sent, [2, 2]);
 
     let of_tail = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
     let ids: Vec<String> = of_tail

@@ -5,10 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::Instant;
 
 use super::super::marks::winners;
-use super::super::{
-    Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, last_with_room, one_of, prefix,
-};
-use super::{Arrival, At, Conditions, is_one, whole_groups};
+use super::super::{Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, one_of};
+use super::{Arrival, At, Conditions, decided, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
 use crate::live::{Position, ROWS};
@@ -162,11 +160,7 @@ impl Reads<'_> {
         let growth = if n < rows.len() { 1 } else { 2 };
         // Its own time too: a page that the time ends here would be asked again without end.
         self.deadline = Instant::now() + self.budget.max_time;
-        if let Some(last) = last_with_room(&bodies) {
-            let last = prefix(last.id());
-            let last = rows.iter().position(|r| r.idp == last);
-            n = last.map_or(n, |last| whole_groups(&rows, last + 1, is_one));
-        }
+        n = decided(&rows, n, &bodies);
         let at = if n == rows.len() && n < after.rows {
             // the last row, and no other one waits
             Position::new(to.end())
