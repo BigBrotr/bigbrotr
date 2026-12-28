@@ -563,6 +563,9 @@ class Build(unittest.TestCase):
                           for path in re.findall(r"https://bigbrotr\.com/([\w./#-]*)", text)}
         # One that is made with site!(), and one that is written whole.
         self.assertLessEqual({"nip66/bigbrotr-1", "nip85/1"}, found)
+        # The site of this test has no public release, so no /install: the test of the short line holds when it is there.
+        self.assertNotIn("install", {f.name for f in self.site.iterdir()})
+        found.remove("install")
         for path in sorted(found):
             path, _, place = path.partition("#")
             with self.subTest(path):
