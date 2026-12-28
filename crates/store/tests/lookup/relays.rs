@@ -2202,7 +2202,7 @@ async fn relay_links_follow_the_relay_path() {
 // and in the document of the relay: an answered and a failed check count, a refused, a skipped and an `unknown` one do
 // not; it is null with no failed check in 24 h, and for a relay that is not `up`. `down_since_ms` is the first failed
 // round after the last answered one, whatever the health of the rounds between, of a `down` and of a `dormant` relay, and
-// null for an `up` one. Source of
+// null for an `up` one; a `relay unblock` ends what was before it, so it is null until the next failed round. Source of
 // truth: docs/spec/census.md#failing, docs/spec/api.md#res-relays (`down_since_ms`), the rows below.
 #[tokio::test]
 async fn failed_checks_and_silence() {
@@ -2283,6 +2283,21 @@ async fn failed_checks_and_silence() {
             .unwrap();
         assert_eq!((doc.failing, doc.down_since_ms), (failing, down_since_ms));
     }
+
+    // A user takes relay 5 back 3 h before now, and a check of it fails 1 h later.
+    let silent = async || {
+        let doc = lookup::relay(&store, &url(&relays[4].url), &discovered(), NOW).await;
+        doc.unwrap().down_since_ms
+    };
+    let sql = format!(
+        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+         VALUES (5, to_timestamp({}), 'blocked', 'dormant', 'unknown', 'relay-unblock')",
+        (NOW - 3 * HOUR) / 1_000
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    assert_eq!(silent().await, None);
+    round_log(&db, 5, NOW - 2 * HOUR, "unknown", "failed").await;
+    assert_eq!(silent().await, Some(NOW - 2 * HOUR));
 }
 
 // Property: `seen_up_by` of a `down` relay counts the keys other than those of this installation whose event of kind

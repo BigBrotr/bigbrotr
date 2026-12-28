@@ -4,7 +4,7 @@
 use bigbrotr_core::path::Path;
 use bigbrotr_net::socks::Proxy;
 
-use super::asks::{next_report, runner_over, write_class};
+use super::asks::{NOWHERE, next_report, runner_over, write_class};
 use super::*;
 
 const NOVEMBER: Window = Window {
@@ -35,7 +35,7 @@ async fn ends(
         walks: None,
         pages: 0,
     });
-    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class));
+    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class, false));
     let charge = Charge::default();
     assert!(
         runner
@@ -117,7 +117,7 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_broken_path_moves_no_ladder() {
     let db = TempDb::new().await;
-    let url = canonical("wss://nowhere.example.com").unwrap();
+    let url = canonical(&format!("wss://{NOWHERE}")).unwrap();
     let id = db.store().relay_id(&url, "operator").await.unwrap();
     let relays = [(id, url)];
     let (mut runner, mut reports) = runner_over(&db, &relays, None, Guard::default(), None).await;

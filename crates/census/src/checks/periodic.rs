@@ -18,7 +18,7 @@ use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use super::{Checks, Held, REDIRECT_MS};
+use super::{Checks, Held, REDIRECT_MS, left};
 use crate::certificates;
 use crate::monitor::{Check, Subject};
 use crate::part::{Share, Use};
@@ -119,9 +119,11 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let turn = self.net.get_turn(&r.url).await;
         let _place = places[0].acquire().await;
         let s = of_host(r, clock.now_ms());
-        if s.at_ms >= finished.saturating_add(REDIRECT_MS) {
+        let end = finished.saturating_add(REDIRECT_MS);
+        if s.at_ms >= end {
             return none("its turn came too long after the round");
         }
+        let turn = turn.paced_within(left(s.at_ms, end));
         let Some(_unit) = self.net.parts.unit(r.url.host(), Use::Ssl, s.at_ms) else {
             return none("the rest of its host has no room");
         };
@@ -131,7 +133,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
                 let net = self.net;
                 let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);
                 let Some(shaken) = turn.open(Box::pin(shaken)).await else {
-                    return none("its connection would wait for the budget");
+                    return none("its connection would wait for the budget or for the pace");
                 };
                 let shaken = shaken.map_err(|failed| failed.reason);
                 let presented = shaken.as_ref().ok().and_then(|s| s.presented.as_ref());

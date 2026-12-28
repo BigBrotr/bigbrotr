@@ -585,7 +585,7 @@ async fn show_lists_seen_on_no_other() {
 
 // Property: `relay add <url>` validates a replay relay in the CLI process: it becomes an `active` relay with a
 // `validated` log row and source `operator`, with no census running; a second add of it is `known` and writes nothing.
-// `relay block` then `relay unblock` leave it `dormant` with the same id. With `[resources] new_connections_per_second
+// `relay block` then `relay unblock` leave it `active`, as it was, with the same id. With `[resources] new_connections_per_second
 // = 0`, `relay add --file` of the list exits 2 with the rule of `config check` and dials nothing. Source of truth:
 // docs/spec/cli.md#relay, docs/spec/census.md#validation and #life-cycle, docs/spec/config.md#resources (1 to 1,000),
 // the rows read here and the upgrade counters of the replay relay.
@@ -685,7 +685,7 @@ async fn add_block_unblock() {
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(
         (doc["state"].clone(), doc["relay_id"].clone()),
-        (Value::from("dormant"), Value::from(id))
+        (Value::from("active"), Value::from(id))
     );
     let row = db
         .postgres()
@@ -696,7 +696,7 @@ async fn add_block_unblock() {
         .await
         .unwrap();
     let (after, state): (i32, String) = (row.get(0), row.get(1));
-    assert_eq!((after, state.as_str()), (id, "dormant"));
+    assert_eq!((after, state.as_str()), (id, "active"));
     let logged: Vec<String> = db
         .postgres()
         .query(

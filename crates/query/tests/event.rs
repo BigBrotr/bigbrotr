@@ -773,7 +773,7 @@ async fn deletion_of_today() {
     let asked = get(&q, 2).await.asked();
     assert_eq!(
         asked,
-        ["no request of its author to delete it up to 2026-11-30 00:53:20 UTC"]
+        ["no stored request of its author to delete it up to 2026-11-30 00:53:20 UTC"]
     );
     acknowledge_of(&db, "bulk", &[w + 120_000]).await;
     assert_eq!(

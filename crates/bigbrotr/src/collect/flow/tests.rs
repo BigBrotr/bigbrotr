@@ -1399,6 +1399,69 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
     ]
 }
 
+// Property: past the history guard, by the free space of the disk of the engine, a relay whose events no other relay has
+// is still read live: its subscription stays open and what it sends after the tick is stored, while history has no
+// credit; and the row gives the word `days`, with which the statistics of the day end in
+// `maintain::jobs::tests::daily_statistics_go_on_past_the_history_guard`. Source of truth: docs/spec/flow.md#disk (4/3 and
+// 5/3 of `disk_free_min`) and #give-up-order; `system.disks`, the row and the events read with the SQL of this test.
+// Hostile: the relay sends new bodies without end.
+#[tokio::test]
+async fn live_goes_on_past_the_history_guard() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(3),
+        relays: 0,
+        rate: Rate::live(0.0),
+        hostile: vec![Hostile::Flood {
+            months: 0,
+            per_s: 20,
+        }],
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net, 1).await;
+    let free: u64 = (db.clickhouse())
+        .query("SELECT min(free_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let limits = governor::Limits {
+        max: 1 << 20,
+        disk_free_min: disk::DiskFreeMin::Bytes(free / 3 * 2),
+        transfer_per_month: 0,
+    };
+    let mut role = Role::start(&db, Counter::from(0), limits, Hot::Every).await;
+    let (relay, url) = &relays[0];
+    role.spawn(*relay, url);
+    role.live(*relay, Status::Open).await;
+    let stored = async || {
+        let sql = "SELECT count() FROM events";
+        db.clickhouse().query(sql).fetch_one::<u64>().await.unwrap()
+    };
+
+    let (_, row) = role.tick_alone(&db, SystemTime::now()).await;
+    assert_eq!(
+        (row.guard, row.live, row.bulk, row.credit),
+        (
+            rows::governor::Guard::History,
+            Live::Reading,
+            rows::governor::Bulk::Days,
+            0
+        ),
+        "{}",
+        row.reason
+    );
+    let before = stored().await;
+    reached("events of after the tick", || async {
+        stored().await >= before + 100
+    })
+    .await;
+    assert_eq!(role.status(*relay).socket, net_status::Socket::Connected);
+    role.stop().await;
+}
+
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
 // after writes the row again. The

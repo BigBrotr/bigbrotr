@@ -1,0 +1,12 @@
+$ bigbrotr prune --author npub1sg6…63m
+plan     author npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
+         no event of the author is stored;
+         the author was out up to 2027-05-20 12:00 UTC, now up to this removal;
+         what the author dated up to now stays away for good:
+         no relay and no import brings it in, and
+         stats selective-absence does not name the author;
+         what the author dates later is collected as before
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
+✓ no event was stored; the author was out up to 2027-05-20 12:00 UTC, now up to
+  this removal

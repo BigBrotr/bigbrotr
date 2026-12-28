@@ -886,7 +886,7 @@ pub(crate) async fn direct(
     // Both families open before the race, so no attempt waits inside the timeout. A second family that the race
     // does not reach still counted one open: the safe side of the limit.
     for (addr, _) in &places {
-        table.open(url, addr.ip()).await;
+        table.open(url, addr.ip(), kind).await;
     }
     let checked: Vec<SocketAddr> = places.iter().map(|(addr, _)| *addr).collect();
     let deadline = Instant::now() + timeout.saturating_sub(lookup);
@@ -939,7 +939,7 @@ async fn proxied(
         .await
         .map_err(|pause| Failed::new(DialError::Paused(pause), Phases::default()))?;
     let at_ms = table.unix_ms();
-    table.open_proxied(url).await;
+    table.open_proxied(url, kind).await;
     let started = Instant::now();
     let deadline = started + timeout;
     let asked = route.connect(url.host(), url.port(), deadline).await;

@@ -502,7 +502,7 @@ mod addr {
             table.pace(gap);
             table.own_hosts(own());
             for n in 0..8 {
-                table.open(&relay(n, host), ip(0)).await;
+                table.open(&relay(n, host), ip(0), Kind::Other).await;
             }
             assert_eq!(clock.now(), want, "host {host}");
         }
@@ -1009,7 +1009,7 @@ mod addr {
         assert_eq!(table.try_open(ip(0)), Ok(()));
         {
             let of = relay(0, 0);
-            let mut cancelled = pin!(table.open(&of, ip(1)));
+            let mut cancelled = pin!(table.open(&of, ip(1), Kind::Other));
             let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
             assert!(waits, "an open that did not wait for its turn");
         }
@@ -1018,7 +1018,7 @@ mod addr {
             let (table, clock) = (table.clone(), clock.clone());
             opens.spawn(async move {
                 table
-                    .open(&relay(0, 0), ip(u8::try_from(n + 2).unwrap()))
+                    .open(&relay(0, 0), ip(u8::try_from(n + 2).unwrap()), Kind::Other)
                     .await;
                 clock.now()
             });
@@ -1049,7 +1049,7 @@ mod addr {
         table.order(&[relay(5, 0), relay(1, 0), relay(9, 0), relay(3, 0)]);
         // The head of the queue at the moment it goes: relay 5 waits first and is cancelled.
         let gone = relay(5, 0);
-        let mut cancelled = Box::pin(table.open(&gone, ip(50)));
+        let mut cancelled = Box::pin(table.open(&gone, ip(50), Kind::Other));
         let waits = poll_fn(|cx| Poll::Ready(cancelled.as_mut().poll(cx).is_pending())).await;
         assert!(waits, "an open that did not wait for its turn");
         let mut opens = JoinSet::new();
@@ -1064,7 +1064,7 @@ mod addr {
         for (host, address, name) in came {
             let (table, clock) = (table.clone(), clock.clone());
             opens.spawn(async move {
-                table.open(&relay(host, 0), ip(address)).await;
+                table.open(&relay(host, 0), ip(address), Kind::Other).await;
                 (clock.now().as_millis(), name)
             });
             // The next one comes after this one.
@@ -1084,6 +1084,48 @@ mod addr {
         assert_eq!(at, want);
     }
 
+    /// Property: the open of a probe goes before every other one that waits for the pace, and a live socket before a history
+    /// socket of a relay with an earlier place, whatever came first; `in_line` says who waits, and no longer once the
+    /// open has its turn. Source of truth: docs/spec/collect.md#limits, "The order of the turns"; the turns by hand.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_goes_first_and_live_before_history() {
+        let gap = Duration::from_millis(100);
+        let clock = Arc::new(TokioClock::default());
+        let table = Table::new(clock.clone(), &NetMetrics::default());
+        table.pace(gap);
+        assert_eq!(table.try_open(ip(0)), Ok(()));
+        table.order(&[relay(1, 0), relay(2, 0)]);
+        let mut opens = JoinSet::new();
+        let came = [
+            (1, Kind::Other, false, "history of 1"),
+            (3, Kind::Live, false, "live of 3"),
+            (2, Kind::Live, false, "live of 2"),
+            (4, Kind::Other, true, "the probe"),
+        ];
+        for (n, kind, ahead, name) in came {
+            let clock = clock.clone();
+            let table = if ahead { table.ahead() } else { table.clone() };
+            opens.spawn(async move {
+                table.open(&relay(n.into(), 0), ip(n), kind).await;
+                (clock.now().as_millis(), name)
+            });
+            tokio::task::yield_now().await;
+        }
+        assert!((1..5).all(|n| table.in_line(&relay(n, 0))) && !table.in_line(&relay(5, 0)));
+        let mut at = Vec::new();
+        while let Some(done) = opens.join_next().await {
+            at.push(done.unwrap());
+        }
+        let want = [
+            (100, "the probe"),
+            (200, "live of 2"),
+            (300, "live of 3"),
+            (400, "history of 1"),
+        ];
+        assert_eq!(at, want);
+        assert!((1..5).all(|n| !table.in_line(&relay(n, 0))));
+    }
+
     /// Hostile: a gap far beyond every part of the key (the longest, 4 s, at a key of 1) makes the next open wait,
     /// and neither the table nor the wait overflows the clock; a gap of zero then lifts the pace. Source of truth:
     /// `Duration::MAX` and the time that the paused tokio clock moved.
@@ -1097,7 +1139,7 @@ mod addr {
         assert_eq!(table.try_open(ip(1)), Ok(()));
         assert_eq!(table.try_open(ip(2)), Err(Duration::MAX - SECOND));
         assert!(
-            tokio::time::timeout(day, table.open(&relay(0, 0), ip(2)))
+            tokio::time::timeout(day, table.open(&relay(0, 0), ip(2), Kind::Other))
                 .await
                 .is_err()
         );

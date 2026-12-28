@@ -195,8 +195,16 @@ impl Learner {
     }
 
     /// The opens of all roles in one tick. Whether a probe is due at once: under half of `FRESH_MIN` dials passed, on a
-    /// path that worked.
+    /// path that worked. A path that was broken works again once half of the opens of a tick pass: the next probe comes at
+    /// the end of a round, and collect goes on with the first dial that passes.
     pub fn tick(&mut self, opens: Opens) -> bool {
+        let of = match self.kept.path {
+            Path::BrokenV4 => opens.v4,
+            Path::Broken | Path::Works => opens.v4.plus(opens.v6),
+        };
+        if self.kept.path != Path::Works && of.passes(2) {
+            (self.kept.path, self.kept.holds) = (Path::Works, None);
+        }
         self.ticks.push_back(opens);
         if self.ticks.len() > TICKS {
             self.ticks.pop_front();
@@ -417,6 +425,40 @@ mod tests {
         assert_eq!(l.kept().path, Path::BrokenV4);
         l.round(Path::Works, 3);
         assert_eq!(l.kept(), Kept::default());
+    }
+
+    // Property: half of the dials of a tick that pass end a break before the next probe, and what it holds with it, but
+    // not what the break taught; a tick with fewer, or with none, ends nothing, nor do dials over IPv6 end a break of IPv4.
+    // Source of truth: docs/spec/collect.md#learned-pace, "The path works again", by hand.
+    #[test]
+    fn dials_that_pass_end_a_break() {
+        let mut l = Learner::new(20, true, Kept::default());
+        feed(&mut l, 2, 200, 190);
+        l.broke(Path::Broken, 1);
+        feed(&mut l, 1, 0, 0);
+        feed(&mut l, 1, 10, 4);
+        assert_eq!(l.kept().path, Path::Broken);
+        feed(&mut l, 1, 10, 5);
+        assert_eq!((l.kept().path, l.pace()), (Path::Works, 1));
+        let mut l = Learner::new(1, true, Kept::default());
+        for at in [1, 2] {
+            feed(&mut l, TICKS, 10, 1);
+            l.round(Path::Broken, at);
+        }
+        assert_eq!(l.kept().holds, Some(300));
+        feed(&mut l, 1, 10, 9);
+        assert_eq!(l.kept(), Kept::default());
+        l.round(Path::BrokenV4, 3);
+        l.tick(Opens {
+            v6: Tried {
+                asked: 9,
+                passed: 9,
+            },
+            ..tick(3, 0)
+        });
+        assert_eq!(l.kept().path, Path::BrokenV4);
+        feed(&mut l, 1, 3, 3);
+        assert_eq!(l.kept().path, Path::Works);
     }
 
     // Property: a round raises the pace only when the opens of the round went out at half of it or more, counted from

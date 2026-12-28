@@ -4,7 +4,6 @@
 //! (docs/spec/flow.md#disk), then `bigbrotr prune --before` drops the months of the fill and live resumes. The
 //! harness reads the free disk, the governor row and the live subscriptions of the relays once a second.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
@@ -23,7 +22,7 @@ use super::ch::Ch;
 use super::feed::{self, Copy, Skipped, Source};
 use super::report::Measure;
 use super::row0::Completeness;
-use super::stack::{GOVERNOR, RELAY_STATUS, Shape, Stack};
+use super::stack::{GOVERNOR, Shape, Stack};
 use super::{
     Args, CORPUS_R, DURING, HARNESS, LIVE_BUDGET, NORMAL, RECORD, RELAYS, Relays, Run, float, idle,
     now_ms, sample, watch,
@@ -42,9 +41,6 @@ const TICK_MS: u64 = 10_000;
 const GRACE_MS: u64 = 2 * TICK_MS;
 /// The readings under the collection guard after its grace, before the prune.
 const HOLD_MS: u64 = 3 * TICK_MS;
-/// The seen-on-no-other value of docs/spec/flow.md#seen-on-no-other: the history guard closes the live subscriptions of
-/// the relays above it.
-const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
 /// One reading a second.
 const READ_EVERY: Duration = Duration::from_secs(1);
 /// The longest wait for the live subscriptions of the fed relays after `up`.
@@ -62,8 +58,7 @@ const FILL_PER_S: f64 = 200.0;
 /// The months of the fill: the 3 months before the month that the prune names, so the prune drops all of it.
 const FILL_MONTHS: u32 = 3;
 /// The flood relay: fed relay 0, with new events that no other relay gives, below its live token bucket of 500
-/// events a second (docs/spec/collect.md#live), so its seen-on-no-other share is above `SEEN_ON_NO_OTHER_HIGH` from the
-/// start. It holds them (`Relays::hold`): a copy that a guard or the pause limit leaves unread in its socket comes back
+/// events a second (docs/spec/collect.md#live): past the history guard it is read as every other relay. It holds them (`Relays::hold`): a copy that a guard or the pause limit leaves unread in its socket comes back
 /// by the recovery of the gap, as from a relay of the network, and row 0 judges that.
 const FLOOD: u16 = 0;
 const FLOOD_PER_S: f64 = 450.0;
@@ -100,8 +95,6 @@ pub struct Reading {
     pub credit: Option<i64>,
     /// The fed relays that hold a live subscription on the replay side (`Handle::live_subscriptions`).
     pub open: u64,
-    /// Of those, the relays whose `seen_on_no_other` in `relay_status` is above `SEEN_ON_NO_OTHER_HIGH`.
-    pub no_other_open: u64,
 }
 
 /// The guards as the readings show them.
@@ -117,9 +110,8 @@ pub struct Judged {
     /// and with no such tick: a count of the ticks read would be a lower bound, which passes "at most 2" when the
     /// governor wrote fewer than 2 ticks after the guard started, so the row gets no measure and does not pass.
     pub credit_zero_ticks: Option<u64>,
-    /// The most relays that a guard closes and that held a live subscription at one reading, from `GRACE_MS` after
-    /// the guard started to its end: under the collection guard every relay, under the history guard the relays
-    /// above the seen-on-no-other value. `None` with no such reading.
+    /// The most relays that held a live subscription at one reading from `GRACE_MS` after the collection guard started
+    /// to its end; the history guard closes none. `None` with no such reading.
     pub live_held_at_guard: Option<u64>,
     /// The relays with a live subscription at the last reading before the history guard.
     pub live_before: u64,
@@ -207,22 +199,15 @@ pub fn judge(readings: &[Reading], g: &Guards) -> Judged {
         }
         judged.credit_zero_ticks = judged.credit_zero_tick.map(|_| ticks);
     }
-    let inside = |spans: &[(u64, u64)], ms: u64| {
-        spans
+    let inside = |ms: u64| {
+        collection
             .iter()
             .any(|(from, to)| ms >= from + GRACE_MS && ms < *to)
     };
     judged.live_held_at_guard = readings
         .iter()
-        .filter_map(|r| {
-            if inside(&collection, r.ms) {
-                Some(r.open)
-            } else if inside(&history, r.ms) {
-                Some(r.no_other_open)
-            } else {
-                None
-            }
-        })
+        .filter(|r| inside(r.ms))
+        .map(|r| r.open)
         .max();
     judged
 }
@@ -508,7 +493,6 @@ async fn measure(
         tokio::time::sleep(READ_EVERY).await;
     }
     let from_ms = now_ms();
-    let index: HashMap<String, usize> = (0..net.len()).map(|i| (net.served_url(i), i)).collect();
     let readings = Mutex::new(Vec::new());
     let done = AtomicBool::new(false);
     let g = guards(DISK_FREE_MIN);
@@ -585,7 +569,7 @@ async fn measure(
         };
         Ok::<_, io::Error>((complete, prune_end, freed, prune, gaps))
     };
-    let ((), scripted) = tokio::join!(read_loop(&ch, net, &index, &readings, &done), async {
+    let ((), scripted) = tokio::join!(read_loop(&ch, net, &readings, &done), async {
         let r = script.await;
         done.store(true, Ordering::Relaxed);
         r
@@ -635,7 +619,6 @@ fn series(readings: &[Reading]) -> impl Iterator<Item = sample::Sample> + '_ {
         [
             ("row7_free_bytes", Some(float(r.free))),
             ("row7_live_open", Some(float(r.open))),
-            ("row7_live_no_other_open", Some(float(r.no_other_open))),
             (
                 "row7_credit",
                 r.credit.and_then(|c| u64::try_from(c).ok()).map(float),
@@ -675,46 +658,28 @@ async fn until(readings: &Mutex<Vec<Reading>>, ready: impl Fn(&[Reading]) -> boo
 
 /// One reading a second until `done`: the engines on a thread of their own, so the feed beside it goes on; a reading
 /// that an engine did not answer is left out.
-async fn read_loop(
-    ch: &Ch,
-    net: &Relays,
-    index: &HashMap<String, usize>,
-    readings: &Mutex<Vec<Reading>>,
-    done: &AtomicBool,
-) {
+async fn read_loop(ch: &Ch, net: &Relays, readings: &Mutex<Vec<Reading>>, done: &AtomicBool) {
     let mut every = tokio::time::interval(READ_EVERY);
     while !done.load(Ordering::Relaxed) {
         every.tick().await;
         let ms = now_ms();
         let c = ch.clone();
-        let Ok(Ok((free, governor, above))) =
-            tokio::task::spawn_blocking(move || engines(&c)).await
+        let Ok(Ok((free, governor))) = tokio::task::spawn_blocking(move || engines(&c)).await
         else {
             continue;
         };
-        let no_other_open = above
-            .iter()
-            .filter_map(|url| index.get(url))
-            .filter(|i| {
-                let (server, r) = net.at(**i);
-                server.live_subscriptions(r) > 0
-            })
-            .count();
         crate::lock(readings).push(Reading {
             ms,
             free,
             tick_ms: governor.map(|(t, _)| t),
             credit: governor.map(|(_, c)| c),
             open: open(net),
-            no_other_open: u64::try_from(no_other_open).unwrap_or(u64::MAX),
         });
     }
 }
 
-/// The free disk of the volume, the tick and credit of the governor row, and the served URLs of the relays above
-/// the seen-on-no-other value.
-#[allow(clippy::type_complexity)]
-fn engines(ch: &Ch) -> io::Result<(u64, Option<(u64, i64)>, Vec<String>)> {
+/// The free disk of the volume, and the tick and credit of the governor row.
+fn engines(ch: &Ch) -> io::Result<(u64, Option<(u64, i64)>)> {
     let free =
         super::whole(ch.number("SELECT free_space FROM system.disks WHERE name = 'default'")?);
     let row = ch.query(&format!(
@@ -724,11 +689,7 @@ fn engines(ch: &Ch) -> io::Result<(u64, Option<(u64, i64)>, Vec<String>)> {
         let (t, c) = l.split_once('\t')?;
         Some((t.parse().ok()?, c.trim().parse().ok()?))
     });
-    let above = ch.query(&format!(
-        "SELECT m.url FROM {RELAY_STATUS} AS s INNER JOIN {HARNESS}.relay_map AS m ON m.relay = s.relay \
-         WHERE s.seen_on_no_other > {SEEN_ON_NO_OTHER_HIGH} FORMAT TSV"
-    ))?;
-    Ok((free, governor, above.lines().map(str::to_owned).collect()))
+    Ok((free, governor))
 }
 
 /// A source of the events `make(i)` for `i` from 0, each with its one relay, made and signed `BATCH` at a time on a
@@ -904,14 +865,13 @@ mod tests {
         assert_eq!(month_before(1_798_761_600, 13).1, "2025-12");
     }
 
-    fn r(ms: u64, free: u64, tick: u64, credit: i64, open: u64, no_other_open: u64) -> Reading {
+    fn r(ms: u64, free: u64, tick: u64, credit: i64, open: u64) -> Reading {
         Reading {
             ms,
             free,
             tick_ms: (tick > 0).then_some(tick),
             credit: (tick > 0).then_some(credit),
             open,
-            no_other_open,
         }
     }
 
@@ -919,30 +879,29 @@ mod tests {
     // the history guard started that shows it, each tick counted once, a tick of before the guard not at all, and
     // no count when credit 0 never came, so row 7 does not pass, also with 0 or 1 tick read after the guard (a
     // governor that stops writing its row); a guard ends only above its value plus 1/15; a relay counts
-    // as held only after the grace of 2 ticks, and only for the guard in force: the seen-on-no-other relays under the
-    // history guard (one that opens again counts), every relay under the collection guard. Source of truth: the
-    // readings written here, with `disk_free_min` 3 GB, and the thresholds of docs/spec/flow.md#disk.
+    // as held only under the collection guard, after the grace of 2 ticks: the history guard closes none. Source of
+    // truth: the readings written here, with `disk_free_min` 3 GB, and the thresholds of docs/spec/flow.md#disk.
     #[test]
     fn readings_judge_the_guards() {
         let g = guards(3_000_000_000);
         let readings = [
-            r(0, 6_000_000_000, 0, 0, 10, 1),
-            r(1_000, 5_500_000_000, 0, 0, 10, 1),
+            r(0, 6_000_000_000, 0, 0, 10),
+            r(1_000, 5_500_000_000, 0, 0, 10),
             // The history guard starts; the governor row of before it shows credit 0 and does not count.
-            r(2_000, 4_900_000_000, 1_500, 0, 10, 1),
-            r(5_000, 4_900_000_000, 4_000, 50, 10, 1),
-            r(6_000, 4_900_000_000, 4_000, 50, 10, 1),
-            r(15_000, 4_900_000_000, 14_000, 0, 10, 1),
-            r(22_000, 4_800_000_000, 14_000, 0, 9, 0),
-            r(23_000, 4_100_000_000, 24_000, 0, 9, 1),
-            // The collection guard starts; inside its grace the history guard still judges.
-            r(24_000, 3_900_000_000, 24_000, 0, 9, 0),
-            r(30_000, 3_900_000_000, 24_000, 0, 9, 0),
-            r(44_000, 3_900_000_000, 44_000, 0, 0, 0),
+            r(2_000, 4_900_000_000, 1_500, 0, 10),
+            r(5_000, 4_900_000_000, 4_000, 50, 10),
+            r(6_000, 4_900_000_000, 4_000, 50, 10),
+            r(15_000, 4_900_000_000, 14_000, 0, 10),
+            r(22_000, 4_800_000_000, 14_000, 0, 9),
+            r(23_000, 4_100_000_000, 24_000, 0, 9),
+            // The collection guard starts; inside its grace no relay counts.
+            r(24_000, 3_900_000_000, 24_000, 0, 9),
+            r(30_000, 3_900_000_000, 24_000, 0, 9),
+            r(44_000, 3_900_000_000, 44_000, 0, 0),
             // Above 4 GB, not above 4.2 GB: the collection guard holds.
-            r(50_000, 4_100_000_000, 44_000, 0, 2, 0),
-            r(60_000, 4_300_000_000, 54_000, 0, 3, 0),
-            r(70_000, 6_000_000_000, 64_000, 9, 10, 1),
+            r(50_000, 4_100_000_000, 44_000, 0, 2),
+            r(60_000, 4_300_000_000, 54_000, 0, 3),
+            r(70_000, 6_000_000_000, 64_000, 9, 10),
         ];
         assert_eq!(spans(&readings, g.history, g.above), [(2_000, 70_000)]);
         assert_eq!(spans(&readings, g.collection, g.above), [(24_000, 60_000)]);
@@ -960,19 +919,15 @@ mod tests {
         // Credit 0 never came: in no tick (the governor row stopped at a tick of before the guard), in 1, in 2.
         let two: Vec<Reading> = readings[..5]
             .iter()
-            .chain([&r(15_000, 4_900_000_000, 14_000, 7, 10, 1)])
+            .chain([&r(15_000, 4_900_000_000, 14_000, 7, 10)])
             .copied()
             .collect();
         let none = [
-            r(0, 6_000_000_000, 500, 7, 10, 1),
-            r(1_000, 4_900_000_000, 500, 7, 10, 1),
-            r(30_000, 4_900_000_000, 500, 7, 0, 0),
+            r(0, 6_000_000_000, 500, 7, 10),
+            r(1_000, 4_900_000_000, 500, 7, 10),
+            r(30_000, 4_900_000_000, 500, 7, 0),
         ];
-        let one = [
-            none.as_slice(),
-            &[r(40_000, 4_900_000_000, 35_000, 7, 0, 0)],
-        ]
-        .concat();
+        let one = [none.as_slice(), &[r(40_000, 4_900_000_000, 35_000, 7, 0)]].concat();
         let row = pass::ROWS.iter().find(|r| r.row == 7).unwrap();
         let verdict = |j: Judged| {
             let facts = Facts {
@@ -1010,9 +965,9 @@ mod tests {
         assert_eq!(judge(&readings[..2], &g), Judged::default());
         // A guard that flaps: two spans, the first reading of the first one.
         let flap = [
-            r(0, 4_900_000_000, 0, 0, 1, 0),
-            r(1_000, 5_300_000_000, 0, 0, 1, 0),
-            r(2_000, 4_950_000_000, 0, 0, 1, 0),
+            r(0, 4_900_000_000, 0, 0, 1),
+            r(1_000, 5_300_000_000, 0, 0, 1),
+            r(2_000, 4_950_000_000, 0, 0, 1),
         ];
         assert_eq!(
             spans(&flap, g.history, g.above),
@@ -1040,23 +995,23 @@ mod tests {
         };
         // The readings from 6 s to 24 s are missing; the governor wrote 4 s, 14 s and 24 s.
         let finding = [
-            r(0, 6_000_000_000, 0, 0, 10, 1),
-            r(1_000, 4_900_000_000, 500, 7, 10, 1),
-            r(5_000, 4_900_000_000, 4_000, 50, 10, 1),
-            r(25_000, 4_900_000_000, 24_000, 0, 10, 1),
+            r(0, 6_000_000_000, 0, 0, 10),
+            r(1_000, 4_900_000_000, 500, 7, 10),
+            r(5_000, 4_900_000_000, 4_000, 50, 10),
+            r(25_000, 4_900_000_000, 24_000, 0, 10),
         ];
         assert_eq!(ticks(&finding), (Some(24_000), Some(3)));
         // A governor at 0.5 s and every `step` ms after it; the guard starts at 1 s; the readings of the ticks in
         // `read`, each 0.5 s after its tick, credit 0 at the last.
         let governor = |step: u64, read: &[u64]| {
             let mut rs = vec![
-                r(0, 6_000_000_000, 500, 7, 10, 1),
-                r(1_000, 4_900_000_000, 500, 7, 10, 1),
+                r(0, 6_000_000_000, 500, 7, 10),
+                r(1_000, 4_900_000_000, 500, 7, 10),
             ];
             for (k, n) in read.iter().enumerate() {
                 let credit = if k + 1 == read.len() { 0 } else { 50 };
                 let tick = 500 + n * step;
-                rs.push(r(tick + 500, 4_900_000_000, tick, credit, 10, 1));
+                rs.push(r(tick + 500, 4_900_000_000, tick, credit, 10));
             }
             rs
         };
@@ -1108,7 +1063,7 @@ mod tests {
                         4_900_000_000
                     };
                     let credit = if tick == Some(end) { 0 } else { 50 };
-                    r(ms, free, tick.unwrap_or(0), credit, 10, 1)
+                    r(ms, free, tick.unwrap_or(0), credit, 10)
                 })
                 .collect()
         };
@@ -1139,8 +1094,8 @@ mod tests {
         let late_read = [
             &governor(10_000, &[])[..],
             &[
-                r(2_000, 4_900_000_000, 800, 0, 10, 1),
-                r(11_000, 4_900_000_000, 10_800, 0, 10, 1),
+                r(2_000, 4_900_000_000, 800, 0, 10),
+                r(11_000, 4_900_000_000, 10_800, 0, 10),
             ],
         ]
         .concat();
@@ -1148,9 +1103,9 @@ mod tests {
         // No tick read before the guard: the ticks that fit from its start.
         let no_start = |tick: u64| {
             [
-                r(0, 6_000_000_000, 0, 0, 10, 1),
-                r(1_000, 4_900_000_000, 0, 0, 10, 1),
-                r(tick + 500, 4_900_000_000, tick, 0, 10, 1),
+                r(0, 6_000_000_000, 0, 0, 10),
+                r(1_000, 4_900_000_000, 0, 0, 10),
+                r(tick + 500, 4_900_000_000, tick, 0, 10),
             ]
         };
         assert_eq!(ticks(&no_start(10_500)), (Some(10_500), Some(1)));
@@ -1166,11 +1121,11 @@ mod tests {
     #[test]
     fn resume_after_the_prune() {
         let readings = [
-            r(90_000, 4_000_000_000, 0, 0, 0, 0),
-            r(99_000, 3_950_000_000, 0, 0, 0, 0),
-            r(101_000, 6_400_000_000, 0, 0, 5, 0),
-            r(103_500, 6_500_000_000, 0, 0, 10, 0),
-            r(104_500, 6_450_000_000, 0, 0, 10, 0),
+            r(90_000, 4_000_000_000, 0, 0, 0),
+            r(99_000, 3_950_000_000, 0, 0, 0),
+            r(101_000, 6_400_000_000, 0, 0, 5),
+            r(103_500, 6_500_000_000, 0, 0, 10),
+            r(104_500, 6_450_000_000, 0, 0, 10),
         ];
         assert_eq!(resume_s(&readings, 100_000, 10), (3.5, true));
         assert_eq!(resume_s(&readings, 100_000, 11), (4.5, false));

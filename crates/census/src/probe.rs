@@ -35,7 +35,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 use tokio::sync::SemaphorePermit;
 
-use crate::checks::{Net, PARALLEL, Turn, system_time};
+use crate::checks::{Net, PARALLEL, Turn, left, system_time};
 use crate::installation::Installation;
 use crate::monitor::{self, METHOD, NOTICE_TEXT};
 use crate::part::{Share, Use};
@@ -495,6 +495,7 @@ impl<R: Resolve + Sync> Work<'_, R> {
         if at_ms >= self.finished {
             return None;
         }
+        let turn = turn.paced_within(left(at_ms, self.finished));
         let kept = self.net.for_live_of(&self.relay);
         let budget = self.net.budget(&self.relay, at_ms, kept, Share::Unit);
         budget.await.ok()?;

@@ -311,8 +311,14 @@ async fn header_names_url_and_number() {
     );
     let unblock = first(run(&["relay", "unblock", "18"], &env));
     assert!(
-        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
+        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · active · unblocked, being checked"),
         "{unblock}"
+    );
+    // the relay was active: nothing says that it gave no answer
+    let show = run(&["relay", "show", "18"], &env);
+    assert!(
+        !show.contains("answer for days") && !show.contains("does not answer"),
+        "{show}"
     );
 }
 
@@ -323,6 +329,9 @@ async fn header_names_url_and_number() {
 #[tokio::test]
 async fn show_says_why_a_relay_is_not_read() {
     let (db, env) = installed().await;
+    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  VALUES (20, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
+    db.postgres().batch_execute(asleep).await.unwrap();
     for (id, change, says) in [
         (18, "state = 'blocked'", "blocked"),
         (19, "state = 'alias', alias_of = 17", "another address"),
@@ -339,6 +348,13 @@ async fn show_says_why_a_relay_is_not_read() {
             "{answer}"
         );
     }
+    // A user took it back, and no census measures it: it was checked before, for months.
+    let back = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+                VALUES (20, now() - interval '1 hour', 'blocked', 'dormant', 'unknown', 'relay-unblock')";
+    db.postgres().batch_execute(back).await.unwrap();
+    let show = text(&bigbrotr(&["relay", "show", "20"], &env, "").stdout);
+    let answer = "answer\tThis relay is not checked by this installation.\n";
+    assert!(show.starts_with(answer), "{show}");
     let url = "wss://added.example.org/e";
     let waits = "INSERT INTO candidate \
                    (url, network, discovered_at, discovered_source, last_mentioned_at, status) \

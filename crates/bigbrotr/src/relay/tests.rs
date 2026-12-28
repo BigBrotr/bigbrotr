@@ -460,7 +460,7 @@ async fn text_renders_from_document() {
         );
     }
 
-    let list_args = RelayListArgs {
+    let mut list_args = RelayListArgs {
         scope: None,
         state: Vec::new(),
         health: Vec::new(),
@@ -478,16 +478,59 @@ async fn text_renders_from_document() {
         candidates: false,
         q: None,
     };
+    // An audit compared b.example, the statistics are up to yesterday, and a.example was never audited: the list by the
+    // unexplained removals has it last, though its URL comes first.
+    let yesterday = now.div_euclid(DAY) - 1;
+    for sql in [
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT 'relay_removal_month', {yesterday}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
+        format!(
+            "WITH toYYYYMM(addMonths(toDate({yesterday}), -1)) AS last \
+             INSERT INTO relay_removal_month (relay, month, w_month, ins, retention, superseded, deleted, expired, \
+               unexplained, back, audited) \
+             SELECT 2, last, last, {yesterday} - toDayOfMonth(toDate({yesterday})), 0, 1, 0, 0, 3, 0, 100"
+        ),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
+             VALUES (83, 2, 'anon', 'neg', '{{\"since\":{0},\"until\":{1}}}', {0}, {1}, {2}, {2}, 'ok', 100)",
+            covered.0,
+            covered.1,
+            (now - HOUR) / 1000
+        ),
+    ] {
+        record::ch(&db, &sql).await;
+    }
     let budget = bigbrotr_query::Budget::OPERATOR;
-    let filter = super::filter(&list_args);
-    let list = core.relays(&filter, 100, None, budget).await.unwrap();
-    assert_eq!(list.items.len(), 2, "{list:?}");
-    let list_s = saved(&list);
-    for style in [PIPE, TTY] {
-        assert_eq!(
-            render::relay::relays(&list, &style, &mut Listing::default()),
-            render::relay::relays(&list_s, &style, &mut Listing::default())
-        );
+    for sort in [None, Some(super::Sort::UnexplainedShare)] {
+        list_args.sort = sort;
+        let filter = super::filter(&list_args);
+        let list = core.relays(&filter, 100, None, budget).await.unwrap();
+        let urls: Vec<&str> = list.items.iter().map(|i| i.url.as_str()).collect();
+        let (a, b) = ("wss://a.example", "wss://b.example");
+        assert_eq!(urls, if sort.is_none() { [a, b] } else { [b, a] });
+        let list_s = saved(&list);
+        let detail = crate::cli::Style {
+            detail: true,
+            ..TTY
+        };
+        for style in [PIPE, TTY, detail] {
+            let text = render::relay::relays(&list, &style, &mut Listing::default());
+            assert_eq!(
+                text,
+                render::relay::relays(&list_s, &style, &mut Listing::default())
+            );
+            if style.detail {
+                let [audited, never] = [b, a].map(|url| {
+                    let row = text.split_once(url).unwrap().1.lines().skip(1);
+                    let facts: Vec<&str> = row.take_while(|l| l.starts_with("  ")).collect();
+                    facts.join(" ")
+                });
+                assert!(audited.contains("keeps no limit seen"), "{text}");
+                assert!(never.contains("keeps not audited"), "{text}");
+            }
+        }
     }
     let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
     let nip11 = format!(

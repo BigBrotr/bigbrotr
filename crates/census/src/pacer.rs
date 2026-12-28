@@ -64,19 +64,27 @@ impl Pacer {
     }
 
     /// Reads the counts of one tick.
-    async fn tick<R>(&self, net: &Net<R>) {
+    async fn tick<R>(&self, net: &Net<R>, clock: &dyn Clock) {
         // With no answer the next tick has the counts of both.
         let Ok(collect) = net.coordination.collect_opens().await else {
             return;
         };
         let own = net.table.opens();
-        let mut state = self.state();
-        let (own_before, collect_before) = state.before;
-        let collect = collect.unwrap_or(collect_before);
-        state.before = (own, collect);
-        let opens = own.since(own_before).plus(collect.since(collect_before));
-        if state.learner.tick(opens) {
-            self.due.notify_one();
+        let (before, kept) = {
+            let mut state = self.state();
+            let (own_before, collect_before) = state.before;
+            let collect = collect.unwrap_or(collect_before);
+            state.before = (own, collect);
+            let opens = own.since(own_before).plus(collect.since(collect_before));
+            let before = state.learner.kept();
+            if state.learner.tick(opens) {
+                self.due.notify_one();
+            }
+            (before, state.learner.kept())
+        };
+        if kept != before {
+            tracing::info!("the network takes new connections again");
+            net.keep(kept, clock).await;
         }
     }
 
@@ -91,7 +99,13 @@ impl Pacer {
     }
 
     /// What `probe`, made at `at_ms`, says of the pace: at the end of a round (`round`), or because dials failed.
-    pub(crate) async fn judged<R>(&self, net: &Net<R>, probe: &Probe, round: bool, at_ms: i64) {
+    pub(crate) async fn judged<R>(
+        &self,
+        (net, clock): (&Net<R>, &dyn Clock),
+        probe: &Probe,
+        round: bool,
+        at_ms: i64,
+    ) {
         let Some(path) = probe.path() else { return };
         let (before, kept, pace) = {
             let mut state = self.state();
@@ -118,9 +132,7 @@ impl Pacer {
         if let (None, Some(holds)) = (before.1, kept.holds) {
             tracing::warn!("the network takes no new connection beside the {holds} that are open");
         }
-        if let Err(e) = net.coordination.keep_path(kept, system_time(at_ms)).await {
-            tracing::warn!(error = %e, "the pace is not written; the next round writes it");
-        }
+        net.keep(kept, clock).await;
     }
 }
 
@@ -134,9 +146,17 @@ impl<R> Net<R> {
     }
 
     /// Reads what the dials of the installation did in the last 10 s: the role calls it at its tick.
-    pub async fn count_dials(&self) {
+    pub async fn count_dials(&self, clock: &dyn Clock) {
         if let Some(pacer) = &self.pacer {
-            pacer.tick(self).await;
+            pacer.tick(self, clock).await;
+        }
+    }
+
+    /// The row has the time of its write: collect takes no row that is older than the one before.
+    async fn keep(&self, kept: Kept, clock: &dyn Clock) {
+        let at = system_time(clock.now_ms());
+        if let Err(e) = self.coordination.keep_path(kept, at).await {
+            tracing::warn!(error = %e, "the pace is not written; the next round writes it");
         }
     }
 }

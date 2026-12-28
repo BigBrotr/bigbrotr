@@ -690,16 +690,34 @@ impl State {
 struct Turns {
     /// The place of each relay, by its URL (`Table::order`); a relay with none comes after them.
     order: HashMap<String, usize>,
-    /// By the place of the relay, then by arrival.
-    waiting: BTreeMap<(usize, u64), Arc<Notify>>,
+    /// The first one goes next.
+    waiting: BTreeMap<Place, Waiting>,
     next: u64,
+}
+
+/// The place of an open among those that wait for the pace: what it is for, then the place of its relay, then its
+/// arrival.
+type Place = (For, usize, u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum For {
+    /// `Table::ahead`.
+    Probe,
+    Live,
+    Other,
+}
+
+struct Waiting {
+    relay: String,
+    /// Woken when this open comes to the head of the queue.
+    head: Arc<Notify>,
 }
 
 /// One open that waits for its turn. It leaves the queue when it drops, so a cancelled one frees its turn.
 struct Turn<'a> {
     table: &'a Table,
-    key: (usize, u64),
-    /// Woken when this open comes to the head of the queue.
+    relay: &'a RelayUrl,
+    key: Place,
     head: Arc<Notify>,
 }
 
@@ -714,7 +732,10 @@ impl Turn<'_> {
         }
         if let Some(gap) = state.pace {
             let waiting = &mut state.turns.waiting;
-            waiting.entry(self.key).or_insert(Arc::clone(&self.head));
+            waiting.entry(self.key).or_insert_with(|| Waiting {
+                relay: self.relay.as_str().to_owned(),
+                head: Arc::clone(&self.head),
+            });
             let before = u32::try_from(waiting.range(..self.key).count()).unwrap_or(u32::MAX);
             if before > 0 {
                 let next = state.all_opens.room(now, gap, 1).err().unwrap_or_default();
@@ -730,9 +751,9 @@ impl Turn<'_> {
     fn leave(&self, state: &mut State) {
         let waiting = &mut state.turns.waiting;
         if waiting.remove(&self.key).is_some()
-            && let Some((_, head)) = waiting.first_key_value()
+            && let Some((_, first)) = waiting.first_key_value()
         {
-            head.notify_one();
+            first.head.notify_one();
         }
     }
 }
@@ -775,6 +796,7 @@ impl Inner {
 #[derive(Clone)]
 pub struct Table {
     inner: Arc<Inner>,
+    ahead: bool,
 }
 
 impl fmt::Debug for Table {
@@ -800,6 +822,7 @@ impl Table {
                 cdn,
                 path: Way::default(),
             }),
+            ahead: false,
         }
     }
 
@@ -812,9 +835,19 @@ impl Table {
         self.inner.state().pace = (!gap.is_zero()).then_some(gap);
     }
 
-    /// From now on an open that waits for the pace goes before those of the relays after it in `relays`; a relay that is
-    /// not here goes after them all, and two opens of one place go as they came. An open that waits already keeps its
-    /// place. With no such call the turns go by arrival.
+    /// The same table for the probes of the canary: an open through it goes before all others that wait for the pace, as
+    /// what it finds decides whether those can pass at all.
+    #[must_use]
+    pub fn ahead(&self) -> Table {
+        Table {
+            ahead: true,
+            ..self.clone()
+        }
+    }
+
+    /// From now on an open that waits for the pace goes before those of its kind of the relays after it in `relays`; a
+    /// relay that is not here goes after them all, and two opens of one place go as they came. An open that waits already
+    /// keeps its place. With no such call the turns of one kind go by arrival. The live sockets go before the others.
     pub fn order<'a>(&self, relays: impl IntoIterator<Item = &'a RelayUrl>) {
         let name = |(place, relay): (usize, &RelayUrl)| (relay.as_str().to_owned(), place);
         let order = relays.into_iter().enumerate().map(name).collect();
@@ -1063,24 +1096,37 @@ impl Table {
 
     /// Waits until `ip`, an address of `relay`, has room for one more open and the turn of the relay in the global pace
     /// has come (`order`), and counts it. At a host of the user the address has no limit.
-    pub async fn open(&self, relay: &RelayUrl, ip: IpAddr) {
-        self.open_in_turn(relay, (!self.is_own_host(relay)).then_some(ip))
-            .await;
+    pub async fn open(&self, relay: &RelayUrl, ip: IpAddr, kind: Kind) {
+        let ip = (!self.is_own_host(relay)).then_some(ip);
+        self.open_in_turn(relay, ip, kind).await;
     }
 
     /// `open` for a connection through a proxy, whose address at the relay's end is not known: the global pace alone.
-    pub(crate) async fn open_proxied(&self, relay: &RelayUrl) {
-        self.open_in_turn(relay, None).await;
+    pub(crate) async fn open_proxied(&self, relay: &RelayUrl, kind: Kind) {
+        self.open_in_turn(relay, None, kind).await;
     }
 
-    async fn open_in_turn(&self, relay: &RelayUrl, ip: Option<IpAddr>) {
+    /// Whether an open of `relay` waits for its turn in the pace now.
+    pub fn in_line(&self, relay: &RelayUrl) -> bool {
+        let state = self.inner.state();
+        let mut waiting = state.turns.waiting.values();
+        waiting.any(|w| w.relay == relay.as_str())
+    }
+
+    async fn open_in_turn(&self, relay: &RelayUrl, ip: Option<IpAddr>, kind: Kind) {
+        let what = match kind {
+            _ if self.ahead => For::Probe,
+            Kind::Live => For::Live,
+            Kind::Other => For::Other,
+        };
         let turn = {
             let turns = &mut self.inner.state().turns;
             turns.next += 1;
             let place = turns.order.get(relay.as_str()).copied();
             Turn {
                 table: self,
-                key: (place.unwrap_or(usize::MAX), turns.next),
+                relay,
+                key: (what, place.unwrap_or(usize::MAX), turns.next),
                 head: Arc::default(),
             }
         };

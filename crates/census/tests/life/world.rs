@@ -466,7 +466,8 @@ impl World {
                          0, '', $1::text::jsonb) ON CONFLICT (id) DO UPDATE SET stages = excluded.stages";
             let pg = self.db.postgres();
             pg.execute(sql, &[&stages]).await.unwrap();
-            self.dials.as_ref().unwrap().count_dials().await;
+            let net = self.dials.as_ref().unwrap();
+            net.count_dials(&self.clock).await;
         }
     }
 

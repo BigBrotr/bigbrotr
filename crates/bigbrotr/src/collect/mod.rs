@@ -212,6 +212,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         sockets: relays::Sockets::of(&derived.collect),
         since,
         keep: config.keep.clone(),
+        present: !config.kinds.policy().present().is_empty(),
         logged: logged(&config, since),
         provenance: config.provenance,
         auth: config.auth,
@@ -1606,7 +1607,7 @@ mod tests {
     }
 
     /// The file `text`, checked as valid on the day of the seeds.
-    fn checked_of(name: &str, text: &str) -> (Config, config::Derived) {
+    pub(super) fn checked_of(name: &str, text: &str) -> (Config, config::Derived) {
         let seeds = config::seeds::parse(
             "# date: 2027-01-20\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://relay.damus.io  # 0.178 1\n",
         )
@@ -1659,6 +1660,7 @@ mod tests {
             sockets: relays::Sockets::of(&derived.collect),
             since: derived.since.first_s(),
             keep: config.keep.clone(),
+            present: true,
             logged: logged(config, derived.since.first_s()),
             provenance: true,
             auth: config.auth,

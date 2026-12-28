@@ -113,10 +113,11 @@ impl Places {
     /// The `net` and `geo` rows of `rows`, the checks of a round: one for each address that an `open` reached or a
     /// `dns` answer holds and that has no row in the edition of today, with the time of the check that saw it first.
     /// Without a database, `skip` `no-database` with each `dns` row. A database that fails on an address gives an
-    /// `unknown` row, and the address is looked up again when a check sees it next.
+    /// `unknown` row, and the address is looked up again when a check sees it next. With no `store` (a check by hand)
+    /// each address has its rows, also one that has them stored.
     pub(crate) async fn look(
         &mut self,
-        store: &Store,
+        store: Option<&Store>,
         table: &Table,
         rows: &[CheckRow],
     ) -> Result<Looked, Error> {
@@ -136,12 +137,13 @@ impl Places {
                 .filter(|s| !edition.known.contains(&s.ip))
                 .collect();
             let ips: Vec<Ipv6Addr> = new.iter().map(|s| s.ip).collect();
-            let stored: HashSet<Ipv6Addr> = store
-                .stored_ip_info(&edition.name, &ips)
-                .await
-                .map_err(Error::Store)?
-                .into_iter()
-                .collect();
+            let stored: HashSet<Ipv6Addr> = match store {
+                Some(store) => {
+                    let stored = store.stored_ip_info(&edition.name, &ips).await;
+                    stored.map_err(Error::Store)?.into_iter().collect()
+                }
+                None => HashSet::new(),
+            };
             let mut failed = None;
             for s in new {
                 if stored.contains(&s.ip) {

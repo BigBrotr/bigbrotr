@@ -27,8 +27,8 @@ use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
 use super::form::{
-    age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
-    or_dash, rounded, thousands, word,
+    age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
+    minute, or_dash, rounded, thousands, word,
 };
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
@@ -689,8 +689,53 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         .chain(index)
         .chain(waiting)
         .chain(space)
+        .chain(refetches(doc, m))
         .chain(held_back(doc, m))
         .collect()
+}
+
+/// How far the refetch is that waits or runs, with the kinds behind it, and for a week what the last one that ended
+/// brought (docs/spec/cli.md#refetch).
+fn refetches(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
+    const SAID_MS: i64 = 7 * 86_400_000;
+    let Some(r) = &m.refetch else {
+        return Vec::new();
+    };
+    let holder = |n: u64| format!("{} with no known holder", thousands(n));
+    let mut lines = Vec::new();
+    if let Some(open) = &r.open {
+        let mut facts = vec![match open.events {
+            None => format!("refetch of kind {} waits", open.kind),
+            Some(events) => format!(
+                "refetch of kind {}: {} of {} events done",
+                open.kind,
+                thousands(open.done),
+                thousands(events)
+            ),
+        }];
+        let started = |ms| format!("started {} ago", age_between(ms, doc.as_of_ms));
+        facts.extend(open.started_ms.map(started));
+        facts.extend((open.no_holder > 0).then(|| holder(open.no_holder)));
+        lines.push(facts);
+        if !r.behind.is_empty() {
+            let kinds = few(r.behind.iter().map(u16::to_string), 5);
+            lines.push(vec![format!("behind it: kind {kinds}")]);
+        }
+    }
+    let ended = r.ended.as_ref();
+    if let Some(e) = ended.filter(|e| doc.as_of_ms - e.ended_ms < SAID_MS) {
+        lines.push(vec![
+            format!(
+                "refetch of kind {} ended {} ago: {} richer",
+                e.kind,
+                age_between(e.ended_ms, doc.as_of_ms),
+                thousands(e.raised)
+            ),
+            format!("{} that no relay gave", thousands(e.not_served)),
+            holder(e.no_holder),
+        ]);
+    }
+    lines
 }
 
 /// The work of maintain that waits for a removal of whole months, or until the disk has more free space than a guard
@@ -972,9 +1017,13 @@ pub(super) fn network(
         if let (Some(broke), Some(at)) = (n.broke_per_s, n.broke_ms) {
             let broke = count(style, broke.into());
             let ago = age_between(at, now_ms);
-            let ends = age_between(now_ms, at.saturating_add(KEEP_MS));
+            let ends = at.saturating_add(KEEP_MS);
+            let ends = match ends > now_ms {
+                true => format!("in {}", age_between(now_ms, ends)),
+                false => "with the next round that passes".to_owned(),
+            };
             facts.push(format!("{broke}/s broke it {ago} ago"));
-            facts.push(format!("it rises by itself, to {max}/s in {ends}"));
+            facts.push(format!("it rises by itself, to {max}/s {ends}"));
         }
         groups.push(facts);
     }

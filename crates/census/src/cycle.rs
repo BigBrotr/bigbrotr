@@ -207,8 +207,8 @@ pub async fn rounds<R: Resolve + Sync>(
                     () = pacer.due() => {}
                 }
                 let at_ms = clock.now_ms();
-                let probe = canary.probe((net, of), store, clock, at_ms).await?;
-                pacer.judged(net, &probe, false, at_ms).await;
+                let probe = canary.probe((net, of), store, clock, at_ms, true).await?;
+                pacer.judged((net, clock), &probe, false, at_ms).await;
                 Ok::<_, Error>(Some(probe))
             };
             let early = async {
@@ -231,12 +231,20 @@ pub async fn rounds<R: Resolve + Sync>(
             let made = checked.as_ref().map_or(&[][..], |c| &c.rows);
             let made = made.iter().chain(&before);
             // Side by side: a silent Tor takes most of the wait for the rows of collect.
-            let tor = Tor::of((net, of), store, clock, made, &seeds, (tor_works, finished));
-            let (probe, tor) = tokio::join!(canary.probe((net, of), store, clock, finished), tor);
+            let tor = Tor::of(
+                (net, of),
+                store,
+                clock,
+                made,
+                Some(&seeds),
+                (tor_works, finished),
+            );
+            let (probe, tor) =
+                tokio::join!(canary.probe((net, of), store, clock, finished, false), tor);
             let (mut probe, tor) = (probe?, tor?);
             sound = probe.passed();
             if let Some(pacer) = &net.pacer {
-                pacer.judged(net, &probe, true, finished).await;
+                pacer.judged((net, clock), &probe, true, finished).await;
             }
             probed = std::mem::take(&mut probe.rows);
             probed.extend(tor.rows);
@@ -729,7 +737,7 @@ async fn stretch<R: Resolve + Sync>(
         let mut ticks_of_dials = ticked.subscribe();
         let mut counting = Box::pin(async {
             while ticks_of_dials.changed().await.is_ok() {
-                net.count_dials().await;
+                net.count_dials(clock).await;
             }
             std::future::pending::<()>().await;
         });

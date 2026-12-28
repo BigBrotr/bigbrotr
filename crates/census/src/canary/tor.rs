@@ -3,6 +3,7 @@
 //! a failure of the relay only in a round in which Tor reached another one.
 
 use super::*;
+use crate::checks::NO_ROW;
 
 /// What a round says of Tor.
 #[derive(Debug, Default)]
@@ -14,6 +15,8 @@ pub(crate) struct Tor {
     /// The silent relays of the round when Tor did not work at its start or at its end: their failures say nothing of
     /// them.
     pub(crate) lost: HashSet<RelayId>,
+    /// The other relays that were asked, as Tor reached none that the round checked.
+    pub(crate) asked: usize,
     /// The rows of the relays that were asked, those that the registry has, of the round that starts here.
     pub(crate) rows: Vec<CheckRow>,
 }
@@ -27,13 +30,14 @@ impl Tor {
     /// How Tor was in the round of `rows` that ended at `ended_ms`; `worked`: `works` of the round before. Relays are
     /// asked only when a Tor relay was silent in the round and Tor reached none: `PROBE` others together (`others`). No
     /// answer, or nobody to ask, proves nothing, so the silent relays are not judged. Nor are they after a round at
-    /// whose end Tor did not work: it can have come back between their checks and the end of this one.
+    /// whose end Tor did not work: it can have come back between their checks and the end of this one. `seeds`: the
+    /// relays that may be asked beside those of the registry; `None`: no other relay may be asked.
     pub(crate) async fn of<R: Resolve + Sync>(
         (net, of): (&Net<R>, Installation),
         store: &Store,
         clock: &dyn chain::Clock,
         rows: impl Iterator<Item = &CheckRow>,
-        seeds: &[RelayUrl],
+        seeds: Option<&[RelayUrl]>,
         (worked, ended_ms): (bool, i64),
     ) -> Result<Tor, Error> {
         if !net.guard.dials(Network::Tor) {
@@ -41,10 +45,13 @@ impl Tor {
         }
         let mut registry = store.census_relays().await.map_err(Error::Store)?.relays;
         registry.retain(|r| r.network == Network::Tor);
-        let on_tor: HashSet<RelayId> = registry.iter().map(|r| r.id).collect();
+        // `NO_ROW`: a check by hand of a relay that the registry has not
+        let on_tor = registry.iter().map(|r| r.id).chain([NO_ROW]);
+        let on_tor: HashSet<RelayId> = on_tor.collect();
         let of_tor =
             |r: &&CheckRow| r.kind == CheckKind::Open && on_tor.contains(&RelayId(r.relay));
-        let (mut lost, mut reached, mut asked) = (HashSet::new(), false, Vec::new());
+        let (mut lost, mut reached) = (HashSet::new(), false);
+        let (mut asked, mut rows_of) = (0, Vec::new());
         for open in rows.filter(of_tor) {
             match (open.status, open.reason.is_some_and(silent)) {
                 (CheckStatus::Fail, true) => {
@@ -54,7 +61,10 @@ impl Tor {
                 (CheckStatus::Unknown | CheckStatus::Skip, _) => {}
             }
         }
-        if !reached && !lost.is_empty() {
+        if let Some(seeds) = seeds
+            && !reached
+            && !lost.is_empty()
+        {
             let urls = others(&registry, &lost, seeds, of, ended_ms);
             let asks = urls.iter().map(|url| {
                 let relay = registry.iter().find(|r| r.url == *url);
@@ -62,7 +72,7 @@ impl Tor {
                     dns: None,
                     ips: Vec::new(),
                 };
-                ask(net, (url, relay), found, None, (clock, 0))
+                ask(net, (url, relay), found, None, (clock, 0), How::default())
             });
             let mut answers = Vec::with_capacity(urls.len());
             for answer in join_all(asks).await {
@@ -72,8 +82,9 @@ impl Tor {
                 let why = a.open.failure.map(|f| f.reason());
                 why.is_none_or(|r| !silent(r) && r != CheckReason::Monitor)
             });
+            asked = answers.len();
             let rows = answers.iter().filter_map(|a| a.rows(reached, None));
-            asked = rows.flatten().collect();
+            rows_of = rows.flatten().collect();
         }
         Ok(Tor {
             works: reached || (worked && lost.is_empty()),
@@ -83,7 +94,8 @@ impl Tor {
             } else {
                 lost
             },
-            rows: asked,
+            asked,
+            rows: rows_of,
         })
     }
 }

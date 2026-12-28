@@ -109,10 +109,10 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   stages     jsonb NOT NULL              -- the stage summary of status collect
 );
 
-CREATE TABLE path_pace (                 -- at most one row, written by the census after each round; no row: the pace of the new connections is the key (collect.md#learned-pace)
+CREATE TABLE path_pace (                 -- at most one row, written by the census after each probe, and when dials pass again; no row: the pace of the new connections is the key (collect.md#learned-pace)
   id       smallint PRIMARY KEY CHECK (id = 1),
-  at       timestamptz NOT NULL,         -- the last probe that judged it: 24 h later the row counts for nothing
-  broken   text CHECK (broken IN ('all', 'v4')), -- that probe reached nothing: over both families, or over IPv4 alone; NULL: it passed
+  at       timestamptz NOT NULL,         -- when it was written: 24 h later the row counts for nothing
+  broken   text CHECK (broken IN ('all', 'v4')), -- the last probe reached nothing, over both families or over IPv4 alone, and the dials since fail; NULL: it works
   pace     integer CHECK (pace > 0),     -- new connections a second of the whole host, under the key; NULL: the key
   broke    integer CHECK (broke > 0),    -- the pace that broke the path last: for 24 h pace stays at half of it or less
   broke_at timestamptz,

@@ -11,15 +11,18 @@ use serde_json::{Value, json};
 
 use super::EXEC;
 use super::apply::set;
-use super::stack::{BUCKET, KEY, Release, text, with_object_store};
+use super::stack::{BUCKET, KEY, Release, beside_object_store, make_bucket, text};
 
-/// The file system of the ClickHouse data, and the rows of the month, which takes 145 MB of it.
-const DISK: u64 = 256 << 20;
-const ROWS: u64 = 4_500_000;
+/// The file system of the ClickHouse data, and the rows of the month, which takes 64 MB of it.
+const DISK: u64 = 112 << 20;
+const ROWS: u64 = 2_000_000;
 
 /// 2024-12-01, UTC.
 const DEC: u64 = 1_733_011_200;
 const MONTH: &str = "202412";
+/// The month after it, which is small.
+const JAN: u64 = DEC + 31 * 86_400;
+const NEXT: &str = "202501";
 
 /// Where the backups are: a folder of the host, or the folder `install` of the bucket.
 enum Target {
@@ -57,12 +60,12 @@ impl Target {
     }
 }
 
-/// The entry of the month of `events` in the list `key` of `doc`.
-fn month<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
+/// The entry of `month` of `events` in the list `key` of `doc`.
+fn entry<'a>(doc: &'a Value, key: &str, month: &str) -> Option<&'a Value> {
     let entries = doc[key].as_array().unwrap();
     entries
         .iter()
-        .find(|e| e["table"] == "events" && e["partition"] == MONTH)
+        .find(|e| e["table"] == "events" && e["partition"] == month)
 }
 
 /// `backup run --json`: its document, which is all that stdout holds, also of a run that waits for the next minute.
@@ -93,34 +96,32 @@ fn copied(run: &Value) -> [&Value; 2] {
     [&events["bases"], &events["increments"]]
 }
 
-// With less free room than the month, a run ends with a manifest whose `rows` leave out the
-// rows that a lightweight `DELETE` hid, and the verify names that month and its size, and proves the others. The daily
-// run after it copies the new part alone. With the month gone from the disk, its restore gives the rows of the manifest.
-// A verify with the data of the base away fails for that month alone, and the next run copies it as a base. Sources of
-// truth: the free space and the bytes of the month as ClickHouse gives them, `count()` of the table while nothing
-// writes, and the restore of the verify.
+// With less free room than the month, a run ends with a manifest whose `rows` leave out the rows that a lightweight
+// `DELETE` hid, and the verify names that month and its size, and proves the others. The run after it copies the new part
+// of the month alone, and as a base the next month, which has no new row but lost the data of its base. With the month
+// gone from the disk, its restore gives the rows of the manifest. A verify with the data of its base away fails for that
+// month alone. Two runs and not three: the id of a backup is its minute, and a second run in one minute waits for the
+// next. Sources of truth: the free space and the bytes of the month as ClickHouse gives them, `count()` of the table
+// while nothing writes, and the restore of the verify.
 fn on_a_full_disk(release: &Release, target: &Target) {
-    set(release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
-    release.bigbrotr(&["config", "env"]);
-    release.wait_for(&["clickhouse", "postgres"]);
-    release.bigbrotr(&["migrate"]);
     // The parts stay apart by this setting, which holds no `DELETE` back.
     let events = |sql: &str| release.admin(&sql.replace("events", "bigbrotr.events"));
     events("ALTER TABLE events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1");
     // ClickHouse reserves for each part the bytes that its rows have in memory, so a part is small.
-    let insert = |from: u64, rows: u64| {
+    let insert = |month: u64, from: u64, rows: u64| {
         let id = "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)";
         events(&format!(
-            "INSERT INTO events (id, created_at) SELECT {id}, {DEC} + intDiv(number, 10) FROM numbers({from}, {rows}) \
+            "INSERT INTO events (id, created_at) SELECT {id}, {month} + intDiv(number, 10) FROM numbers({from}, {rows}) \
              SETTINGS max_block_size = 250000, min_insert_block_size_rows = 250000"
         ));
     };
-    insert(0, ROWS);
-    insert(ROWS, 1_000);
+    insert(DEC, 0, ROWS);
+    insert(DEC, ROWS, 1_000);
+    insert(JAN, 0, 1_000);
     // Ten seconds of the first part, and every row of the last one.
     let last = DEC + ROWS / 10;
     events(&format!(
-        "DELETE FROM events WHERE created_at < {DEC} + 10 OR created_at >= {last}"
+        "DELETE FROM events WHERE created_at < {DEC} + 10 OR created_at >= {last} AND created_at < {JAN}"
     ));
     let count = || {
         let count = events(&format!(
@@ -146,13 +147,16 @@ fn on_a_full_disk(release: &Release, target: &Target) {
     let first = backup(release);
     let id = first["id"].as_str().unwrap();
     let manifest = target.manifest(release, id);
-    assert_eq!(month(&manifest, "tables").unwrap()["rows"], ROWS - 100);
+    assert_eq!(
+        entry(&manifest, "tables", MONTH).unwrap()["rows"],
+        ROWS - 100
+    );
     let (code, proof) = verify(release, &[]);
     assert_eq!(code, Some(0), "{proof}");
     assert_eq!(proof["no_room"].as_array().unwrap().len(), 1, "{proof}");
     assert_eq!(
-        month(&proof, "no_room").unwrap()["bytes"],
-        month(&manifest, "tables").unwrap()["bytes"]
+        entry(&proof, "no_room", MONTH).unwrap()["bytes"],
+        entry(&manifest, "tables", MONTH).unwrap()["bytes"]
     );
     let others = manifest["tables"].as_array().unwrap().len() - 1;
     assert_eq!(
@@ -161,31 +165,34 @@ fn on_a_full_disk(release: &Release, target: &Target) {
         "{proof}"
     );
 
-    insert(ROWS - 1_000_000, 500);
-    let base = format!("pieces/events/{MONTH}/{id}");
+    let lose = |month: &str| {
+        let base = format!("pieces/events/{month}/{id}");
+        target.rename(release, &format!("{base}/data"), &format!("{base}/away"));
+    };
+    lose(NEXT);
+    insert(DEC, ROWS - 1_000_000, 500);
     let second = backup(release);
-    assert_eq!(copied(&second), [&json!([]), &json!([MONTH])]);
-    let id = second["id"].as_str().unwrap();
+    assert_eq!(copied(&second), [&json!([NEXT]), &json!([MONTH])]);
+    let newest = second["id"].as_str().unwrap();
     let rows = count();
     assert_eq!(rows, ROWS + 400);
-    let manifest = target.manifest(release, id);
-    assert_eq!(month(&manifest, "tables").unwrap()["rows"], rows);
+    let manifest = target.manifest(release, newest);
+    assert_eq!(entry(&manifest, "tables", MONTH).unwrap()["rows"], rows);
 
     // Without the setting the files of a dropped part stay for 8 minutes.
     events("ALTER TABLE events MODIFY SETTING old_parts_lifetime = 0");
     events(&format!("ALTER TABLE events DROP PARTITION ID '{MONTH}'"));
     assert!(room().0 > bytes, "{:?}", room());
-    let (code, proof) = verify(release, &[id, "--all"]);
+    let (code, proof) = verify(release, &[newest, "--all"]);
     assert_eq!(code, Some(0), "{proof}");
-    let restored = month(&proof, "partitions").unwrap();
+    let restored = entry(&proof, "partitions", MONTH).unwrap();
     assert_eq!(
         (&restored["restored"], &restored["chain"]),
         (&json!(rows), &json!(1))
     );
 
-    let (data, away) = (format!("{base}/data"), format!("{base}/away"));
-    target.rename(release, &data, &away);
-    let (code, proof) = verify(release, &[id, "--all"]);
+    lose(MONTH);
+    let (code, proof) = verify(release, &[newest, "--all"]);
     assert_eq!(code, Some(3), "{proof}");
     let bad: Vec<&Value> = proof["partitions"]
         .as_array()
@@ -193,14 +200,11 @@ fn on_a_full_disk(release: &Release, target: &Target) {
         .iter()
         .filter(|p| p["ok"] == false)
         .collect();
-    assert_eq!(bad, [month(&proof, "partitions").unwrap()]);
+    assert_eq!(bad, [entry(&proof, "partitions", MONTH).unwrap()]);
     assert!(
         bad[0]["detail"].as_str().unwrap().starts_with("file: "),
         "{proof}"
     );
-    insert(0, 1_000);
-    let third = backup(release);
-    assert_eq!(copied(&third), [&json!([MONTH]), &json!([])]);
 }
 
 /// The data folder of ClickHouse as a file system of `DISK` bytes.
@@ -209,21 +213,26 @@ fn small_disk() -> Value {
     json!({"services": {"clickhouse": {"volumes": [disk]}}})
 }
 
+/// Starts `services` at one time, with a `disk_free_min` that leaves room on the small disk, and makes the tables.
+fn started(release: &Release, services: &[&str]) {
+    set(release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
+    release.bigbrotr(&["config", "env"]);
+    release.wait_for(services);
+    release.bigbrotr(&["migrate"]);
+}
+
 #[test]
 fn on_a_full_disk_to_a_folder() {
-    let relay = ["--relay", "wss://relay.example.com"];
-    let release = Release::beside_services(&relay, &[], &small_disk());
-    let folder = release.dir.with_file_name("backups");
-    fs::create_dir(&folder).unwrap();
-    let url = format!("BIGBROTR_BACKUP_URL=file://{}\n", folder.display());
-    release.write_env(&["BIGBROTR_BACKUP_URL"], &url);
+    let (release, folder) = to_a_folder();
     on_a_full_disk(&release, &Target::Folder(folder));
 }
 
 #[test]
 fn on_a_full_disk_to_an_object_store() {
     let relay = ["--relay", "wss://relay.example.com"];
-    let release = with_object_store(&relay, &[], &small_disk());
+    let release = beside_object_store(&relay, &[], &small_disk());
+    started(&release, &["s3", "clickhouse", "postgres"]);
+    make_bucket(&release);
     on_a_full_disk(&release, &Target::Bucket);
 }
 
@@ -236,10 +245,7 @@ fn to_a_folder() -> (Release, PathBuf) {
     fs::create_dir(&folder).unwrap();
     let url = format!("BIGBROTR_BACKUP_URL=file://{}\n", folder.display());
     release.write_env(&["BIGBROTR_BACKUP_URL"], &url);
-    set(&release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
-    release.bigbrotr(&["config", "env"]);
-    release.wait_for(&["clickhouse", "postgres"]);
-    release.bigbrotr(&["migrate"]);
+    started(&release, &["clickhouse", "postgres"]);
     (release, folder)
 }
 
