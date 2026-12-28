@@ -631,6 +631,8 @@ async fn page_semantics() {
         assert!(first.is("skip"), "{target}: {first:?}");
         let to = first.get("href").and_then(|href| href.strip_prefix('#'));
         assert_eq!(to, mains[0].get("id"), "{target}");
+        let wrong = crate::links::out_of_place(&tags);
+        assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         let current: Vec<_> = tags
             .iter()
             .filter(|t| t.name == "a" && t.get("aria-current").is_some())

@@ -165,7 +165,7 @@ fn names_in_sight(found: &[Tag]) -> Vec<&str> {
 }
 
 /// A block where HTML allows none: in a `<span>`, which holds text, or in a `<summary>`, which holds text or one heading.
-fn out_of_place(tags: &[Tag]) -> Option<&Tag> {
+pub(crate) fn out_of_place(tags: &[Tag]) -> Option<&Tag> {
     const BLOCKS: [&str; 18] = [
         "article", "details", "div", "dl", "fieldset", "figure", "form", "h1", "h2", "h3", "nav",
         "ol", "p", "pre", "section", "table", "ul", "aside",

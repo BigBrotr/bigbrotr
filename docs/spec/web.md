@@ -5,7 +5,7 @@ The web interface is a set of pages that the `serve` role renders on the same po
 
 Every page arrives at v0.6, together with the HTTP API and `public` mode. Before v0.6 an installation is read with the CLI and SQL ([api.md#surfaces](api.md#surfaces)).
 
-Release: v0.6; search v0.9; analytics pages v0.8; graph pages v0.10.
+Release: v0.6; analytics pages v0.8; graph pages v0.10.
 
 <a id="technology"></a>
 ## Technology
@@ -174,7 +174,7 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 | `kind 1`, `kind:1`, a whole number from 0 to 65535, or the name of a kind as the pages print it (`follow list`) | the kind page `/kinds/1`: a bare number is never useful as search text |
 | `#nostr` | the event list with the tag filter, `/events?%23t=nostr` |
 | `name@example.org` (a NIP-05 name) | never resolved: a lookup would be a request to a host that a stranger chose ([security.md#output](security.md#output)). The page says "A NIP-05 name is not resolved: BigBrotr never asks another host. Paste the npub.", with a link to the search of the stored events for that text |
-| `nsec1…` or `ncryptsec1…` anywhere in the input and in any case, 64 hex characters typed after "nsec", or the `secret=` of a remote signer or a wallet | refused with `400 invalid-filter` and "this looks like a secret key: never paste it anywhere"; the input is not stored, not logged and not echoed. The form of the event list refuses the same in each of its fields |
+| `nsec1…` or `ncryptsec1…` anywhere in the input and in any case, a whole `nsec1…` with spaces inside it, 64 hex characters typed after "nsec", "private", "secret", "seckey" or "privkey", or the `secret=` of a remote signer or a wallet | refused with `400 invalid-filter` and "this looks like a secret key: never paste it anywhere"; the input is not stored, not logged and not echoed. The form of the event list refuses the same in each of its fields |
 | anything else | the event list with these words, `/events?search=…`; while the search is off, or no month of its index is built, a page that says so and lists the accepted forms |
 
 The request log holds the route template, never the query string, so nothing typed into the box is in it. ClickHouse writes each statement into `query_log`, with the words of a search in it, and keeps it for 14 days ([deploy.md](deploy.md)): the page of the box says so.
@@ -912,9 +912,8 @@ Release: v0.6.
 
 | Release | Pages |
 |---|---|
-| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages |
+| v0.6 | layout and CSS, the context line, home with the universal box and the headline numbers, status with first start, relay list in two views, relay page with its tabs and the block for the relay's operator, the comparison of relays, event page with the author's write relays and the presence line, event list with its search, author page, kind pages, coverage, the statistics index and the question pages on one template with "Use these numbers", the headline numbers over time, relays by country and network, configuration, about; what a page gives to share, `robots.txt` and the sitemap, the cache headers; token login with the signed cookie; `public` mode pages |
 | v0.8 | the analytics pages (arrival spread, spot checks, deletion compliance, no holder left, selective absence) and their blocks on the relay page |
-| v0.9 | on the event list: the progress of the text index and the forms of the box while the search is off |
 | v0.10 | reach on the relay list, the relay page and the comparison, the relay reach page, the zaps page, the rank and counts block and follows gained and lost of the author page, the ranking page with the estimate from one key |
 
 | Part | Lines (estimate) |
@@ -927,7 +926,7 @@ Release: v0.6.
 | Author, event list, kind pages, statistics index, question template, headline numbers over time, map | 1,100 |
 | Share text, crawlers, sitemap, cache headers | 150 |
 | Login with token, signed cookie | 150 |
-| Search on the event list (v0.9) | 100 |
+| Search on the event list | 100 |
 | Analytics pages and relay blocks (v0.8) | 350 |
 | Reach, zaps, rank and counts block, followers gained and lost, ranking page (v0.10) | 300 |
 

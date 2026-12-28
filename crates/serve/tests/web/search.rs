@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use crate::common::{
     ANSWER, HOUR, OPS, access, app, asked, get, installation, log, query, send, start,
 };
+use crate::links::out_of_place;
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D, located};
 
@@ -137,6 +138,8 @@ async fn search_page() {
     index_says(&db, "building", 41, None).await;
     let building = get(addr, search).await;
     let page = tags(building.text());
+    // the crawl reads no page of a refusal
+    assert!(out_of_place(&page).is_none(), "{:?}", out_of_place(&page));
     let text = said(&page);
     assert_eq!((building.status, has_list(&page)), (503, false), "{text}");
     assert!(text.contains("text index building (41 %)"), "{text}");
@@ -148,6 +151,8 @@ async fn search_page() {
     index_says(&db, "disabled", 0, None).await;
     let off = get(addr, search).await;
     let page = tags(off.text());
+    // the crawl reads no page of a refusal
+    assert!(out_of_place(&page).is_none(), "{:?}", out_of_place(&page));
     let text = said(&page);
     assert_eq!((off.status, has_list(&page)), (422, false), "{text}");
     assert!(text.contains("search off on this installation"), "{text}");
