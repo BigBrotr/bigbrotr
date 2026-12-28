@@ -24,8 +24,8 @@ changed.
 
 `./bigbrotr token new alice` prints a secret once. Alice opens the pages, types it at `/login`, and stays logged in for 12
 hours. A program sends it as [a header](http.md#the-first-request). It reads everything but the status and the configuration of
-the host. `./bigbrotr token remove alice` ends it, and its open sessions, within 10 seconds. `./bigbrotr token list` names them
-all.
+the host, and the secret part in the address of a paid relay: only a token made with `--ops` opens these.
+`./bigbrotr token remove alice` ends it, and its open sessions, within 10 seconds. `./bigbrotr token list` names them all.
 
 A token goes over the network, so it needs HTTPS: the next part.
 
@@ -51,8 +51,9 @@ sed -i 's|^# access = .*|access = "public"|; s|^# url = .*|url = "wss://bigbrotr
 ```
 
 The part `exposed` of the check says what a stranger gets then: the events as they are stored, also those that their author
-deleted later. A stranger never gets the status, the configuration, SQL, or private messages. Read it before you go on. To take
-the content of deleted events out of the record, there is `./bigbrotr prune --marked --to meta`.
+deleted later. A stranger never gets the status, the configuration or SQL, and none of the private messages and application data
+of others (kinds 4, 78, 1059 and 30078). Read it before you go on. To take the content of deleted events out of the record,
+there is `./bigbrotr prune --marked --to meta`.
 
 **3. Start it:**
 
@@ -73,7 +74,8 @@ curl -s https://bigbrotr.example.org/v1/status  # 401
 ```
 
 **A Nostr client** can read the events too, at `wss://bigbrotr.example.org/relay`. A person who logs in there with their own key
-gets their private messages, and nobody else does.
+also gets the private messages and the application data that they sent or received, where the installation stores them whole. By
+default it stores private messages without their content, so there are none to get.
 
 **For yourself** nothing changes: `./bigbrotr open` and the tunnel work as before.
 
@@ -87,8 +89,8 @@ cannot stop the collection. A search or a count that is too large gets an error 
 You run nginx, Traefik or Caddy already? Then leave the profile `proxy` off, and send your name to `http://127.0.0.1:7070`. The
 proxy has to do two things: send the address of the visitor in `X-Forwarded-For`, and let WebSockets through for `/relay`.
 
-Then name the proxy. Without this, **all visitors count as one address**, and most of them get `429`. A proxy on this host arrives
-inside the installation with one of two addresses that Docker chose:
+Then name the proxy. Without this, **all visitors count as one address**: when more than four ask at once, the others get `429`. A
+proxy on this host arrives inside the installation with one of two addresses that Docker chose:
 
 <!-- test: run:install -->
 ```sh
@@ -106,5 +108,14 @@ any visitor.
 
 ## Take it back
 
-Put `access = "private"` back, or delete the two lines of `.env`, then apply as in step 3. A visitor may have a copy of what
-they read.
+Close both: the reading without a token, and the name. Caddy goes on until you remove it, also when `.env` no longer names it:
+
+<!-- test: run:install -->
+```sh
+sed -i 's|^access = .*|access = "private"|' bigbrotr.toml
+docker compose rm -sf proxy
+sed -i 's|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|' .env
+./bigbrotr config env && docker compose up -d
+```
+
+A visitor may have a copy of what they read.

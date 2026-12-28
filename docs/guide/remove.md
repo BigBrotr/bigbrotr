@@ -17,12 +17,13 @@ keep them, and **only the key that signed them can ask for them back**. So do it
    ```
 
    BigBrotr has no command for it. A program that signs with a key from a file can do it, for example
-   [nak](https://github.com/fiatjaf/nak). The files are `secrets/identity_key` for what you measured (NIP-66), and
-   `secrets/probe_key` for the test events, which went to each relay that was tested. `./bigbrotr key show` has their `npub`.
+   [nak](https://github.com/fiatjaf/nak). The files are `secrets/identity_key` for what you measured (NIP-66), or the file of
+   `key_file` when you set one, and `secrets/probe_key` for the test events, which went to each relay that was tested.
+   `./bigbrotr key show` has their `npub`.
 
 A relay without NIP-62 ignores the request. Then a deletion (kind 5) with the ids of the events is the way, which more relays know.
-No relay has to do either. Two things help by themselves: readers take a NIP-66 event for expired three hours after the last one,
-and the test events have an end date.
+No relay has to do either. Two things help by themselves: a reader takes a NIP-66 event for expired when it is three hours old, and
+the test events have an end date, but on relays that do not know end dates (NIP-40).
 
 The events of the ranking (NIP-85) are signed with a key that never leaves the program, so nobody can ask for these. Their profile
 says of which day they are.

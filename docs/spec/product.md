@@ -240,6 +240,7 @@ Everything that leaves the installation, and everything it serves, with the key 
 | NIP-66: 30166, 10166, the kind 10002 and kind 0 of the signing key | out (pushed) and served | the identity key or `[census.publish] key_file` | `[census.publish] enabled = true`; pushed to `[census.publish] relays`; served from v0.9 with `"relay"` in `[serve] surfaces` | off; no relay | v0.5; served v0.9 |
 | NIP-85: 30382 of the floor set, kind 5 on leaving it, the kind 0 of the service key; at the end of a view a last kind 0 and one kind 62 ([nip85.md#signing](nip85.md#signing)) | out (pushed) and served | the service key of the view, derived from `nip85_key` | `[rank.publish] enabled = true` with `[rank] seeds`; pushed to `[rank.publish] relays`; served with `"relay"` in `[serve] surfaces` | off; no relay | v0.10 |
 | Alerts, heartbeat, backup to S3, the upgrade check | out | — | the secret files `notify_url`, `heartbeat_url`; `BIGBROTR_BACKUP_URL`; `bigbrotr upgrade` | off | v0.3 |
+| The certificate request of the `proxy` profile, with the public name of the installation | out, to an ACME server | — | `COMPOSE_PROFILES=proxy` in `.env` | off | v0.6 |
 | The CLI | served on the host | — | always | on | v0.1 |
 | SQL (`bigbrotr sql`, the reader user, `bb.*` views) | served on the host | — | always | on | v0.3 |
 | Export (Parquet, JSONL) | files on the host | the identity key signs `MANIFEST.sig`, when its file exists ([data.md#export](data.md#export)) | `bigbrotr export` | on request | v0.4 |

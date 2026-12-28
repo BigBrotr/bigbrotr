@@ -60,8 +60,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/events/count?kinds=1"
 ```
 
-**A statistic.** Every question has an address with its name, and `/v1/stats` lists them. A number comes when the first whole
-day has ended. Before that the answer is an error that says when:
+**A statistic.** Every question has an address with its name, and `/v1/stats` lists them. The first numbers come when a whole day
+has ended, and those of whole months after a month. Before that the answer is an error that says when:
 
 <!-- test: run:install -->
 ```sh
@@ -81,7 +81,8 @@ The answer to a count, here of the reactions to one event:
 - `format` names the document and its version: `bigbrotr.events/1`. Ignore a key that you do not know: a later version can
   have more.
 - **`null` is "not known", and `0` is a count.** Where a value is missing for a known reason, `missing` has the reason.
-- A name that ends with `_ms` is in milliseconds since 1970. A `created_at` is in seconds, as Nostr has it.
+- A name that ends with `_ms` is in milliseconds: a time counts from 1970 (`as_of_ms`), and a duration does not (`behind_ms`). A
+  `created_at` is in seconds since 1970, as Nostr has it.
 - **A list is a page.** Send its `next` back as `cursor`, with the same filter. The end is `next: null`, and nothing else is: a
   page can be short, or empty, and still have a `next`.
 - A statistic carries the words to [cite it](cite.md) in `cite`.
@@ -96,12 +97,13 @@ their arrival, and keep `next`:
 curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/events?sort=arrived_ms&arrived_since=now&limit=100"
 ```
 
-The first answer is empty and has a `next`. Each later request with it as `cursor` brings every event that arrived since, once.
-When `behind_ms` is 0 you have everything: wait some seconds and ask again. The way back is 35 days long. For more, take a
-folder of `./bigbrotr export` first.
+The first answer is empty and has a `next`. Send it as `cursor`, then the `next` of that answer, and so on: they bring every event
+that was stored since. An event can come a second time, when more of it was stored later, so look at the id. When `behind_ms` is
+0 you have everything that is stored now: wait some seconds and ask again. The way back is 35 days long, or as `arrivals` in
+`bigbrotr.toml` says. For more, take a folder of `./bigbrotr export` first.
 
-**Only the new ones?** Add `since=48h`. In the first weeks history brings so many old events that a program which asks for all of
-them falls behind.
+**Only the new ones?** Add `since=48h`. It leaves out what its author dated before that, also when somebody sends it late. In the
+first weeks history brings so many old events that a program which asks for all of them falls behind.
 
 ## When it says no
 
@@ -119,11 +121,11 @@ curl -s -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:7070/v1/events?limit
 | 401 | `token-required` | sends a token |
 | 403 | `token-scope` | the status and the configuration need a token made with `--ops` |
 | 404 | `not-found` | it is not here, and the search for it was complete |
-| 422 | `query-too-broad` | asks for less: `fits` has the longest time that works |
+| 422 | `query-too-broad` | asks for less: `fits` has the oldest `since` that works, when the estimate knows one |
 | 429 | `rate-limited` | waits for `retry_after_s` |
 | 503 | `busy`, `index-incomplete`, `statistics-unavailable` | waits for `retry_after_s` |
 
-Each installation explains all types at `/docs/problems`.
+These are the ones that a program meets most. Each installation explains all types at `/docs/problems`.
 
-**The quota counts rows that are read,** not requests. The headers `ratelimit` and `ratelimit-policy` of each answer say what is
-left. `./bigbrotr token new site --rows-per-minute 200M` makes a token with a limit, for a program that is not yours.
+**A quota counts rows that are read,** not requests. A new token has none. `./bigbrotr token new site --rows-per-minute 200M` makes
+one with a quota, for a program that is not yours, and the header `ratelimit` of its answers says what is left.

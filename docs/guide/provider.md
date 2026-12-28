@@ -41,7 +41,7 @@ An installation with this publication on gives one event of kind 30382 for each 
 [floor](ranking.md#read-a-rank). To let your client use them, add the service key and the URL of a relay to your event of kind 10040,
 one tag for each value that you want. `./bigbrotr key show` prints the service key. The URL is one of two:
 
-- **Your own relay:** the address of the installation, for example `wss://observatory.example.org/relay`, when your client can
+- **Your own relay:** the address of the installation, for example `wss://bigbrotr.example.org/relay`, when your client can
   reach it ([Open it to others](public.md#internet)).
 - **Another relay:** one of `relays`, for example `wss://relay.example.org`, when it cannot.
 
@@ -49,8 +49,8 @@ Both have the same events. An example with the first one:
 
 ```json
 {"kind": 10040, "tags": [
-  ["30382:rank", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"],
-  ["30382:followers", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://observatory.example.org/relay"]
+  ["30382:rank", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://bigbrotr.example.org/relay"],
+  ["30382:followers", "f909f24af2c3b7a286a57c3549e97a1b6076a35c8ad1af5913f21643836fa004", "wss://bigbrotr.example.org/relay"]
 ], "content": ""}
 ```
 
@@ -63,7 +63,8 @@ Some clients make this event for you. In the others, any program that signs an e
 - A key with no event is below the floor. It is not bad, and not unknown to everybody.
 - **When the seeds change, the service key changes.** The old one says so in its last profile, and names the new one: update
   your kind 10040.
-- A private installation answers only a person whose key stands in its file of tokens, with a login (NIP-42).
+- A private installation answers only a person whose `npub` stands at the end of a line of `secrets/serve_tokens`, after a login
+  (NIP-42). For a login `url` under `[serve]` has to be set.
 - The installation keeps no record of who asked.
 
 What each tag says, and how the numbers are made: [the ranking, algorithm 1](https://bigbrotr.com/nip85/1/).
