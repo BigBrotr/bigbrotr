@@ -1,8 +1,9 @@
 # The scratch machine of the power-cut test (docs/spec/code.md#power-cut): QEMU, with a guest of Debian that has its own
-# kernel, the ClickHouse of compose.yaml, and the tools for file systems and device-mapper.
+# kernel, the two engines of compose.yaml, and the tools for file systems and device-mapper.
 ARG CLICKHOUSE
+ARG POSTGRES
 FROM ${CLICKHOUSE} AS clickhouse
-FROM debian:trixie-slim AS guest
+FROM ${POSTGRES} AS guest
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends linux-image-amd64 initramfs-tools \
       e2fsprogs xfsprogs dmsetup python3 util-linux mount kmod procps tzdata \
@@ -17,5 +18,5 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=guest / /guest
-RUN mkdir /vm && mv /guest/kernel/vmlinuz /guest/kernel/initrd /vm/ && truncate -s 5G /vm/root.img \
+RUN mkdir /vm && mv /guest/kernel/vmlinuz /guest/kernel/initrd /vm/ && truncate -s 6G /vm/root.img \
  && mkfs.ext4 -q -d /guest /vm/root.img && rm -rf /guest && chmod -R a+rX /vm

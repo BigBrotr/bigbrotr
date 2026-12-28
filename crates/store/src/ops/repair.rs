@@ -501,29 +501,33 @@ async fn rebuild_day(
 
 #[cfg(test)]
 mod tests {
-    use super::{Blocks, Broken, Seen, started};
+    use super::{Blocks, Broken, Seen};
 
-    // Property: a start of ClickHouse more than 1 s after the stored one, another boot id, or no stored check is a new
-    // start; the same start (to 1 s, the error of two reads) and boot id, or an earlier start, is none. Source of truth:
-    // docs/spec/data.md#unclean-stop.
+    // Property: ClickHouse started again when its start is more than 1 s after the stored one (the error of two reads)
+    // or the kernel booted; the kernel booted when the boot id of this host is another one, when the kernel under
+    // ClickHouse started more than 5 s away, or when nothing tells that start. Source of truth:
+    // docs/spec/data.md#unclean-stop, the cases by hand.
     #[test]
-    fn a_start_is_seen_once() {
-        let seen = |start, boot: &str| Seen {
+    fn a_start_and_a_boot_are_told_apart() {
+        let seen = |start, boot: &str, kernel| Seen {
             clickhouse_start: start,
             boot_id: boot.to_owned(),
+            kernel_start: kernel,
         };
-        let stored = seen(1_000, "a");
-        assert!(started(None, &stored));
-        for (now, is_new) in [
-            (seen(1_002, "a"), true),
-            (seen(1_000, "b"), true),
-            (seen(10, "b"), true),
-            (seen(1_000, "a"), false),
-            (seen(1_001, "a"), false),
-            (seen(999, "a"), false),
-            (seen(10, "a"), false),
+        let stored = seen(1_000, "a", Some(500));
+        for (now, started, booted) in [
+            (seen(1_000, "a", Some(500)), false, false),
+            (seen(1_001, "a", Some(505)), false, false),
+            (seen(999, "a", Some(495)), false, false),
+            (seen(10, "a", Some(500)), false, false),
+            (seen(1_002, "a", Some(500)), true, false),
+            (seen(1_002, "a", Some(506)), true, true),
+            (seen(1_002, "a", None), true, true),
+            (seen(1_000, "b", Some(500)), true, true),
+            (seen(10, "b", Some(500)), true, true),
         ] {
-            assert_eq!(started(Some(&stored), &now), is_new, "{now:?}");
+            assert_eq!(now.has_started_since(&stored), started, "{now:?}");
+            assert_eq!(now.has_booted_since(&stored), booted, "{now:?}");
         }
     }
 

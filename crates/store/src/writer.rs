@@ -62,7 +62,7 @@ use crate::client::Client;
 use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
-use crate::disk_sync::{DiskSync, Ended, Rows as OnDisk, Since};
+use crate::disk_sync::{DiskSync, Ended, Since};
 use crate::governor::ChainTimes;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal, Sample};

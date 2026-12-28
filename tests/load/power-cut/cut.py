@@ -4,11 +4,12 @@
                                     acknowledgement and at CUTS points between them
   cut.py errors FS                  what syncfs says of a failed write and of a disk that hangs
 
-FORM: once (one syncfs for each epoch), each (ClickHouse syncs each insert), none (no sync: the control, which must lose
-rows), merges (once, with the merged-away parts removed after 8 s), replace (once, with partitions replaced as prune does).
+FORM: once (one syncfs before each acknowledgement: history), live (the epoch whole in PostgreSQL first, its inserts with
+no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
+merges (once, with the merged-away parts removed after 8 s), replace (once, with partitions replaced as prune does).
 """
 
-import ctypes, json, os, random, re, select, struct, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import ctypes, glob, json, os, random, re, select, shutil, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 LIVE, CUTS, SHARE = "/mnt/live", "/cuts", "/share"
@@ -20,6 +21,8 @@ BODIES, INS, T0 = 200, 20815, 1798000000000
 MONTHS = [1262304000, 1696118400, 1704067200, 1709251200]
 # The key of a body that a replace of its partition keeps.
 KEPT = "cityHash64(id) % 2 = 0"
+# What stands for the bytes of an epoch in the journal: 1 MB, as a full epoch of 2 s.
+WHOLE = "(SELECT string_agg(sha512(int4send(g)), '') FROM generate_series(1, 16000) g)"
 
 
 def sh(*command, check=True):
@@ -98,6 +101,70 @@ class Server:
     def said(self):
         with open(self.log) as f:
             return [line[:300] for line in f if "DB::Exception" in line][-2:]
+
+
+class Postgres:
+    """PostgreSQL without root, with the settings that make a commit durable as they are by default."""
+
+    def __init__(self, port, mount):
+        self.port, data = port, f"{mount}/postgres"
+        user = ["setpriv", "--reuid", "postgres", "--regid", "postgres", "--clear-groups"]
+        programs = glob.glob("/usr/lib/postgresql/*/bin")[0]
+        if not os.listdir(data):
+            sh(*user, f"{programs}/initdb", "-D", data, "-U", "bb", "-A", "trust", "--no-locale", "-E", "UTF8")
+        settings = ["-c", "listen_addresses=127.0.0.1", "-c", "unix_socket_directories="]
+        self.process = subprocess.Popen(
+            [*user, f"{programs}/postgres", "-D", data, "-p", str(port), *settings], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+    def ask(self, *statements, check=True):
+        """The statements in one transaction."""
+        psql = ["psql", "-h", "127.0.0.1", "-p", str(self.port), "-U", "bb", "-d", "postgres", "-qAt1", "-v", "ON_ERROR_STOP=1"]
+        return sh(*psql, *(part for s in statements for part in ("-c", s)), check=check)
+
+    def is_up(self, limit=300):
+        end = time.time() + limit
+        while time.time() < end and self.process.poll() is None:
+            if self.ask("SELECT 1", check=False) == "1":
+                return True
+            time.sleep(0.5)
+        return False
+
+    def kill(self):
+        self.process.send_signal(3)  # its children end with it
+        self.process.wait()
+
+
+class Journal:
+    """Live: an epoch is in PostgreSQL before its inserts, and leaves it after a call that began when they had ended."""
+
+    def __init__(self, sync):
+        self.postgres, self.sync, self.begun, self.ended, self.kept = Postgres(29432, LIVE), sync, 0, 0, {}
+        assert self.postgres.is_up(), "PostgreSQL did not start"
+        self.postgres.ask("CREATE TABLE journal (epoch int PRIMARY KEY, whole bytea STORAGE EXTERNAL)")
+        self.over, self.thread = threading.Event(), threading.Thread(target=self.calls)
+        self.thread.start()
+
+    def calls(self):
+        pause = random.Random(2936)
+        while not self.over.wait(pause.uniform(1, 9)):
+            self.begun += 1
+            self.sync()
+            self.ended = self.begun
+
+    def take(self, n):
+        self.postgres.ask(f"INSERT INTO journal SELECT {n}, {WHOLE}")
+
+    def acknowledge(self, n):
+        self.kept[n] = self.begun + 1
+        covered = [str(epoch) for epoch, call in self.kept.items() if call <= self.ended]
+        self.postgres.ask(f"DELETE FROM journal WHERE epoch IN ({', '.join(covered) or 'NULL'})")
+        self.kept = {epoch: call for epoch, call in self.kept.items() if str(epoch) not in covered}
+
+    def end(self):
+        self.over.set()
+        self.thread.join()
+        self.postgres.kill()
 
 
 def schema():
@@ -199,7 +266,7 @@ def make(fs, device):
 
 
 def mounted(name, table, fs):
-    """A file system `fs` on a new device `name` of device-mapper, at LIVE, with the two folders of an installation."""
+    """A file system `fs` on a new device `name` of device-mapper, at LIVE, with the folders of an installation."""
     os.makedirs(LIVE, exist_ok=True)
     sh("wipefs", "-a", DATA)
     dm("--noudevrules", "create", name, "--table", table)
@@ -209,6 +276,8 @@ def mounted(name, table, fs):
     for folder in ("clickhouse", "disk"):
         os.makedirs(f"{LIVE}/{folder}")
     os.chown(f"{LIVE}/clickhouse", 1000, 1000)
+    os.makedirs(f"{LIVE}/postgres", mode=0o700)
+    shutil.chown(f"{LIVE}/postgres", "postgres", "postgres")
 
 
 def unmounted(name):
@@ -251,13 +320,17 @@ def write(form, fs, epochs):
             said = syncer.call()
             assert said == "ok", said
 
+    journal = Journal(sync) if form == "live" else None
     syncer.call()
     mark("start")
     with ThreadPoolExecutor(8) as pool:
         for n in range(1, epochs + 1):
+            if journal:
+                journal.take(n)
+                mark(f"safe-{n}")
             for step in steps(n, n in wide):
                 list(pool.map(server.ask, step))
-            sync()
+            journal.acknowledge(n) if journal else sync()
             mark(f"ack-{n}")
             if n % 5 == 0:
                 for table in ("events", "sightings", "id_index", "sessions"):
@@ -278,6 +351,8 @@ def write(form, fs, epochs):
                     mark(f"replaced-{n}-{part}")
                 time.sleep(3)  # ClickHouse removes the replaced parts
                 mark(f"removed-{n}")
+    if journal:
+        journal.end()
     time.sleep(1)
     mark("end")
     syncer.end()
@@ -315,6 +390,21 @@ def missing(server, form, acked, wide):
     return lost
 
 
+def sent_again(server, port, mount, acked, wide):
+    """A start of collect: each epoch of the journal is sent again. Returns what was missing before it."""
+    postgres = Postgres(port + 100, mount)
+    try:
+        if not postgres.is_up():
+            return {"no_start": ["PostgreSQL"]}
+        gone = missing(server, "live", acked, wide) if acked else {}
+        journal = postgres.ask(f"SELECT epoch FROM journal WHERE whole = {WHOLE} ORDER BY epoch").split()
+        for query in (q for n in map(int, journal) for step in steps(n, n in wide) for q in step):
+            server.ask(query)
+        return {"journal": journal, "gone": gone}
+    finally:
+        postgres.kill()
+
+
 def look(image, port, form, fs, acked, wide):
     """What a fresh ClickHouse finds on the disk `image`."""
     mount = f"/mnt/{port}"
@@ -326,6 +416,7 @@ def look(image, port, form, fs, acked, wide):
             return {"no_start": server.said()}
         broken = "SELECT concat(table, ' ', toString(count())) FROM system.detached_parts GROUP BY table ORDER BY table"
         return {
+            **(sent_again(server, port, mount, acked, wide) if form == "live" else {}),
             "lost": missing(server, form, acked, wide) if acked else {},
             "broken": server.ask(broken).split("\n"),
             "check": [t for t in TABLES if server.ask(f"CHECK TABLE {t} SETTINGS check_query_single_value_result = 1") != "1"],
@@ -354,8 +445,8 @@ def cuts(form, fs, epochs, count):
         done = 0
         while done < size:
             done += os.pwrite(disk, os.pread(log, min(size - done, 1 << 22), data + done), place + done)
-        if mark.startswith("ack-"):
-            acked = int(mark[4:])
+        if mark.startswith("safe-" if form == "live" else "ack-"):
+            acked = int(mark.split("-")[1])
         if i not in points:
             continue
         os.fsync(disk)
@@ -374,11 +465,14 @@ def cuts(form, fs, epochs, count):
     print(
         f"{form} on {fs}: {len(looks)} cuts of {epochs} epochs, {len(looks) - count} at a mark and {count} between: {of('lost')} lost "
         f"acknowledged rows{' of ' + ', '.join(tables) if tables else ''}, {of('no_start')} kept ClickHouse from its start, "
-        f"{of('check')} failed CHECK TABLE, {of('broken')} left parts that nobody acknowledged",
+        f"{of('check')} failed CHECK TABLE, {of('broken')} left broken parts"
+        + (f", {of('gone')} had lost rows before the journal was sent again" if form == "live" else ""),
         flush=True,
     )
-    bad = of("lost") or of("no_start") or of("check")
-    sys.exit((1 if bad else 0) if form != "none" else (0 if of("lost") else 1))
+    # A cut that takes nothing shows nothing: the control loses rows, and so does live before its journal is sent again.
+    cut = {"none": of("lost"), "live": of("gone")}.get(form, 1)
+    bad = form != "none" and (of("lost") or of("no_start") or of("check"))
+    sys.exit(1 if bad or not cut else 0)
 
 
 def errors(fs):

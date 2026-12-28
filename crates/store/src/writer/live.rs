@@ -18,7 +18,7 @@ use crate::{Error, count, pg_error};
 
 /// The bytes that live keeps in `live_journal` before it waits for a call, as history does (start value): over ten
 /// minutes at 0.75 MB for each epoch of 2 s.
-pub const MOST: u64 = 512_000_000;
+pub(super) const MOST: u64 = 512_000_000;
 
 /// The epoch of a `Written` in `live_journal`.
 #[derive(Clone, Copy, Debug)]
@@ -232,14 +232,14 @@ pub(super) mod sightings {
 
     type Key = ([u8; 32], u32, i8);
 
-    pub fn serialize<S: Serializer>(
+    pub(crate) fn serialize<S: Serializer>(
         rows: &HashMap<Key, SightingRow>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         s.collect_seq(rows.values())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<HashMap<Key, SightingRow>, D::Error> {
         let rows = Vec::<SightingRow>::deserialize(d)?;
@@ -254,14 +254,14 @@ pub(super) mod sightings {
 pub(super) mod cursors {
     use super::*;
 
-    pub fn serialize<S: Serializer>(
+    pub(crate) fn serialize<S: Serializer>(
         moves: &BTreeMap<RelayId, Move>,
         s: S,
     ) -> Result<S::Ok, S::Error> {
         s.collect_seq(moves.iter().map(|(relay, m)| (relay.0, m.pos, m.pinned)))
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         d: D,
     ) -> Result<BTreeMap<RelayId, Move>, D::Error> {
         let moves = Vec::<(u32, Change, Change)>::deserialize(d)?;
