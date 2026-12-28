@@ -252,7 +252,10 @@ fn no_build_phase_text() {
         let words = words.as_bytes();
         binary.windows(words.len()).any(|at| at == words)
     };
-    assert!(has("does not run yet"), "the search finds a text");
+    assert!(
+        has("Nothing was written: dry run"),
+        "the search finds a text"
+    );
     assert!(!has("in this build"));
 }
 
