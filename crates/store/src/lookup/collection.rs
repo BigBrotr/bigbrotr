@@ -17,7 +17,7 @@ pub struct Collections {
     pub of: HashMap<u32, Collection>,
     /// Those of a relay that no row of the record names.
     pub other: Collection,
-    /// The fields that no relay has a value of, each with its word.
+    /// The fields that no relay has a value of, each with its word, by their path in `Collection`.
     pub missing: Vec<(&'static str, MissingWord)>,
     /// The reach of every relay that has a share, collected or not: the census measures it.
     pub reach: Part<Reach>,

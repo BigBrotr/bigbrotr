@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning,
-    KBand, Missing, NoParams, Period, Question,
+    KBand, Missing, MissingWord, NoParams, Period, Question,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -16,6 +16,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables};
 use super::months::{Row, broken, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
+use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
@@ -43,6 +44,17 @@ struct Band {
     kind: u16,
     kb: u8,
     buckets: Vec<(i8, u64)>,
+}
+
+/// The insert day that brings the first rows: that of the first start of collect, and the 7 days in which its events may
+/// arrive on other relays (docs/spec/statistics.md#arrival-spread). `None`: collect never started, or the day is closed
+/// at `cut`.
+pub(super) async fn first_day(r: Reads<'_>, cut: u16) -> Result<Option<u16>, ReadError> {
+    const SQL: &str =
+        "SELECT toUInt16(min(toDate(at, 'UTC'))) FROM bigbrotr.config_log HAVING count() > 0";
+    let start: Vec<u16> = r.rows("the first start of collect", SQL, &[]).await?;
+    let first = start.first().map(|day| day.saturating_add(8));
+    Ok(first.filter(|first| *first > cut))
 }
 
 /// The arrival spread by month, kind and band, the oldest month first. A histogram comes whole, so no page cuts one.
@@ -102,7 +114,12 @@ pub async fn arrival_spread(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
+        let first_day = first_day(r, frame.day).await?;
+        let mut items = frame.known(q, items, ("items", &kinds), &mut missing)?;
+        if first_day.is_some() && items.as_ref().is_some_and(Vec::is_empty) {
+            missing.0.push(("items".to_owned(), MissingWord::NotYet));
+            items = None;
+        }
         let params = NoParams {};
         let page = frame.page(next);
         Ok(ArrivalSpreadDoc {
@@ -111,6 +128,7 @@ pub async fn arrival_spread(
             params,
             range: frame.range(),
             items: list(VIEW, items)?,
+            first_day: first_day.map(|day| date(day.into())),
             missing,
             complete: frame.complete(),
             citation: frame.citation_with(&params)?,

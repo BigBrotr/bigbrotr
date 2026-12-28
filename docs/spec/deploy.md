@@ -15,8 +15,8 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000; HTTP 8123 also published on `127.0.0.1` at `BIGBROTR_SQL_PORT` of `.env`, 8123 by default (SQL from this computer) | always | v0.1 |
 | `postgres` | `postgres:18` | — | 5432 | always | v0.1 |
 | `migrate` | `bigbrotr migrate` | `admin` | — | always; runs once, then exits | v0.1 |
-| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation | v0.1 |
-| `census` | `bigbrotr census` | `census`: writes only relay state, checks and documents | metrics 9465 | always | v0.3 |
+| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation, nor in one that only imports | v0.1 |
+| `census` | `bigbrotr census` | `census`: writes only relay state, checks and documents | metrics 9465 | always; not where `[collect] relays` names none and no ranking goes to a relay | v0.3 |
 | `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP, RESTORE of verify steps, the named collection of the backup target) | metrics 9467 | always | v0.3 |
 | `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) for token requests; `reader_public` (profile `bb_public`) for anonymous requests in `public` mode | HTTP 7070, published on `127.0.0.1` at `BIGBROTR_HTTP_PORT` of `.env`, 7070 by default; metrics 9466 | always | v0.6 |
 | `tor` | Tor SOCKS proxy | — | SOCKS 9050 | when `[collect] networks` holds `"tor"` | v0.5 |
@@ -25,9 +25,10 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `prometheus` | metrics history for graphs | — | 9090 | profile `observe` (optional) | v0.3 |
 | `proxy` | Caddy: HTTPS for a public instance | — | 80, 443 on the host | profile `proxy` (optional) | v0.6 |
 
-The roles and `tor` are plain services: `docker compose up -d` starts what the configuration needs. Two of them depend on `bigbrotr.toml`, and `bigbrotr config env` writes the result into the generated file `deploy/compose.yaml` ([The install folder](#compose)):
+The roles and `tor` are plain services: `docker compose up -d` starts what the configuration needs. Three of them depend on `bigbrotr.toml`, and `bigbrotr config env` writes the result into the generated file `deploy/compose.yaml` ([The install folder](#compose)):
 
 - `collect` runs with `scale: 0` when `bigbrotr.toml` names no relay (`relays = []`, an installation that only imports, [config.md#which-relays](config.md#which-relays)), and when it stores no events (the monitor-only installation, `init --store nothing`, v0.5; [census.md#scope](census.md#scope)). census then measures the relays alone.
+- `census` runs with `scale: 0` when `bigbrotr.toml` names no relay and has no `[rank.publish]` with a relay: there is nothing to measure or to send.
 - `tor` runs with `scale: 1` when `[collect] networks` holds `"tor"`. An overlay network of a later row (`i2p`, `loki`) gets its own service the same way.
 
 Profiles are only for the optional add-ons that the operator chooses: `observe` and `proxy`, turned on by the line `COMPOSE_PROFILES` in `.env`; and `cli`, which only `docker compose run` starts: `./bigbrotr` runs it for each command that the service `reader` cannot run ([The wrapper](#wrapper)). A role can run alone: census without collect measures relays, and serve without collect serves a restored or imported archive.

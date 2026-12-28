@@ -78,17 +78,29 @@ impl Level {
     /// The tags that an event of `kind` keeps at this level (docs/spec/data.md#levels): all of them, at `meta` the
     /// first `d` of an addressable kind and the first `expiration`, each cut to its name and value.
     pub fn tags(self, kind: Kind, tags: &[Vec<String>]) -> Vec<Vec<String>> {
-        let names: &[&str] = match (self, kind.class()) {
-            (Level::Full | Level::Lean, _) => return tags.to_vec(),
-            (Level::Meta, Some(KindClass::Addressable)) => &["d", "expiration"],
-            (Level::Meta, _) => &["expiration"],
-            (Level::Skip, _) => &[],
+        let Some(names) = self.kept_tags(kind) else {
+            return tags.to_vec();
         };
         names
             .iter()
             .filter_map(|name| tags.iter().find(|t| t.first().is_some_and(|n| n == name)))
             .map(|t| t.iter().take(2).cloned().collect())
             .collect()
+    }
+
+    /// Whether an event of `kind` keeps its tags of the one letter `name` at this level.
+    pub fn keeps(self, kind: Kind, name: char) -> bool {
+        (self.kept_tags(kind)).is_none_or(|names| names.iter().any(|n| n.chars().eq([name])))
+    }
+
+    /// The names of the tags that stay; `None`: every tag.
+    fn kept_tags(self, kind: Kind) -> Option<&'static [&'static str]> {
+        match (self, kind.class()) {
+            (Level::Full | Level::Lean, _) => None,
+            (Level::Meta, Some(KindClass::Addressable)) => Some(&["d", "expiration"]),
+            (Level::Meta, _) => Some(&["expiration"]),
+            (Level::Skip, _) => Some(&[]),
+        }
     }
 }
 
