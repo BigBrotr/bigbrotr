@@ -1726,6 +1726,7 @@ ALTER SETTINGS PROFILE bb_reader SETTINGS
     max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
     use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,
+    use_statistics = 0,                        -- else each statement reads files of every part of a table with a new part
     workload = 'reads_operator' CONST;
 
 -- A query of reader that reaches a limit fails with an error, never with a short answer that looks complete
@@ -1789,6 +1790,7 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
+    use_statistics = 0 CONST,                  -- as bb_reader
     max_block_size = 1024 CONST,
     max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
