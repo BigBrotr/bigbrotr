@@ -872,7 +872,6 @@ class Page:
     state: str = None               # the state this file shows (web.html lists it)
     status: int = 200               # the HTTP status of the page
     footer_extra: str = None
-    snapshot: str = None            # the demo snapshot (web.md#demo): its date; static files, no operator, no search
     store_down: bool = False        # ClickHouse does not answer: the documents of the page answer 503, so no link to them
     version: str = None             # a page of a later stage shows the version that brings it (analytics 0.8.0, search 0.9.0, rank 0.10.0)
     identity: str = S.IDENTITY_NAME   # [identity] name: the context line of an anonymous reader names the installation ("" when not set)
@@ -884,7 +883,7 @@ class Page:
 def bar(p):
     """The navigation hides what the visitor cannot open (web.md#access): an anonymous visitor in private mode can
     open only /login, so the bar holds the brand alone."""
-    anon_private = not p.operator and not p.public and not p.snapshot
+    anon_private = not p.operator and not p.public
     places = [] if anon_private else list(PLACES) + (OPERATOR_PLACES if p.operator else [])
     if places and p.version and tuple(int(x) for x in p.version.split(".")[:2]) >= RANK_FROM:
         places.insert(places.index(("About", "/about")) + 1, RANK_PLACE)
@@ -896,7 +895,7 @@ def bar(p):
         else:
             links.append(f'<a href="{esc(href(path))}"{cur}>{label}</a>')
     find = ""
-    if not p.home and not p.own_box and not p.snapshot and not anon_private:
+    if not p.home and not p.own_box and not anon_private:
         find = ('<form class="find" action="/go" role="search" aria-label="Open from the bar"><label class="sr" for="q">An event id, an npub, a relay, a kind or a hashtag to open</label>'
                 f'<input class="field" id="q" name="q" type="search" placeholder="{BOX_WORDS}" spellcheck="false" autocomplete="off">'
                 '<button>Go</button></form>')
@@ -926,10 +925,10 @@ def context(p):
         reason = f" {d(p.verdict_reason)}" if p.verdict_reason else ""
         right = (f'<span class="who"><a class="verdict" href="{href("/status")}">status {lens("verdict", p.verdict, word)}{reason}</a>'
                  f'· operator <form class="out" action="/logout" method="post"><button>log out</button></form></span>')
-    elif p.public or p.snapshot:
+    elif p.public:
         name = f"<b>{esc(p.identity)}</b>{SEP}a BigBrotr installation" if p.identity else "A BigBrotr installation"
         left = f'<span class="v">{name}{SEP}{when}{SEP}{a("/about", "About")}</span>'
-        right = f'<span class="who"><b>Snapshot of {day(p.snapshot)}, not live</b></span>' if p.snapshot else ""
+        right = ""
     else:                               # a page served without a token in private mode
         left, right = '<span class="v">A BigBrotr installation</span>', '<span class="who">private mode</span>'
     return f'<section class="ctx" aria-label="This installation and its data"><div class="wrap">{left}{right}</div></section>'
@@ -950,20 +949,16 @@ def footer(p):
     login" (a bug report needs the version, so a visitor has it here). About is a place of the bar and a link of the
     context line."""
     # in private mode an anonymous visitor can open only /login: /about and /docs answer 401 (api.md#access)
-    anon_private = not p.operator and not p.public and not p.snapshot
-    if p.snapshot:
-        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", f"snapshot of {day(p.snapshot)}, not live",
-                 "static files made by <code>bigbrotr serve snapshot</code>", f'<a href="{doc("api")}">API reference</a>']
-    else:
-        # the listen address is an operator fact: an anonymous page does not show it
-        first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", "read-only"]
-        if p.operator:
-            first.append(f"served by <code>serve</code> on {d(S.LISTEN)}")
-        first.append(f"{'public' if p.public else 'private'} mode")
-        if not anon_private:
-            first.append(a("/docs", "API reference"))
-        if not p.operator:
-            first.append(a("/login", "operator login"))
+    anon_private = not p.operator and not p.public
+    # the listen address is an operator fact: an anonymous page does not show it
+    first = [f"<b>BigBrotr {d(p.version or S.VERSION)}</b>", "read-only"]
+    if p.operator:
+        first.append(f"served by <code>serve</code> on {d(S.LISTEN)}")
+    first.append(f"{'public' if p.public else 'private'} mode")
+    if not anon_private:
+        first.append(a("/docs", "API reference"))
+    if not p.operator:
+        first.append(a("/login", "operator login"))
     if p.footer_extra:
         first.append(p.footer_extra)
     lines = ["<p>" + SEP.join(first) + "</p>"]
@@ -977,10 +972,7 @@ def twins(p):
     documents = p.json if isinstance(p.json, list) else [p.json] if p.json else []
     for j in documents:
         twin = f"<code>{wbr(j)}</code>" + (" (it answers 503 now)" if p.store_down else "")
-        if p.snapshot:                  # static files: the twin is not among them
-            out.append(f"as JSON: {twin}")
-        else:
-            out.append("as JSON: " + (twin if p.store_down else f'<a href="{esc(j)}">{twin}</a>'))
+        out.append("as JSON: " + (twin if p.store_down else f'<a href="{esc(j)}">{twin}</a>'))
     if p.cli:
         out.append(f"in a terminal: <code>{unbroken(esc(p.cli))}</code>")
     out += p.permalinks
@@ -1018,16 +1010,6 @@ def folded(body, p):
 THEME_SCRIPT = '<script src="../system/theme.js"></script>'
 
 
-def snapshot_body(p):
-    """A snapshot is static files: a JSON twin is not among them, so the source line names its resource as text,
-    and every "as of" is the moment of the snapshot."""
-    if not p.snapshot:
-        return p.body
-    body = re.sub(r'<a href="(/v1/[^"]*)">JSON</a>',
-                  lambda m: '<span class="json-text">JSON ' + wbr(html.unescape(m.group(1))) + "</span>", p.body)
-    return body.replace(f"as of {asof()}", f"as of {p.as_of}")
-
-
 def nip_whole(body):
     """A NIP name never breaks at its hyphen: "NIP-09" is one word. Text only, never inside a tag or a pre.
     A short inline command with a space keeps its words on one line."""
@@ -1043,7 +1025,7 @@ def share(p, title):
     """What a public page gives to a program that draws a link: the title, one sentence with the numbers and the
     date, one card. No content of strangers (no text of an event, no profile name, no NIP-05 name): ids, kinds,
     counts and dates only. A page served with a token, and every page in private mode, has none of it."""
-    if not p.public or p.operator or p.snapshot or p.status != 200:
+    if not p.public or p.operator or p.status != 200:
         return ""
     desc = p.description or f"{p.title}, as {p.identity or 'a BigBrotr installation'} sees it. Data as of {S.AS_OF:%Y-%m-%d}."
     url = S.ORIGIN + p.route
@@ -1084,7 +1066,7 @@ def render(p):
             + status_js + "\n</head>\n<body>\n"
             '<a class="skip" href="#main">Skip to content</a>\n'
             + bar(p) + "\n" + context(p) + "\n"
-            + f'<main id="main" class="wrap">\n{nip_whole(folded(snapshot_body(p), p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n"
+            + f'<main id="main" class="wrap">\n{nip_whole(folded(p.body, p))}\n</main>\n' + footer(p) + "\n</body>\n</html>\n"
             ).replace(VERSION_MARK, p.version or S.VERSION).replace(DOCS_MARK, ".".join((p.version or S.VERSION).split(".")[:2]))
 
 

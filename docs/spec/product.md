@@ -246,7 +246,6 @@ Everything that leaves the installation, and everything it serves, with the key 
 | The HTTP API (`/v1`) | served | — | `"api"` in `[serve] surfaces`; `[serve] access` | on; `private` (a token) | v0.6 |
 | The web pages | served | — | `"web"` in `[serve] surfaces`; `[serve] access` | on; `private` | v0.6 |
 | The relay interface: the archive (read-only) and own events | served | own events keep the signature of their publication | `"relay"` in `[serve] surfaces`; `[serve] access` | on; `private` | v0.9 |
-| The demo snapshot | the project site | one example event by a project test key | the project, at each release | — | v0.6 |
 
 The same table is on the documentation page "What this installation sends and serves".
 
@@ -260,7 +259,7 @@ Release: per row.
 | A relay | It accepts no events. The archive relay (v0.9) is read-only: an EVENT gets `OK false`. | A real relay (strfry, nostr-rs-relay), which BigBrotr can then archive. |
 | A client | It shows no feeds or conversations. The web interface shows relays, events, provenance and coverage. | A Nostr client, which can read from the archive relay. |
 | A personal archive of one's own notes | It collects by relay, not by author; the author filter is a later row. | A personal relay that imports and backs up one's own notes (Haven, Citrine), which BigBrotr can then archive as one relay ([config.md#example-relay](config.md#example-relay)). |
-| A service | No hosted instance, no account, no cloud. | The user's own installation. |
+| A service | No instance hosted for a user, no account, no cloud. | The user's own installation. |
 | A cluster | One host, vertical scaling. | Many independent installations for more points of view. |
 | A spam or moderation filter | At entry only the signature and the user's filters (relays, kinds, levels) decide. Ranking (v0.10) is a calculation, not a filter. | Lists and reputation in clients; `relay block`. |
 | A decryptor | Encrypted kinds are stored without the ciphertext (`lean`, the default) or as they arrive (`encrypted = "full"`). Never decrypted. | — |
@@ -279,7 +278,7 @@ The project does not do these six things. Next to each, what the product still d
 
 | The project does not | The product still |
 |---|---|
-| run a public data service: an instance for others, hosted data, a live demo | lets a user publish their own instance read-only (`[serve] access = "public"`, [api.md#access](api.md#access)) |
+| run a data service for others: an instance for a user, hosted data, a promise to be there | serves nobody by itself, and lets a user publish their own instance read-only (`[serve] access = "public"`, [api.md#access](api.md#access)). The project runs one public installation of its own, with the release that everybody installs (not there yet: [The observatory](#observatory)) |
 | publish datasets or mint identifiers | writes export files to the user's disk ([cli.md#export](cli.md#export)) |
 | write privacy policies or legal texts | collects only public events; the user chooses relays and kinds |
 | handle removal requests or keep suppression lists | marks NIP-09 deletions at read time; lets the user block a relay and `prune` rows |
@@ -321,7 +320,6 @@ Release: v0.3, v0.6, v0.7
 | `/how/`, `/operators/` | `docs/guide/how.md`, `docs/guide/operators.md` | short pages with links to the specification |
 | `/docs/<version>/` | `docs/guide/` and the binary of that version | above. Until a version is released, the documents of `dev` answer at its address too, because the binary names it |
 | `/blog/`, from the first post on | `docs/blog/<date>-<name>.md` | a dated post is history and is never updated. One file is the whole post: the list, the landing page and the feed (`/blog/atom.xml`) take its title and its comment `summary`; its pictures, scripts and results are in `docs/blog/<name>/` and lie beside its page as they are; a Markdown or HTML file there fails the build. While there is no post, there is no `/blog/`, and no page names it |
-| `/demo/` | the asset of a release ([web.md#demo](web.md#demo)) | the landing page says that there is a demo only when there is one |
 | `/.well-known/nostr.json`, the pictures of the profile of the project | `docs/guide/root/` | the Nostr identity `hello@bigbrotr.com` |
 
 No page of these runs a script or loads anything from another host. The build fails on a link to a page, a file or a place that the site does not have, also in the documents of an old version, so nothing that they name goes away unseen.
@@ -330,7 +328,7 @@ No page of these runs a script or loads anything from another host. The build fa
 
 **The documentation site URL.** One constant in the binary and in this specification: `https://bigbrotr.com`. Every other URL is built from it: the operators page `https://bigbrotr.com/operators` (not versioned, because relay operators follow it from the `User-Agent` of every release), the versioned reference `https://bigbrotr.com/docs/<version>/`, the alert pages `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>` that the `doc` field of an alert links ([flow.md#alerts](flow.md#alerts)), and the NIP-66 method page `https://bigbrotr.com/nip66` (not versioned: the kind 0 and the 10166 of a monitor name it, [nip66.md#monitor-identity](nip66.md#monitor-identity)), the page of each extended NIP-66 format, `https://bigbrotr.com/nip66/<format>` (not versioned: a 30166 event names it in its `extension` tag, and a format never changes, [nip66.md#extended](nip66.md#extended)); the first is `https://bigbrotr.com/nip66/bigbrotr-1`, from v0.5. The `User-Agent` is `bigbrotr/<version> (+https://bigbrotr.com/operators)` ([config.md#identity](config.md#identity)).
 
-**Demo.** No live instance. From v0.6 each release puts a static snapshot of the web interface of the staging instance under `/demo/` ([web.md#demo](web.md#demo)).
+<a id="observatory"></a>**The observatory.** `https://observatory.bigbrotr.com` is the address of the one public installation of the project: the pages and `/v1/`, open to everybody, on a machine of the owner, with `[serve] access = "public"` and the release that everybody installs. It is not there yet: #2923. It is apart from the site: the site and the way to install stand while the installation is down, an upgrade of one never touches the other, and no secret of the installation is near the site. The two look alike and each links to the other, the site only from the day when the installation answers.
 
 **The design directory.** `design/study/system/` (tokens, components) is a build input of the web interface and of the documentation site and stays; `design/study/tools/build.py --check` checks it. This specification is the home of the product content.
 
@@ -352,7 +350,7 @@ No page of these runs a script or loads anything from another host. The build fa
 | Helm chart, Kubernetes | no | — | a user runs Kubernetes and asks |
 | Notebooks and research analyses | no | outside this project | — |
 
-Release: v0.3 (documentation, site), v0.4 (SQL reference), v0.6 (demo)
+Release: v0.3 (documentation, site), v0.4 (SQL reference)
 
 <a id="project-choices"></a>
 ## Project choices
