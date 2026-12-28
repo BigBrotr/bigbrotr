@@ -239,7 +239,7 @@ async fn slow_bodies_stop_no_other_relay() {
 // walk whose spot check gets no answer, a session that never ends its month, the read of a local set, and a relay with
 // more ids in one day than a piece may have. A paged and a NIP-77 relay beside them go down to their oldest event, and
 // the relay of the large day covers it too, in pieces. Hostile: the first two relays. Race: the six are ready at the same
-// step. Restricted: a part of 2.4 MB. Source of truth: docs/spec/product.md#principles, `sessions FINAL`.
+// step. Restricted: a part of 3.5 MB. Source of truth: docs/spec/product.md#principles, `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_relay_waits_for_another() {
     let db = TempDb::new().await;
@@ -253,7 +253,8 @@ async fn no_relay_waits_for_another() {
     let (slow, others) = ([checked.0, stuck.0], [paged.0, neg.0]);
     let large_day = large.0;
     let wiring = Wiring {
-        room: 2_400_000,
+        // Two walks at once: with less, the one that waits for its check would hold the room of the other.
+        room: 3_500_000,
         hold_from: vec![
             (checked.0, Trigger::Check(START_S - 3_601)),
             (stuck.0, Trigger::Need),

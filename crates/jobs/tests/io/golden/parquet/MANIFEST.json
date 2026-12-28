@@ -1205,10 +1205,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 20919,
+      "bytes": 20923,
       "rows": null,
       "created_at": null,
-      "sha256": "ab3106f9408ff79f322d627debada7c5284bf1d7396fd683d4614f40768b491e"
+      "sha256": "aeee9c91efd05475f927003647a93bfc150c0dc08227784d82f584441824ae07"
     },
     {
       "path": "checks/part-0000.parquet",

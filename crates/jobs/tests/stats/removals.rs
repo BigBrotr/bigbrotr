@@ -365,6 +365,9 @@ async fn a_pass_over_midnight_counts_whole() {
     for (window, ended) in parts {
         audit(&rig, 1, window, ended, "ok", 300_000).await;
     }
+    // A day with no row of the record has no statistics.
+    let note = Ev::new(1, &hex32(1, 1), T - 20 * DAY, &hex32(0x70, 1), D);
+    rig.write(&[note]).await;
     rig.run(last).await;
     let row = |month: u32, day: i32, ids: u32| format!("1 {month} 202611 {day} 0 0 0 0 0 0 {ids}");
     let expected = [row(202_612, D, 600_000), row(202_612, D + 1, 900_000)];
