@@ -2,7 +2,7 @@
 
 One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. Stage 2 builds the full system in this direction; its first part repaired the craft of these pages and added the checks that keep a class of defect from coming back.
 
-Browse the pages on the site: https://bigbrotr.github.io/bigbrotr/study/
+To see the pages, open [`index.html`](index.html) of a checkout in a browser.
 
 The rules, the decisions with what was rejected, and where the design strains are in [`SPEC.md`](SPEC.md). Every number on the pages is a mockup unless it is marked measured.
 
@@ -64,7 +64,7 @@ The event page with its provenance, the relay page and the operator view. Each i
 |---|---|---|---|
 | ![](screens/study-product-event-390-light.webp) | ![](screens/study-product-relay-390-light.webp) | ![](screens/study-product-status-390-light.webp) | ![](screens/study-product-event-390-dark.webp) |
 
-A screenshot shows the top 2000 px of a page. Every other product page is on the site: `web.html` lists every route with its files and states, and `docs.html` shows the documents page and the API reference.
+A screenshot shows the top 2000 px of a page. Every other product page is in `product/`: `web.html` lists every route with its files and states, and `docs.html` shows the documents page and the API reference.
 
 ### Data graphics
 

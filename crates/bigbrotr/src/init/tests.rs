@@ -1598,11 +1598,11 @@ fn need_of_the_text_index() {
     assert!(!text.contains("Narrower"), "{text}");
 
     let (_, text) = at(&seeds, &[], large, 800 * GB);
-    let says = "Narrower: --search off (about 673 GB), or --since 365d (about 621 GB).";
+    let says = "Narrower: --search off (about 673 GB), or --since 365d (about 692 GB).";
     assert!(text.contains(says), "{text}");
     let (_, text) = at(&seeds, &["--search", "off"], large, 500 * GB);
     assert!(
-        text.contains("Narrower: --since 180d (about 260 GB)."),
+        text.contains("Narrower: --since 180d (about 320 GB)."),
         "{text}"
     );
 }

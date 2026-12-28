@@ -3,8 +3,8 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    CheckStatus, Health, History, KindRange, Network, OpenSuccess, Reach, RelayReach, Removals,
-    RetentionEntry, SeenOnNoOther, Vantage, WriteProbe, software_name,
+    Asks, DmWithoutAuth, Health, History, KindRange, Network, OpenSuccess, Reach, RelayAccess,
+    RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
@@ -317,32 +317,58 @@ pub(super) fn path_of(network: Network, cdn: Option<&str>) -> Option<&'static st
     }
 }
 
-/// What the write probe says of a relay (docs/spec/census.md#write-probe): the latest `stored` and `retained` are of
-/// one event only while the ids are the same.
-pub(super) fn writes(probe: Option<&WriteProbe>) -> &'static str {
-    let Some(write) = probe.and_then(|probe| probe.accepted.as_ref()) else {
-        return "not tested";
+/// `open`, `auth` or `payment`, with where it is from in the title.
+pub(super) fn access(access: &RelayAccess) -> Html {
+    let named = |asks: &[Asks]| match asks.is_empty() {
+        true => "nothing".to_owned(),
+        false => asks
+            .iter()
+            .map(|a| a.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
     };
-    match write.status {
-        CheckStatus::Fail => return "refused",
-        CheckStatus::Ok => {}
-        _ => return "not tested",
+    let stated = access.stated.as_deref().map(named);
+    let stated = stated.map_or("no NIP-11 document is read".to_owned(), |asks| {
+        format!("its NIP-11 document states: {asks}")
+    });
+    let seen = access.seen.as_deref().map(named);
+    let seen = seen.map_or("no check read it".to_owned(), |asks| {
+        format!("it asked here for: {asks}")
+    });
+    titled(fmt::said(&access.label()), format!("{stated}; {seen}"))
+}
+
+/// How far back the audits found the events of the relay, and under it what the relay says that it keeps.
+pub(super) fn keeps(keeps: &RelayKeeps, declared: Option<&str>) -> Html {
+    let measured = match keeps.audited_ms {
+        Some(_) => fmt::said(&keeps.measured_label()),
+        None => state::unknown(&keeps.measured_label()),
+    };
+    match declared {
+        Some(declared) => based(measured, fmt::said(declared), None),
+        None => measured,
     }
-    let ok = |status| status == CheckStatus::Ok;
-    let stored = probe.and_then(|probe| probe.stored.as_ref());
-    let kept = probe.and_then(|probe| probe.retained.as_ref());
-    let kept = kept.filter(|kept| stored.is_some_and(|s| s.probe_event == kept.probe_event));
-    let judged = |status| matches!(status, CheckStatus::Ok | CheckStatus::Fail);
-    let kept = kept.map(|kept| kept.status).filter(|s| judged(*s));
-    match (stored.map(|s| s.status).filter(|s| judged(*s)), kept) {
-        (None, _) => "accepted",
-        (Some(s), None) if ok(s) => "stored",
-        (Some(s), Some(k)) if ok(s) && ok(k) => "stored, kept 24 h",
-        (Some(s), Some(_)) if ok(s) => "stored, gone after 24 h",
-        (Some(_), None) => "not readable yet",
-        (Some(_), Some(k)) if ok(k) => "stored, readable late",
-        (Some(_), Some(_)) => "accepted, not readable after 24 h",
+}
+
+/// The same limit alone, with the day of the last audit.
+pub(super) fn measured_horizon(keeps: &RelayKeeps) -> Html {
+    let audited = keeps
+        .audited_ms
+        .map(|at| format!("audited {}", fmt::day_of(at)));
+    let measured = fmt::said(&keeps.measured_label());
+    match audited {
+        Some(audited) => based(measured, fmt::said(&audited), None),
+        None => measured,
     }
+}
+
+/// `1,204 events in 30d, up to 2026-12-08`: the direct messages that the relay gave to this installation.
+pub(super) fn of_dm(dm: &DmWithoutAuth) -> String {
+    let events = fmt::counted(dm.events, "event");
+    format!(
+        "{events} of kinds 4 and 1059 in {}, up to {}",
+        dm.last, dm.as_of
+    )
 }
 
 /// What a relay says it keeps: `90 d for kinds 1, 7; 365 d for every other kind`.
@@ -420,47 +446,5 @@ mod tests {
             "{shown}"
         );
         assert!(nips(None, &[]).is_none());
-    }
-
-    // Property: the words of the write probe are those of its table, of the two facts of one event; a relay with no
-    // answer to a write is "not tested". Source of truth: the table of docs/spec/census.md#write-probe.
-    #[test]
-    fn write_words_are_of_one_event() {
-        let check = |status, event: &str| {
-            Some(bigbrotr_core::doc::ProbeCheck {
-                at_ms: 0,
-                status,
-                reason: None,
-                reason_text: None,
-                ms: None,
-                probe_event: Some(event.to_owned()),
-                probe_age_s: None,
-            })
-        };
-        let (ok, fail, skip) = (CheckStatus::Ok, CheckStatus::Fail, CheckStatus::Skip);
-        let said = |accepted, stored: Option<_>, retained: Option<(_, &str)>| {
-            writes(Some(&WriteProbe {
-                accepted: check(accepted, "a"),
-                stored: stored.and_then(|status| check(status, "a")),
-                retained: retained.and_then(|(status, event)| check(status, event)),
-            }))
-        };
-        assert_eq!(writes(None), "not tested");
-        assert_eq!(said(skip, None, None), "not tested");
-        assert_eq!(said(fail, None, None), "refused");
-        assert_eq!(said(ok, Some(ok), None), "stored");
-        assert_eq!(said(ok, Some(ok), Some((ok, "before"))), "stored");
-        assert_eq!(said(ok, Some(ok), Some((ok, "a"))), "stored, kept 24 h");
-        assert_eq!(
-            said(ok, Some(ok), Some((fail, "a"))),
-            "stored, gone after 24 h"
-        );
-        assert_eq!(said(ok, Some(fail), None), "not readable yet");
-        assert_eq!(
-            said(ok, Some(fail), Some((ok, "a"))),
-            "stored, readable late"
-        );
-        let gone = said(ok, Some(fail), Some((fail, "a")));
-        assert_eq!(gone, "accepted, not readable after 24 h");
     }
 }

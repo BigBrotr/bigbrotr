@@ -1102,6 +1102,15 @@ pub(super) const KEY: &str = "bigbrotr-test bigbrotr-test-secret";
 /// `secrets/backup_credentials`; the backup target is a folder of that bucket. `flags`, `relays` and `more`: of
 /// `Release::beside_services`. No role runs yet.
 pub(super) fn with_object_store(flags: &[&str], relays: &[String], more: &Value) -> Release {
+    let release = beside_object_store(flags, relays, more);
+    release.bigbrotr(&["config", "env"]);
+    release.wait_for(&["s3"]);
+    make_bucket(&release);
+    release
+}
+
+/// `with_object_store` before its first `config env`: no service runs yet, and there is no bucket.
+pub(super) fn beside_object_store(flags: &[&str], relays: &[String], more: &Value) -> Release {
     let compose = root().join("compose.yaml");
     let args = ["--profile", "test", "config", "--format", "json"];
     let doc = docker(&[&["compose", "-f", compose.to_str().unwrap()], &args[..]].concat());
@@ -1116,12 +1125,13 @@ pub(super) fn with_object_store(flags: &[&str], relays: &[String], more: &Value)
     let target = format!("s3://{BUCKET}/install?endpoint=http://s3:18333");
     let release = Release::beside_services(&[flags, &["--backup", &target]].concat(), relays, &all);
     release.secret("backup_credentials", KEY);
-    release.bigbrotr(&["config", "env"]);
-    release.wait_for(&["s3"]);
+    release
+}
+
+pub(super) fn make_bucket(release: &Release) {
     let make = format!("echo 's3.bucket.create -name {BUCKET}' | weed shell");
     let made = release.compose(&[&EXEC[..], &["s3", "sh", "-c", &make]].concat());
     text(&made, "the bucket");
-    release
 }
 
 /// Property: with an `s3://` target, `backup run` and `backup verify` end well, and `restore` of that backup into empty

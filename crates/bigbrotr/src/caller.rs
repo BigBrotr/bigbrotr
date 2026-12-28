@@ -20,6 +20,8 @@ use crate::cli::{Cli, Failure, Out};
 const TERMINALS: &str = "BIGBROTR_TERMINALS";
 /// How the person called the wrapper: `bigbrotr`, `./bigbrotr` or a path.
 const NAME: &str = "BIGBROTR_NAME";
+/// Set by the wrapper for `doctor`: what `docker compose version --short` prints on the host.
+const COMPOSE: &str = "BIGBROTR_COMPOSE";
 /// In the service `reader`: the hash of each role and engine, from the install folder that it does not see.
 pub(crate) const ROLE_HASHES: &str = "BIGBROTR_ROLES";
 
@@ -94,6 +96,11 @@ fn variable(name: &str) -> Option<String> {
 /// The wrapper runs this command: it goes on after an upgrade with the `config env` of the new release.
 pub(crate) fn is_wrapper() -> bool {
     std::env::var_os(NAME).is_some()
+}
+
+/// The Compose plugin of the host, for `doctor`; `None` with no wrapper.
+pub(crate) fn compose() -> Option<String> {
+    variable(COMPOSE)
 }
 
 /// The wrapper runs this command in the service `reader`.

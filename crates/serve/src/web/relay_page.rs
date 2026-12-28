@@ -268,12 +268,21 @@ struct RelayPage {
 
 /// The facts of the title line.
 fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
+    // With no health nothing measures the relay.
+    let is_checked = doc.health.is_some();
+    // A relay that a user took back is dormant with no failed check.
+    let is_down = doc.down_since_ms.is_some() || doc.state_reason.starts_with("down");
     let mut facts = vec![Html::text(match doc.state {
         RelayState::Active => "active",
-        RelayState::Dormant if doc.state_reason.starts_with("refused") => {
-            "dormant (refused), checked once a day"
-        }
-        RelayState::Dormant => "dormant (down), checked once a day",
+        RelayState::Dormant if doc.state_reason.starts_with("refused") => match is_checked {
+            true => "dormant (refused), checked once a day",
+            false => "dormant (refused)",
+        },
+        RelayState::Dormant if !is_down => "dormant",
+        RelayState::Dormant => match is_checked {
+            true => "dormant (down), checked once a day",
+            false => "dormant (down)",
+        },
         RelayState::Alias => "alias",
         RelayState::Blocked => "blocked by the operator of this installation",
     })];

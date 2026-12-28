@@ -183,7 +183,7 @@ problem_types! {
         "serve does not answer where the login link would lead, or another program has its port.",
         "Start it: `docker compose up -d --no-recreate serve`.";
     RelayUnreachable = "relay-unreachable", 503,
-        "The relay gave no answer to measure.",
+        "The relay was not reached, or gave no answer to measure.",
         "Try again later.";
     RelayTimeout = "relay-timeout", 504,
         "The relay did not answer in time.",

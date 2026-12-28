@@ -135,21 +135,50 @@ impl Failing {
     }
 }
 
+/// The reason of the state that `relay unblock` gives a relay.
+pub const UNBLOCKED: &str = "relay-unblock";
+
+/// What every surface says of a relay that a user unblocked, until a check (`waits_for_its_check`).
+pub const BEING_CHECKED: &str = "unblocked, being checked";
+
+/// Nothing measures the relay.
+const NOT_MEASURED: &str = "its health is not measured by this installation";
+
 /// What a surface knows of a relay for its `sentence`.
 #[derive(Clone, Copy, Debug)]
 pub struct Standing<'a> {
     pub state: RelayState,
-    /// The word that the surface shows: `unknown` also when the census says nothing now, none with the census off.
+    /// The reason of its state.
+    pub reason: &'a str,
+    /// The word that the surface shows: `unknown` also when the census says nothing now, none when nothing measures the
+    /// relay: the census is off, or the relay is not in its list.
     pub health: Option<Health>,
     /// The URL of the target of an alias.
     pub copy_of: Option<&'a str>,
-    /// The first failed round of a relay with no answer since.
+    /// The first failed round of a relay with no answer since; none before the last `relay unblock` counts.
     pub silent_since_ms: Option<i64>,
     /// The first round of the run of refusals, and what the relay said last.
     pub refused: Option<(i64, &'a str)>,
     /// It asked for a login the last time that this installation read, and gave nothing since.
     pub login: bool,
     pub failing: Option<Failing>,
+}
+
+/// Whether `relay unblock` gave the relay its state and nothing has checked it since. `silent_since_ms`: as in `Standing`.
+// Not a parser: `reason` is a word that this program wrote, compared with one constant.
+pub fn waits_for_its_check(
+    state: RelayState,
+    reason: &str,
+    health: Option<Health>,
+    silent_since_ms: Option<i64>,
+) -> bool {
+    let unchecked = match state {
+        RelayState::Active => health == Some(Health::Unknown),
+        // With no health nothing measures the relay: no check comes.
+        RelayState::Dormant => health.is_some() && silent_since_ms.is_none(),
+        RelayState::Alias | RelayState::Blocked => false,
+    };
+    reason == UNBLOCKED && unchecked
 }
 
 /// What a relay is to this installation now, in one sentence (docs/spec/census.md#sentence): every surface that says it
@@ -168,6 +197,9 @@ pub fn sentence(s: &Standing<'_>) -> String {
         }
         _ => {}
     }
+    if waits_for_its_check(s.state, s.reason, s.health, s.silent_since_ms) {
+        return BEING_CHECKED.to_owned();
+    }
     match (s.state, s.health) {
         (RelayState::Active, Some(Health::Up)) => s.failing.map_or_else(
             || "it answers".to_owned(),
@@ -181,11 +213,12 @@ pub fn sentence(s: &Standing<'_>) -> String {
             },
         ),
         (RelayState::Active, Some(Health::Unknown)) => "not known yet".to_owned(),
-        (RelayState::Active, None) => "its health is not measured by this installation".to_owned(),
-        _ => s.silent_since_ms.map_or_else(
-            || "it does not answer".to_owned(),
-            |since| format!("it does not answer since {}", utc(since)),
-        ),
+        (RelayState::Active, None) => NOT_MEASURED.to_owned(),
+        (_, health) => match s.silent_since_ms {
+            Some(since) => format!("it does not answer since {}", utc(since)),
+            None if health.is_none() && s.reason == UNBLOCKED => NOT_MEASURED.to_owned(),
+            None => "it does not answer".to_owned(),
+        },
     }
 }
 

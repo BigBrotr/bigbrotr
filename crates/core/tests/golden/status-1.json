@@ -118,7 +118,8 @@
       "migration": null,
       "waiting": [],
       "waits_for_space": null,
-      "statistics_held_by": null
+      "statistics_held_by": null,
+      "refetch": null
     }
   },
   "stored": 859347126,

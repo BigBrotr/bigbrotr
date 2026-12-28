@@ -29,6 +29,12 @@ async fn meta_says_what_it_is() {
     .await;
     let census = "INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')";
     record::pg(&db, census).await;
+    record::ch(
+        &db,
+        "INSERT INTO rounds (round, monitor, started, finished, canary, status, families, vantage, vantage_asn) \
+         VALUES (1, 1, now64(3) - 600, now64(3) - 300, 'ok', 'ok', 'v4v6', 'u0', 24940)",
+    )
+    .await;
     env.push(("BIGBROTR_IDENTITY_NPUB", NPUB.to_owned()));
 
     let shown = printed(&["meta", "--json"], &env);
@@ -61,6 +67,7 @@ async fn meta_says_what_it_is() {
     let text = printed(&["meta"], &env);
     for line in [
         format!("Example Observatory ({NPUB})"),
+        "measures from AS 24940 · area u0 · IPv4 and IPv6".to_owned(),
         "runs          collect, census · 3 listed relays".to_owned(),
         "surfaces      api on · web off · census full · geo off · NIP-66 off".to_owned(),
         "configured    2026-12-01 to now  e6e6e6e6e6e6  provenance all  since all  clearnet  default full, \
