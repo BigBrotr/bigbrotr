@@ -1,6 +1,6 @@
 //! What a public installation says of the restricted kinds without a token (docs/spec/security.md#public-mode).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
@@ -169,14 +169,15 @@ fn by_arrival(name: &str) -> bool {
     name == "arrived_since"
 }
 
-/// The requests of a route of `/v1` or of a page: its path alone and with each parameter of `aims` that it takes.
 struct Request {
     method: &'static str,
     target: String,
     body: String,
 }
 
-fn requests() -> Vec<Request> {
+/// The requests of each route of `/v1` and of each page: its path alone and with each parameter of `aims` that it takes;
+/// where one names an event, that of `n` restricted events by their ids, and of one by its address.
+fn requests(n: usize) -> Vec<Request> {
     let hidden = hidden();
     let document = document();
     let data = hidden.iter().find(|e| e.kind == 30_078).unwrap();
@@ -187,6 +188,7 @@ fn requests() -> Vec<Request> {
     }));
     let ids: Vec<String> = hidden
         .iter()
+        .take(n)
         .map(|e| e.id.clone())
         .chain([address])
         .collect();
@@ -356,7 +358,7 @@ fn told(text: &str, asked: &str) -> Vec<String> {
 async fn no_restricted_event_without_a_token() {
     let db = record(true).await;
     let addr = serve(&db).await;
-    let requests = requests();
+    let requests = requests(RESTRICTED.len());
     let asked = |r: &Request| format!("{} {} {}", r.method, r.target, r.body);
     let anonymous = answers(addr, &requests, None).await;
     let mut refused = 0;
@@ -787,20 +789,50 @@ async fn fill(db: &TempDb) {
     }
 }
 
+/// What `system.query_log` has of one statement of a user.
+#[derive(Debug, clickhouse::Row, serde::Deserialize)]
+struct Statement {
+    query: String,
+    /// A `SELECT` that ended, and not the number of a search.
+    is_compared: bool,
+    /// The granules that its plan selected.
+    marks: u64,
+    /// It opened the partition of the restricted kinds of a table that is cut by them: `FINAL` opens it to a visitor.
+    opens: bool,
+    /// Why the engine refused it for a policy or a setting, or nothing.
+    refused: String,
+}
+
 // Property: no statement of a visitor is refused for a row policy or for a setting of its own, and none selects more than
 // some granules over the same one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a
 // table from its parts, and with a policy it reads the table. One is known, the number of a search beside its page: the
 // core asks for it only where it costs less than the page. On each route that takes an id, that of a restricted event
 // costs what the id beside it costs that nothing has, also where it would start a granule of an index with every id in
-// one order. Source of truth:
-// `SelectedMarks` of `system.query_log`, for each statement of the visitor's user over the routes of this build, run again
-// by the two users; the ids of the record in the order of `id_index`; and the `plan` of a page with a token.
+// one order. Source of truth: `SelectedMarks` of `system.query_log`, for each statement of the visitor's user over the
+// routes of this build, and for the same one of `reader`; the ids of the record in the order of `id_index`; and the
+// `plan` of a page with a token.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_statement_costs_a_visitor_more() {
     const SOME: u64 = 12;
     let db = record(true).await;
     fill(&db).await;
     let addr = serve(&db).await;
+    let (reader, visitor) = (db.reader().await, db.reader_public().await);
+    // Outside the workloads of the readers: on four cores all the reads of a server have two CPU slots, and each statement
+    // here would wait for those of every test beside this one. No number of this test is of a slot: the plan of a
+    // statement selects its granules before a thread asks for one. The cache of the granules with no match would make a
+    // statement of `reader` cheaper after another one, and a visitor has none.
+    for (user, profiles) in [
+        (&reader, "PROFILE 'bb_reader', PROFILE 'bb_reader_modes'"),
+        (&visitor, "PROFILE 'bb_public', max_execution_time = 3600"),
+    ] {
+        let own = "use_query_condition_cache = 0, workload = 'default'";
+        run(
+            &db,
+            &format!("ALTER USER {user} SETTINGS {profiles}, {own}"),
+        )
+        .await;
+    }
     let more = [
         "/v1/events?sort=arrived_ms".to_owned(),
         "/v1/events?relay=wss://r1.example.com".to_owned(),
@@ -822,46 +854,45 @@ async fn no_statement_costs_a_visitor_more() {
         let plan = |answer: &Answer| answer.json()["plan"].clone();
         assert_eq!(plan(&without), plan(&with_token), "{target}");
     }
-    answers(addr, &requests(), None).await;
+    // a second restricted event gives the same statements with another id
+    answers(addr, &requests(1), None).await;
 
-    let (reader, visitor) = (db.reader().await, db.reader_public().await);
-    let of_visitor = format!(
-        "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
-         AND user = '{visitor}'"
+    let logged = |user: &str| {
+        format!(
+            "WITH (SELECT groupArray(concat(database, '.', name, '.1')) FROM system.tables \
+                   WHERE database = currentDatabase() AND partition_key = 'restricted') AS restricted \
+             SELECT query, toBool(max(type = 'QueryFinish' AND query_kind = 'Select' \
+                      AND query NOT LIKE '%count() FROM %.events WHERE hasAllTokens%')) AS is_compared, \
+                    max(ProfileEvents['SelectedMarks']) AS marks, toBool(max(hasAny(partitions, restricted))) AS opens, \
+                    anyIf(exception, exception_code IN (164, 497)) AS refused \
+             FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? AND user = '{user}' \
+               AND type != 'QueryStart' GROUP BY query"
+        )
+    };
+    let of_visitor: Vec<Statement> = db.query_log(&logged(&visitor), 1).await;
+    let refused: Vec<_> = of_visitor.iter().filter(|s| s.refused != "").collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    let opened: Vec<_> = of_visitor.iter().filter(|s| s.opens).collect();
+    assert!(
+        opened.is_empty(),
+        "a visitor's read of the restricted rows: {opened:?}"
     );
-    let sql = format!("SELECT exception {of_visitor} AND exception_code IN (164, 497)");
-    let refused: Vec<String> = db.query_log(&sql, 0).await;
-    assert_eq!(refused, [""; 0]);
-    let sql = format!(
-        "SELECT DISTINCT query {of_visitor} AND type = 'QueryFinish' AND query_kind = 'Select' \
-         AND query NOT LIKE '%count() FROM %.events WHERE hasAllTokens%'"
-    );
-    let statements: Vec<String> = db.query_log(&sql, 1).await;
+    let statements: Vec<&Statement> = of_visitor.iter().filter(|s| s.is_compared).collect();
     assert!(statements.len() > 100, "{}", statements.len());
-    let again = statements
-        .iter()
-        .enumerate()
-        .flat_map(|(n, sql)| [&reader, &visitor].map(|user| (n, sql, user)));
-    let again = again.map(|(n, sql, user)| {
-        let client = db.clickhouse_as(user);
-        let query = client.query(&sql.replace('?', "??"));
-        let query = query.with_setting("query_id", format!("{user}-{n}"));
+    let again = statements.iter().map(|s| {
+        let query = db.clickhouse_as(&reader).query(&s.query.replace('?', "??"));
         async move { query.execute().await.unwrap() }
     });
     stream::iter(again)
         .buffer_unordered(4)
         .collect::<()>()
         .await;
-    let sql = format!(
-        "SELECT sumIf(marks, user = '{visitor}'), sumIf(marks, user = '{reader}'), any(query) \
-         FROM (SELECT user, query, ProfileEvents['SelectedMarks'] AS marks, extract(query_id, '-([0-9]+)$') AS n \
-               FROM system.query_log WHERE event_date >= today() - 1 AND type = 'QueryFinish' \
-                 AND current_database = ? AND user IN ('{visitor}', '{reader}') \
-                 AND query_id LIKE concat(user, '-%')) \
-         GROUP BY n HAVING count() = 2"
-    );
-    let marks: Vec<(u64, u64, String)> = db.query_log(&sql, statements.len()).await;
-    assert_eq!(marks.len(), statements.len(), "the cost of each statement");
+    let of_reader: Vec<Statement> = db.query_log(&logged(&reader), statements.len()).await;
+    let of_reader: HashMap<&str, &Statement> = of_reader.iter().map(|s| (&*s.query, s)).collect();
+    let marks: Vec<(u64, u64, &str)> = statements
+        .iter()
+        .map(|s| (s.marks, of_reader[&*s.query].marks, &*s.query))
+        .collect();
     let dearer: Vec<_> = marks.iter().filter(|m| m.0 > m.1 + SOME).collect();
     assert!(
         dearer.is_empty(),
@@ -869,20 +900,10 @@ async fn no_statement_costs_a_visitor_more() {
     );
     let hides = marks.iter().any(|(visitor, reader, _)| visitor < reader);
     assert!(hides, "the policy closes no granule to the visitor");
-
-    // the part of the restricted kinds of a table that is cut by them: `FINAL` opens it to a visitor
-    let cut = "SELECT name FROM system.tables WHERE database = currentDatabase() AND partition_key = 'restricted'";
-    let closed = |user: &str| {
-        format!(
-            "SELECT DISTINCT query FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
-             AND user = '{user}' AND arrayExists(t -> has(partitions, concat(currentDatabase(), '.', t, '.1')), \
-                             (SELECT groupArray(name) FROM ({cut})))"
-        )
-    };
-    let opened: Vec<String> = db.query_log(&closed(&visitor), 0).await;
-    assert_eq!(opened, [""; 0], "a visitor's read of the restricted rows");
-    let opened: Vec<String> = db.query_log(&closed(&reader), 1).await;
-    assert!(!opened.is_empty(), "no statement of the reader opens one");
+    assert!(
+        of_reader.values().any(|s| s.opens),
+        "no statement of the reader opens the restricted rows"
+    );
 
     // `id_index` has a granule for each 256 rows, and the first one starts below every id
     let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
@@ -892,22 +913,30 @@ async fn no_statement_costs_a_visitor_more() {
     );
     let starts: Vec<String> = db.clickhouse().query(&starts).fetch_all().await.unwrap();
     assert_eq!(starts.len(), 3);
+    let mut ids = Vec::new();
     for hidden in starts {
-        // no id of the record is between them
+        // no id of the record is between them; one of `fill` is its first half two times
         let next = u32::from_str_radix(&hidden[..8], 16).unwrap() + 1;
-        let unknown = format!("{next:08x}{}", &hidden[8..]);
-        let mut costs = Vec::new();
-        for id in [&hidden, &unknown] {
-            let answers = answers(addr, &of_id(id), None).await;
-            assert_eq!(answers[0].status, 404, "{id}");
-            let sql = format!(
-                "SELECT count(), sum(ProfileEvents['SelectedMarks']), sum(read_rows) {of_visitor} \
-                 AND type = 'QueryFinish' AND position(query, '{}') > 0",
-                &id[..8]
-            );
-            costs.push(db.query_log::<(u64, u64, u64)>(&sql, 1).await[0]);
-        }
-        assert!(costs[1].0 > 15, "the reads of an id: {costs:?}");
-        assert_eq!(costs[0], costs[1], "{hidden}");
+        let unknown = format!("{next:08x}{}", &hidden[8..32]).repeat(2);
+        ids.extend([hidden, unknown]);
+    }
+    for id in &ids {
+        let answers = answers(addr, &of_id(id), None).await;
+        assert_eq!(answers[0].status, 404, "{id}");
+    }
+    let firsts: Vec<String> = ids.iter().map(|id| format!("'{}'", &id[..8])).collect();
+    let sql = format!(
+        "SELECT arrayJoin([{}]) AS first, count(), sum(ProfileEvents['SelectedMarks']), sum(read_rows) \
+         FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? AND user = '{visitor}' \
+           AND type = 'QueryFinish' AND position(query, first) > 0 GROUP BY first ORDER BY first",
+        firsts.join(", ")
+    );
+    // in the order of the ids: a hidden one, then the unknown one beside it
+    let costs: Vec<(String, u64, u64, u64)> = db.query_log(&sql, ids.len()).await;
+    assert_eq!(costs.len(), ids.len(), "{costs:?}");
+    for pair in costs.chunks(2) {
+        let of = |n: usize| (pair[n].1, pair[n].2, pair[n].3);
+        assert!(of(1).0 > 15, "the reads of an id: {pair:?}");
+        assert_eq!(of(0), of(1), "{pair:?}");
     }
 }
