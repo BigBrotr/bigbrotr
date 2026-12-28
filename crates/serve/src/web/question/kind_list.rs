@@ -166,7 +166,7 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
         ..by_month.clone()
     };
     let paging = Paging {
-        limit: rows_of(own),
+        limit: own.limit(ROWS),
         after: own.page.after(),
     };
     let of_month = stats::events(q, &of_month, paging, budget).await?;
@@ -215,11 +215,6 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
             registry,
         }),
     }))
-}
-
-/// The rows that the reader asks for, as many as there is room for.
-fn rows_of(own: &Own) -> u16 {
-    own.limit(ROWS).min(ROWS)
 }
 
 fn items(doc: &StatsEventsDoc) -> impl Iterator<Item = &EventsPerPeriod> {
@@ -516,7 +511,7 @@ fn sources(
             ("month", month),
             ("sort", "events"),
             ("compare", "previous"),
-            ("limit", &rows_of(own).to_string()),
+            ("limit", &own.limit(ROWS).to_string()),
         ],
     );
     let views = ["bb.kind_day", "bb.coverage_month"];

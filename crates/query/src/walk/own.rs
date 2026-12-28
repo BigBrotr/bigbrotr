@@ -132,6 +132,13 @@ impl Query {
         Ok(f.authors.iter().copied().filter(is_one).collect())
     }
 
+    /// Whether the authors of `f` are keys of this installation alone.
+    pub(crate) async fn is_of_own_keys(&self, f: &Filter) -> Result<bool, ReadError> {
+        let mut keys = self.signers(Publication::Nip85, f).await?;
+        keys.extend(self.signers(Publication::Nip66, f).await?);
+        Ok(!f.authors.is_empty() && f.authors.iter().all(|key| keys.contains(&key.0)))
+    }
+
     /// Whether `f` asks for a floor set, the assertions of a service key and its deletions, which are as many as the ranking
     /// says (docs/spec/nip85.md#serve): its authors are service keys alone, and it names no subject and no id, which are few.
     pub async fn is_of_floor_set(&self, f: &Filter) -> Result<bool, ReadError> {
