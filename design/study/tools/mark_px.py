@@ -1,4 +1,4 @@
-"""Render the real pixels of the mark at small sizes, and the share image.
+"""Render the real pixels of the mark at small sizes, the mark as a picture for a profile, and the share image.
 
 Run from the design/ folder, after study/tools/mark.py:
 
@@ -67,6 +67,9 @@ def views():
     for src, size, name in VIEWS:
         enlarge(raster(src, size)).save(PX / f"{name}.png", optimize=True)
         print(f"px/{name}.png")
+    # A profile shows a PNG, and no SVG.
+    raster("mark.svg", 512).save(MARK / "mark.png", optimize=True)
+    print("mark.png")
 
 
 def segments(d):

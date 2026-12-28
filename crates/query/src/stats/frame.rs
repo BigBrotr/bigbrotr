@@ -890,7 +890,7 @@ fn split<K: Copy + Ord, T>(
         }
     }
     PageCoverage {
-        unweighed: found.over_budget && !months.is_empty(),
+        unweighed: found.missing.is_some() && !months.is_empty(),
         months,
         slot,
     }

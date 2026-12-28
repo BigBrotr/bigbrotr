@@ -21,6 +21,11 @@ pub struct AuthorVolumeDoc {
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<AuthorVolume>>,
+    /// The kinds of the filter that `[collect.kinds]` stores at `skip` now, so a month with no item of one of them says
+    /// nothing; `[]` when none.
+    pub skipped_kinds: Vec<u16>,
+    /// The kinds of the filter that the question never counts, so the answer has no item of them; `[]` when none.
+    pub left_out_kinds: Vec<u16>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,

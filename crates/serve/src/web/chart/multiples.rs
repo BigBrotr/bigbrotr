@@ -4,7 +4,7 @@ use askama::Template;
 
 use super::columns::{bars, lit};
 use super::draw::{Drawing, Mark, Px, Scale};
-use super::hit::draw_hits;
+use super::hit::{draw_hits, have_targets};
 use super::{
     Chart, Column, Frame, LOW, Plot, Series, Value, draw_gaps, figure, hatches, key, named,
     nothing, number, numbers,
@@ -41,16 +41,20 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
     if n == 0 {
         return nothing(frame);
     }
-    let drawings: Vec<Drawing> = columns.iter().map(|c| draw(plot, c, n)).collect();
+    let drawings: Vec<Drawing> = columns
+        .iter()
+        .map(|c| draw(plot, c, n, have_targets(columns.len(), n)))
+        .collect();
     let charts = columns.iter().zip(&drawings).enumerate();
     let charts = charts.map(|(i, ((name, values), drawing))| {
+        let newest = values.last().filter(|_| plot.x.has_newest());
         let known = values.iter().enumerate();
         let known = known.filter_map(|(k, value)| Some((k, value, value.number()?)));
         // the first one of equal values
         let largest = known.reduce(|most, next| if next.2 > most.2 { next } else { most });
         Multiple {
             name,
-            last: values.last().map(said).unwrap_or_default(),
+            last: newest.map(said).unwrap_or_default(),
             svg: drawing.svg(
                 frame,
                 &format!("{}-{i}", frame.id),
@@ -90,7 +94,7 @@ pub fn small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
     let Some(column) = columns.first().filter(|_| n > 0) else {
         return nothing(frame);
     };
-    let drawing = draw(plot, column, n);
+    let drawing = draw(plot, column, n, true);
     let body = Html::of(&Small {
         svg: drawing.svg(frame, frame.id, frame.what),
         first: plot.x.short(0),
@@ -122,7 +126,7 @@ fn said(value: &Value) -> Html {
     })
 }
 
-fn draw(plot: &Plot<'_>, column: &Column, n: usize) -> Drawing {
+fn draw(plot: &Plot<'_>, column: &Column, n: usize, is_pointed: bool) -> Drawing {
     let (_, values) = column;
     let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
     let scale = Scale::to(most, 2.0, HEIGHT - 2.0);
@@ -135,6 +139,8 @@ fn draw(plot: &Plot<'_>, column: &Column, n: usize) -> Drawing {
         class: "axis",
     });
     let lit = lit(&scale, values, BAR);
-    draw_hits(&mut drawing, plot, (column, n), (2.0, HEIGHT), lit);
+    if is_pointed {
+        draw_hits(&mut drawing, plot, (column, n), (2.0, HEIGHT), lit);
+    }
     drawing
 }

@@ -56,7 +56,7 @@ pub use page::{Cited, Page, Place, Reader};
 
 /// The routes of the web interface.
 pub fn pages() -> Pages {
-    base()
+    question::pages(base())
         .public(login::PATH, get(login::form).post(login::log_in))
         .public("/logout", post(login::log_out))
         .public(home::PATH, get(home::home))
@@ -70,7 +70,6 @@ pub fn pages() -> Pages {
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))
         .public(event::PATH, get(event::event))
-        .public(question::EVENTS, get(question::events))
         .ops(status::PATH, get(status::status))
         .ops(config::PATH, get(config::config))
         .public("/robots.txt", get(crawl::robots))

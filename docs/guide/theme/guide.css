@@ -73,6 +73,9 @@
 .docs .land .steps3 { counter-reset: s; }
 .docs .land .steps3 h3::before { counter-increment: s; content: counter(s) ". "; color: var(--accent); }
 
+/* a table of a reference that is so narrow that its cells stack needs no width of its own */
+@container (max-width: 479px) { .docs .scroll-x > .tbl.rows { min-width: 0; } }
+
 /* the example: a row per relay, a dot at its time */
 .docs .example { margin: 0; background: var(--surface); border-top: var(--rule) solid var(--rule-ink); padding: var(--s-4) var(--s-5) var(--s-5); }
 .docs .example figcaption { font-weight: 650; }
