@@ -89,10 +89,18 @@ impl App {
         self.requests.load(Ordering::Relaxed)
     }
 
-    /// `bigbrotr.status/1` of now. With ClickHouse down it has no count of sightings, and all the rest.
+    /// `bigbrotr.status/1` of now. With ClickHouse down it has no count of sightings and no open prune, and all the rest.
     pub(crate) async fn status(&self) -> Result<StatusDoc, ReadError> {
-        let (status, sightings) = tokio::join!(self.installation.status(), self.ops.sightings());
-        status.map(|doc| StatusDoc { sightings, ..doc })
+        let (status, sightings, prune) = tokio::join!(
+            self.installation.status(),
+            self.ops.sightings(),
+            self.ops.open_prune()
+        );
+        status.map(|doc| StatusDoc {
+            sightings,
+            prune,
+            ..doc
+        })
     }
 
     pub(super) fn count(&self) {
