@@ -1,6 +1,6 @@
 //! Every page and every resource of `/v1` on every shape of an installation (docs/spec/web.md#states).
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly};
@@ -73,8 +73,22 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
     (db, names)
 }
 
-/// The passes of maintain over the days that ended and over their months.
+/// The passes of maintain over the days that ended and over their months. The test stands for collect, which holds its
+/// lock and says at each tick that the work of a job may start; no assertion reads a clock.
 async fn count(db: &TempDb) {
+    record::pg(db, "UPDATE collect_stop SET clean = true").await;
+    let _collect = db.store().collect_lock().await.unwrap();
+    tick(db).await;
+    let mut passes = Box::pin(passes(db));
+    loop {
+        tokio::select! {
+            () = &mut passes => return,
+            () = tokio::time::sleep(Duration::from_secs(1)) => tick(db).await,
+        }
+    }
+}
+
+async fn passes(db: &TempDb) {
     const ROWS: u64 = 1_000_000;
     let url = db.postgres_url();
     let job = Job {
@@ -84,8 +98,8 @@ async fn count(db: &TempDb) {
         turns: None,
     };
     loop {
-        let report = Box::pin(day::run(job, SystemTime::now(), ROWS)).await;
-        let report = report.unwrap().unwrap();
+        let report = day::run(job, SystemTime::now(), ROWS).await.unwrap();
+        let report = report.expect("no other run holds the working tables");
         assert!(report.failed.is_empty(), "{:?}", report.failed);
         if !report.waits {
             break;
@@ -93,7 +107,7 @@ async fn count(db: &TempDb) {
     }
     let session = Session::open(job).await.unwrap();
     for (month, tables) in monthly::waiting(job, &session).await.unwrap() {
-        let ran = Box::pin(monthly::run(job, &session, &tables, month, ROWS)).await;
+        let ran = monthly::run(job, &session, &tables, month, ROWS).await;
         let failed = ran.unwrap().failed;
         assert!(failed.is_empty(), "{failed:?}");
     }
