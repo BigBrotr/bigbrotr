@@ -10,7 +10,7 @@ use super::html::Html;
 /// A period with a row, and no live event in it to measure.
 const NO_EVENT: &str = "no live event";
 const HOUR_MS: i64 = 3_600_000;
-/// The only period there is, before its second row: with no mark at all the chart would say nothing of it.
+/// The only period there is, before its first row or the first event: with no mark at all the chart would say nothing of it.
 const NOT_COUNTED: &str = "not counted yet";
 
 pub(super) struct Movement {
@@ -70,7 +70,8 @@ fn plot(doc: &StatusHoursDoc, unit: &'static str) -> Plot<'static> {
     }
 }
 
-fn events(doc: &StatusHoursDoc) -> Moved {
+/// The new events of each period; that of now is not over.
+pub(super) fn events(doc: &StatusHoursDoc) -> Moved {
     let periods = doc.items.len();
     let of_period = u32::try_from(doc.step_ms / HOUR_MS).unwrap_or_default();
     let values = doc.items.iter().enumerate().filter_map(|(k, item)| {
@@ -85,7 +86,7 @@ fn events(doc: &StatusHoursDoc) -> Moved {
             }
             Some(events) => Some(Value::Whole(events)),
             None if periods == 1 => Some(Value::None(NOT_COUNTED)),
-            // the count of the period of now comes with its second row
+            // the period of now has no row yet
             None if is_now => None,
             None => Some(Value::None(MissingWord::NotRecorded.label())),
         }
@@ -333,8 +334,9 @@ mod tests {
         assert_eq!(path.matches('M').count(), 2, "{path}");
     }
 
-    // Property: in the first hour of an installation, and before the first row of maintain, the chart of the events says
-    // that they are not counted yet: no sentence about a question, and no zero. Source of truth: docs/spec/web.md#status.
+    // Property: before the first event of an installation, and before the first row of maintain, the chart of the events
+    // says that they are not counted yet: no sentence about a question, and no zero. Source of truth:
+    // docs/spec/web.md#status.
     #[test]
     fn the_first_hour_is_not_counted_yet() {
         for only in [row(None), StatusHour::default()] {
