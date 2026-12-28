@@ -403,9 +403,9 @@ fn cases() -> Vec<Row> {
     // its top.
     rows.push(Row {
         filter: r#"{"sync":true}"#.to_owned(),
-        ..req(34, 4, 200, 300, AT - 6 * H, "ok")
+        ..req(34, 6, 200, 300, AT - 6 * H, "ok")
     });
-    rows.push(req(35, 4, 700, 800, AT - 5 * H, "ok"));
+    rows.push(req(35, 6, 700, 800, AT - 5 * H, "ok"));
     rows
 }
 
@@ -2079,10 +2079,10 @@ async fn audits_apart() {
         refused(17, &asked((november, november + 9), ""), 1, "interrupted"),
         // Relay 6: it compared the kinds of the present state alone.
         row(18, 6, "neg", r#"{"present":true}"#, october, 4, "ok"),
-        // Relay 7: windows that the operator asked.
-        row(19, 7, "neg", r#"{"sync":true}"#, october, 4, "ok"),
+        // Relay 8: windows that the operator asked.
+        row(19, 8, "neg", r#"{"sync":true}"#, october, 4, "ok"),
         Row {
-            relay: 7,
+            relay: 8,
             ..refused(
                 20,
                 &asked((october, october + 9), r#""sync":true,"#),
