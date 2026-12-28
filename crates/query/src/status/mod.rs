@@ -456,10 +456,18 @@ fn judged(
                 fix: vec![Service::Migrate.log()],
             };
         }
+        let mut fix = down_fix(&value);
+        // An `up` that was cut short: beside the role that is down the others are stopped, and a start of that one alone
+        // could take the release before (docs/spec/deploy.md#cut-short).
+        let ended = |r: &RoleRow| r.stopped || (r.life() == Life::Down && !r.alive);
+        if lives.iter().all(ended) {
+            fix.retain(|f| service::only_reads(f));
+            fix.insert(0, service::start(&Service::ALL));
+        }
         return Verdict {
             state: VerdictState::Fail,
             reason: Some(ROLE_DOWN.to_owned()),
-            fix: down_fix(&value),
+            fix,
             value: Some(value),
         };
     }
