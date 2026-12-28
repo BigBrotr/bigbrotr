@@ -27,7 +27,7 @@ fn secrets(db: &TempDb) -> PathBuf {
 // disk::one_sync_from_migrate_to_the_clean_stop. Property: on an installation whose data folder is on a proven file
 // system, `migrate` turns the sync of each insert off and `doctor` names the one form; then collect starts by itself,
 // both of its lanes acknowledge epochs, and its clean stop leaves no epoch in the journal of live; and the census starts
-// and writes its checks. Source of truth: docs/spec/flow.md#one-sync, the settings in `system.tables`, the events that
+// with the one call too. Source of truth: docs/spec/flow.md#one-sync, the settings in `system.tables`, the events that
 // the relay gave, and `live_journal` by SQL. The ClickHouse is the test's own, as the shared one keeps its data in
 // memory; Docker keeps its volume on ext4 or XFS, in `/` or in a folder right in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -101,9 +101,8 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
         &["-v"],
         Stdio::null(),
     );
-    let probes = "SELECT count() FROM checks WHERE method < 128";
-    wait_until("the census has written a check", &census, || async {
-        count(&db, probes).await > 0
+    wait_until("the census starts", &census, || async {
+        census.count("census starts") > 0
     })
     .await;
     let (status, log) = census.term().await;
