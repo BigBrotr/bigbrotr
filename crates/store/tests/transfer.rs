@@ -196,9 +196,15 @@ fn a_day_comes_by_the_half_hour() {
     // Five parts are 1,042 MB: the sixth gives something again.
     assert_eq!(goes_on(1_042, 10), 5 * 1_800);
     assert_eq!(goes_on(10_000, 10), 86_400);
+    // A wait for a part of this day is no stop, also for the sixth one, and neither is one for the first of the next day.
+    let stops = |history_mb, of_day| day(history_mb).stops(CAP, s(of_day));
+    assert!(!stops(208, 10) && !stops(209, 10) && !stops(1_042, 10));
+    assert!(stops(10_000, 84_599) && !stops(10_000, 84_600));
+    assert_eq!(goes_on(10_000, 84_600), 86_400);
+    assert!(!day(10_000).stops(0, s(0)), "a cap of 0 is no limit");
     // The month has used its cap: the next one.
     let used = MonthCount::start(at(DEC_1, 0)).add(CAP, 0);
-    assert!(used.waits(CAP, s(0)));
+    assert!(used.waits(CAP, s(0)) && used.stops(CAP, s(86_399)));
     assert_eq!(
         used.goes_on(CAP, s(0)),
         None,
@@ -208,7 +214,14 @@ fn a_day_comes_by_the_half_hour() {
         live_today: 0,
         ..used
     };
-    assert_eq!(live.goes_on(CAP, s(0)), Some((DEC_1 + 31) * 86_400));
+    // It is stopped on every day until the 1st, and only the last half hour before it is a wait of minutes.
+    for day in DEC_1..DEC_1 + 31 {
+        let count = live.at(at(day, 0));
+        for time in [at(day, 0), at(day, 23), last_part(day)] {
+            assert_eq!(count.goes_on(CAP, time), Some((DEC_1 + 31) * 86_400));
+            assert_eq!(count.stops(CAP, time), time != last_part(DEC_1 + 30));
+        }
+    }
 }
 
 // Property: history waits when the month has used its cap, also with a quota of the day left: a first day that is the last

@@ -20,21 +20,21 @@ use std::time::Duration;
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorVolumeDoc,
     AuthorsDoc, CensusFact, CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation,
-    Cited, CitedDoc, ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted,
-    CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance,
+    Cited, CitedDoc, ClaimedAbsentAnswers, CollectRelays, Complete, CountBy, CountDoc, CountError,
+    Counted, CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance,
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds,
-    MetaDoc, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc,
-    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OneGroup, OneGroupDoc,
-    OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemField,
-    ProblemType, Proof, QUESTIONS, Question, RankDoc, RankEstimateDoc, RankState, RankSurface,
-    RelayCensusDoc, RelayCensusParams, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams,
-    RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers, ResolveDoc,
-    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc,
-    StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
-    kinds_named, kinds_of_registry, params_slot, quoted,
+    EventsDoc, GoneByCause, HistoryReach, HistoryState, IndexDoc, KBand, KindItem, KindsDoc, Late,
+    Limited, LimitedRounds, MetaDoc, MonthRelayCounts, MonthRelays, MonthRow, Network,
+    Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
+    NotRecorded, OneGroup, OneGroupDoc, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
+    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
+    RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc,
+    RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc,
+    ReplicationNumbers, ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket,
+    StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc,
+    StatsSummaryDoc, StatusDoc, StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts,
+    WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry, params_slot, quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -373,12 +373,7 @@ fn names_of_the_vocabulary() {
             "weighted_ratio",
         ),
         ("relays", "/items/0/history", "t_from", "from"),
-        (
-            "relays",
-            "/items/0/history",
-            "covered_share",
-            "covered_ratio",
-        ),
+        ("relays", "/items/0/history", "uncovered_s", "covered_share"),
         ("relay", "", "received", "copies"),
         ("relay", "/received", "last_24h", "d1"),
         ("relay", "/received/announced", "last_24h", "d1"),
@@ -1380,8 +1375,8 @@ fn value_without_source_is_null() {
 
     // On the CLI a problem has no `request_id`, and a type's fields only in a problem of that type.
     let cli = ProblemDoc::new(
-        ProblemType::Unbuilt,
-        "not in this build".into(),
+        ProblemType::Usage,
+        "not a window".into(),
         "nothing was done".into(),
         Vec::new(),
     );
@@ -6083,4 +6078,174 @@ mod problem {
             assert_eq!(takes(&problem), taken, "{key}: {value}");
         }
     }
+}
+
+/// Property: the words of how far back history is name the month and what comes next. Only `done` with no hole says
+/// that it is all; a hole of one second is named, in its length; a state that is over says so with its day, and a relay
+/// of which collect says nothing claims nothing. Source of truth: the forms of docs/spec/api.md#history; the months by
+/// `date -u -d @<t>`.
+#[test]
+fn history_reach_words() {
+    use HistoryState as S;
+    // 2025-10-05, 2021-03-04 and 2024-01-01
+    let (oct, mar, jan) = (1_759_622_400, 1_614_816_000, 1_704_067_200);
+    // 2026-12-26 23:59:59.900
+    let at = 1_798_329_599_900;
+    let of =
+        |state: Option<S>, t_from: Option<u64>, uncovered_s: u64, oldest_event: Option<u64>| {
+            HistoryReach {
+                state,
+                state_ms: state.map(|_| at),
+                t_from,
+                uncovered_s: t_from.map(|_| uncovered_s),
+                oldest_event,
+            }
+            .to_string()
+        };
+    let hole = 3 * 86_400 + 4 * 3_600;
+    for (state, from, uncovered, oldest, want) in [
+        (
+            S::Asking,
+            Some(oct),
+            0,
+            Some(mar),
+            "back to 2025-10, still asking",
+        ),
+        (
+            S::Asking,
+            Some(oct),
+            hole,
+            None,
+            "back to 2025-10, but for 3 d 4 h, still asking",
+        ),
+        (S::Asking, None, 0, Some(mar), "nothing yet, still asking"),
+        // a new hole in what was read down to the start
+        (
+            S::Asking,
+            Some(0),
+            60,
+            Some(mar),
+            "back to 2021-03, but for 1 min, still asking",
+        ),
+        (
+            S::Asking,
+            Some(0),
+            0,
+            None,
+            "back to the start, still asking",
+        ),
+        (
+            S::Stopped,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, stopped, as of 2026-12-26",
+        ),
+        (S::Done, Some(0), 0, Some(mar), "all of it, from 2021-03"),
+        (S::Done, Some(0), 0, None, "all of it, from the start"),
+        (S::Done, Some(0), 1, Some(mar), "from 2021-03, but for 1 s"),
+        (
+            S::Done,
+            Some(jan),
+            0,
+            Some(mar),
+            "all that is asked, from 2024-01",
+        ),
+        (
+            S::Done,
+            Some(jan),
+            hole,
+            Some(mar),
+            "from 2024-01, but for 3 d 4 h",
+        ),
+        (S::Done, None, 0, None, "all that is asked"),
+        (
+            S::RefusedAge,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, the relay refuses the rest",
+        ),
+        (
+            S::RefusedAge,
+            None,
+            0,
+            None,
+            "nothing, the relay refuses the rest",
+        ),
+        (
+            S::RefusedAuth,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, the relay asks for a login for the rest",
+        ),
+        (
+            S::RefusedSize,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, the relay refuses the rest as too large",
+        ),
+        (
+            S::DepthLimit,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, the relay leaves events out of the rest",
+        ),
+        (
+            S::NotAsked,
+            Some(oct),
+            0,
+            None,
+            "back to 2025-10, not asked for more",
+        ),
+        (S::NotAsked, None, 0, None, "not asked"),
+    ] {
+        assert_eq!(
+            of(Some(state), from, uncovered, oldest),
+            want,
+            "{state:?} {from:?}"
+        );
+        assert_eq!(
+            want.starts_with("all"),
+            state == S::Done && uncovered == 0,
+            "{want}"
+        );
+    }
+    assert_eq!(of(None, Some(oct), 0, Some(mar)), "back to 2025-10");
+    assert_eq!(HistoryReach::default().to_string(), "not asked");
+}
+
+/// Property: how far the past is counts every collected relay, so the second number is the same while more relays get
+/// their class; what is begun is named while something is left, and then the relays that history does not ask. Source of
+/// truth: the sums by hand.
+#[test]
+fn history_of_every_collected_relay() {
+    let of = |history, history_done, history_begun| {
+        let relays = CollectRelays {
+            live: 600,
+            beyond_live_budget: 30,
+            beyond_traffic: 20,
+            connecting: 40,
+            first_dial: 40,
+            first_dial_s: None,
+            spent: 1,
+            backoff: 3,
+            paused: 2,
+            refusing: 2,
+            history,
+            history_done,
+            history_begun,
+        };
+        assert_eq!(relays.collected(), 698);
+        relays.history_words(|n| n.to_string())
+    };
+    assert_eq!(of(0, 0, 0), "no relay is asked for its past so far");
+    assert_eq!(of(20, 0, 0), "0 of 698 relays done, 0 begun");
+    assert_eq!(of(357, 0, 357), "0 of 698 relays done, 357 begun");
+    assert_eq!(of(650, 600, 48), "600 of 698 relays done, 48 begun");
+    assert_eq!(of(650, 650, 0), "650 of 698 relays done, 48 not asked");
+    assert_eq!(of(698, 698, 0), "698 of 698 relays done");
 }

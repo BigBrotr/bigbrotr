@@ -35,6 +35,8 @@ mod relay;
 mod relay_check;
 #[path = "read/relay_list.rs"]
 mod relay_list;
+#[path = "read/relay_sync.rs"]
+mod relay_sync;
 #[path = "read/restore.rs"]
 mod restore;
 #[path = "read/seeds.rs"]
@@ -561,7 +563,9 @@ async fn show_lists_seen_on_no_other() {
             .await
             .unwrap();
     }
-    let file = config(&db, "alerts", &["wss://listed.example.net"], None);
+    let listed: Vec<String> = (0..10).map(|n| format!("wss://l{n}.example.net")).collect();
+    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+    let file = config(&db, "alerts", &listed, None);
     let env = env(&db, &file).await;
     let mut got = Vec::new();
     for (_, url) in &relays {

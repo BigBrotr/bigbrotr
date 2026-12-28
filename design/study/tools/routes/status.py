@@ -76,7 +76,8 @@ ROWS = W.src(["PostgreSQL: status rows"], json="/v1/status", pg=True, when=W.at(
 ALERT_ROWS = W.src(["PostgreSQL: alert_state"], json="/v1/status", pg=True, when=W.at(NOW))
 LIVE, BACKOFF, CONNECTING = 1_341, 125, 4            # live.socket of the collected relays: connected, backoff, probe
 assert LIVE + BACKOFF + CONNECTING + S.PAUSED + S.REFUSING == S.COLLECTED
-DONE = 1_211                                         # relays.history_done: their history is read to `since`
+DONE = 1_211                                         # relays.history_done: nothing is left to ask them
+BEGUN = 598                                          # relays.history_begun: they had a history session, and a part is left
 SEEN = (1_284_118_402, 9_412_770_118, 1_702)         # seen: events, sightings, the relays that gave them
 # A mark that flags one value stands last on its line (cli.md#first-screen); for a screen reader it is its word, as
 # in a pipe: "warning", "error".
@@ -181,7 +182,7 @@ def ok_rows():
         ("census", W.lens("role_state", "running"), [f"last check {q(2, 'min')} ago", HEALTH_LINE]),
         ("maintain", W.lens("role_state", "idle"), [f"next: backup in {q(16, 'h')} {q(18, 'min')}{SEP}verify in {q(16, 'h')} {q(48, 'min')}"]),
         ("seen", None, seen_lines()),
-        ("history", None, [f"{n(DONE)} of {n(S.COLLECTED)} relays done{SEP}about {q(9, 'days')} left"]),
+        ("history", None, [f"{n(DONE)} of {n(S.COLLECTED)} relays done, {n(BEGUN)} begun{SEP}about {q(9, 'days')} left"]),
         ("disk", None, [f"{q(412, 'GB')} used{SEP}{q('3.19', 'TB')} free on <code>./data</code>{SEP}about {q(6, 'years')} left"]),
         ("backup", None, [BACKUP_OK]),
         ("alerts", None, [f"none{SEP}ended in the last 24 h: {ENDED}"]),
@@ -438,13 +439,13 @@ END_HOST = "wss://relay.nostr.band"          # the host that sets the end of his
 def history_part(mode="ok"):
     """What holds the history credit, the history download rate, the host that sets the end (`status history`)."""
     if mode == "first":
-        body = facts([("relays done", f"{n(0)} of {n(50)}", f"history starts when live is stable (about {q(1, 'min')})"),
+        body = facts([("how far", f"{n(0)} of {n(50)} relays done, {n(0)} begun", f"history starts when live is stable (about {q(1, 'min')})"),
                       ("credit", NK, "not computed yet: history has not started"),
                       ("download", NK, "not started"), ("sets the end", NK, f"history queued for {n(50)} relays")])
     else:
         down = mode == "down"
         body = facts([
-            ("relays done", f"{n(DONE)} of {n(S.COLLECTED)}", "their history is read to <code>since</code>"),
+            ("how far", f"{n(DONE)} of {n(S.COLLECTED)} relays done, {n(BEGUN)} begun", "done: nothing is left to ask"),
             ("credit", f"{q('100', '%')}, steady for {q(6, 'h')}" if not down else f"{q('100', '%')}, last computed at {t(DOWN_LAST)}",
              f'no input holds it: each one is under its halving point ({a("#governor", "governor")})' if not down
              else "history is paused while ClickHouse does not answer"),
@@ -695,7 +696,7 @@ def store_down_body():
         ("census", W.lens("role_state", "running"), [f"last check {q(7, 'min')} ago{SEP}round {d('1758')} waits for ClickHouse", HEALTH_LINE]),
         ("maintain", W.lens("role_state", "idle"), ["jobs wait until ClickHouse answers"]),
         ("seen", None, seen_lines(1_284_090_118, 9_412_501_402, 1_325_602, f"none since {d('10:36Z')} {BANG}")),
-        ("history", None, [f"paused since {since} {BANG}", f"{n(DONE)} of {n(S.COLLECTED)} relays done"]),
+        ("history", None, [f"paused since {since} {BANG}", f"{n(DONE)} of {n(S.COLLECTED)} relays done, {n(BEGUN)} begun"]),
         ("disk", None, [unk(f"unknown{SEP}last known {q('3.19', 'TB')} free at {t(DOWN_LAST)}")]),
         ("backup", None, [BACKUP_OK]),
         ("notify", None, [notify + f"{SEP}heartbeat <code>off</code>"]),
@@ -726,7 +727,7 @@ def fail_body():
         ("census", W.lens("role_state", "running"), [f"last check {q(2, 'min')} ago", HEALTH_LINE]),
         ("maintain", W.lens("role_state", "idle"), [f"next: backup in {q(16, 'h')} {q(18, 'min')}{SEP}the run of {t('03:00:00')} failed"]),
         ("seen", None, seen_lines(1_284_101_902, 9_412_640_118, 1_328_690, f"as of the last row of <code>collect</code>, {t(STALE_AT)} {BANG}")),
-        ("history", None, [f"{gone} {BANG}", f"its last row: {n(DONE)} of {n(S.COLLECTED)} relays done"]),
+        ("history", None, [f"{gone} {BANG}", f"its last row: {n(DONE)} of {n(S.COLLECTED)} relays done, {n(BEGUN)} begun"]),
         ("disk", None, [f"{q(412, 'GB')} used{SEP}{q('3.19', 'TB')} free on <code>./data</code>{SEP}measured at {t(STALE_AT)}"]),
         ("backup", None, [f"<code>s3</code>{SEP}last ok {q(31, 'h')} ago {BANG}"]),
         ("notify", None, [notify + f"{SEP}heartbeat <code>off</code>"]),

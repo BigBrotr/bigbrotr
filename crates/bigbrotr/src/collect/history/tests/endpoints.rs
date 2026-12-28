@@ -70,6 +70,14 @@ async fn catch_all(db: &TempDb) -> Vec<Option<bool>> {
     rows.await.unwrap().iter().map(|r| r.get(0)).collect()
 }
 
+/// Whether history goes on with each relay, by the rows of the last tick.
+async fn history_words(db: &TempDb) -> Vec<(u32, String)> {
+    let sql = "SELECT relay, history FROM relay_status WHERE history IS NOT NULL ORDER BY relay";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    let relay = |id: i32| u32::try_from(id).unwrap();
+    rows.iter().map(|r| (relay(r.get(0)), r.get(1))).collect()
+}
+
 /// The rows of `relay` in `sessions FINAL`, the open ones too: its history sessions and its live sessions.
 async fn session_rows(db: &TempDb, relay: RelayId) -> (u64, u64) {
     db.clickhouse()
@@ -95,10 +103,11 @@ async fn walked(role: &mut Role, db: &TempDb, relay: RelayId) {
 
 // history::catch_all_reference_walks. Property: with `relays = "discovered"`, after step 1 of the census found the host
 // catch-all, only the reference of the endpoint, its root, has history `sessions` rows, each path keeps its live
-// session, and `relays.history_done` counts the paths as done. The root set `dormant`: the older of the two paths walks
-// what its own sessions do not cover, the other still not. The row turned to "routes by path": the other path walks
-// too. Sources of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an
-// endpoint"); `sessions FINAL` and the `endpoint` row by SQL.
+// session, and `relays.history` counts no path, whose past nobody asks of it: the row of the root says `done`, that of a
+// path `not_asked`. The root set `dormant`: the older of the two paths walks what its own sessions do not cover, the
+// other still not. The row turned to "routes by path": the other path walks too. Sources of truth:
+// docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an endpoint"); `sessions FINAL` and
+// the `endpoint` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn catch_all_reference_walks() {
     let db = TempDb::new().await;
@@ -119,7 +128,13 @@ async fn catch_all_reference_walks() {
     assert_eq!(session_rows(&db, a).await, (0, 1));
     assert_eq!(session_rows(&db, b).await, (0, 1));
     let (history, done, _) = stages::summary(&role);
-    assert_eq!((history, done), (3, 3));
+    assert_eq!((history, done), (1, 1));
+    role.tick_rows(&db).await;
+    let words = [a, b, root].map(|relay| (relay, if relay == root { "done" } else { "not_asked" }));
+    assert_eq!(
+        history_words(&db).await,
+        words.map(|(relay, word)| (relay.0, word.to_owned()))
+    );
 
     let state = "UPDATE relay SET state = 'dormant' WHERE id = $1";
     let id = i32::try_from(root.0).unwrap();

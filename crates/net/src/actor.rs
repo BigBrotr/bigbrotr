@@ -886,6 +886,12 @@ impl Handle {
         self.window(w, class, session, local, Some(Note::Present), None);
     }
 
+    /// A window that the operator asks (`relay sync`, docs/spec/collect.md#relay-sync), for `session`: as `history`, and
+    /// the row says so in its `filter` (`sync`).
+    pub fn sync(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
+        self.window(w, class, session, local, Some(Note::Sync), None);
+    }
+
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
     /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
     /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
@@ -1000,7 +1006,7 @@ impl Handle {
         self.control.send_modify(|c| c.hold_history = hold);
     }
 
-    /// The live subscription closes or opens again: the governor states `no_other_closed` and `closed`
+    /// The live subscription closes or opens again: the governor state `closed`
     /// (docs/spec/flow.md#governor). The no-thrash hour of the actor closes it too; it opens when neither holds it.
     pub fn live(&self, sub: LiveSub) {
         self.control
@@ -1163,7 +1169,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .page
         .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX))
         .min(shared.limits.page_max);
-    let own = Own::new(&url, &shared.guard, shared.auth.as_ref());
+    let own = Own::new(&url, &shared);
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -1291,6 +1297,9 @@ enum Note {
     Audit,
     /// A window below the bottom of history (`Handle::present`).
     Present,
+    /// A window of the operator (`Handle::sync`), anywhere below the clock: it says nothing of where the history of the
+    /// relay begins.
+    Sync,
 }
 
 /// One session while it runs.
@@ -1399,6 +1408,7 @@ impl Running {
             Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             Some(Note::Present) => members.push(r#""present":true"#.to_owned()),
+            Some(Note::Sync) => members.push(r#""sync":true"#.to_owned()),
             None => {}
         }
         if self.retry.is_some() {
@@ -1767,12 +1777,19 @@ impl<R> Ctx<R> {
     }
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
-    /// its reason, one more in the run of failed ones. One that the proxy did not take is no outcome of the relay.
+    /// its reason, one more in the run of failed ones. One that the proxy or the network did not take is no outcome of
+    /// the relay.
     fn dialled(&self, failed: Option<DialError>) {
         if failed == Some(DialError::ProxyUnreachable) {
             return self.note(|s| s.last_error = Some(Fault::Proxy));
         }
+        if failed.is_some() && self.own.fault() == Some(OwnFault::Path) {
+            return self.note(|s| s.last_error = Some(Fault::Path));
+        }
         let at = self.shared.clock.unix_ms();
+        if self.status.borrow().failed_run == 0 {
+            self.shared.table.fresh(&self.url, failed);
+        }
         self.note(|s| {
             s.outcome_at_ms = Some(at);
             match failed {

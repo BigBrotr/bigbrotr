@@ -3,6 +3,9 @@
 The blocks of one name are one session, in the order of SUMMARY.md: one shell on a terminal, in a folder of its own, as
 an operator types them. The services are those of the release compose.yaml, with the image of the run. No session
 reaches a relay: the seed list of the run holds names that no resolver knows. Standard library only.
+
+The session `install` begins with the short line, on a copy of the site, and `hand` types the long line of the same page:
+the two folders have to be the same (docs/spec/deploy.md#one-line).
 """
 
 import contextlib
@@ -12,15 +15,20 @@ import os
 import pty
 import re
 import select
+import shlex
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
 import time
 from pathlib import Path
 
+import answers
 import guide
 
+# What the short line of the pages downloads.
+SCRIPT = "https://bigbrotr.com/install"
 # The registry of release.yml: an image has its digest from a push.
 REGISTRY = "registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04"
 # As many names as the smallest installation of the guide takes (seeds:20), each with its share of the events.
@@ -30,6 +38,12 @@ SEEDS = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\n
 # field, 7 days, the memory that they need.
 ANSWERS = ["2", "", "", "7d", ""]
 PROMPT = re.compile(r"\[[^\]\n]*\] $")
+# A command that runs init, and so asks its questions.
+ASKS = re.compile(r"\binit\b|/install \| sh")
+# What is of one run of init: the sum and the public half of a secret, the sum of a file with one of these, the day, and
+# what the host has free at that moment.
+OWN = re.compile(r"(?<!sha256:)\b[0-9a-f]{64}\b|\bnpub1[0-9a-z]+|(?<=toml[: ])[0-9a-f]{8}|(?<=secrets:)[0-9a-f]{8}"
+                 r"|(?<= on )\d{4}-\d\d-\d\d|[\d.]+ GB available|[\d.]+ [GT]B free")
 # restore asks for the id of the backup that it names above the question.
 CONFIRM = re.compile(r"Type the backup id to confirm: $")
 BACKUP = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z")
@@ -38,6 +52,21 @@ PASTED = re.compile(r"cat > (secrets/\w+)")
 # A hang guard for a whole session, never a wait.
 SESSION_TIMEOUT = 1800
 MARK = "\x1e"
+# The public name of the pages. No name of an example has a certificate, so the Caddy of a session signs its own one.
+DOMAIN = "bigbrotr.example.org"
+# Runs a `curl` line as it is typed, keeps its answer in a file and prints it: ask FILE STATUSES curl ... A new token is in
+# force after some seconds and a proxy answers after some, so the line is typed again while it gets another status.
+ASK = r"""ask() {
+  local file=$1 statuses=$2 got; shift 2
+  for _ in {1..60}; do
+    got=$("$@" -o "$file" -w '%{http_code}') || true
+    [[ " $statuses " == *" $got "* ]] && break
+    sleep 1
+  done
+  cat "$file"; echo
+  printf %s "$got" > "$file.status"
+  [[ " $statuses " == *" $got "* ]] || { echo "the answer has the status $got, not $statuses"; return 1; }
+}"""
 
 
 def docker(*args, text=None):
@@ -57,6 +86,8 @@ def release_image(image, root, work):
     release (deploy/release-images) at a registry of 127.0.0.1, with the seed list of the sessions."""
     registry = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY)
     repository = "%s/bigbrotr" % docker("port", registry, "5000/tcp").split("\n")[0]
+    # The name that install.sh makes: it takes no version of another form.
+    released = "%s:%s" % (repository, guide.workspace_version(root))
     try:
         files = work / "image"
         files.mkdir()
@@ -67,12 +98,53 @@ def release_image(image, root, work):
         release.mkdir()
         subprocess.run([str(root / "crates/bigbrotr/src/deploy/release-images"), repository, "guide",
                         guide.workspace_version(root), str(release)], check=True, stdout=subprocess.DEVNULL)
+        docker("tag", repository + ":guide", released)
         yield repository + ":guide", repository + ":"
     finally:
-        subprocess.run(["docker", "rmi", repository + ":guide", repository + ":guide-runtime"], capture_output=True)
+        subprocess.run(["docker", "rmi", repository + ":guide", repository + ":guide-runtime", released], capture_output=True)
         for by_digest in docker("image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", repository).split():
             subprocess.run(["docker", "rmi", by_digest], capture_output=True)  # the services pull it so
         subprocess.run(["docker", "rm", "--force", registry], capture_output=True)
+
+
+@contextlib.contextmanager
+def site(root, repository, work):
+    """The address of the short line on a copy of the site: /install as docs/guide/build writes it, with the images of the
+    run in the place of those of the release."""
+    folder = work / "site"
+    folder.mkdir()
+    script = (root / "deploy/install.sh").read_text(encoding="utf-8")
+    (folder / "install").write_text(script.replace("ghcr.io/bigbrotr/bigbrotr", repository), encoding="utf-8")
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args):
+            super().__init__(*args, directory=folder)
+
+        def log_message(self, *args):
+            pass
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:%d/install" % server.server_port
+        server.shutdown()
+
+
+def contents(folder):
+    """What init made in a folder: each path with its mode, and what is in a file, but the bytes of a secret and OWN."""
+    out = {}
+    for path in sorted(folder.rglob("*")):
+        name, holds = path.relative_to(folder).as_posix(), None
+        if path.is_file():
+            holds = len(path.read_bytes()) if name.startswith("secrets/") else OWN.sub("", path.read_text(encoding="utf-8"))
+        out[name] = (oct(path.lstat().st_mode), holds)
+    return out
+
+
+def same_folder(one, other):
+    """The error when init made two different folders, else None."""
+    one, other = contents(one), contents(other)
+    differ = sorted(name for name in one.keys() | other.keys() if one.get(name) != other.get(name))
+    return "the short line and the long one make different folders: %s" % ", ".join(differ) if differ or not one else None
 
 
 class Receiver:
@@ -120,13 +192,22 @@ class Receiver:
 def engine_images(own, release, work):
     """The environment in which Compose runs the engines under image names of this run, and the call that gives them
     these names: the page of the removal takes the images of the installation away, and other projects of this host use
-    the engines by the names that they have there."""
-    config = docker("compose", "-f", str(release), "config", "--no-interpolate", "--format", "json")
+    the engines by the names that they have there. The proxy has a port of its own on 127.0.0.1 in the place of 80 and 443,
+    and curl finds the public name there."""
+    config = docker("compose", "-f", str(release), "--profile", "proxy", "config", "--no-interpolate", "--format", "json")
     pinned = {name: service["image"] for name, service in json.loads(config)["services"].items()
-              if not service["image"].startswith(own) and not service.get("profiles")}
+              if not service["image"].startswith(own)}
     names = {service: "guide-%d/%s:run" % (os.getpid(), service) for service in pinned}
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    services = {service: {"image": name} for service, name in names.items()}
+    services["proxy"]["ports"] = "@ports@"
     override = work / "images.yaml"
-    override.write_text(json.dumps({"services": {s: {"image": name} for s, name in names.items()}}), encoding="utf-8")
+    override.write_text(json.dumps({"services": services}).replace(
+        '"@ports@"', '!override ["127.0.0.1:%d:443"]' % port), encoding="utf-8")
+    (work / ".curlrc").write_text(
+        'connect-to = "%s:443:127.0.0.1:%d"\ncacert = "%s/run-install/bigbrotr/data/caddy/caddy/pki/authorities/local/root.crt"\n'
+        % (DOMAIN, port, work), encoding="utf-8")
 
     def tag():
         for service, image in pinned.items():
@@ -135,7 +216,7 @@ def engine_images(own, release, work):
             docker("tag", image, names[service])
 
     try:
-        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override}, tag
+        yield {"COMPOSE_FILE": "compose.yaml:deploy/compose.yaml:%s" % override, "CURL_HOME": str(work)}, tag
     finally:
         subprocess.run(["docker", "rmi", *names.values()], capture_output=True)
 
@@ -147,6 +228,8 @@ def guarded(line, own):
         # Until collect has given its first tick, and serve listens, some seconds after `up -d`, there is no answer: the
         # page says to type it again. The line itself is typed last, so its error ends the session.
         return ["for _ in {1..60}; do %s > /dev/null 2>&1 && break; sleep 1; done" % line, line]
+    if line.endswith("/install | sh"):
+        return [line, 'cp -a bigbrotr "$PWD.made"']  # before the next lines change it
     if "--rmi" not in line:
         return [line + " || exit" if "&&" in line else line]
     return ["if docker compose config --images | grep -Ev '^(guide-%d/|%s)'; then" % (os.getpid(), re.escape(own)),
@@ -155,29 +238,42 @@ def guarded(line, own):
 
 def swapped(command, values):
     """The command with the values of this run in the place of those that stand on a page for the reader's own."""
-    command = guide.IMAGE.sub(values["image"], command)
+    command = guide.IMAGE.sub(values["image"], command).replace(SCRIPT, values["script"])
     # The build of the image from the source: the tree of this run in the place of a download, and in the place of the
     # compilation the image of the run, which the same `docker build` made.
     command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
     if command.endswith("/deploy/build-image"):
         command += " %s %s" % (values["runtime"], values["image"])
+    if "BIGBROTR_DOMAIN=" in command:
+        command += "; mkdir -p local/caddy; echo 'tls internal' > local/caddy/tls.caddy"
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
-def play(blocks, folder, env, receiver, own):
+def play(blocks, folder, env, receiver, own, document=None):
     """Runs the blocks, each a ("page:line", lines), in one shell on a terminal; gives the error of the session or
-    None."""
-    script = []
-    for i, (_, lines) in enumerate(blocks):
+    None. Each answer of the API has to fit `document`, the OpenAPI document of the version that runs."""
+    script = [ASK]
+    kept = folder.with_suffix(".answers")
+    kept.mkdir()
+    examples = []
+    for i, (where, lines) in enumerate(blocks):
         script.append("printf '%s%d%s\\n'" % (MARK, i, MARK))
-        script += [part for line in lines for part in guarded(line, own)]
+        for line in lines:
+            if answers.CURL.match(line):
+                file = kept / str(len(examples))
+                examples.append((where, line, file))
+                script.append("ask %s '%s' %s" % (shlex.quote(str(file)), " ".join(answers.statuses(line)), line))
+            elif answers.asked(line):
+                return "%s: the answer goes into a pipe, where nothing holds it against openapi.json: %s" % (where, line)
+            else:
+                script += guarded(line, own)
     file = folder.with_suffix(".sh")
     file.write_text("\n".join(script) + "\n", encoding="utf-8")
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(folder)
         os.execvpe("bash", ["bash", "-e", "-o", "pipefail", str(file)], env)
-    said, block, answers, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
+    said, block, replies, end = "", -1, list(ANSWERS), time.monotonic() + SESSION_TIMEOUT
     began = []  # when each block began
     asked = 0  # what is said before it has its answer
     while time.monotonic() < end:
@@ -201,9 +297,9 @@ def play(blocks, folder, env, receiver, own):
         if CONFIRM.search(new):
             asked = len(said)
             os.write(terminal, (BACKUP.findall(new)[-1] + "\n").encode())
-        elif "init" in " ".join(blocks[max(block, 0)][1]).split() and answers and PROMPT.search(new):
+        elif ASKS.search("\n".join(blocks[max(block, 0)][1])) and replies and PROMPT.search(new):
             asked = len(said)
-            os.write(terminal, (answers.pop(0) + "\n").encode())
+            os.write(terminal, (replies.pop(0) + "\n").encode())
     timed_out = time.monotonic() >= end
     with contextlib.suppress(ProcessLookupError):
         os.killpg(pid, signal.SIGKILL if timed_out else signal.SIGHUP)  # nothing when the shell has ended by itself
@@ -218,7 +314,14 @@ def play(blocks, folder, env, receiver, own):
         return "%s: no end after %d s: %s" % (blocks[max(block, 0)][0], SESSION_TIMEOUT, said.split(MARK)[-1][-2000:])
     if code != 0:
         return "%s: the block exited %d: %s" % (blocks[max(block, 0)][0], code, said.split(MARK)[-1].strip()[-2000:])
-    return None
+    wrong = []
+    for where, line, file in examples:
+        address = answers.asked(line)
+        if address:
+            status = file.with_suffix(".status").read_text(encoding="utf-8")
+            wrong += ["%s: the answer of %s %s does not fit openapi.json: %s" % (where, *address, reason)
+                      for reason in answers.errors(document, *address, status, file.read_text(encoding="utf-8"))]
+    return "\n".join(wrong) or None
 
 
 def run(commands, image, root):
@@ -226,6 +329,7 @@ def run(commands, image, root):
     if not commands:
         return []
     errors = []
+    document = json.loads(docker("run", "--rm", image, "schema", "openapi"))
     # The backup folder is on another disk than the data, and each host has /dev/shm. A container has its own one, so
     # `config check` of a session calls that folder missing.
     with tempfile.TemporaryDirectory(prefix="guide-session-") as work, \
@@ -233,8 +337,9 @@ def run(commands, image, root):
             Receiver() as receiver:
         work = Path(work)
         with release_image(image, root, work) as (own, repository), \
-                engine_images(repository, work / "release/compose.yaml", work) as (files, tag):
-            values = {"image": own, "big": str(work / "big"), "usb": usb, "tree": str(root), "runtime": image}
+                engine_images(repository, work / "release/compose.yaml", work) as (files, tag), \
+                site(root, repository.removesuffix(":"), work) as script:
+            values = {"image": own, "big": str(work / "big"), "usb": usb, "tree": str(root), "runtime": image, "script": script}
             (work / "big").mkdir()  # else `sudo install -d` of a page makes it for root, and no cleanup can remove it
             for name in dict.fromkeys(name for name, _, _ in commands):
                 # The session that builds the image runs its own one.
@@ -252,7 +357,7 @@ def run(commands, image, root):
                 tag()  # the session before took the names away
                 before = tags_of(image)
                 try:
-                    error = play(list(blocks.items()), folder, env, receiver, repository)
+                    error = play(list(blocks.items()), folder, env, receiver, repository, document)
                 finally:
                     # The container of a command that was cut is none of a service, so `down` leaves it.
                     of_project = "label=com.docker.compose.project=" + project
@@ -263,6 +368,9 @@ def run(commands, image, root):
                                    capture_output=True, cwd=work)
                     if name == "run:source":  # the names that deploy/build-image gave
                         subprocess.run(["docker", "rmi", values["image"], *(tags_of(image) - before)], capture_output=True)
+                made = work / "run-install.made"
+                if name == "run:hand" and not error and made.is_dir():
+                    error = same_folder(made, folder / "bigbrotr")
                 if error:
                     errors.append(error)
         if not errors and any("notify test" in command for _, _, command in commands):

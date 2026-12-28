@@ -9,7 +9,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use super::*;
-use crate::alerts::tests::{asked, calm};
+use crate::alerts::tests::{asked, calm, with_others};
 use crate::alerts::{Backup, Beside, Evaluation, Inputs, Previous, RULES, evaluate, inputs};
 use crate::status::read;
 use crate::status::tests::{NOW, derived, governor, hostile_relay, part, stopped};
@@ -937,7 +937,7 @@ async fn notify_has_no_relay_bytes() {
             record_bad: 0,
             late_proof: None,
         }),
-        ..asked(&relays)
+        ..with_others(asked(&relays))
     };
     let i = inputs(&rows, &relays, &derived(), &beside, NOW).unwrap();
     let e = evaluate(&i, &Previous::default(), NOW);

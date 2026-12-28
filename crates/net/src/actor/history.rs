@@ -639,28 +639,38 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         cuts = true;
                         continue;
                     }
-                    if self.ctx.pool.credit().get() == 0 {
-                        walk.on_no_credit();
-                        continue;
-                    }
-                    drop(reserve.take());
-                    let need = self.page_bytes(filter.limit);
-                    // A larger page does not wait: its room never comes under a low credit, and the walks beside it take
-                    // each part of the room that comes free.
-                    if !self.fits(need) && walk.on_no_room() {
-                        continue;
-                    }
-                    match self.reserve(need).await {
-                        Ok(permit) => reserve = Some(permit),
-                        // The credit fell to 0 while the page waited for room.
-                        Err(Answer::NoPermit) => {
+                    let looks = walk.looks();
+                    if looks {
+                        // On the socket that is open, and with a permit that comes at once: no walk is held open for it.
+                        let bytes = filter.limit.saturating_mul(EVENT_BYTES_START);
+                        if self.socket.is_none() || !self.past_credit(bytes, &mut reserve) {
                             walk.on_no_credit();
                             continue;
                         }
-                        // `stop`.
-                        Err(_) => {
-                            walk.on_silence();
+                    } else {
+                        if self.ctx.pool.credit().get() == 0 {
+                            walk.on_no_credit();
                             continue;
+                        }
+                        drop(reserve.take());
+                        let need = self.page_bytes(filter.limit);
+                        // A larger page does not wait: its room never comes under a low credit, and the walks beside it
+                        // take each part of the room that comes free.
+                        if !self.fits(need) && walk.on_no_room() {
+                            continue;
+                        }
+                        match self.reserve(need).await {
+                            Ok(permit) => reserve = Some(permit),
+                            // The credit fell to 0 while the page waited for room.
+                            Err(Answer::NoPermit) => {
+                                walk.on_no_credit();
+                                continue;
+                            }
+                            // `stop`.
+                            Err(_) => {
+                                walk.on_silence();
+                                continue;
+                            }
                         }
                     }
                     let (before, mut events) = (s.cost.bytes, 0);
@@ -710,8 +720,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // next walk asks that and the event that did not fit, with a reservation of their size, so it gets
                         // below that event.
                         Answer::Budget => {
-                            self.measured(events + 1, bytes);
-                            self.came = Some(events + 1);
+                            if !looks {
+                                self.measured(events + 1, bytes);
+                                self.came = Some(events + 1);
+                            }
                             walk.on_no_credit();
                         }
                         // The reservation did not come back after the dial.
@@ -921,14 +933,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             self.keep(socket);
         }
-        let bytes = ids.saturating_mul(EVENT_BYTES_START);
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        if reserve.as_ref().map_or(0, Permit::bytes) < bytes
-            && let Some(permit) = self.ctx.pool.try_take_past_credit(bytes)
-        {
-            *reserve = Some(permit);
-        }
+        // With less the request goes out all the same: its answer is almost always empty.
+        self.past_credit(ids.saturating_mul(EVENT_BYTES_START), reserve);
         Ok(())
+    }
+
+    /// `reserve` has `bytes`: what is left of it, or a permit from the room of the pool whatever the credit is, at once.
+    /// `false`: the pool has no room now, and `reserve` is as it was.
+    fn past_credit(&self, bytes: usize, reserve: &mut Option<Permit>) -> bool {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        if reserve.as_ref().map_or(0, Permit::bytes) >= bytes {
+            return true;
+        }
+        let permit = self.ctx.pool.try_take_past_credit(bytes);
+        let took = permit.is_some();
+        *reserve = permit.or(reserve.take());
+        took
     }
 
     /// One request of a spot check for `ids`, and those of them that it served: `None` when it did not go out, as in a

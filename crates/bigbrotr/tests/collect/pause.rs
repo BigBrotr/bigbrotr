@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Class, Event, EventId, Kind, RelayId};
+use bigbrotr_core::{Class, Event, EventId, Kind, RelayId, Window};
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, signed};
 use bigbrotr_replay::{Config, Hostile, Nip77, Rate};
 use bigbrotr_store::coordination::Coordination;
@@ -546,6 +546,84 @@ async fn neg_session_open_across_the_pause() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_eq!(sightings(&db, &e, relay, "neg").await, 0);
     assert_eq!(sightings(&db, &e, other, "req").await, 0);
+}
+
+// relay_sync::stop_runs_again, the pause. Property: the session of a window that `relay sync` queued is open when a prune
+// asks for its pause: it ends `interrupted`, and after the resume, with no restart of collect, the window is asked again
+// and its row ends `done`, though `since = "none"`. The relay has E and 7,500 events more, in one piece with no `COUNT`:
+// at least 15 requests of bodies, more than half a minute at the pace of a host, where the pause comes in 10 s. Source of
+// truth: docs/spec/collect.md#relay-sync; the rows of `job` and `sessions` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_window_of_the_operator_goes_on_after_the_pause() {
+    let db = TempDb::new().await;
+    let e = event_at(SYNTHETIC_BASE + 100, "announced");
+    let config = Config {
+        corpus: vec![e.clone()],
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::Advertise {
+            ids: 7_500,
+            serve: true,
+        }],
+        classes: vec![bigbrotr_replay::Class::Nip77(Nip77 {
+            count: false,
+            ..Nip77::default()
+        })],
+        served_log: None,
+    };
+    let net = bigbrotr_replay::Server::spawn_on(RELAYS_AT, config)
+        .await
+        .unwrap();
+    let list = urls(&net);
+    let relay = relay_of(&db, &list[0]).await;
+    let now = SystemTime::now();
+    let probe = Probe {
+        history_filter: None,
+        class: Some(Class::Nip77),
+        probed_at: Some(now),
+        auth_required: Some(false),
+        broad_filters_refused: Some(false),
+    };
+    let store = db.store();
+    store
+        .write_probe(RelayId(relay), now, &probe)
+        .await
+        .unwrap();
+    let other = relay_of(&db, "wss://other.seed.test").await;
+    plant(&db, &e, other).await;
+    let november = Window {
+        t_from: DEC_2023 - 30 * 86_400,
+        t_to: DEC_2023,
+    };
+    let of_operator = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let (job, _) = of_operator
+        .queue_sync(RelayId(relay), november)
+        .await
+        .unwrap();
+    let state = async || -> String {
+        let sql = "SELECT state FROM job WHERE id = $1";
+        db.postgres().query_one(sql, &[&job]).await.unwrap().get(0)
+    };
+    let c = live_only(&db, &list);
+    wait_until("the session of the window asks bodies", &c, || async {
+        let reqs = net.counters(0).reqs;
+        let mut filters = reqs.iter().flat_map(|q| &q.filters);
+        filters.any(|f| f.ids.as_ref().is_some_and(|ids| ids.len() > 1))
+    })
+    .await;
+    assert_eq!(state().await, "running");
+
+    done(&db, prune_before(&db, "2025-01")).await;
+    let ended = neg_sessions(&db, relay).await;
+    assert_eq!(ended[0].0, "interrupted", "{ended:?}");
+    assert_eq!(ended[0].1, ended[0].2, "{ended:?}");
+    wait_until("the row ends", &c, || async { state().await == "done" }).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let ended = neg_sessions(&db, relay).await;
+    let whole = ("ok".to_owned(), november.t_from, november.t_to);
+    assert_eq!(ended[1..], [whole]);
+    assert_eq!(bodies(&db, &e).await, 1);
 }
 
 /// The final rows of the `neg` sessions of `relay` on 2023-11: status, `t_from`, `t_to`, oldest first. A session

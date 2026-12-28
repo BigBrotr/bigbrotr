@@ -198,7 +198,7 @@ async fn data_routes_equal_query() {
     };
     let doc = q.coverage(By::Relay, &f, 100, None, ANSWER).await;
     let target = "/v1/coverage?relay=wss://r1.example&method=req&month=2026-11";
-    same(addr, target, doc, "\"covered_share\":1.0").await;
+    same(addr, target, doc, "\"covered_of_asked\":1.0").await;
     let f = CoverageFilter::default();
     let doc = q.coverage(By::Month, &f, 1, None, ANSWER).await;
     same(

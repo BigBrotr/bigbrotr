@@ -69,7 +69,7 @@
 </dl>
 {% endcall %}
 {% call part("history", "History", "bigbrotr status history", tick) %}
-<dl class="facts"><dt>relays done</dt><dd class="w">{{ fmt::number(c.relays.history_done) }} of {{ fmt::number(c.relays.history) }}</dd>
+<dl class="facts"><dt>how far</dt><dd class="w">{{ fmt::said(&c.relays.history_words(fmt::count)) }}</dd>
 <dt>credit</dt><dd class="w">{% if let Some(share) = c.governor.credit_share %}{{ self.share(share) }}<span class="note">the only knob that the system turns by itself; it never slows live collection</span>{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>busiest partition</dt><dd class="w">{{ self.count(c.governor.parts_max) }} parts</dd>
 <dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>

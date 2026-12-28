@@ -178,8 +178,8 @@ pub(super) fn facts(
         false,
     );
     let history = collection.map(|c| cells::history(c.history.as_ref()));
-    let history = or_why(history.flatten(), "collection.history");
-    fact("Holds", "History covered".to_owned(), history, false);
+    let history = or_why(history, "collection.history");
+    fact("Holds", "History".to_owned(), history, false);
     let first = collection.and_then(|c| c.arrived_first.as_ref());
     let first = first.map(|first| {
         let of = format!("of {{}} live events of {}", first.month);

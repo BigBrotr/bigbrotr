@@ -921,7 +921,6 @@ impl Role {
             wanted,
             wake_tx,
             Arc::clone(&actors),
-            Shares::default(),
             Quota::new(config::COLD_PER_RELAY),
         ));
         let tasks = vec![forward, tap, finals_task];
@@ -2237,6 +2236,7 @@ mod page;
 mod presence;
 mod probe;
 mod refetch;
+mod relay_sync;
 mod relays;
 mod requests;
 mod retry;

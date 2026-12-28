@@ -100,6 +100,7 @@ Release: v0.1
 | `invariant_day`, `repeats` | PostgreSQL | coordination | the invariant checks of one closed insert day ([#write-chain](#write-chain)); the harm counters of one record partition: rows known to repeat a stored key, the last prune since its last compaction, and the end of that one ([#compaction](#compaction)) | — | — | v0.3 |
 | `migration_announce`, `part_snapshot`, `backup_proof` | PostgreSQL | coordination | a migration that waits for the schema lock; one active part of a record table, as maintain saw it at its last daily snapshot; the last proof of one backed-up table partition ([#postgresql](#postgresql)) | — | — | v0.3 |
 | `own_events`, `own_event_send` | PostgreSQL | coordination | an event that this installation signed, pushed and served ([nip66.md#own-events](nip66.md#own-events)); its delivery to one listed relay | 1 per signing key and address | — | v0.5 |
+| `path_pace` | PostgreSQL | coordination | what the last probe said of the network, and the pace of new connections that it carries, while it is broken or the pace is lower than the key ([collect.md#learned-pace](collect.md#learned-pace)) | 1 row at most | — | v0.6 |
 | `governor`, `relay_status` | PostgreSQL | coordination | the flow state of collect; the socket, flow, connection and refusal state of one relay, with its day counters (the connection and refusal counters written from v0.3) | 1 row; 1 per relay | — | v0.2 |
 | `statement_wait` | PostgreSQL | coordination | since when ClickHouse refuses the statements of one role ([deploy.md#places](deploy.md#places)) | 1 per role | — | v1.0 |
 | `alert_state`, `status_hour` | PostgreSQL | coordination | the state of each alert rule and the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)); what the installation received and used in one UTC hour ([flow.md#hours](flow.md#hours)) | 1 per rule; 1 per hour, 9,601 at most | — | v0.3 |
@@ -1416,7 +1417,7 @@ CREATE TABLE seen (                      -- v0.3: one row for each lane, made by
   events_before bigint NOT NULL          -- and of the day before it
 );
 
-CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay>', 'backup', 'keep', 'canon'
+CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>', 'sync:<relay id>:<from>-<to>', 'backup', 'keep', 'canon'
   id         bigserial PRIMARY KEY,
   name       text NOT NULL,
   args       jsonb,
@@ -1555,7 +1556,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   at         timestamptz NOT NULL,
   credit     bigint NOT NULL,            -- history credit, bytes
   cap        bigint NOT NULL,
-  live       text NOT NULL CHECK (live IN ('reading', 'no_other_closed', 'closed')),
+  live       text NOT NULL CHECK (live IN ('reading', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'days', 'pause', 'stop')),
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
   p          real, m real, l real,       -- the governor signals of flow.md
@@ -1565,6 +1566,17 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   wanted     bigint NOT NULL,            -- the ids that wait for a body: in the memory of collect, and `refetch`
   reason     text NOT NULL,              -- reason of the last change
   stages     jsonb NOT NULL              -- the stage summary of status collect
+);
+
+CREATE TABLE path_pace (                 -- at most one row, written by the census after each probe, and when dials pass again; no row: the pace of the new connections is the key (collect.md#learned-pace)
+  id       smallint PRIMARY KEY CHECK (id = 1),
+  at       timestamptz NOT NULL,         -- when it was written: 24 h later the row counts for nothing
+  broken   text CHECK (broken IN ('all', 'v4')), -- the last probe reached nothing, over both families or over IPv4 alone, and the dials since fail; NULL: it works
+  pace     integer CHECK (pace > 0),     -- new connections a second of the whole host, under the key; NULL: the key
+  broke    integer CHECK (broke > 0),    -- the pace that broke the path last: for 24 h pace stays at half of it or less
+  broke_at timestamptz,
+  holds    integer,                      -- the live sockets of collect while the path took no new connection at 1 a second; NULL: it takes them
+  CHECK ((pace IS NULL) = (broke IS NULL) AND (pace IS NULL) = (broke_at IS NULL))
 );
 
 CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change
@@ -1609,6 +1621,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   silence_closes integer,                -- closes for silence today: 0 again at each UTC day
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
   revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap', 'traffic_limit')),  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
+  history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked')),  -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
   open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
 );
 
@@ -1665,7 +1678,7 @@ Rules:
 - **One census per database.** `census` holds `pg_try_advisory_lock(0x626263656e737573)` ("bbcensus") on a session it keeps open. The census is the only process that judges relay state and health; `collect` never writes them ([census.md#life-cycle](census.md#life-cycle)). Two other writes are not judgments: a user transition (`relay add`, `relay block`, `relay alias`, a listed URL, [cli.md#relay](cli.md#relay)), and the alias state that an import brings for an address new to the installation ([#import](#import)). Every later change of such a row is the census's.
 - **URL lock.** Each writer of the rows of one relay URL in `relay` or `candidate` (the census, `relay add`, `relay block`, `relay unblock`, the entry of a listed URL, a seed) takes `pg_advisory_xact_lock(0x62627572, hashtext(url))` ("bbur"; the two-key form is a key space apart from the bigint keys of the other locks) in a statement of its own, before its first read of the URL, and holds it to the end of its transaction: a statement that locks and reads would read with a snapshot from before the lock. A seed, a pass of discovery and a group of an import hold many URL locks at once ([#import](#import), "Addresses"): each takes them in one statement, in the order of the hashes, so no two wait for each other. So one URL has one row ([census.md#registry-writes](census.md#registry-writes)). Two URLs with one hash wait for each other, which costs time and no row.
 - **Log copies.** The writer marks a `relay_state_log` row `copied` in the last step of the census epoch that holds its ClickHouse copy, or that found the copy in ClickHouse, after the ClickHouse steps of that epoch. It marks the `(relay, at)` set that the census read, never `WHERE NOT copied`, so a row committed after the read waits for the next copy ([census.md#registry-writes](census.md#registry-writes)).
-- **Job lock.** A running job (an import, a rebuild, the day job of one table) holds `pg_try_advisory_lock(hashtext(name))` on a session it keeps open; a second runner of the same name exits. A job row in state `running` whose lock nobody holds belongs to a dead process: the next runner takes it over from its `checkpoint`. A row `sync:…` has no lock of its own: only collect runs it, so its lock is the collect lock ([collect.md#nip77](collect.md#nip77)).
+- **Job lock.** A running job (an import, a rebuild, the day job of one table) holds `pg_try_advisory_lock(hashtext(name))` on a session it keeps open; a second runner of the same name exits. A job row in state `running` whose lock nobody holds belongs to a dead process: the next runner takes it over from its `checkpoint`. A row `sync:…` has no lock of its own: only collect runs it, so its lock is the collect lock ([collect.md#relay-sync](collect.md#relay-sync)).
 - **One queued row per name.** The index `job_queued` holds it, so two writers that queue a job at once leave one row, and a queued job runs once. A job that runs, or ended in any state, can be queued again: a row that is `queued` has not started, so its run reads the record as it is then.
 - **The `keep` announcement.** From v0.4 a `keep` round that picks a month writes the one job row `keep` in state `queued`, with `args` `{"month": "YYYY-MM", "at_ms": <the time the round was due + 24 h>, "keep": <the value of the key>}`, so the round of the next day removes it. A later round at or after `at_ms` removes that month as a `prune_log` action ([#prune-restart](#prune-restart)) and sets the row `done`; the same round announces the next month, when there is one. A round whose `keep` no longer removes that month (longer, larger or `"off"`) deletes the row, or writes the month that it now removes with 24 h of its own, and removes nothing; a changed `keep` that still removes the month keeps `at_ms`. A round that finds `at_ms` more than 24 h ahead (the clock was set back) or more than 7 days past (maintain was stopped, or the clock jumped) announces the month again. maintain copies the `queued` row into `maintain.keep` of its status row ([api.md#res-status](api.md#res-status)), so the announcement and its 24 h survive a restart of maintain ([config.md#keep](config.md#keep)).
 - **Import job locks and the prune.** From v0.4 an import takes its job lock `import:<id>` and writes its `running` job row before its first read of `prune_pause`, and reads `prune_pause` and the state of that row again on that session before it loads each block; the prune waits for every import with a `running` row, as for collect ([collect.md#prune-pause](collect.md#prune-pause), steps 2 and 3).
@@ -1704,7 +1717,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: a live cursor stays behind, a session of history covers nothing, and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `status_hour`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`, `refetch`); v1.0 (`statement_wait`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `status_hour`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`, `refetch`); v0.6 (`path_pace`); v1.0 (`statement_wait`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.1.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 

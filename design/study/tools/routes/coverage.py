@@ -82,19 +82,19 @@ def band(windows, label, uid):
             + "".join(out) + "</svg>" + f'<span class="yticks inrow" aria-hidden="true">{year_ticks()}</span>')
 
 
-def covered_share(windows, nxt=None):
-    """covered_ratio: the share of the relay's window, from its oldest asked or queued created_at to now, that `ok`
-    sessions cover."""
-    start = min([ts(a_) for a_, _, _ in windows] + ([ts(nxt[0])] if nxt else []))
-    return sum((ts(b) - ts(a_)).total_seconds() for a_, b, s in windows if s == "ok") / (T1 - start).total_seconds()
+def covered_of_asked(windows):
+    """covered_of_asked: the time of the `ok` windows over the time that sessions asked for."""
+    length = lambda of: sum((ts(b) - ts(a_)).total_seconds() for a_, b, _ in of)
+    return length([w for w in windows if w[2] == "ok"]) / length(windows)
 
 
-def history_of(url, method=None):
-    """(from month, covered_ratio) of a relay, from its bands: the list and the relay page read the same numbers."""
-    method = method or ("req" if (url, "req") in BANDS else "neg")
-    windows, nxt = BANDS[(url, method)]
-    frm = min(a_ for a_, _, s in windows if s == "ok")[:7]
-    return frm, covered_share(windows, nxt)
+def history_words(url):
+    """How far back a relay is and whether that goes on (HistoryReach::words), from its bands."""
+    windows, nxt = of_relay(url)
+    frm = d(min(a_ for a_, _, s in windows if s == "ok")[:7])
+    if nxt:
+        return f"back to {frm}, still asking"
+    return f"all of it, from {frm}"
 
 
 def failed_words(windows):
@@ -226,17 +226,23 @@ def of_relay(url):
 RELAYS = sorted({url for url, _ in BANDS})
 
 
+def far_back(url, windows):
+    """The words of a relay, with the share of the asked time that is covered when a part of it is missing."""
+    share = covered_of_asked(windows)
+    return history_words(url) + (f' <span class="under">{W.pct(share)} of the asked time</span>' if share < 1 else "")
+
+
 def relay_rows():
     rows = []
     for url in RELAYS:
         windows, nxt = of_relay(url)
         uid = "cov-" + url.split("://")[1].replace(".", "-")
         rows.append([relay_cell(url), band(windows, f"{url}: history on created_at", uid),
-                     W.pct(covered_share(windows, nxt)), failed_words(windows), next_words(nxt)])
+                     far_back(url, windows), failed_words(windows), next_words(nxt)])
     return rows
 
 
-COLS = [C("Relay", "key"), C(axis_head(), "val", k="", cls="bandc br"), C("Covered", "num", k="covered"),
+COLS = [C("Relay", "key"), C(axis_head(), "val", k="", cls="bandc br"), C("How far back", "words", k="how far back"),
         C("Stopped windows", "words", k="stopped windows"), C("Next window", "words", k="next window")]
 
 
@@ -267,8 +273,9 @@ def normal():
                       + key() + W.table(COLS, relay_rows(), form="list", size="wide", dense=True, extra_cls="relays")
                       + W.how([("A band", f"The dates of the events from {W.day('2020-01-01')} to now; a thin line marks each new year. A gap was never "
                                           "asked: unknown, not zero."),
-                               ("Covered, of a relay", "The share of its span, from its oldest asked or queued window to now, that a session with the "
-                                                       "result <code>ok</code> covers."),
+                               ("How far back", "The oldest month that a session read, and whether history goes on. The share stands there when "
+                                                "a part of the asked time was not read. All of it is all that the relay gave: a relay "
+                                                "can drop old events and not say so."),
                                ("Next window", "Its place in the queue of the history.")])
                       + W.pager(f"1–{len(RELAYS)} of {n(S.COLLECTED)}{SEP}sorted by relay", f"/coverage?{q}&cursor=" + W.cursor([RELAYS[-1]], "0b5f")),
                       aside=f"{n(S.COLLECTED)} relays",

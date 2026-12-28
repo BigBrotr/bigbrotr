@@ -7,14 +7,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::{RateWord, Refusal};
+use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{RelayId, unix_ms};
+use bigbrotr_core::{RelayId, Window, unix_ms};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::ops::prune::{Waiting, statistics};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::job::{self, SyncRow};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
@@ -169,6 +171,7 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             open_epoch: Lanes::default(),
             seen: seen::read(pg).await.unwrap(),
             stored: seen::stored(pg).await.unwrap(),
+            path: None,
         }
     );
     assert_eq!(
@@ -547,6 +550,7 @@ async fn snapshot_is_one_state() {
                 open_epoch: Lanes::default(),
                 seen: seen::read(&plain).await.unwrap(),
                 stored: seen::stored(&plain).await.unwrap(),
+                path: None,
             }
         };
         let commit = async {
@@ -1305,4 +1309,92 @@ async fn a_removal_is_seen_by_its_lock() {
     assert!(seen().await);
     removal.release().await.unwrap();
     assert!(!seen().await);
+}
+
+// Property: a window of a relay is one row of `job` while it waits, also when many commands queue it at once: one of them
+// makes the row and each gets its id; another window and another relay are rows of their own. Collect, with its own
+// grants, reads those that wait or run, the oldest first; a row that ended is read no more, and the same window can be
+// queued again. Source of truth: the table `job` read with SQL, docs/spec/collect.md#relay-sync.
+#[tokio::test]
+async fn windows_of_the_operator() {
+    let db = TempDb::new().await;
+    let month = |from| Window {
+        t_from: from,
+        t_to: from + 100,
+    };
+    let url = db.postgres_url();
+    let same = (0..8).map(|_| {
+        let url = url.clone();
+        tokio::spawn(async move {
+            let c = Coordination::connect(&url).await.unwrap();
+            c.queue_sync(RelayId(u32::MAX), month(1_000)).await.unwrap()
+        })
+    });
+    let same = futures_util::future::try_join_all(same).await.unwrap();
+    let id = same[0].0;
+    assert!(same.iter().all(|(i, _)| *i == id), "{same:?}");
+    assert_eq!(same.iter().filter(|(_, new)| *new).count(), 1, "{same:?}");
+    let c = Coordination::connect(&url).await.unwrap();
+    let other = c.queue_sync(RelayId(u32::MAX), month(0)).await.unwrap();
+    let of_another = c.queue_sync(RelayId(3), month(1_000)).await.unwrap();
+    assert!(other.1 && of_another.1);
+
+    let row = |id, relay, from, running| SyncRow {
+        id,
+        relay: RelayId(relay),
+        window: month(from),
+        running,
+    };
+    let collect = db.store_as("collect").await;
+    let waits = job::syncs(&collect).await.unwrap();
+    let mut want = vec![
+        row(id, u32::MAX, 1_000, false),
+        row(other.0, u32::MAX, 0, false),
+        row(of_another.0, 3, 1_000, false),
+    ];
+    assert_eq!(waits, want);
+    let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    job::sync_runs(&collect, id, at).await.unwrap();
+    job::sync_runs(&collect, other.0, at).await.unwrap();
+    let (done, failed) = ((true, Some(Status::Ok)), (false, Some(Status::Refused)));
+    job::sync_ends(&collect, other.0, done, at + Duration::from_secs(5))
+        .await
+        .unwrap();
+    job::sync_ends(&collect, of_another.0, failed, at)
+        .await
+        .unwrap();
+    want.truncate(1);
+    want[0].running = true;
+    assert_eq!(job::syncs(&collect).await.unwrap(), want);
+    let rows = db
+        .postgres()
+        .query(
+            "SELECT name, state || coalesce(' ' || checkpoint::text, ''), extract(epoch FROM started)::bigint, \
+               extract(epoch FROM ended)::bigint FROM job ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap();
+    let rows = rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)));
+    let rows: Vec<(String, String, Option<i64>, Option<i64>)> = rows.collect();
+    let max = u32::MAX;
+    let said = |name: &str, state: &str, started, ended| {
+        (name.to_owned(), state.to_owned(), started, ended)
+    };
+    let (start, end) = (Some(1_800_000_000), Some(1_800_000_005));
+    let want = [
+        said(&format!("sync:{max}:1000-1100"), "running", start, None),
+        said(&format!("sync:{max}:0-100"), "done", start, end),
+        said(
+            "sync:3:1000-1100",
+            r#"failed {"status": "refused"}"#,
+            start,
+            start,
+        ),
+    ];
+    assert_eq!(rows, want);
+    let again = c.queue_sync(RelayId(3), month(1_000)).await.unwrap();
+    assert!(again.1 && again.0 > of_another.0, "{again:?}");
 }

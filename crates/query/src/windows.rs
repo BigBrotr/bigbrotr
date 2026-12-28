@@ -1,8 +1,6 @@
 //! What the sessions of a relay covered of the `created_at` axis (docs/spec/statistics.md#coverage). One rule for the
 //! coverage and for the `history` of a relay, so that both give the same numbers for the same sessions.
 
-use bigbrotr_core::doc::share;
-
 /// `[from, to)` on the `created_at` axis.
 pub(crate) type Range = (u64, u64);
 
@@ -15,19 +13,17 @@ pub(crate) fn covered(of: impl IntoIterator<Item = (Vec<Range>, Vec<u64>)>) -> V
     }))
 }
 
-/// The share of `range` that `covered`, a union, holds. The time starts at `since` of `[collect]`; with `"all"`, 0, at
-/// `oldest`, the first second that a session of the relay asked or covered. `None`: there is no such time.
-pub(crate) fn covered_share(
-    covered: &[Range],
-    since: u64,
-    oldest: u64,
-    (from, to): Range,
-) -> Option<f64> {
-    let since = if since == 0 { oldest } else { since };
-    let from = from.max(since);
-    let covered = cut(covered, (from, to));
-    let covered = covered.iter().map(|(a, b)| b - a).sum();
-    share(covered, to.saturating_sub(from))
+/// The seconds of `ranges`, a union.
+pub(crate) fn seconds(ranges: &[Range]) -> u64 {
+    ranges.iter().map(|(from, to)| to - from).sum()
+}
+
+/// How far back `covered`, a union, goes with no gap from `first`, the oldest second that a session of history covered,
+/// `u64::MAX` with none: then `None`. A window that the operator asked (docs/spec/collect.md#relay-sync) can lie anywhere,
+/// so it is no such session.
+pub(crate) fn bottom(covered: &[Range], first: u64) -> Option<u64> {
+    let run = covered.iter().find(|(_, to)| *to > first);
+    run.map(|(from, _)| *from)
 }
 
 /// The window of the second `s`.

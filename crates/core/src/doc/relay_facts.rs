@@ -2,11 +2,14 @@
 //! does with an event that a stranger writes, how far back it goes, who names it. The relay document and each item of
 //! the relay list hold the same fields, so each word is made here and on no surface.
 
+use std::fmt;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, MissingWord, RetentionEntry};
 use crate::relay_state::CheckReason;
+use crate::time::{age, created_day, created_month};
 
 const DAY_S: u64 = 86_400;
 
@@ -57,6 +60,131 @@ impl RelayAccess {
         }
         let asks: Vec<&str> = self.asks.iter().map(|a| a.as_str()).collect();
         asks.join(", ")
+    }
+}
+
+// docs/spec/collect.md#history-asks.
+/// Whether history goes on with a relay, as the plan of collect says it. Only `done` says that all it asks for is
+/// read. An open list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryState {
+    /// A part of what history asks for is not read yet, and it goes on.
+    Asking,
+    /// A part is not read yet, and nothing is asked now: collect does not run, the disk is too full for history, or
+    /// `transfer_per_month` gives it no more bytes today.
+    Stopped,
+    /// All that history asks for is read, or a part is left that the relay refuses below `since`: old profiles and lists.
+    Done,
+    /// The relay refuses what is older by its age.
+    RefusedAge,
+    /// The relay asks for a login before it gives what is older.
+    RefusedAuth,
+    /// The relay refuses what is older by its size.
+    RefusedSize,
+    /// The relay answers for older times and leaves events out.
+    DepthLimit,
+    /// History asks nothing of the relay: `since` is `none`, the relay gives no past, or another URL of its host is
+    /// asked for it.
+    NotAsked,
+}
+
+impl HistoryState {
+    pub const ALL: [HistoryState; 8] = [
+        HistoryState::Asking,
+        HistoryState::Stopped,
+        HistoryState::Done,
+        HistoryState::RefusedAge,
+        HistoryState::RefusedAuth,
+        HistoryState::RefusedSize,
+        HistoryState::DepthLimit,
+        HistoryState::NotAsked,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HistoryState::Asking => "asking",
+            HistoryState::Stopped => "stopped",
+            HistoryState::Done => "done",
+            HistoryState::RefusedAge => "refused_age",
+            HistoryState::RefusedAuth => "refused_auth",
+            HistoryState::RefusedSize => "refused_size",
+            HistoryState::DepthLimit => "depth_limit",
+            HistoryState::NotAsked => "not_asked",
+        }
+    }
+}
+
+/// How far back history has read one relay, and whether it goes on. What is read is all that the relay gave: one that
+/// drops old events does not say so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryReach {
+    /// Null while collect has not said it: before its first look at the relay, and when it does not read it now.
+    pub state: Option<HistoryState>,
+    /// The time of the last tick of collect, which `state` is of, in Unix milliseconds; null with it.
+    pub state_ms: Option<i64>,
+    /// How far back the covered time goes with no gap from the oldest `created_at` that history covered; null with none. A
+    /// window that the operator asked apart from it does not count. It says that all is read only with the state `done`.
+    pub t_from: Option<u64>,
+    /// The seconds after `t_from` that no closed session covered and that live did not read; null with it.
+    pub uncovered_s: Option<u64>,
+    /// The oldest `created_at` of the events seen on the relay, up to the last closed insert day; null with none.
+    pub oldest_event: Option<u64>,
+}
+
+impl HistoryReach {
+    /// How far back it is, and what comes next: `back to 2025-10` and `still asking`.
+    pub fn words(&self) -> (String, Option<String>) {
+        use HistoryState as S;
+        // a walk down to the second 0 has the whole past, and the oldest event says how long that is
+        let is_whole = self.t_from == Some(0);
+        let from = self.t_from.map(|t| match self.oldest_event {
+            None if is_whole => "the start".to_owned(),
+            Some(first) if is_whole => created_month(first),
+            _ => created_month(t),
+        });
+        let hole = self.uncovered_s.filter(|s| *s > 0);
+        let hole = hole.map(|s| format!(", but for {}", age(s.saturating_mul(1_000))));
+        let read = match (self.state, from, hole) {
+            (Some(S::Done), Some(from), None) => {
+                let all = if is_whole {
+                    "all of it"
+                } else {
+                    "all that is asked"
+                };
+                format!("{all}, from {from}")
+            }
+            (Some(S::Done), Some(from), Some(hole)) => format!("from {from}{hole}"),
+            (Some(S::Done), None, _) => "all that is asked".to_owned(),
+            (_, Some(from), hole) => format!("back to {from}{}", hole.unwrap_or_default()),
+            (None | Some(S::NotAsked), None, _) => return ("not asked".to_owned(), None),
+            (Some(S::Asking | S::Stopped), None, _) => "nothing yet".to_owned(),
+            (Some(_), None, _) => "nothing".to_owned(),
+        };
+        let next = match self.state {
+            None | Some(S::Done) => return (read, None),
+            Some(S::Asking) => "still asking",
+            Some(S::Stopped) => {
+                let at = self.state_ms.and_then(|ms| u64::try_from(ms / 1_000).ok());
+                let at = at.map(|at| format!("stopped, as of {}", created_day(at)));
+                return (read, Some(at.unwrap_or_else(|| "stopped".to_owned())));
+            }
+            Some(S::RefusedAge) => "the relay refuses the rest",
+            Some(S::RefusedAuth) => "the relay asks for a login for the rest",
+            Some(S::RefusedSize) => "the relay refuses the rest as too large",
+            Some(S::DepthLimit) => "the relay leaves events out of the rest",
+            Some(S::NotAsked) => "not asked for more",
+        };
+        (read, Some(next.to_owned()))
+    }
+}
+
+/// Its words as one text: `back to 2025-10, still asking`.
+impl fmt::Display for HistoryReach {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (read, next) = self.words();
+        f.write_str(&read)?;
+        next.map_or(Ok(()), |next| write!(f, ", {next}"))
     }
 }
 

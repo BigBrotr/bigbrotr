@@ -33,6 +33,7 @@ mod scheduler;
 mod share;
 mod spot;
 mod stages;
+mod sync;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -46,6 +47,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
+use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
@@ -294,12 +296,12 @@ struct Started {
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
-/// `bandwidth` with the gap between two opens of the role, and the collect share with what it holds for the relays of the
+/// `bandwidth` with the key `new_connections_per_second`, and the collect share with what it holds for the relays of the
 /// file or of the seed list.
 type Pools = (
     (Pool, ListRoom),
     governor::Limits,
-    (Option<u64>, Duration),
+    (Option<u64>, u32),
     (config::CollectShare, config::Collect),
 );
 
@@ -339,7 +341,7 @@ async fn run(
             ListRoom::of_rest(derived.collect.rest),
         ),
         flow::limits(derived, disk_free_min),
-        (derived.bandwidth, derived.collect_gap),
+        (derived.bandwidth, derived.new_connections_per_second),
         (derived.share, derived.collect),
     );
     let inputs = Inputs {
@@ -387,7 +389,7 @@ impl Inputs<'_> {
         waiting: Option<Waiting>,
     ) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let (pools, governed, (bandwidth, gap), (share, sizes)) = self.pools.clone();
+        let (pools, governed, (bandwidth, key), (share, sizes)) = self.pools.clone();
         let share = share::Share::new(share, sizes, pools);
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
@@ -459,7 +461,7 @@ impl Inputs<'_> {
             }),
             ((self.admitting.0, policy), live_lists, identity),
             admit::fingerprints(&share.map),
-            (bandwidth, gap, provenance, share.lists.clone()),
+            (bandwidth, collect_gap(key), provenance, share.lists.clone()),
             (Arc::new(TokioClock::default()), &handles.net),
         );
         shared.table.own_hosts(self.reach.config.own_hosts.clone());
@@ -529,8 +531,12 @@ impl Inputs<'_> {
         )
         .await;
         // Before any actor dials too.
-        let budget =
-            budget::Budget::start(of_budget, shared.table.clone(), Arc::clone(&shared.clock)).await;
+        let budget = budget::Budget::start(
+            of_budget,
+            (shared.table.clone(), key),
+            Arc::clone(&shared.clock),
+        )
+        .await;
         let (budget_stop, budget_stopped) = oneshot::channel();
         let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
@@ -547,7 +553,6 @@ impl Inputs<'_> {
             governed_flow(
                 (governed, board.clone()),
                 Arc::clone(&actors),
-                shares.clone(),
                 (chain_out, wake),
                 (rows, refused_rx),
                 &handles.store,
@@ -916,7 +921,7 @@ pub(super) async fn admitting(
 /// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`,
 /// bytes a second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the
 /// start, on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in
-/// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
+/// the role (`core::path::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
 /// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
 /// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter); `auth`: who answers a challenge.
@@ -969,7 +974,6 @@ pub(super) fn shared<R>(
 fn governed_flow(
     (limits, board): (governor::Limits, rows::Board),
     actors: flow::Actors,
-    shares: flow::Shares,
     (chain, wake): (flow::ChainOut, watch::Sender<()>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
@@ -1007,7 +1011,6 @@ fn governed_flow(
             wanted,
             wake,
             actors,
-            shares,
             chain.cold_per_relay,
         ),
         cold: chain.cold,
@@ -1781,7 +1784,7 @@ mod tests {
                     ListRoom::of_rest(derived.collect.rest),
                 ),
                 flow::limits(&derived, config.disk_free_min),
-                (None, derived.collect_gap),
+                (None, derived.new_connections_per_second),
                 (derived.share, derived.collect),
             ),
             setup: setup_of(&config, &derived),

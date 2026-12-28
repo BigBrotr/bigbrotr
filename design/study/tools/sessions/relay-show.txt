@@ -4,7 +4,7 @@ discovered  2027-05-12 14:21:07 UTC {dim}·{/} source seed
 aliases     wss://relay.damus.io/ws (its sightings count here)
 live        socket live {dim}·{/} sockets live 1, history 1 {dim}·{/} session 9,120,331
 received    1,881,204 in the sessions of the last 24 h {dim}·{/} 0 rejected
-history     from 2026-01-01 {dim}·{/} 98.0 % of the window covered by ok sessions
+history     back to 2026-01, but for 3 d {dim}·{/} still asking
 collection  seen 30 d 52,204,118 {dim}·{/} on no other 2027-05: 3.1 %
             (of 1,861 covering; declared by the author 64 %)
 checks      09:10 UTC {dim}·{/} open 88 ms ok (dns 14 {dim}·{/} tcp 22 {dim}·{/} tls 31 {dim}·{/} upgrade 21)
