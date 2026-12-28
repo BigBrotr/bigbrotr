@@ -71,6 +71,9 @@ pub(crate) struct Maintain<'a> {
     pub(crate) boot_id: Option<String>,
     /// The sync that runs beside the ticks.
     pub(crate) sync: Option<JoinHandle<Result<Blocks, Error>>>,
+    /// Why this maintain ends after the tick: `migrate` turned the synced inserts off beside it and it makes no call, so
+    /// the rows of its jobs would not be safe. Its next start proves the disk again.
+    pub(crate) ends: Option<Error>,
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
@@ -222,6 +225,10 @@ impl Maintain<'_> {
         let next = tokio::spawn(repair::synced(self.store));
         match self.sync.replace(next)?.await.ok()? {
             Ok(blocks) => Some(blocks),
+            Err(e @ Error::NotSynced { .. }) => {
+                self.ends = Some(e);
+                None
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "the disk did not take what ClickHouse merged; the next sync runs now");
                 None

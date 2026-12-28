@@ -2,12 +2,12 @@
 //! (docs/spec/flow.md#one-sync). `open_epoch::take_whole` writes the rows with the number, in the commit that makes the
 //! epoch safe; the epoch transaction says that it is acknowledged; and a later one deletes the rows after a sync.
 
+use futures_util::TryStreamExt;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio_postgres::GenericClient;
-use tokio_postgres::types::{FromSql, Type};
 
-use super::{BoxError, get};
+use super::get;
 use crate::coordination::Coordination;
 use crate::pg::Again;
 use crate::{Error, pg_error};
@@ -32,18 +32,9 @@ pub(crate) fn pack(value: &impl Serialize) -> std::io::Result<Vec<u8>> {
     out.finish()
 }
 
-struct Packed<T>(T);
-
-impl<'a, T: DeserializeOwned> FromSql<'a> for Packed<T> {
-    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Packed<T>, BoxError> {
-        Ok(Packed(serde_json::from_reader(std::io::BufReader::new(
-            zstd::Decoder::new(raw)?,
-        ))?))
-    }
-
-    fn accepts(ty: &Type) -> bool {
-        <&[u8] as FromSql>::accepts(ty)
-    }
+fn unpack<T: DeserializeOwned>(whole: &[u8]) -> std::io::Result<T> {
+    let plain = std::io::BufReader::new(zstd::Decoder::new(whole)?);
+    Ok(serde_json::from_reader(plain)?)
 }
 
 /// The cuts of `whole`, one for each row of its epoch.
@@ -75,12 +66,23 @@ pub(crate) async fn read<T: DeserializeOwned>(
     epoch: u64,
 ) -> Result<T, Error> {
     let at = format!("read epoch {epoch} of the journal of live");
-    // NULL, which no value takes, when a row is missing.
-    let sql = "SELECT CASE WHEN count(*) = min(parts) THEN string_agg(whole, ''::bytea ORDER BY part) END \
-               FROM live_journal WHERE epoch = $1";
-    let row = c.query_one(sql, &[&key(epoch)]).await;
-    let row = row.map_err(pg_error(at.clone()))?;
-    get::<Packed<T>>(&row, 0, &at).map(|packed| packed.0)
+    // Put together here: joined by PostgreSQL, an epoch of 50 MB is over its part of the memory.
+    let sql = "SELECT parts, whole FROM live_journal WHERE epoch = $1 ORDER BY part";
+    let rows = c.query_raw(sql, &[&key(epoch)]).await;
+    let mut rows = std::pin::pin!(rows.map_err(pg_error(at.clone()))?);
+    let (mut whole, mut missing) = (Vec::new(), None);
+    while let Some(row) = rows.try_next().await.map_err(pg_error(at.clone()))? {
+        let parts: i32 = get(&row, 0, &at)?;
+        missing = Some(missing.unwrap_or(parts) - 1);
+        whole.extend_from_slice(get::<&[u8]>(&row, 1, &at)?);
+    }
+    let unread = |why: String| Error::DiskSync {
+        reason: format!("{at}: {why}"),
+    };
+    if missing != Some(0) {
+        return Err(unread("a row is missing".to_owned()));
+    }
+    unpack(&whole).map_err(|e| unread(e.to_string()))
 }
 
 /// Whether `epoch` has a row.

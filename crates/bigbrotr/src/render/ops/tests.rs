@@ -829,7 +829,7 @@ disk\tfree_ratio\t0.886
 disk\thistory_guard_bytes\t51700000000
 disk\tcollection_guard_bytes\t41300000000
 disk\trefuse_bytes\t31000000000
-disk\tepoch_sync\tonce
+disk\tinsert_sync\tonce
 ok\tbackup\ttarget\ts3
 backup\tlast_ok\t1810624200000
 backup\tlast_proven\t1809587400000

@@ -11,6 +11,7 @@ use bigbrotr_core::relay_state::{CheckReason, Outcome};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::disk_sync;
 use bigbrotr_store::testkit::{self, INSERT_INTO, Manual, TempDb};
 use bigbrotr_store::writer::{
     CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
@@ -797,6 +798,23 @@ async fn full_chain_waits() {
         .await
         .unwrap();
     assert_eq!(at, measured);
+}
+
+// Property: a census that has no call ends at the first epoch after `migrate` turned the synced inserts off beside it, and
+// does not acknowledge it. Source of truth: the end of the chain, which sends every other failed epoch again without end.
+#[tokio::test]
+async fn ends_without_a_sync_of_either_form() {
+    let mut db = TempDb::new().await;
+    db.sync_each_insert().await.unwrap();
+    let writer = db.census_writer().await;
+    db.sync_with(|| Ok(()));
+    disk_sync::set_form(db.store()).await.unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    tx.send(fixture()).await.unwrap();
+    drop(tx);
+    chain::census::run(rx, writer, acks).await;
+    assert!(ack.borrow().is_none());
 }
 
 // Property: a check pushed in one epoch, with its `relay_latest` row and its round row in the next epoch, is stored

@@ -2,7 +2,7 @@
 //! (docs/spec/flow.md#one-sync). A writer waits for it before its PostgreSQL commit (`sync`); live does not, as its
 //! journal holds the epoch until a call has covered it (`ended`, `rows`). That holds only when a folder that this process
 //! sees is on the disk that ClickHouse writes, under the same kernel: `prove` finds out. Else ClickHouse syncs each
-//! insert itself, as the schema file says, and no call is made.
+//! insert itself, as the schema file says, no call is made, and `sync` asks whether it still does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -37,30 +37,14 @@ pub const SYNCED: [&str; 11] = [
     "by_arrival",
 ];
 
-/// The other tables of an epoch, those that a view fills with them: no insert into one is ever synced, so only a call
-/// puts their rows on the disk. Without one a new boot of the host marks the days of the locators
-/// (docs/spec/data.md#unclean-stop).
-pub const NEVER_SYNCED: [&str; 11] = [
-    "docs",
-    "certs",
-    "ip_info",
-    "relay_latest",
-    "id_index",
-    "tags",
-    "by_time",
-    "by_author",
-    "collect_span",
-    "session_span",
-    "check_day",
-];
-
 /// The file systems on which the power-cut test passes (docs/spec/code.md#power-cut), by the number of statfs(2). On
 /// any other one, as a network folder, the folder of another system in Docker Desktop, or tmpfs, each insert is synced.
 const PROVEN: [i64; 2] = [0xEF53, 0x5846_5342];
 
-/// The reads that must agree before a folder counts as on the disk of ClickHouse, and the most reads for that.
+/// The reads that must agree before a folder counts as on the disk of ClickHouse, and the most reads for that: 20 s and
+/// more on a disk whose free bytes never stand still. Another disk is told by the first read or so.
 const AGREE: u32 = 5;
-const READS: u32 = 200;
+const READS: u32 = 1_000;
 const PAUSE: Duration = Duration::from_millis(20);
 /// The free bytes of one file system move by less than this around one read, also beside a merge.
 const MOVES: u64 = 64 << 20;
@@ -93,7 +77,17 @@ pub(crate) enum Rows {
 
 /// How the writers of this process get their rows onto the disk.
 #[derive(Clone, Default)]
-pub struct DiskSync(Option<Arc<Caller>>);
+pub struct DiskSync(How);
+
+#[derive(Clone, Default)]
+enum How {
+    /// This process proved nothing (`Store::with_disk`): it only reads, or it is a test.
+    #[default]
+    Unasked,
+    /// ClickHouse syncs each insert. A `migrate` that proves the disk turns that off, also beside this process.
+    EachInsert(Client),
+    Once(Arc<Caller>),
+}
 
 struct Caller {
     asked: mpsc::Sender<Ask>,
@@ -133,7 +127,7 @@ impl Calls {
 
 impl DiskSync {
     /// `folders` are open from here on: the kernel tells a failed write only to a folder that was open before it.
-    fn of_folders(folders: Vec<PathBuf>) -> Result<DiskSync, Error> {
+    fn of_folders(folders: BTreeSet<PathBuf>) -> Result<DiskSync, Error> {
         let open = folders
             .into_iter()
             .map(|path| match File::open(&path) {
@@ -202,25 +196,41 @@ impl DiskSync {
             .map_err(|e| Error::DiskSync {
                 reason: format!("start the thread of syncfs: {e}"),
             })?;
-        Ok(DiskSync(Some(Arc::new(Caller { asked, calls }))))
+        Ok(DiskSync(How::Once(Arc::new(Caller { asked, calls }))))
+    }
+
+    /// For a process that has no call. An error when ClickHouse does not sync each insert.
+    pub(crate) async fn each_insert(ch: &Client) -> Result<DiskSync, Error> {
+        each_is_synced(ch).await?;
+        Ok(DiskSync(How::EachInsert(ch.clone())))
+    }
+
+    fn caller(&self) -> Option<&Arc<Caller>> {
+        match &self.0 {
+            How::Once(caller) => Some(caller),
+            How::Unasked | How::EachInsert(_) => None,
+        }
     }
 
     /// `false`: ClickHouse syncs each insert, and no call is made.
     pub(crate) fn is_one_call(&self) -> bool {
-        self.0.is_some()
+        self.caller().is_some()
     }
 
     /// Before the first write that a later `sync` has to cover.
     pub fn since(&self) -> Since {
         let failed = |c: &Arc<Caller>| c.calls.failed.load(Ordering::SeqCst);
-        Since(self.0.as_ref().map_or(0, failed))
+        Since(self.caller().map_or(0, failed))
     }
 
     /// `Ok`: every row that ClickHouse acknowledged since `since` is on the disk. `Err`: some of them can be gone, also
-    /// when a later call succeeds, so they are written again after a new `since`.
+    /// when a later call succeeds, so they are written again after a new `since`. `NotSynced`: ClickHouse no longer
+    /// syncs each insert and this process makes no call, so it ends, and its next start proves the disk again.
     pub async fn sync(&self, since: Since) -> Result<(), Error> {
-        let Some(caller) = &self.0 else {
-            return Ok(());
+        let caller = match &self.0 {
+            How::Unasked => return Ok(()),
+            How::EachInsert(ch) => return each_is_synced(ch).await,
+            How::Once(caller) => caller,
         };
         let (done, wait) = oneshot::channel();
         let gone = |()| Error::DiskSync {
@@ -247,14 +257,17 @@ impl DiskSync {
         };
         Ended {
             since,
-            call: self.0.as_ref().map_or(0, begun) + 1,
+            call: self.caller().map_or(0, begun) + 1,
         }
     }
 
+    /// With no call, the `sync` that a writer waited for has put them there.
     pub(crate) fn rows(&self, ended: Ended) -> Rows {
-        let done = |c: &Arc<Caller>| c.calls.done.load(Ordering::SeqCst);
+        let Some(caller) = self.caller() else {
+            return Rows::OnDisk;
+        };
         // `done` first: a call that failed before it is seen then.
-        let done = self.0.as_ref().map_or(0, done);
+        let done = caller.calls.done.load(Ordering::SeqCst);
         if self.since() != ended.since {
             Rows::Lost
         } else if done >= ended.call {
@@ -274,6 +287,13 @@ fn volume(folder: &Path) -> Option<(i64, u64, u64)> {
         s.f_bavail.checked_mul(s.f_frsize)?,
         s.f_blocks.checked_mul(s.f_frsize)?,
     ))
+}
+
+/// Whether `syncfs` of this kernel tells a write that failed: from Linux 5.8. `release` as `/proc` gives it.
+fn tells_failed_writes(release: &str) -> bool {
+    let mut numbers = release.split(|c: char| !c.is_ascii_digit());
+    let mut next = || numbers.next()?.parse::<u32>().ok();
+    (next(), next()) >= (Some(5), Some(8))
 }
 
 /// The uptime of the kernel in seconds, where ClickHouse reads it too.
@@ -339,17 +359,19 @@ struct Disk {
     local: bool,
     free: u64,
     total: u64,
-    uptime: f64,
+    /// `None` before ClickHouse read it for the first time: this read proves nothing then.
+    uptime: Option<f64>,
 }
 
-/// The disks of the policies `record` and `derived`, each with a folder in or at `folder` that is on it. A disk that is
-/// not here is not proven: it is remote or of a file system with no proof, its ClickHouse runs under another kernel, or
-/// no folder is on it.
-async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, Error> {
-    let mut proven = BTreeMap::new();
+/// A folder in or at `folder` on each disk of the policies `record` and `derived`; none when one of the disks is not
+/// proven: it is remote or of a file system with no proof, its ClickHouse runs under another kernel, or no folder is on
+/// it; and none under a kernel that tells no failed write.
+async fn prove(ch: &Client, folder: &Path) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut proven: BTreeMap<String, PathBuf> = BTreeMap::new();
     let folders = candidates(folder);
-    if folders.is_empty() {
-        return Ok(proven);
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    if folders.is_empty() || !tells_failed_writes(&kernel) {
+        return Ok(BTreeSet::new());
     }
     let mut agreed: BTreeMap<(String, usize), u32> = BTreeMap::new();
     let mut other: BTreeSet<(String, usize)> = BTreeSet::new();
@@ -373,8 +395,15 @@ async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, 
         let after = look();
         let now = uptime();
         let mut open = false;
-        for disk in disks.iter().filter(|d| d.local) {
-            let here = now.is_some_and(|now| (now - disk.uptime).abs() <= UPTIME_S);
+        if disks.iter().any(|d| !d.local) {
+            return Ok(BTreeSet::new());
+        }
+        for disk in &disks {
+            let both = now.zip(disk.uptime);
+            let here = both.map(|(now, engine)| (now - engine).abs() <= UPTIME_S);
+            if here == Some(false) {
+                return Ok(BTreeSet::new());
+            }
             for (at, (before, after)) in before.iter().zip(&after).enumerate() {
                 let key = (disk.name.clone(), at);
                 if proven.contains_key(&disk.name) || other.contains(&key) {
@@ -394,7 +423,7 @@ async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, 
                     Says::Other => {
                         other.insert(key);
                     }
-                    Says::Same if here => {
+                    Says::Same if here == Some(true) => {
                         let agree = agreed.entry(key).or_default();
                         *agree += 1;
                         if *agree >= AGREE
@@ -407,12 +436,15 @@ async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, 
                 }
             }
         }
+        if disks.iter().all(|d| proven.contains_key(&d.name)) {
+            return Ok(proven.into_values().collect());
+        }
         if !open {
             break;
         }
         tokio::time::sleep(PAUSE).await;
     }
-    Ok(proven)
+    Ok(BTreeSet::new())
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -420,32 +452,28 @@ struct Table {
     name: String,
     /// ClickHouse syncs the files of each insert and the folder of its part.
     synced: bool,
-    disks: Vec<String>,
 }
 
-impl Table {
-    fn can_sync(&self) -> bool {
-        SYNCED.contains(&self.name.as_str())
-    }
-
-    fn is_on(&self, proven: &BTreeMap<String, PathBuf>) -> bool {
-        !self.disks.is_empty() && self.disks.iter().all(|d| proven.contains_key(d))
-    }
-}
-
-/// The tables of an epoch, `SYNCED` and `NEVER_SYNCED`, as ClickHouse has them now.
+/// `SYNCED` as ClickHouse has them now.
 async fn tables(ch: &Client) -> Result<Vec<Table>, Error> {
     ch.query(
-        "WITH (SELECT groupArray((policy_name, disks)) FROM (SELECT policy_name, groupUniqArrayArray(disks) AS disks \
-              FROM system.storage_policies GROUP BY policy_name)) AS policies \
-         SELECT name, match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') AS synced, \
-           arrayFlatten(arrayMap(p -> p.2, arrayFilter(p -> p.1 = storage_policy, policies))) AS disks \
+        "SELECT name, match(engine_full, 'fsync_after_insert = 1') AND match(engine_full, 'fsync_part_directory = 1') AS synced \
          FROM system.tables WHERE database = currentDatabase() AND has(?, name) ORDER BY name",
     )
-    .bind([SYNCED, NEVER_SYNCED].concat())
+    .bind(SYNCED)
     .fetch_all()
     .await
     .map_err(ch_error("read how the tables of an epoch are synced"))
+}
+
+/// An error when ClickHouse does not sync each insert into one of `SYNCED`.
+async fn each_is_synced(ch: &Client) -> Result<(), Error> {
+    let tables = tables(ch).await?.into_iter();
+    let open: Vec<String> = tables.filter(|t| !t.synced).map(|t| t.name).collect();
+    match open.is_empty() {
+        true => Ok(()),
+        false => Err(Error::NotSynced { tables: open }),
+    }
 }
 
 /// Whether ClickHouse is to sync each insert into `table` itself.
@@ -471,6 +499,13 @@ pub enum EpochSync {
 }
 
 impl EpochSync {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EpochSync::Once => "once",
+            EpochSync::EachInsert => "each_insert",
+        }
+    }
+
     /// The form that ClickHouse has now; `None` before the tables are there.
     pub(crate) async fn read(ch: &Client) -> Result<Option<EpochSync>, Error> {
         let tables = tables(ch).await?;
@@ -483,69 +518,46 @@ impl EpochSync {
     }
 }
 
-/// Turns the synced inserts of `SYNCED` off where each disk of the table is proven (`Store::on_disk`), and on
-/// elsewhere. `migrate` calls it before the roles start; each of them then proves the disk for itself
-/// (`Store::with_disk`), as after a restart of the host no `migrate` runs. Returns whether one call covers every table.
-/// The store is the admin user.
-pub async fn set_form(store: &Store) -> Result<bool, Error> {
-    let mut one_call = true;
+/// Turns the synced inserts of `SYNCED` off where one call covers every disk (`Store::on_disk`), and on elsewhere.
+/// `migrate` calls it; each role then proves the disk for itself (`Store::with_disk`), as after a restart of the host no
+/// `migrate` runs. The store is the admin user.
+pub async fn set_form(store: &Store) -> Result<(), Error> {
+    let synced = !store.disk.is_one_call();
     for table in tables(store.clickhouse()).await? {
-        let synced = !table.is_on(&store.proven);
-        one_call &= !synced;
-        if table.can_sync() && synced != table.synced {
+        if synced != table.synced {
             set(store.clickhouse(), &table.name, synced).await?;
         }
     }
-    Ok(one_call)
+    Ok(())
 }
 
 impl Store {
-    /// This store, whose writers call `syncfs` on each disk of ClickHouse that has a folder in or at `folder`.
+    /// This store, whose writers call `syncfs` on each disk of ClickHouse, where a folder in or at `folder` is on each.
     pub async fn on_disk(mut self, folder: Option<&Path>) -> Result<Store, Error> {
         if let Some(folder) = folder {
-            self.proven = prove(&self.ch, folder).await?;
-        }
-        let folders: BTreeSet<PathBuf> = self.proven.values().cloned().collect();
-        if !folders.is_empty() {
-            self.disk = DiskSync::of_folders(folders.into_iter().collect())?;
+            let folders = prove(&self.ch, folder).await?;
+            if !folders.is_empty() {
+                self.disk = DiskSync::of_folders(folders)?;
+            }
         }
         Ok(self)
     }
 
-    /// `on_disk` for a process that writes rows. An error when ClickHouse syncs no insert into a table whose disk is
-    /// not proven: what this process writes there would be acknowledged and not be on the disk.
+    /// `on_disk` for a process that writes rows. An error when no folder is proven and ClickHouse does not sync each
+    /// insert: what this process writes would be acknowledged and not be on the disk.
     pub async fn with_disk(self, folder: Option<&Path>) -> Result<Store, Error> {
-        let store = self.on_disk(folder).await?;
-        let tables = tables(&store.ch).await?;
-        let open = tables
-            .iter()
-            .filter(|t| t.can_sync() && !t.synced && !t.is_on(&store.proven));
-        let open: Vec<String> = open.map(|t| t.name.clone()).collect();
-        if !open.is_empty() {
-            return Err(Error::NotSynced { tables: open });
+        let mut store = self.on_disk(folder).await?;
+        if !store.disk.is_one_call() {
+            store.disk = DiskSync::each_insert(&store.ch).await?;
         }
-        let folders: BTreeSet<_> = store
-            .proven
-            .values()
-            .map(|f| f.display().to_string())
-            .collect();
-        let folders: Vec<String> = folders.into_iter().collect();
-        match folders.is_empty() {
-            true => tracing::info!(
-                "the disk: ClickHouse syncs each insert, for no folder here is proven to be on its disk"
-            ),
-            false => tracing::info!(
-                folders = folders.join(", "),
-                "the disk: one syncfs for each epoch"
-            ),
-        }
+        let form = EpochSync::read(&store.ch).await?.map(EpochSync::as_str);
+        tracing::debug!(form, "how rows get onto the disk");
         Ok(store)
     }
 
     /// This store with the call of `other`, a store of the same process.
     pub fn with_disk_of(mut self, other: &Store) -> Store {
         self.disk = other.disk.clone();
-        self.proven = other.proven.clone();
         self
     }
 
@@ -561,7 +573,7 @@ mod tests {
     use std::sync::{Arc, mpsc};
     use std::time::Duration;
 
-    use super::{DiskSync, Look, MOVES, Rows, Says};
+    use super::{DiskSync, Look, MOVES, Rows, Says, tells_failed_writes};
 
     /// A call that takes its answers from the test, which counts the calls.
     fn answered() -> (DiskSync, mpsc::Sender<Result<(), String>>, Arc<AtomicU32>) {
@@ -574,6 +586,30 @@ mod tests {
             answers.recv().unwrap()
         });
         (disk.unwrap(), answer, calls)
+    }
+
+    // Property: a kernel before 5.8 proves no folder, nor does one whose release says nothing. Source of truth:
+    // docs/spec/flow.md#one-sync, and the releases of RHEL 8, Ubuntu 20.04 and Debian 13.
+    #[test]
+    fn only_a_kernel_that_tells_failed_writes() {
+        let of = |releases: &[&str]| -> Vec<bool> {
+            releases.iter().map(|r| tells_failed_writes(r)).collect()
+        };
+        let old = [
+            "4.18.0-553.el8_10.x86_64",
+            "5.4.0-216-generic",
+            "5.7.19",
+            "",
+            "x",
+        ];
+        assert_eq!(of(&old), [false; 5]);
+        let new = [
+            "5.8.0",
+            "5.10.0-35-amd64",
+            "6.12.118+deb13-cloud-amd64",
+            "10.0-rc1",
+        ];
+        assert_eq!(of(&new), [true; 4]);
     }
 
     // Property: a failed call counts for everyone who wrote before it, also for one whose own call came later and

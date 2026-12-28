@@ -982,6 +982,9 @@ mod one_sync {
     use bigbrotr_core::doc::TransitionState;
     use bigbrotr_store::Error;
     use bigbrotr_store::chain::Item;
+    use bigbrotr_store::disk_sync;
+    use bigbrotr_store::ops::{Hooks, repair};
+    use bigbrotr_store::pg::rows::marked_day::Locator;
     use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow};
 
     use super::*;
@@ -1254,6 +1257,160 @@ mod one_sync {
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
     }
 
+    // Property: an epoch that a call has covered is never asked of the journal again: its rows go with an epoch
+    // transaction whose answer is lost, then a call fails, and live goes on; the epoch after it, which no call had
+    // covered, is sent again. Source of truth: the raw copies of an event in ClickHouse, `live_journal` and `batch`.
+    #[tokio::test]
+    async fn a_lost_answer_before_a_failed_sync() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(60);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let mut covered = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut covered).await.unwrap();
+        disk.answers(Ok(()));
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+
+        let hold = "CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS \
+                    $$BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END$$; \
+                    CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON batch DEFERRABLE INITIALLY DEFERRED \
+                    FOR EACH ROW EXECUTE FUNCTION hold_commit(); SELECT pg_advisory_lock(7)";
+        db.postgres().batch_execute(hold).await.unwrap();
+        let mut second = walk(0, &events[20..30], &relays, 3_000);
+        tokio::select! {
+            r = testkit::commit(&mut live, &mut second) => panic!("the held transaction answered: {r:?}"),
+            _ = waiting(&db) => {}
+        }
+        let free = "SELECT pg_advisory_unlock(7)";
+        db.postgres().batch_execute(free).await.unwrap();
+
+        disk.answers(Err("a test disk that fails"));
+        let mut of_history = walk(0, &events[30..40], &relays, 4_000);
+        let failed = testkit::commit(&mut bulk, &mut of_history).await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        disk.answers(Ok(()));
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+
+        live.commit(&second).await.unwrap();
+        let mut third = walk(0, &events[40..50], &relays, 5_000);
+        testkit::commit(&mut live, &mut third).await.unwrap();
+        assert_eq!(
+            (sent(&db, &events[0]).await, sent(&db, &events[20]).await),
+            (1, 2)
+        );
+        assert_eq!(pg_count(&db, EPOCHS).await, 2);
+        assert_eq!(pg_count(&db, BATCHES).await, 5);
+    }
+
+    // Property: the epochs of a journal that a run with the call left are sent again, and the journal is empty, also by a
+    // start that has no call: the data moved to a disk that no folder is on. Source of truth: the rows before the cut,
+    // and `live_journal`.
+    #[tokio::test]
+    async fn a_start_with_no_call_empties_the_journal() {
+        let mut db = TempDb::new().await;
+        db.sync_with(|| panic!("no epoch waits for a call"));
+        let relays = relays(&db, 2).await;
+        let events = synthetic(40);
+        let mut w = db.writer().await;
+        for (i, part) in events.chunks(20).enumerate() {
+            let mut epoch = whole(part, &relays, 1_000 + 10 * u64::try_from(i).unwrap());
+            testkit::commit(&mut w, &mut epoch).await.unwrap();
+        }
+        let before = rows(&db).await;
+        assert_eq!(pg_count(&db, EPOCHS).await, 2);
+        drop(w);
+        cut(&db).await;
+
+        db.sync_each_insert().await.unwrap();
+        let mut w = db.writer().await;
+        assert_eq!(w.complete_journal().await.unwrap().len(), 2);
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        for (table, now) in rows(&db).await {
+            let then = &before.iter().find(|(t, _)| *t == table).unwrap().1;
+            assert!(now == *then, "{table}");
+        }
+        let mut next = walk(0, &synthetic_at(5, 1_700_000_000), &relays, 3_000);
+        testkit::commit(&mut w, &mut next).await.unwrap();
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        assert_eq!(pg_count(&db, BATCHES).await, 3);
+    }
+
+    // Property: a process that has no call acknowledges nothing from the moment that `migrate` turned the synced inserts
+    // off beside it: a lane of collect ends and does not start again without a call; one with a call goes on. Source of
+    // truth: `batch` and the settings of the tables.
+    #[tokio::test]
+    async fn no_epoch_without_a_sync_of_either_form() {
+        let mut db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(60);
+        db.sync_each_insert().await.unwrap();
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        for (w, part) in [(&mut live, &events[..10]), (&mut bulk, &events[10..20])] {
+            let mut epoch = walk(0, part, &relays, 1_000);
+            testkit::commit(w, &mut epoch).await.unwrap();
+        }
+
+        db.sync_with(|| Ok(()));
+        disk_sync::set_form(db.store()).await.unwrap();
+        let mut of_history = walk(0, &events[20..30], &relays, 2_000);
+        let refused = testkit::commit(&mut bulk, &mut of_history).await;
+        assert!(
+            matches!(refused, Err(Error::NotSynced { .. })),
+            "{refused:?}"
+        );
+
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let a = copy(&events[30], relays[0], 1_796_860_000_000);
+        let permit = Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap();
+        tx.send(Item::Copy(a, Seen::New, permit)).await.unwrap();
+        drop(tx);
+        let ended = testkit::one_lane(rx, live, acks).await;
+        assert!(matches!(ended, Err(Error::NotSynced { .. })));
+        assert!(ack.borrow().is_none());
+        assert_eq!(pg_count(&db, BATCHES).await, 2);
+
+        let again = db.sync_each_insert().await;
+        assert!(matches!(again, Err(Error::NotSynced { .. })), "{again:?}");
+        let mut with_call = db.writers().await.bulk;
+        testkit::commit(
+            &mut with_call,
+            &mut walk(0, &events[40..50], &relays, 3_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pg_count(&db, BATCHES).await, 3);
+    }
+
+    // Property: while the rebuild of a marked day waits for a disk that does not answer, an epoch of live that skips the
+    // same locator of that day is acknowledged, and its day stays marked after the rebuild. Source of truth: `batch` and
+    // `marked_day` by SQL.
+    #[tokio::test]
+    async fn a_rebuild_that_waits_for_the_disk_holds_no_live() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(20);
+        above_300_parts(&db, Locator::IdIndex).await;
+        let mut live = db.writer().await;
+        let mut first = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut first).await.unwrap();
+        let marks = "SELECT count(*) FROM marked_day";
+        assert_eq!(pg_count(&db, marks).await, 1);
+        let beside = async {
+            while disk.calls() == 0 {
+                tokio::task::yield_now().await;
+            }
+            let mut second = walk(0, &events[10..], &relays, 2_000);
+            testkit::commit(&mut live, &mut second).await.unwrap();
+            assert_eq!(pg_count(&db, BATCHES).await, 2);
+            assert_eq!(pg_count(&db, marks).await, 2);
+            disk.answers(Ok(()));
+        };
+        let rebuild = repair::rebuild_marked_with(db.store(), None, Hooks::default());
+        let (done, ()) = tokio::join!(rebuild, beside);
+        assert_eq!(done.unwrap().len(), 1);
+        assert_eq!(pg_count(&db, marks).await, 1);
+    }
+
     // Property: at the bound of the journal the next epoch of live waits for a call, and goes on after it. Source of
     // truth: the calls counted here, and `batch`.
     #[tokio::test]
@@ -1277,6 +1434,27 @@ mod one_sync {
         commit.await.unwrap();
         assert_eq!(pg_count(&db, BATCHES).await, 2);
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
+    }
+
+    // Property: a lane whose rows are all acknowledged ends its acks before it waits for the disk, so a stop that gives up
+    // on a disk that hangs knows that no row is left. Source of truth: the ack of the one epoch, the end of the acks, and
+    // the call that has no answer.
+    #[tokio::test]
+    async fn the_acks_end_before_the_last_sync() {
+        let (db, disk, relays) = setup().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, mut ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
+        let a = copy(&synthetic(1)[0], relays[0], 1_796_860_000_000);
+        let permit = Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap();
+        tx.send(Item::Copy(a, Seen::New, permit)).await.unwrap();
+        drop(tx);
+        ack.changed().await.unwrap();
+        assert!(ack.borrow_and_update().is_some());
+        ack.changed().await.unwrap_err();
+        assert!(!chain.is_finished());
+        disk.answers(Ok(()));
+        chain.await.unwrap().unwrap();
     }
 
     // Property: a clean end of the chain waits for a call, and leaves no epoch in the journal; a failed one sends the

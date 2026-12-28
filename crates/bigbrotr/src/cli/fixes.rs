@@ -340,11 +340,12 @@ fn exist_where_printed() {
         }
     };
     for rule in alerts::RULES {
-        // The one tool of the host that a rule names.
+        // The two commands of the host that a rule names.
+        let of_the_host = ["timedatectl status", "sudo dmesg --level err,warn"];
         for command in rule
             .commands()
             .iter()
-            .filter(|c| *c != "timedatectl status")
+            .filter(|c| !of_the_host.contains(&c.as_str()))
         {
             check(rule.name, command);
             if rule.name == "EngineDown" {

@@ -49,6 +49,7 @@ pub(crate) use level::{Lowering, REQUESTS, Rewrite};
 #[cfg(feature = "testkit")]
 pub(crate) use level::{lower, lower_to};
 pub(crate) use live::journals as live_journals;
+pub use live::whole_journal;
 use live::{Kept, Unsynced};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
@@ -1720,9 +1721,10 @@ impl Writer {
             ),
         );
         w.step("samples", samples.await)?;
-        if w.kept.is_some() {
-            w.ended = Some(self.disk.ended(w.since));
-        } else if epoch.rows(&w.found) > 0
+        // An epoch of an earlier process can be in the journal where no call covers it now.
+        let is_behind = w.kept.is_some() && self.disk.is_one_call();
+        if !is_behind
+            && epoch.rows(&w.found) > 0
             // The acknowledgement says that the epoch is on the disk, so the call comes after its last row. One that
             // waits for a slow disk makes this epoch longer, as a slow insert does.
             && let Err(e) = timed(m, lane, "disk", self.disk.sync(w.since)).await
@@ -1730,6 +1732,9 @@ impl Writer {
             w.lost(self.disk.since());
             self.forget_copies();
             return Err(e);
+        }
+        if w.kept.is_some() {
+            w.ended = Some(self.disk.ended(w.since));
         }
         w.all = true;
         Ok(())

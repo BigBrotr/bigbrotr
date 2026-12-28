@@ -2347,7 +2347,15 @@ async fn open_numbers_of_both_lanes() {
     let unsynced = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (1, 0, 1, 20796, true, '')";
     a.postgres().batch_execute(unsynced).await.unwrap();
     let target = target(&a).await;
+    // With no collect these rows can be the only ones after a stop of the host, so no backup of them is a whole one.
+    let refused = run(a.store(), &target, plan(start())).await.unwrap_err();
+    let Error::BackupRefused { fix, .. } = &refused else {
+        panic!("{refused}");
+    };
+    assert_eq!(fix, "docker compose up -d --no-recreate collect");
+    let collect = a.store().collect_lock().await.unwrap();
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    drop(collect);
 
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &backup.id).await.unwrap();

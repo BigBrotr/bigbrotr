@@ -14,7 +14,7 @@ use crate::dedupe::fallback::Stored;
 use crate::disk_sync::{Ended, Rows};
 use crate::pg::rows::epoch_journal::Journal;
 use crate::pg::rows::{live_journal, marked_day, open_epoch, repeats};
-use crate::{Error, count, pg_error};
+use crate::{Error, Store, count, pg_error};
 
 /// The bytes that live keeps in `live_journal` before it waits for a call, as history does (start value): over ten
 /// minutes at 0.75 MB for each epoch of 2 s.
@@ -37,11 +37,18 @@ pub(super) struct Kept {
 pub(super) struct Unsynced {
     kept: Kept,
     ended: Ended,
+    /// A call has covered it, and no later one takes that back: the transaction that deletes its rows can have committed
+    /// and its answer be lost, so nothing may ask for them again.
+    is_covered: bool,
 }
 
 impl Unsynced {
     pub(super) fn new(kept: Kept, ended: Ended) -> Unsynced {
-        Unsynced { kept, ended }
+        Unsynced {
+            kept,
+            ended,
+            is_covered: false,
+        }
     }
 
     pub(super) fn is_one_of(&self, epochs: &[u64]) -> bool {
@@ -101,11 +108,43 @@ pub(crate) async fn journals(
     Ok(())
 }
 
+/// Refuses an engine whose `live_journal` holds an epoch that this build cannot read: a stop left it, and another version
+/// wrote it. `migrate` asks this before it changes anything; the start of collect would fail at each such epoch.
+pub async fn whole_journal(store: &Store) -> Result<(), Error> {
+    let pg = store.postgres();
+    let is_there = "SELECT to_regclass('live_journal') IS NOT NULL";
+    let is_there = pg.query_one(is_there, &[]).await;
+    if !is_there
+        .map_err(pg_error("look for the journal of live"))?
+        .get::<_, bool>(0)
+    {
+        return Ok(());
+    }
+    for held in live_journal::list(pg).await? {
+        match live_journal::read::<Read>(pg, held.epoch).await {
+            Err(e @ Error::DiskSync { .. }) => {
+                return Err(Error::MigrateRefused {
+                    reason: format!(
+                        "PostgreSQL holds events that ClickHouse may lack, written by another version, which alone can \
+                         read them: {e}"
+                    ),
+                    fix: "put the compose.yaml of that version back (upgrade kept it as compose.yaml.<version>), then \
+                          bigbrotr config env && docker compose up -d; docker compose stop collect; then upgrade again"
+                        .to_owned(),
+                });
+            }
+            read => drop(read?),
+        }
+    }
+    Ok(())
+}
+
 impl Writer {
     /// Sends again each epoch that a failed call can have taken rows of, then waits while the epochs that no call has
     /// covered hold more than `most` bytes of `live_journal`.
     pub(super) async fn settle(&mut self, most: u64) -> Result<(), Error> {
         loop {
+            self.cover();
             let lost: Vec<Kept> = self.kept(Rows::Lost).collect();
             if lost.is_empty() {
                 let waiting: u64 = self.kept(Rows::Waiting).map(|kept| kept.bytes).sum();
@@ -146,15 +185,28 @@ impl Writer {
         self.metrics.unsynced_bytes.set(bytes);
     }
 
+    fn cover(&mut self) {
+        for u in &mut self.unsynced {
+            u.is_covered |= self.disk.rows(u.ended) == Rows::OnDisk;
+        }
+    }
+
+    /// The epochs with no cover whose rows are `rows`.
     fn kept(&self, rows: Rows) -> impl Iterator<Item = Kept> {
-        let of = self.unsynced.iter();
-        of.filter(move |u| self.disk.rows(u.ended) == rows)
+        let open = self.unsynced.iter().filter(|u| !u.is_covered);
+        open.filter(move |u| self.disk.rows(u.ended) == rows)
             .map(|u| u.kept)
     }
 
     /// The oldest epochs that a call has covered, as many as the next transaction deletes.
-    pub(super) fn on_disk(&self) -> Vec<u64> {
-        freed(self.kept(Rows::OnDisk))
+    pub(super) fn on_disk(&mut self) -> Vec<u64> {
+        self.cover();
+        freed(
+            self.unsynced
+                .iter()
+                .filter(|u| u.is_covered)
+                .map(|u| u.kept),
+        )
     }
 
     /// Writes every row of an acknowledged epoch again, under a new number: a walk by arrival has passed its own. Its

@@ -3548,7 +3548,7 @@ async fn disk_guards() {
     let disk = value["disk"].as_object().unwrap();
     assert_eq!(
         disk.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["free_bytes", "free_ratio"]
+        ["epoch_sync", "free_bytes", "free_ratio"]
     );
     assert_eq!(report.exit_code(), 0);
 }

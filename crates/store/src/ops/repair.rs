@@ -13,7 +13,7 @@ use super::rebuild::{self, Left, OF_PART, Rows, insert_in_parts};
 use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
-use crate::client::{Client, IN_TRANSACTION, Query};
+use crate::client::{Client, Query};
 use crate::disk::DiskFreeMin;
 use crate::disk_sync::EpochSync;
 use crate::governor::{self, Bulk};
@@ -97,9 +97,27 @@ struct Checkpoint {
     /// Of the last sync that ended well (`synced`); `None` before the first.
     #[serde(default)]
     on_disk: Option<Blocks>,
+    /// `on_disk` as the last boot found it, while the ClickHouse of that boot runs: it reads the parts that a merge had
+    /// replaced behind its start, and sets one that the stop cut aside after the check of the start.
+    #[serde(default)]
+    at_boot: Option<Blocks>,
     /// One call covers every table of an epoch, the locators too (`EpochSync::Once`), and `on_disk` is of such a call.
     #[serde(default)]
     one_call: bool,
+}
+
+impl Checkpoint {
+    /// What was on the disk when the host stopped, for the parts that ClickHouse sets aside in its run `now`; `None` when
+    /// the host did not stop before that run.
+    fn before_the_cut(&self, now: &Seen) -> Option<&Blocks> {
+        if now.has_booted_since(&self.seen) {
+            self.on_disk.as_ref()
+        } else if now.has_started_since(&self.seen) {
+            None
+        } else {
+            self.at_boot.as_ref()
+        }
+    }
 }
 
 /// By table, a block number: every part whose blocks are at or below it was on the disk when a sync ended.
@@ -136,7 +154,11 @@ impl Broken {
     /// acknowledgement, or `collect` sends it again, and ClickHouse syncs a merged part before it takes the place of its
     /// sources: so a stop of the host breaks only parts that are newer than the last sync. `on_disk` is `None` when the
     /// host did not stop, so nothing that was written is lost, or when no sync is known.
+    /// A run of the ranking is whole or gone, so each broken part of one counts.
     fn is_loss(&self, on_disk: Option<&Blocks>) -> bool {
+        if OF_A_RUN.contains(&self.table.as_str()) {
+            return true;
+        }
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
             return true;
         };
@@ -147,9 +169,12 @@ impl Broken {
     }
 }
 
-/// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`), which are there only
-/// between a start of the host and the check after it, that removes them. `now`: of now.
-async fn set_aside(store: &Store, now: Option<&Seen>) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
+/// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`), which the next check
+/// removes. `on_disk`: `Checkpoint::before_the_cut`.
+async fn set_aside(
+    store: &Store,
+    on_disk: Option<&Blocks>,
+) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
     let broken: Vec<Broken> = store
         .clickhouse()
         .query(
@@ -163,25 +188,19 @@ async fn set_aside(store: &Store, now: Option<&Seen>) -> Result<(Vec<Broken>, Ve
         .fetch_all()
         .await
         .map_err(ch_error("read the detached parts"))?;
-    if broken.is_empty() {
-        return Ok((broken, Vec::new()));
-    }
-    let on_disk = checkpoint(store)
-        .await?
-        .filter(|c| now.is_some_and(|now| now.has_booted_since(&c.seen)))
-        .and_then(|c| c.on_disk);
-    Ok(broken
-        .into_iter()
-        .partition(|part| part.is_loss(on_disk.as_ref())))
+    Ok(broken.into_iter().partition(|part| part.is_loss(on_disk)))
 }
 
 /// The parts of the record that ClickHouse set aside and that held acknowledged rows.
 pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
-    let now = match boot_id() {
-        Ok(id) => Some(Seen::now(store.clickhouse(), &id).await?),
-        Err(_) => None,
+    let on_disk = match (boot_id(), checkpoint(store).await?) {
+        (Ok(id), Some(stored)) => {
+            let now = Seen::now(store.clickhouse(), &id).await?;
+            stored.before_the_cut(&now).cloned()
+        }
+        _ => None,
     };
-    let (lost, _) = set_aside(store, now.as_ref()).await?;
+    let (lost, _) = set_aside(store, on_disk.as_ref()).await?;
     Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 
@@ -222,7 +241,9 @@ pub struct Checked {
 /// When ClickHouse or the host started since the last check (`Seen::has_started_since`), and when no check has run yet:
 /// - the last 24 h of each locator are marked, but only after a new boot (`Seen::has_booted_since`), and only where no
 ///   call covers the locators, as no insert into them is synced then;
-/// - `view_tables` is filled again, as a stop can come between a row and what its view writes;
+/// - `view_tables` is filled again, as a stop can come between a row and what its view writes.
+///
+/// At each tick, as ClickHouse reads old parts behind its start:
 /// - the broken parts that held nothing acknowledged are removed (`Broken::is_loss`);
 /// - each derived table with another broken part gets a `rebuild:<table>` job. Such a part of a locator can hold the rows
 ///   of any insert day, so the state of the table is `rebuilding` from here on (`rebuild::lost`), as is that of a
@@ -232,7 +253,7 @@ pub struct Checked {
 ///   maintain computes a new one (docs/spec/statistics.md#rank).
 ///
 /// The jobs, the states and the new checkpoint are one transaction, so a run that stops before its end leaves the old
-/// checkpoint and the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host.
+/// checkpoint and the next run does it all again. A tick with nothing new writes nothing. `boot_id`: `boot_id()`; `now`: the clock of the host.
 pub async fn run(
     store: &Store,
     boot_id: &str,
@@ -243,20 +264,15 @@ pub async fn run(
     let ch = store.clickhouse();
     let now_seen = Seen::now(ch, boot_id).await?;
     let stored = checkpoint(store).await?;
-    if stored
+    let is_start = stored
         .as_ref()
-        .is_some_and(|c| !now_seen.has_started_since(&c.seen))
-    {
-        if let (Some(mut kept), Some(_)) = (stored, &on_disk) {
-            kept.on_disk = on_disk;
-            kept.one_call = one_call(store).await?;
-            job::set_position(store.postgres(), JOB, &json(&kept), now).await?;
-        }
-        return Ok(Checked::default());
+        .is_none_or(|c| now_seen.has_started_since(&c.seen));
+    if is_start {
+        view_tables::fill(ch, now).await?;
     }
-    view_tables::fill(ch, now).await?;
     let is_whole = match &stored {
-        Some(c) => c.one_call || !now_seen.has_booted_since(&c.seen),
+        // The form of now too: with synced inserts since the last tick, no call covered the locators of that time.
+        Some(c) => !now_seen.has_booted_since(&c.seen) || (c.one_call && one_call(store).await?),
         None => one_call(store).await?,
     };
     let marks = if is_whole {
@@ -264,7 +280,9 @@ pub async fn run(
     } else {
         last_day(unix_ms(now))
     };
-    let (lost, cut) = set_aside(store, Some(&now_seen)).await?;
+    let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
+    let at_boot = at_boot.cloned();
+    let (lost, cut) = set_aside(store, at_boot.as_ref()).await?;
     for part in &cut {
         ch.query(&format!(
             "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
@@ -281,6 +299,18 @@ pub async fn run(
         .collect();
     let named = |p: &Broken| format!("{}/{}", p.table, p.name);
     let parts: Vec<String> = broken.iter().map(|p| named(p)).collect();
+    let is_known = stored.as_ref().is_some_and(|c| c.broken == parts);
+    if !is_start && is_known {
+        if let (Some(mut kept), Some(_)) = (stored, &on_disk) {
+            kept.on_disk = on_disk;
+            kept.one_call = one_call(store).await?;
+            job::set_position(store.postgres(), JOB, &json(&kept), now).await?;
+        }
+        return Ok(Checked {
+            cut: cut.iter().map(named).collect(),
+            ..Checked::default()
+        });
+    }
     let (before, kept, was_one_call) = stored
         .map(|c| (c.broken, c.on_disk, c.one_call))
         .unwrap_or_default();
@@ -314,6 +344,7 @@ pub async fn run(
             None => was_one_call,
         },
         on_disk: on_disk.or(kept),
+        at_boot,
     };
     let checkpoint = json(&checkpoint);
     let at = "write the repair after a start";
@@ -374,11 +405,10 @@ async fn checkpoint(store: &Store) -> Result<Option<Checkpoint>, Error> {
 /// A point of the rebuild of one marked day where a test acts (`Hooks`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DayStep {
+    /// The rebuild has the mark, and has read nothing yet.
+    Taken,
     /// The rows of the day are in the locator; every reader still sees the mark.
     Inserted,
-    /// The mark is deleted in the open transaction, before the rows of the parts of `events` that are new since the
-    /// first read.
-    Deleted,
 }
 
 /// Rebuilds each marked insert day of each locator from `events`, then deletes its mark (docs/spec/data.md#locators).
@@ -388,7 +418,7 @@ pub enum DayStep {
 ///
 /// With a `disk_free_min` it runs on the go-ahead of the governor (docs/spec/flow.md#give-up-order, step 3): it asks
 /// before each day and ends at the first one that gets none, whose mark stays. `hooks` act at the first mark's
-/// `DayStep`s; a `Kill` returns there as a kill of the role would: the transaction rolls back and the mark stays.
+/// `DayStep`s; a `Kill` returns there as a kill of the role would: the mark stays.
 pub async fn rebuild_marked_with(
     store: &Store,
     disk_free_min: Option<DiskFreeMin>,
@@ -425,12 +455,10 @@ pub async fn rebuild_marked_with(
     failed.map_or(Ok(done), Err)
 }
 
-/// The day `mark.ins` of `mark.tbl`, in two inserts. The chain marks a skipped day in its epoch transaction, after the
-/// `events` step, with `ON CONFLICT DO NOTHING`: while this mark is there, the skip of an epoch whose bodies land after
-/// the first insert read `events` leaves no trace. So the second insert runs after the delete of the mark, in its
-/// transaction: a skip that marks the day before the delete had its bodies in `events` before it, and this insert reads
-/// them; a skip after it waits for the commit and then writes a new mark. The second insert reads only the parts of
-/// `events` made since the first read (new bodies, merges), so the epoch transaction of a skip waits seconds at most.
+/// The day `mark.ins` of `mark.tbl`. The chain marks a skipped day in its epoch transaction, after the `events` step. So
+/// the rebuild first takes the mark (`marked_day::take`), then reads: the bodies of each skip before that are in
+/// `events`, and a skip after it leaves a mark of its own, which the next run takes. No transaction is open while the
+/// rebuild writes or waits for the disk, so no epoch of live waits for it.
 /// Each insert goes in parts where one does not fit (`insert_in_parts`).
 /// Returns false where a `Kill` of `hooks` stopped it.
 async fn rebuild_day(
@@ -443,49 +471,21 @@ async fn rebuild_day(
     let (tbl, ins) = (mark.tbl, mark.ins);
     let since = store.disk().since();
     let ch = bulk::limited(store.clickhouse());
-    let rows = Rows::of(connection.client().await?, tbl).await?;
+    let pg = connection.client().await?;
+    let rows = Rows::of(pg, tbl).await?;
+    marked_day::take(pg, tbl, ins).await?;
+    if hooks.halted(|s| *s == DayStep::Taken).await {
+        return Ok(false);
+    }
     let at = format!("rebuild the insert day {ins} of {}", tbl.as_str());
-    let before: Vec<String> = ch
-        .query(
-            "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active",
-        )
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the parts of events"))?;
     let of_day = rows.insert(&format!("ins = ? AND {OF_PART}"));
     let bind = |query: Query| query.bind(ins);
     insert_in_parts(&ch, ids, "repair", &of_day, bind, &at).await?;
-    // Here and not only below, so the wait inside the transaction is for the rows of seconds.
     store.disk().sync(since).await?;
     if hooks.halted(|s| *s == DayStep::Inserted).await {
         return Ok(false);
     }
-    let pg_at = "delete a rebuilt mark";
-    let tx = connection
-        .client()
-        .await?
-        .transaction()
-        .await
-        .map_err(pg_error(pg_at))?;
-    let deleted = tx
-        .execute(
-            "DELETE FROM marked_day WHERE tbl = $1 AND ins = $2",
-            &[&tbl.as_str(), &ins],
-        )
-        .await
-        .map_err(pg_error(pg_at))?;
-    if hooks.halted(|s| *s == DayStep::Deleted).await {
-        return Ok(false);
-    }
-    // With no row, another process rebuilt the day and deleted the mark since the list was read.
-    if deleted > 0 {
-        let ch = ch.with_patience(IN_TRANSACTION);
-        let new = rows.insert_of_parts(&format!("ins = ? AND NOT has(?, _part) AND {OF_PART}"));
-        let bind = |query: Query| query.bind(ins).bind(&before);
-        insert_in_parts(&ch, ids, "repair", &new, bind, &at).await?;
-        store.disk().sync(since).await?;
-    }
-    tx.commit().await.map_err(pg_error(pg_at))?;
+    marked_day::close(connection.client().await?, tbl, ins).await?;
     Ok(true)
 }
 
@@ -522,7 +522,7 @@ mod tests {
     }
 
     // Property: a broken part is a loss when its first block is at or below the highest one that was on the disk;
-    // also when nothing says what was on the disk, or its name gives no block. Source of truth:
+    // also when nothing says what was on the disk, its name gives no block, or it is of a run. Source of truth:
     // docs/spec/data.md#unclean-stop, the cases by hand.
     #[test]
     fn a_broken_part_is_a_loss_by_its_blocks() {
@@ -539,6 +539,11 @@ mod tests {
             assert_eq!(part.is_loss(Some(&on_disk)), is_loss, "{part:?}");
             assert!(part.is_loss(None), "{part:?}");
         }
+        let of_a_run = Broken {
+            table: "rank".to_owned(),
+            ..part(Some(8))
+        };
+        assert!(of_a_run.is_loss(Some(&on_disk)));
         // The table had no part at all when its last sync ended.
         assert!(!part(Some(1)).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
     }

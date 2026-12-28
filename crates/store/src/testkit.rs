@@ -639,6 +639,13 @@ impl TempDb {
         }
     }
 
+    /// The writers that this pair opens from here on make no call, as those of a role that finds no folder on the disk of
+    /// ClickHouse.
+    pub async fn sync_each_insert(&mut self) -> Result<(), Error> {
+        self.store.disk = DiskSync::each_insert(self.store.clickhouse()).await?;
+        Ok(())
+    }
+
     /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own
     /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {

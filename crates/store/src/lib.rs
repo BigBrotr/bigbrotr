@@ -286,7 +286,7 @@ impl fmt::Display for Error {
             Error::NotSynced { tables } => write!(
                 f,
                 "ClickHouse does not sync the inserts into {}, and this process sees no folder of their disk; nothing \
-                 was written",
+                 that it writes is acknowledged",
                 tables.join(", ")
             ),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
@@ -443,8 +443,6 @@ pub struct Store {
     database: tokio::sync::OnceCell<String>,
     /// How the rows that this store and its writers send get onto the disk (`Store::with_disk`).
     disk: disk_sync::DiskSync,
-    /// The disks of ClickHouse on which this process has a folder, by name.
-    proven: std::collections::BTreeMap<String, std::path::PathBuf>,
 }
 
 /// An error when ClickHouse does not take the login of `client`, or does not answer. A refusal for want of a place is
@@ -637,7 +635,6 @@ impl Store {
             },
             database: tokio::sync::OnceCell::new_with(ch.database.clone()),
             disk: disk_sync::DiskSync::default(),
-            proven: std::collections::BTreeMap::new(),
         }
     }
 

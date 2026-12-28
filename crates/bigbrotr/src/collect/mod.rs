@@ -121,6 +121,9 @@ enum Ended {
     SchemaLost(Cow<'static, str>),
     /// The last epochs of the two lanes were not both acknowledged `GIVE_UP` after the signal: an engine is away.
     NotStored,
+    /// They were, and the disk of ClickHouse had not finished the last sync by then: the epochs that it covers are in the
+    /// journal of live (docs/spec/flow.md#one-sync).
+    NotSynced,
 }
 
 /// How long a stop waits for its last epochs, from the signal: under the 30 s that a clean stop may take, with room for
@@ -137,6 +140,9 @@ impl fmt::Display for Ended {
             Ended::NotStored => {
                 f.write_str("the newest rows are not stored, the next start asks for them again")
             }
+            Ended::NotSynced => f.write_str(
+                "every row is stored, the newest ones in PostgreSQL until the next start writes them to ClickHouse again",
+            ),
         }
     }
 }
@@ -248,7 +254,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     if let Err(why) = &ended {
         tracing::error!(reason = %why, "collect ends with no clean stop");
     }
-    if matches!(ended, Ok(_) | Err(Ended::NotStored)) {
+    if matches!(ended, Ok(_) | Err(Ended::NotStored | Ended::NotSynced)) {
         crate::host::collect_stopped();
     }
     match ended {
@@ -271,6 +277,13 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
             "collect stopped while an engine was away".into(),
             why.to_string(),
             vec!["docker compose ps -a clickhouse postgres".into()],
+        )
+        .print(out),
+        Err(why @ Ended::NotSynced) => Failure::unavailable(
+            ProblemType::StoreUnavailable,
+            "collect stopped before the disk of ClickHouse had finished its sync".into(),
+            why.to_string(),
+            vec!["bigbrotr status disk".into()],
         )
         .print(out),
     }
@@ -684,7 +697,12 @@ impl Inputs<'_> {
             ended = clean => ended,
             () = late => {
                 not_stored.abort();
-                return Err(Ended::NotStored);
+                // A lane that waits for the disk alone has ended its acks.
+                let has_all = |lane| acks_rx.of(lane).has_changed().is_err();
+                return Err(match Lane::ALL.into_iter().all(has_all) {
+                    true => Ended::NotSynced,
+                    false => Ended::NotStored,
+                });
             }
         };
         match (ended, signal) {

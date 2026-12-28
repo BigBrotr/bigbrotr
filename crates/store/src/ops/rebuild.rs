@@ -107,17 +107,6 @@ impl Rows {
             tbl.as_str()
         )
     }
-
-    /// `insert` for the rows in some parts of `events` alone, which `filter` names. The row that wins can be in another
-    /// part, so `tags` reads every row of their keys.
-    pub(super) fn insert_of_parts(&self, filter: &str) -> String {
-        match self.tbl {
-            Locator::Tags => self.insert(&format!(
-                "(kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM events WHERE {filter})"
-            )),
-            _ => self.insert(filter),
-        }
-    }
 }
 
 /// The blocks of a statement that reads the tags of whole events: one granule of them can be 100 MB and more, and with the

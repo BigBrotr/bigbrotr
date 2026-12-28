@@ -20,7 +20,6 @@ use bigbrotr_store::ops::{Hooks, LOCATORS, view_tables};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
-use tokio::sync::oneshot;
 
 use super::compact::ROOM;
 use super::doctor::{break_a_part, waiting, within};
@@ -402,6 +401,41 @@ async fn a_part_that_a_stop_cut_is_removed() {
     }
 }
 
+// Property: ClickHouse reads the parts that a merge had replaced behind its start, so it can set one that the stop of the
+// host cut aside after the check of that start: `doctor` counts none then, and the next tick removes it and queues no
+// rebuild. After one more start on the same boot a broken part is a loss, found at any tick. Source of truth:
+// docs/spec/data.md#unclean-stop, and the parts cut here.
+#[tokio::test]
+async fn a_part_set_aside_after_the_check_is_judged_by_the_boot() {
+    let (now, boot) = (at(noon(D)), repair::boot_id().unwrap());
+    let db = TempDb::new().await;
+    let tick = async || repair::run(db.store(), &boot, None, now).await.unwrap();
+    commit(&db, 1, &synthetic_at(6, BASE), D).await;
+    let synced = repair::synced(db.store()).await.unwrap();
+    repair::run(db.store(), "another boot", Some(synced), now)
+        .await
+        .unwrap();
+    for (epoch, lost) in [(2, false), (3, true)] {
+        for table in ["events", "tags"] {
+            let sql = format!("TRUNCATE TABLE {table}");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        commit(&db, epoch, &synthetic_at(6, BASE + epoch), D).await;
+        start_back(&db, 3).await;
+        assert_eq!(tick().await.cut, Vec::<String>::new());
+        for table in ["events", "tags"] {
+            break_a_part(&db, table).await;
+        }
+        assert_eq!(broken_parts(db.store()).await.unwrap(), u64::from(lost));
+        let check = tick().await;
+        let rebuilds: &[&str] = if lost { &["rebuild:tags"] } else { &[] };
+        assert_eq!(check.queued, rebuilds, "{epoch}");
+        assert_eq!(check.cut.len(), if lost { 0 } else { 2 }, "{check:?}");
+        assert_eq!(aside(&db).await.len(), if lost { 2 } else { 0 });
+        assert_eq!(tick().await.queued, Vec::<String>::new());
+    }
+}
+
 // Property (race): the repair after a start and the release of a stopped import mark their days in the order in which an
 // epoch transaction of collect marks its own, by day, then by table name. So a transaction that has marked one of these
 // days takes every later one while the other writer waits for it, and neither ends in a deadlock. The first mark tells
@@ -524,38 +558,34 @@ async fn marked_and_overloaded() -> TempDb {
     db
 }
 
-// Property: an epoch of day D whose `id_index` insert the chain skips, committed after the first insert of the repair
-// read `events` and before the mark is deleted, marks a day that is already marked, so its mark leaves no trace; the
-// repair still leaves no body of D without its row, and deletes the mark. Without the second insert, which reads the
-// parts of `events` made since the first read, its 4 bodies would keep no row and no mark. Source of truth: the skip of
-// docs/spec/flow.md#epoch (the mark of a skipped day in the epoch transaction), the build of `rebuild::expected`, and
+// Property: an epoch of day D that skips `id_index` after a rebuild took the mark of that day leaves a mark of its own,
+// before the rebuild reads `events` or after its insert: the day stays marked when the rebuild ends, so a miss still
+// answers "index incomplete", and the next rebuild gives each body its row and closes the day. Source of truth: the skip
+// of docs/spec/flow.md#epoch (the mark of a skipped day in the epoch transaction), the build of `rebuild::expected`, and
 // `marked_day` read here.
 #[tokio::test]
-async fn skip_between_the_inserts_of_a_day() {
-    let db = marked_and_overloaded().await;
-    let late = async {
-        commit(&db, 2, &synthetic_at(4, BASE + 1_000), D).await;
-        assert_eq!(marks(&db).await, [(Locator::IdIndex, D)]);
-        assert_eq!(missing(&db, Locator::IdIndex, D).await, 4);
-    };
-    let done =
-        repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Inserted, late))
-            .await
-            .unwrap();
-    assert_eq!(done.len(), 1);
-    assert_eq!(
-        expected(&db, Locator::IdIndex, &format!("ins = {D}"))
-            .await
-            .len(),
-        9
-    );
-    assert_eq!(marks(&db).await, Vec::new());
-    assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
+async fn a_skip_beside_a_rebuild_marks_the_day_again() {
+    let marked = [(Locator::IdIndex, D)];
+    for (step, lacks) in [(DayStep::Taken, 0), (DayStep::Inserted, 4)] {
+        let db = marked_and_overloaded().await;
+        let late = async {
+            commit(&db, 2, &synthetic_at(4, BASE + 1_000), D).await;
+            assert_eq!(marks(&db).await, marked);
+        };
+        let hooks = Hooks::awaiting(step, late);
+        let done = repair::rebuild_marked_with(db.store(), None, hooks).await;
+        assert_eq!(done.unwrap().len(), 1);
+        assert_eq!(marks(&db).await, marked);
+        assert_eq!(missing(&db, Locator::IdIndex, D).await, lacks);
+        let done = repair::rebuild_marked_with(db.store(), None, Hooks::default()).await;
+        assert_eq!(done.unwrap().len(), 1);
+        assert_eq!(marks(&db).await, Vec::new());
+        assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
+    }
 }
 
 // Property: the repair of a marked day of `tags` writes the tags of the row that wins: beside an event lowered to
-// `meta` neither its old row nor a full body that lands between the two inserts, in a part of its own, brings a tag
-// back. Source of truth: docs/spec/data.md#marked-gone; the event written here, whose one tag of one letter goes at
+// `meta` neither its old row nor a full body that lands beside the repair, in a part of its own, brings a tag back. Source of truth: docs/spec/data.md#marked-gone; the event written here, whose one tag of one letter goes at
 // `meta`.
 #[tokio::test]
 async fn marked_day_of_tags_reads_the_winner() {
@@ -578,7 +608,7 @@ async fn marked_day_of_tags_reads_the_winner() {
                      WHERE lowered = 1";
         db.clickhouse().query(again).execute().await.unwrap();
     };
-    repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Inserted, late))
+    repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Taken, late))
         .await
         .unwrap();
     let values: Vec<String> = db
@@ -635,64 +665,8 @@ async fn a_day_of_tags_that_does_not_fit_is_cut() {
     }
 }
 
-/// Waits until a session of this database waits for a lock: the epoch transaction that marks a day whose mark another
-/// transaction has deleted and not committed.
-async fn until_a_session_waits(db: &TempDb) {
-    within("an epoch transaction waits for the deleted mark", async {
-        loop {
-            let n: i64 = db
-                .postgres()
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                     AND wait_event_type = 'Lock'",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            if n > 0 {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
-
-// Property: an epoch of day D that skips `id_index` and reaches its transaction after the repair deleted the mark and
-// before it committed waits for that commit (well inside its 5 s), then writes a new mark: the day stays marked, so a
-// miss still answers "index incomplete", and its bodies have their rows too. Source of truth: docs/spec/flow.md#epoch
-// (the epoch transaction and its 5 s), `pg_stat_activity` and `marked_day` read here, and `rebuild::expected`.
-#[tokio::test]
-async fn skip_after_the_delete_marks_again() {
-    let db = marked_and_overloaded().await;
-    let (go, started) = oneshot::channel();
-    let epoch = async {
-        started.await.unwrap();
-        commit(&db, 2, &synthetic_at(4, BASE + 1_000), D).await;
-    };
-    let waits = async {
-        go.send(()).unwrap();
-        until_a_session_waits(&db).await;
-    };
-    let (done, ()) = tokio::join!(
-        repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Deleted, waits)),
-        epoch
-    );
-    assert_eq!(done.unwrap().len(), 1);
-    assert_eq!(
-        expected(&db, Locator::IdIndex, &format!("ins = {D}"))
-            .await
-            .len(),
-        9
-    );
-    assert_eq!(marks(&db).await, [(Locator::IdIndex, D)]);
-    assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
-}
-
-// Property: a kill of the role between the two inserts of a day, and a stop of ClickHouse after the delete of the mark
-// and before the second insert, leave the mark open (the transaction of the delete rolls back); the next repair, with
-// the engine back, gives every body of D its row and deletes the mark. Source of truth: docs/spec/data.md#unclean-stop
+// Property: a kill of the role after the insert of a day, and a stop of ClickHouse before it, leave the mark open; the
+// next repair, with the engine back, gives every body of D its row and deletes the mark. Source of truth: docs/spec/data.md#unclean-stop
 // ("the steps are idempotent"), `marked_day` read on another session, and `rebuild::expected`.
 #[tokio::test]
 async fn day_rebuild_survives_a_kill_and_a_stop() {
@@ -712,7 +686,7 @@ async fn day_rebuild_survives_a_kill_and_a_stop() {
     let stopped = repair::rebuild_marked_with(
         &engine.store(&db).await,
         None,
-        Hooks::awaiting(DayStep::Deleted, async { engine.die() }),
+        Hooks::awaiting(DayStep::Taken, async { engine.die() }),
     )
     .await;
     assert!(

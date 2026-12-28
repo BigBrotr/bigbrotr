@@ -369,7 +369,7 @@ pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, 
                SELECT tbl, ins, to_timestamp(min(epoch) / 1000.0) \
                FROM gone, unnest(days) AS ins, unnest($2::text[]) AS tbl GROUP BY tbl, ins \
                ORDER BY ins, tbl COLLATE \"C\" \
-               ON CONFLICT (tbl, ins) DO NOTHING) \
+               ON CONFLICT (tbl, ins, taken) DO NOTHING) \
              SELECT count(*) FROM gone",
             &[
                 &writer.to_string(),

@@ -631,11 +631,14 @@ fn disk(doc: &DoctorDoc) -> Group {
         lines.push(guards);
     }
     lines.extend(d.epoch_sync.map(|form| {
-        let (text, value) = match form {
-            EpochSync::Once => ("one sync for all inserts", "once"),
-            EpochSync::EachInsert => ("a sync of each insert", "each_insert"),
+        let text = match form {
+            EpochSync::Once => "one sync for all inserts",
+            EpochSync::EachInsert => {
+                "a sync of each insert; one for all needs the data folder on ext4 or XFS"
+            }
         };
-        vec![Item::fact("epoch_sync", text.to_owned(), value.to_owned())]
+        let value = form.as_str().to_owned();
+        vec![Item::fact("insert_sync", text.to_owned(), value)]
     }));
     Group {
         name: "disk",

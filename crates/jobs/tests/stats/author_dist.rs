@@ -482,7 +482,7 @@ async fn a_killed_run_leaves_nothing() {
     // ClickHouse syncs the merges of a table that a job makes as those of the schema (docs/spec/flow.md#one-sync).
     let synced = "SELECT match(engine_full, 'min_rows_to_fsync_after_merge = 1(,|$)') FROM system.tables \
                   WHERE database = currentDatabase() AND name = 'author_dist_part'";
-    assert_eq!(rig.read(synced).await, ["true"]);
+    assert_eq!(rig.read(synced).await, ["1"]);
 
     // 40 groups of other keys, over 4 s.
     let late = "INSERT INTO author_dist_part SELECT 3, toFixedString(toString(number), 16), 1, 0 FROM numbers(40) \

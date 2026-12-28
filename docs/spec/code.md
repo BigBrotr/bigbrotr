@@ -1158,7 +1158,7 @@ Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day
 |---|---|
 | `once` | one `syncfs` before each acknowledgement: history |
 | `live` | the epoch whole in PostgreSQL on the same disk, its inserts with no sync, and one `syncfs` beside them now and then, which frees the journal: live. After the cut each epoch of the journal is sent again |
-| `each` | ClickHouse syncs each insert |
+| `each` | ClickHouse syncs each insert into the record and into `by_arrival`. Only those are judged: the locators and the tables of the views have no sync then, and a new boot of the host marks their last days ([data.md#unclean-stop](data.md#unclean-stop)) |
 | `none` | no sync at all: a control. It must lose rows, else the cut cuts nothing |
 | `replace` | `once`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
 | `merges` | `once`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |

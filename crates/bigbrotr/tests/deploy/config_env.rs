@@ -483,12 +483,13 @@ secrets:
     let real = fs::canonicalize(&install.dir).unwrap();
     let real = |path: &str| real.join(path).to_str().unwrap().to_owned();
     let of_service = |path: &str| (real(path), "/etc/bigbrotr/bigbrotr.toml".to_owned());
-    for (service, path) in [("collect", &collect), ("census", &census)] {
-        assert_eq!(mounts(service), [of_service(path)], "{service}");
-    }
-    // serve answers `status` too, so it has the empty folder of the data disk (docs/spec/deploy.md#disk-folder).
-    // And it shows every key, from a folder that holds nothing else.
+    // A writer syncs the disk of ClickHouse by its empty folder, and serve reads its free space (docs/spec/deploy.md#disk-folder).
     let disk = (real("data/disk"), "/disk".to_owned());
+    for (service, path) in [("collect", &collect), ("census", &census)] {
+        let given = [disk.clone(), of_service(path)];
+        assert_eq!(mounts(service), given, "{service}");
+    }
+    // serve shows every key, from a folder that holds nothing else.
     let shown = (real("deploy/shown"), "/etc/bigbrotr/shown".to_owned());
     assert_eq!(mounts("serve"), [shown, disk, of_service(&serve)]);
     let shown = install.read("deploy/shown/bigbrotr.toml");

@@ -62,6 +62,7 @@ use bigbrotr_store::ops::doctor::{HostProbe, WrongFolder};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::restore::whole;
 use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
+use bigbrotr_store::writer::whole_journal;
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::FromArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
@@ -564,6 +565,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         }
         if users {
             whole(&store).await.map_err(UserError::Engine)?;
+            whole_journal(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
             StoreCmd::Ops(cmd) => cmd

@@ -357,7 +357,7 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             doc.merge_pool_share
                 .map(|m| format!("{} of their threads busy", share(m))),
             format!(
-                "half speed above {} from {PARTS_CALM:.0} parts",
+                "half speed above {} at {PARTS_CALM:.0} parts",
                 share(MERGES_HOT)
             ),
         ),

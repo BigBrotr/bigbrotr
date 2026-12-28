@@ -249,8 +249,9 @@ pub(crate) struct Inputs {
     /// The limit of the epoch transaction, ms (`stages.store.commit_limit_ms` of the `governor` row); `None` before
     /// the first transaction of a writer, and on a key that is no whole number of ms.
     pub(crate) commit_limit_ms: Option<u64>,
-    /// The age of the oldest epoch of live that no sync of the disk has covered, ms, and the bytes of all of them.
-    pub(crate) unsynced: (i64, u64),
+    /// The age of the oldest epoch of live that no sync of the disk has covered, ms, and the bytes of all of them; `None`
+    /// while collect is down: its epochs wait for its next start, not for the disk.
+    pub(crate) unsynced: Option<(i64, u64)>,
     /// `None`: no backup target, so the backup rules do not exist.
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list, its relays with no answer since a failed round; empty without a list.
@@ -904,7 +905,7 @@ pub(crate) const RULES: &[Rule] = &[
         sends: true,
         when: "an epoch of live that no sync of the disk of ClickHouse has covered is older than 5 min for 2 min",
         condition: |i| {
-            let (age_ms, bytes) = i.unsynced;
+            let (age_ms, bytes) = i.unsynced?;
             (age_ms > SYNC_LATE_MS).then(|| {
                 let waits = age(u64::try_from(age_ms).unwrap_or(0));
                 let kept = mb(bytes);
@@ -917,10 +918,11 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: while_collect_runs,
         because: &CAUSES,
-        read: in_rows,
+        read: |i, _| i.unsynced.is_some(),
         says: "the disk of ClickHouse does not finish a sync, or it loses writes; no event is lost, as PostgreSQL \
                keeps those of live, but history waits now, and live waits at 512 MB",
-        fix: "`bigbrotr status disk`; the kernel log of the host names an error of the disk",
+        fix: "`sudo dmesg --level err,warn` names an error of the disk; `docker compose logs collect --tail 50` names \
+              a sync that failed",
     },
     Rule {
         name: "TextIndexStopped",
@@ -1065,6 +1067,8 @@ pub(crate) fn inputs(
     // one.
     let guards = row.map(GovernorRow::guards);
     let roles = roles(rows, keys.limits().runs(), part, now_ms);
+    let mut collects = roles.iter().filter(|r| r.role == COLLECT);
+    let collect_lives = collects.any(|r| r.life() != Life::Down);
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
     // for a relay that is blocked and unblocked meanwhile, and the first tick of a new one writes the rows before its
     // part. A share that is not a number is not known.
@@ -1167,7 +1171,7 @@ pub(crate) fn inputs(
         parts: g.and_then(|g| g.parts),
         chain: g.and_then(|g| g.chain),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
-        unsynced: beside.unsynced,
+        unsynced: collect_lives.then_some(beside.unsynced),
         backup: beside.backup.clone(),
         listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),

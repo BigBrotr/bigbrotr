@@ -186,7 +186,7 @@ const PROBES: [(&str, usize, Set); 12] = [
         i.commit_limit_ms = Some((v * 1000.0) as u64)
     }),
     ("DiskSyncLate", 0, |i, v| {
-        i.unsynced = ((v * 1000.0) as i64, 1)
+        i.unsynced = Some(((v * 1000.0) as i64, 1))
     }),
 ];
 
@@ -696,8 +696,8 @@ fn conditions_at_start_values() {
         ),
         (
             "DiskSyncLate",
-            |i| i.unsynced = (300_001, 312_000_000),
-            |i| i.unsynced = (300_000, 312_000_000),
+            |i| i.unsynced = Some((300_001, 312_000_000)),
+            |i| i.unsynced = Some((300_000, 312_000_000)),
             "no sync of the disk for 5 min; PostgreSQL keeps 312 MB of live events",
         ),
     ];
@@ -726,6 +726,7 @@ fn conditions_at_start_values() {
         parts: None,
         chain: None,
         commit_limit_ms: None,
+        unsynced: None,
         ..base
     };
     assert_eq!(holding(&unread), Vec::<&str>::new());
@@ -1160,6 +1161,61 @@ fn rules_of_collect_end_with_it() {
     };
     assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
     assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
+}
+
+// Property: the epochs that a killed collect leaves without a sync are no fault of the disk: while it is down for 20 min
+// `RoleDown` alone fires, and none follows in the minute in which its next start sends them again. With a collect that
+// lives, `DiskSyncLate` fires after 5 min and the 2 min that it holds; its death then does not end it, and the first
+// sync does. Source of truth: docs/spec/flow.md#alerts (`DiskSyncLate`), docs/spec/flow.md#one-message.
+#[test]
+fn a_dead_collect_is_no_late_sync() {
+    const MIN: i64 = 60_000;
+    // The changes of a run: at each tick the last tick of collect, and the age of the oldest epoch with no sync.
+    let changes = |minutes: i64, of: fn(i64) -> (i64, i64)| {
+        let mut prev = Previous::default();
+        let mut found = Vec::new();
+        for ms in (0..=minutes * MIN).step_by(10_000) {
+            let (tick, unsynced) = of(ms);
+            let now = NOW + ms;
+            let beside = Beside {
+                unsynced: (unsynced, 1),
+                ..Beside::default()
+            };
+            let rows = rows(governor(now, Some(part(NOW + tick))));
+            let i = inputs(&rows, &[], &derived(), &beside, now).unwrap();
+            let e = evaluate(&i, &prev, now);
+            let named = |c: &super::eval::Change| (c.rule.name, c.row.state, ms / MIN);
+            let ours =
+                |c: &(&str, alert_state::State, i64)| ["RoleDown", "DiskSyncLate"].contains(&c.0);
+            found.extend(e.changes.iter().map(named).filter(ours));
+            prev = e.next;
+        }
+        found
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    let killed = |ms| match ms {
+        ..=1_200_000 => (0, ms),
+        1_200_001..=1_260_000 => (ms, ms),
+        _ => (ms, 0),
+    };
+    assert_eq!(
+        changes(30, killed),
+        [("RoleDown", firing, 0), ("RoleDown", resolved, 20)]
+    );
+    let hangs = |ms| match ms {
+        ..=600_000 => (ms, ms),
+        600_001..=1_200_000 => (600_000, ms),
+        _ => (ms, 0),
+    };
+    assert_eq!(
+        changes(30, hangs),
+        [
+            ("DiskSyncLate", firing, 7),
+            ("RoleDown", firing, 10),
+            ("RoleDown", resolved, 20),
+            ("DiskSyncLate", resolved, 20),
+        ]
+    );
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live

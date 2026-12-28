@@ -181,6 +181,7 @@ async fn run(
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         sync: None,
+        ends: None,
         since,
         config: loaded,
         clickhouse: None,
@@ -221,15 +222,18 @@ async fn run(
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let how = loop {
         tokio::select! {
-            how = signals.next() => break how,
+            how = signals.next() => break Ok(how),
             _ = every.tick() => {
                 m.tick(SystemTime::now()).await;
+                if let Some(e) = m.ends.take() {
+                    break Err(Ended::Store(e));
+                }
             }
         }
     };
     m.stop(SystemTime::now()).await;
     tracing::info!("maintain stopped");
-    Ok(how)
+    how
 }
 
 /// Whose ranking maintain computes, and with how much: the bound that `memory` gives it (docs/spec/config.md#shares),

@@ -41,9 +41,9 @@ use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::client::Client;
 use crate::governor;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
-use crate::pg::lock::{JobLock, Key};
+use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
-use crate::pg::rows::{backup_proof, job, repeats};
+use crate::pg::rows::{backup_proof, job, live_journal, repeats};
 use crate::{Error, Store, ch_error, disk, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
@@ -764,6 +764,14 @@ impl Lock {
                 fix: restore::AGAIN.to_owned(),
             });
         }
+        if unsent(pg).await? {
+            return Err(Error::BackupRefused {
+                reason: "collect has stopped with events that only PostgreSQL has for certain: its next start writes \
+                         them to ClickHouse again"
+                    .to_owned(),
+                fix: "docker compose up -d --no-recreate collect".to_owned(),
+            });
+        }
         // A running row whose lock nobody held belongs to a dead process.
         let now = SystemTime::now();
         job::fail_running(pg, job::BACKUP, now).await?;
@@ -1229,9 +1237,16 @@ async fn backup(
     Ok((doc, existing))
 }
 
+/// Whether the journal of live holds an epoch and no collect runs, which would send it again before anything else: a
+/// stop of the host can have taken its rows from ClickHouse.
+async fn unsent(pg: &tokio_postgres::Client) -> Result<bool, Error> {
+    Ok(!lock::held(pg, &Key::COLLECT).await? && !live_journal::list(pg).await?.is_empty())
+}
+
 /// The PostgreSQL tables that no backup holds. `part_snapshot`: its block ranges are those of this ClickHouse, and
 /// `RESTORE` gives each part new block numbers, so on another host `doctor` would take every range for a lost part.
-/// `live_journal`: what a sync of this disk has not covered yet; the pieces of the backup have those rows.
+/// `live_journal`: what a sync of this disk has not covered yet; the pieces of the backup have those rows, as no backup
+/// starts while a stop can have taken them (`unsent`).
 const NOT_COPIED: [&str; 2] = ["part_snapshot", "live_journal"];
 
 /// The text of a table that goes into one part of its file (start value). maintain, whose part of the memory is 64 MiB,

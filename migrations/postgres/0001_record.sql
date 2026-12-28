@@ -89,7 +89,8 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
   tbl   text,
   ins   integer,
   since timestamptz NOT NULL,
-  PRIMARY KEY (tbl, ins)
+  taken boolean DEFAULT false,           -- a rebuild has it: a skip from then on writes a row of its own
+  PRIMARY KEY (tbl, ins, taken)
 );
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
