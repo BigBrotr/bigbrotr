@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
+use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{
     self, DeletionComplianceAsk, Paging, Range, SelectiveAbsenceAsk, Since, Sort, SpotCheckSort,
     SpotChecksAsk, When,
@@ -36,6 +37,8 @@ pub(in crate::web) struct OfRelay {
     since: String,
     checks: Result<SpotChecksDoc, ReadError>,
     deletions: Result<DeletionComplianceDoc, ReadError>,
+    /// Why the deletions are not known. The word can be of the requests (kinds 5 and 62), which are not of the relay.
+    no_deletions: Option<Reason>,
     /// Its month, and the events of it.
     absence: Option<(String, Result<SelectiveAbsenceDoc, ReadError>)>,
 }
@@ -94,9 +97,21 @@ pub(in crate::web) async fn read(visit: &Visit, url: &RelayUrl, yesterday: i64) 
         kinds: vec![NOTE],
         ..DeletionComplianceAsk::default()
     };
+    let checks = stats::spot_checks(q, &checks, all(), budget).await;
+    let deletions = stats::deletion_compliance(q, &deletions, all(), budget).await;
+    let word = deletions.as_ref().ok();
+    let word = word.and_then(|doc| state::word("items", &doc.missing));
+    let no_deletions = match word {
+        Some(word) => {
+            let here = q.collection().await.ok();
+            here.map(|here| missing::reason(word, Part::Record, &here))
+        }
+        None => None,
+    };
     OfRelay {
-        checks: stats::spot_checks(q, &checks, all(), budget).await,
-        deletions: stats::deletion_compliance(q, &deletions, all(), budget).await,
+        checks,
+        deletions,
+        no_deletions,
         absence: absence(visit, url, last).await,
         since,
     }
@@ -145,7 +160,12 @@ impl OfRelay {
         };
         [
             of_checks(&request, &self.checks, &self.since),
-            of_deletions(&request, &self.deletions, &self.since),
+            of_deletions(
+                &request,
+                &self.deletions,
+                self.no_deletions.as_ref(),
+                &self.since,
+            ),
             of_absence(&request, self.absence.as_ref()),
         ]
     }
@@ -237,6 +257,7 @@ fn of_checks(
 fn of_deletions(
     request: &Request<'_>,
     doc: &Result<DeletionComplianceDoc, ReadError>,
+    none: Option<&Reason>,
     since: &str,
 ) -> Answered {
     type Page = deletion_compliance::Targets;
@@ -249,7 +270,10 @@ fn of_deletions(
             let with = [("since", since), ("kinds", &*note)];
             let source = request.source::<Page>("bb.deletion_compliance", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
-                Some(word) => state::block(head, word, &why(word)),
+                Some(word) => {
+                    let why = none.cloned().unwrap_or_else(|| why(word));
+                    state::block(head, word, &why)
+                }
                 None => {
                     let items = doc.items.iter().flat_map(|items| items.iter());
                     let to = |month: &str| request.month::<Page>(month);

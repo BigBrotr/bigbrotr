@@ -639,12 +639,19 @@ async fn a_relay_with_no_row_says_it_of_itself() {
     assert_eq!((spread.len(), &*spread[0][0]), (12, "kind 249"));
 
     let store = db.store_as(&db.reader().await).await;
-    let skipped = KindPolicy::new(&[(Selector::Kind(Kind(7)), Level::Skip)], Level::Full).unwrap();
+    let of = |kind, level| (Selector::Kind(Kind(kind)), level);
+    let skipped = [of(5, Level::Meta), of(7, Level::Skip)];
+    let skipped = KindPolicy::new(&skipped, Level::Full).unwrap();
     let core = query_storing(&db, store, skipped).await;
     let pages = web::with_api(web::pages());
     let addr = start(private(&db, core).await, http::api(), pages).await;
     let text = words(&page(addr, "/stats/deletion-compliance?kinds=7").await);
     assert!(text.contains("Each relay, October 2026"), "{text}");
+    // the requests have no tags: that says nothing of the relay, which the census checks
+    let tab = page(addr, "/relays/wss/r7.example?view=collection").await;
+    let text = words(within(&tab, "deletion-compliance"));
+    assert!(text.contains("stored without its tags"), "{text}");
+    assert!(!text.contains("no census round"), "{text}");
 }
 
 // Property: where the relays of the events were not recorded a page says so, and never that there is none. Source of truth:
