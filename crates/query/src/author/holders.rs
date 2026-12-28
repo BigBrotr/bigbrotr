@@ -52,6 +52,7 @@ struct Since {
     kind: u16,
     not_returned: u64,
     still_served: u64,
+    still_announced: u64,
     not_known: u64,
 }
 
@@ -148,6 +149,7 @@ impl Author<'_> {
                 kind: of.map(|s| s.kind),
                 not_returned: of.map(|s| s.not_returned),
                 still_served: of.map(|s| s.still_served),
+                still_announced: of.map(|s| s.still_announced),
                 not_known: of.map(|s| s.not_known),
             }
         };

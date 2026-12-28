@@ -2,8 +2,9 @@
 -- the ids of the requests in lower-case hex, in their order; {TIMES}: their created_at. The place of a tag is {N} for each
 -- request before its own, and the first {N} `e` and `a` tags of a request count. The tags are read here and never sent: a
 -- stranger can write one that is longer than the text of a statement may be. One row for each tag that names a stored
--- event of the author. Of a relay with a sighting of the event, the last transition since the request says whether it gave
--- the event; with none, a sighting that began since does: the rule of the page of the event.
+-- event of the author. Of a relay with a sighting of the event, one with a `gone` row since the request and nothing after it
+-- did not return the event; one that gave the event since, or its id alone, still served or announced it. The horizons are
+-- on the page of the event.
 WITH
   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical,
   targets AS (
@@ -45,20 +46,34 @@ WITH
       WHERE e.created_at <= a.asked
       GROUP BY n, ms, kind)),
   held AS (
-    SELECT created_at, id, canonical AS r, max(toUnixTimestamp64Milli(first_seen)) AS seen
-    FROM bigbrotr.sightings
-    WHERE (created_at, id) IN (SELECT created_at, id FROM found)
-      AND relay IN (SELECT id FROM bigbrotr.relays WHERE network != 'import')
+    SELECT created_at, id, canonical AS r, maxIf(ms, method NOT IN ('neg', 'neg_auth')) AS gave,
+           maxIf(ms, method IN ('neg', 'neg_auth')) AS named
+    FROM (SELECT created_at, id, relay, method, src, toUnixTimestamp64Milli(min(first_seen)) AS ms
+          FROM bigbrotr.sightings
+          WHERE (created_at, id) IN (SELECT created_at, id FROM found)
+            AND relay IN (SELECT id FROM bigbrotr.relays WHERE network != 'import')
+          GROUP BY created_at, id, relay, method, src)
     GROUP BY created_at, id, r),
   moves AS (
-    SELECT created_at, id, canonical AS r, argMax(toString(state), at) AS state, max(toUnixTimestamp64Milli(at)) AS last
-    FROM bigbrotr.transitions
-    WHERE (created_at, id) IN (SELECT created_at, id FROM found)
+    SELECT created_at, id, canonical AS r, maxIf(ms, what = 'gone') AS lost, maxIf(ms, what = 'served') AS gave,
+           maxIf(ms, what = 'announced') AS named
+    FROM (
+      -- a walk got the event back, and a set of ids announced it
+      SELECT created_at, id, relay, toUnixTimestamp64Milli(at) AS ms,
+             multiIf(state = 'gone', 'gone', (relay, session) IN (
+               SELECT relay, id FROM bigbrotr.sessions
+               WHERE method = 'req' AND (relay, id) IN (
+                 SELECT relay, session FROM bigbrotr.transitions
+                 WHERE (created_at, id) IN (SELECT created_at, id FROM found) AND state = 'back')), 'served', 'announced') AS what
+      FROM bigbrotr.transitions
+      WHERE (created_at, id) IN (SELECT created_at, id FROM found))
     GROUP BY created_at, id, r)
 SELECT toUInt32(f.n) AS at, lower(hex(any(f.id))) AS event, any(f.kind) AS kind,
-       countIf(h.r > 0 AND m.last >= f.ms AND m.state = 'gone') AS not_returned,
-       countIf(h.r > 0 AND if(m.last >= f.ms, m.state = 'back', h.seen >= f.ms)) AS still_served,
-       toUInt64(countIf(h.r > 0) - not_returned - still_served) AS not_known
+       countIf(h.r > 0 AND greatest(h.gave, m.gave) >= f.ms AND greatest(h.gave, m.gave) > m.lost) AS still_served,
+       toUInt64(countIf(h.r > 0 AND greatest(h.gave, m.gave, h.named, m.named) >= f.ms
+                        AND greatest(h.gave, m.gave, h.named, m.named) > m.lost) - still_served) AS still_announced,
+       countIf(h.r > 0 AND m.lost >= f.ms AND m.lost >= greatest(h.gave, m.gave, h.named, m.named)) AS not_returned,
+       toUInt64(countIf(h.r > 0) - not_returned - still_served - still_announced) AS not_known
 FROM found AS f
 LEFT JOIN held AS h ON h.created_at = f.created_at AND h.id = f.id
 LEFT JOIN moves AS m ON m.created_at = h.created_at AND m.id = h.id AND m.r = h.r

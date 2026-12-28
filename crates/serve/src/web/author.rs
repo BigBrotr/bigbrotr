@@ -136,8 +136,8 @@ struct Asked {
     kind: Option<u16>,
     /// `None`: the request is stored without its tags.
     target: Option<String>,
-    /// Those that did not return it, that still served it, and of which that is not known.
-    relays: Option<[u64; 3]>,
+    /// Those that did not return it, that still served it, that still announced it, and of which that is not known.
+    relays: Option<[u64; 4]>,
 }
 
 #[derive(Template)]
@@ -689,10 +689,10 @@ fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
                 Some(head) => format!("{}…", fmt::visible(head)),
                 None => fmt::visible(&target.target),
             }),
-            relays: match (target.not_returned, target.still_served, target.not_known) {
-                (Some(gone), Some(served), Some(unknown)) => Some([gone, served, unknown]),
-                _ => None,
-            },
+            relays: (|| {
+                let (gone, served) = (target.not_returned?, target.still_served?);
+                Some([gone, served, target.still_announced?, target.not_known?])
+            })(),
             ..of.clone()
         });
         let unread = request.named.is_none().then(|| of.clone());
@@ -973,7 +973,7 @@ mod tests {
             "deletions",
             &[
                 "the newest first",
-                "2026-12-05 5e1f…1e0f kind 1 3 1 2",
+                "2026-12-05 5e1f…1e0f kind 1 3 1 1 1",
                 "2026-12-05 30023:74b5e5ee60b911b3e7… no published event of this author here",
                 "2026-10-03 its tags are not stored",
             ],

@@ -247,6 +247,7 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
             let relays = [
                 (t.not_returned, "did not return it when asked"),
                 (t.still_served, "still served it"),
+                (t.still_announced, "still announced it"),
                 (t.not_known, "not known"),
             ];
             facts.extend(

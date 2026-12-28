@@ -131,10 +131,12 @@ pub struct DeletionTarget {
     pub event: Option<String>,
     /// The kind number; null with `event`.
     pub kind: Option<u16>,
-    /// Relays that did not return the event when asked after the request; null with `event`, as the two below.
+    /// Relays that did not return the event when asked after the request; null with `event`, as the three below.
     pub not_returned: Option<u64>,
     /// Relays that still gave it after the request. A relay may never have received the request.
     pub still_served: Option<u64>,
+    /// Relays of which only an id came after the request: they said that they have the event and were not asked for it.
+    pub still_announced: Option<u64>,
     /// Relays that were not asked for it since, or whose answer says nothing.
     pub not_known: Option<u64>,
 }

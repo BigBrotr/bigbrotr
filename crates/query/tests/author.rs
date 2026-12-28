@@ -569,14 +569,15 @@ async fn outbox_share_direct() {
 }
 
 // Property: the newest requests to delete each say of what they name which relays did not return it when asked after the
-// request, which still gave it, and of which neither is known: a transition before the request decides nothing, the last
-// one after it does, and with none a sighting that began since does. A coordinate names the newest version up to the
+// request, which still gave it, which gave its id alone, and of which none is known: a transition before the request decides
+// nothing, the last one after it does, and with none a sighting that began since does. A `back` of a walk gave the event,
+// one of a set of ids announced it. A coordinate names the newest version up to the
 // request; an id that is not stored, one of another author and a request at `meta` name no event. Source of truth:
 // docs/spec/api.md#res-author ("deletions") and the rows written here.
 #[tokio::test]
 async fn deletions_and_what_followed() {
     let db = database().await;
-    relays(&db, 1..=5).await;
+    relays(&db, 1..=6).await;
     let long = "[['d', 'draft:1']]";
     for (n, kind, days, tags) in [
         (1, 1, 30, TAGS),
@@ -586,6 +587,13 @@ async fn deletions_and_what_followed() {
         event(&db, n, A, kind, ago(days), tags).await;
     }
     event(&db, 4, [0xbb; 32], 1, ago(30), TAGS).await;
+    let audit = |id, relay, method| Ss {
+        id,
+        relay,
+        method,
+        ..walk(id, relay, (0, start(0)), D)
+    };
+    sessions(&db, vec![audit(1, 2, "req"), audit(2, 6, "neg")]).await;
     let id = |n: u8| hex::encode([n; 32]);
     let draft = format!("30023:{}:draft:1", hex::encode(A));
     let names = |ids: &[String]| {
@@ -602,29 +610,32 @@ async fn deletions_and_what_followed() {
         "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
     )
     .await;
-    // The note is on four relays from the start, and r5 gave it 2 days ago; the draft is on r1.
+    // The note is on five relays from the start, and r5 gave it 2 days ago; the draft is on r1.
     for (n, relay, ins) in [
         (1, 1, D - 30),
         (1, 2, D - 30),
         (1, 3, D - 30),
         (1, 4, D - 30),
         (1, 5, D - 2),
+        (1, 6, D - 30),
         (2, 1, D - 30),
     ] {
         seen(&db, n, relay, ins).await;
     }
-    // r1 dropped it after the request, r2 had it again, and r3 dropped it long before
-    for (relay, days, state) in [
-        (1, 5, "gone"),
-        (2, 8, "gone"),
-        (2, 4, "back"),
-        (3, 20, "gone"),
+    // r1 dropped it after the request, r2 gave it again, r3 dropped it long before, and r6 announced it again
+    for (relay, days, state, session) in [
+        (1, 5, "gone", 1),
+        (2, 8, "gone", 1),
+        (2, 4, "back", 1),
+        (3, 20, "gone", 1),
+        (6, 8, "gone", 2),
+        (6, 4, "back", 2),
     ] {
         run(
             &db,
             &format!(
                 "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-                 VALUES ({}, unhex('{}'), {relay}, fromUnixTimestamp64Milli({}), '{state}', 1)",
+                 VALUES ({}, unhex('{}'), {relay}, fromUnixTimestamp64Milli({}), '{state}', {session})",
                 ago(30),
                 id(1),
                 ago(days) * 1_000
@@ -634,19 +645,20 @@ async fn deletions_and_what_followed() {
     }
     close(&db, D).await;
     let doc = author(&query(&db).await, A).await;
-    let of = |target: &str, found: Option<(u8, u16)>, relays: Option<[u64; 3]>| DeletionTarget {
+    let of = |target: &str, found: Option<(u8, u16)>, relays: Option<[u64; 4]>| DeletionTarget {
         target: target.to_owned(),
         event: found.map(|(n, _)| id(n)),
         kind: found.map(|(_, kind)| kind),
         not_returned: relays.map(|[gone, ..]| gone),
-        still_served: relays.map(|[_, served, _]| served),
+        still_served: relays.map(|[_, served, ..]| served),
+        still_announced: relays.map(|[.., named, _]| named),
         not_known: relays.map(|[.., unknown]| unknown),
     };
     let targets = vec![
-        of(&id(1), Some((1, 1)), Some([1, 2, 2])),
+        of(&id(1), Some((1, 1)), Some([1, 2, 1, 2])),
         of(&id(4), None, None),
         of(&id(9), None, None),
-        of(&draft, Some((2, 30_023)), Some([0, 0, 1])),
+        of(&draft, Some((2, 30_023)), Some([0, 0, 0, 1])),
     ];
     let request = |n, days, named, targets| DeletionRequest {
         id: id(n),

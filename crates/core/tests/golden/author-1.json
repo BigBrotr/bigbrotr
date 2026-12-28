@@ -139,7 +139,8 @@
             "kind": 1,
             "not_returned": 3,
             "still_served": 1,
-            "not_known": 2
+            "still_announced": 1,
+            "not_known": 1
           },
           {
             "target": "30023:74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742:draft",
@@ -147,6 +148,7 @@
             "kind": null,
             "not_returned": null,
             "still_served": null,
+            "still_announced": null,
             "not_known": null
           }
         ]
