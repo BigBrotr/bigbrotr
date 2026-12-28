@@ -219,7 +219,9 @@ async fn a_relay_that_closes_nip77_to_revisits_is_probed() {
     role.skip(DAY);
     role.until("the recent window by pages", || async {
         let rows = super::asks::rows(&db, relay).await;
-        rows[1..].iter().any(|r| (&*r.0, &*r.1) == ("req", "ok"))
+        // The row written by hand ends at the start.
+        let mut after = rows.iter().filter(|r| r.3 > START_S);
+        after.any(|r| (&*r.0, &*r.1) == ("req", "ok"))
     })
     .await;
     assert!(role.steps() < 6 * DAY, "{}", role.steps());
