@@ -2298,7 +2298,7 @@ fn what_comes_after_the_notes() {
     let left = "\tonly the newest profiles and lists from before 2026-11-13 are left";
     assert_eq!(
         first(&doc),
-        format!("history\t1800 of 1812 relays done{left}")
+        format!("history\t1800 of 1812 relays done, 12 begun{left}")
     );
     let set = |doc: &mut HistoryDoc, relays, alone| {
         let before = "2026-11-13".to_owned();
