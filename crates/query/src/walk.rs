@@ -2144,17 +2144,9 @@ fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> Vec<&[T]> {
     runs
 }
 
-/// The order in which a statement gives its bodies, and so which of them have no room on the page.
-enum Order {
-    /// That of a page by `created_at`, after this key.
-    Created(Option<Key>),
-    /// That of the key ranges which are asked. Those that share the first 8 bytes of their ids stay together, for a
-    /// position by arrival is behind such a group.
-    Asked,
-}
-
 /// The statement of the bodies of `runs` (`standing_of`) with the conditions `cond`: the first ones that `room` holds, at
-/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have; `None`: that of `Order::Created`.
+/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have: those that share them stay together, for
+/// a position by arrival is behind such a group; `None`: they have the order of a page by `created_at`.
 fn bodies_of<T: Item>(
     runs: impl Iterator<Item = String>,
     cond: &str,
@@ -2183,7 +2175,8 @@ fn bodies_of<T: Item>(
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it. The others as in `body_read`.
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of up to `run`. `words`: the condition of
+/// its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
@@ -2192,21 +2185,15 @@ fn body_reads<T: Item>(
     member: &Member<'_>,
     room: u64,
 ) -> Vec<String> {
+    let cond = format!("{}{words}", exact(f, page));
     locs.chunks(usize::from(TERMS))
-        .map(|locs| body_read::<T>(f, Order::Created(page), words, (locs, run), member, room))
+        .map(|locs| bodies_of::<T>(runs_of(locs, run, member).into_iter(), &cond, None, room))
         .collect()
 }
 
-/// The read of the bodies of the key ranges of `locs` that `member` takes and `f` holds, in this order: one statement,
-/// which reads the ranges in runs of up to `run` (`by_month`). `words`: the condition of its search (`Reads::words`).
-fn body_read<T: Item>(
-    f: &Filter,
-    order: Order,
-    words: &str,
-    (locs, run): (&[Loc], usize),
-    member: &Member<'_>,
-    room: u64,
-) -> String {
+/// The runs of a statement of bodies (`standing_of`) that read the key ranges of `locs` which `member` takes, up to `run`
+/// of them each (`by_month`).
+fn runs_of(locs: &[Loc], run: usize, member: &Member<'_>) -> Vec<String> {
     let rows = |run: &[&Loc]| {
         let terms: Vec<String> = run
             .iter()
@@ -2240,18 +2227,10 @@ fn body_read<T: Item>(
         };
         format!("{member}WHERE {}", terms.join(" OR "))
     };
-    let (page, ids) = match order {
-        Order::Created(page) => (page, None),
-        Order::Asked => (
-            None,
-            Some(join(locs.iter().map(|l| format!("unhex('{}')", l.idp)))),
-        ),
-    };
     let mut locs: Vec<&Loc> = locs.iter().collect();
     locs.sort_by(|a, b| a.place().cmp(&b.place()));
     let runs = by_month(&locs, run, |l| l.created_at);
-    let runs = runs.into_iter().map(rows);
-    bodies_of::<T>(runs, &format!("{}{words}", exact(f, page)), ids, room)
+    runs.into_iter().map(rows).collect()
 }
 
 /// The last one of `rows`, all that a statement of `bodies_of` gives, when it found others that have no room.
@@ -2630,15 +2609,10 @@ mod tests {
                 ..l
             };
             let locs: Vec<Loc> = locs.into_iter().map(of_arrival).collect();
-            let ids = Member::Ids(&ids);
-            reads.push(body_read::<Body>(
-                &f,
-                Order::Asked,
-                "",
-                (&locs, RUN),
-                &ids,
-                1,
-            ));
+            let order = join(locs.iter().map(|l| format!("unhex('{}')", l.idp)));
+            let runs = runs_of(&locs, RUN, &Member::Ids(&ids));
+            let runs = runs.into_iter();
+            reads.push(bodies_of::<Body>(runs, &exact(&f, None), Some(order), 1));
             let bytes: Vec<usize> = reads.iter().map(String::len).collect();
             assert!(
                 bytes.len() == 2 && bytes.iter().all(|n| *n < FIELD_BYTES - 4_096),

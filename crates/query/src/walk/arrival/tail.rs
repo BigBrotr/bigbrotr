@@ -2,10 +2,11 @@
 //! the epochs of one lane. It takes the same few statements whatever its events are, so the tail follows what arrives.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::iter;
 use std::time::Instant;
 
 use super::super::marks::winners;
-use super::super::{Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, one_of};
+use super::super::{Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, of_keys, one_of};
 use super::{Arrival, At, Conditions, decided, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
@@ -25,12 +26,14 @@ const NEWEST_S: u64 = 300;
 /// The most rows of `events` that a read by the times of new events takes (start value): about where one by the authors
 /// takes as long.
 const BY_TIME: u64 = 4_000_000;
+/// The same for each new event of a walk by arrival, which has an estimate: its limit is that of a page of 500.
+const OF_NEW: u64 = BY_TIME / 500;
 /// The rows that each old event of the page adds to that limit (start value): a granule in each of 100 parts.
 const BY_AUTHOR: u64 = 100 * 1_024;
 
 /// How the engine finds bodies.
 #[derive(Clone, Copy)]
-enum By {
+pub(super) enum By {
     /// By the index `created_at_mm`: new events are in the newest parts, and in few granules of the others.
     Time,
     /// By the key too, as old events are anywhere in the parts of their time. The engine holds each author against each
@@ -38,7 +41,7 @@ enum By {
     Author,
 }
 
-fn is_new(r: &Arrival, new_s: u64) -> bool {
+pub(super) fn is_new(r: &Arrival, new_s: u64) -> bool {
     r.created_at.saturating_add(new_s) > r.epoch / 1_000
 }
 
@@ -67,7 +70,7 @@ fn full(rows: &[Arrival], new_s: Option<u64>, room: u64) -> String {
 
 /// The conditions of the bodies of `rows`: the ids decide. The key has one for each kind, because the engine takes longer
 /// to plan one for each body than to read them.
-fn run(rows: &[&Arrival], by: By) -> String {
+pub(super) fn run(rows: &[&Arrival], by: By) -> String {
     let of_row = |r: &&Arrival| format!("({}, unhex('{}'))", r.created_at, r.idp);
     let bodies = join(rows.iter().map(of_row));
     let mut times: Vec<u64> = rows.iter().map(|r| r.created_at).collect();
@@ -100,6 +103,29 @@ fn fewer(rows: &[Arrival], n: usize, e: &ReadError) -> Option<usize> {
 }
 
 impl Reads<'_> {
+    /// The border of the new ones of `rows` (`full`) with which a walk reads them by their times: the first one whose estimate
+    /// is few rows for each. `None`: it reads all by their keys.
+    pub(super) async fn border(
+        &self,
+        f: &Filter,
+        rows: &[Arrival],
+    ) -> Result<Option<u64>, ReadError> {
+        let mut next = Some(NEW_S);
+        while let Some(new_s) = next {
+            let new: Vec<&Arrival> = rows.iter().filter(|r| is_new(r, new_s)).collect();
+            if new.is_empty() {
+                return Ok(None);
+            }
+            let sql = bodies_of::<Body>(iter::once(run(&new, By::Time)), "1", None, 0);
+            let few = |rows: u64| rows <= of_keys(new.len(), OF_NEW) && self.has_room(rows);
+            if self.estimated(&sql, f).await?.is_some_and(few) {
+                return Ok(next);
+            }
+            next = smaller(rows, new_s);
+        }
+        Ok(None)
+    }
+
     /// The events of the `epochs` of a lane after `after` that a relay serves, those created at `since` or later, each
     /// once and in the order of their arrival, and the position that the page reached: the end of the epochs when no row
     /// is left. They have at most the bytes of a page, or are one event.

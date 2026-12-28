@@ -220,7 +220,8 @@ sets! {
     /// What only a list of events takes.
     EventOrder = [
         query("sort", "Sort", "The field that orders the list. Without it: `created_at`, the newest first; \
-            `arrived_ms` follows new data, the first that came first.",
+            `arrived_ms` follows new data, the first that came first. With `since=48h` too it leaves out the history that the \
+            installation still fetches; for the past take the files of `bigbrotr export`.",
             one_of(EventSort::ALL.iter().map(|s| json!(s.as_str())).collect())),
         query("arrived_since", "Arrived from", "The first arrival, on the clock of this installation; only with \
             `sort=arrived_ms`.", time()),
