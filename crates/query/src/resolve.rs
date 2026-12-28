@@ -203,17 +203,28 @@ fn pasted(input: &str) -> Option<Input> {
 }
 
 /// Whether `input` holds what looks like a secret key: `nsec1` in any case, wherever it stands (`nostr:nsec1…`, a URL, a
-/// sentence), 64 hex characters after `nsec`, the encrypted form of NIP-49, or the `secret=` of the address of a remote
-/// signer or a wallet (NIP-46, NIP-47).
+/// sentence), also with spaces inside it, 64 hex characters after a word for such a key, the encrypted form of NIP-49, or
+/// the `secret=` of the address of a remote signer or a wallet (NIP-46, NIP-47).
 pub fn is_secret(input: &str) -> bool {
+    const NAMES: [&str; 5] = ["nsec", "private", "secret", "seckey", "privkey"];
+    // the letters of a key that is pasted in groups, far more than a sentence has without a `b`, an `i` and an `o`
+    const LETTERS: usize = 40;
     let input = input.to_ascii_lowercase();
-    input.contains("nsec1")
-        || input.contains("ncryptsec1")
-        || input.contains("secret=")
-        || input.split_once("nsec").is_some_and(|(_, after)| {
-            after
-                .split(|c: char| !c.is_ascii_hexdigit())
-                .any(|run| run.len() >= 64)
+    let joined: String = input.split_whitespace().collect();
+    let has_hex = |text: &str| {
+        text.split(|c: char| !c.is_ascii_hexdigit())
+            .any(|run| run.len() >= 64)
+    };
+    let is_letter = |c: char| c.is_ascii_alphanumeric() && !"1bio".contains(c);
+    ["nsec1", "ncryptsec1", "secret="]
+        .iter()
+        .any(|start| input.contains(start))
+        || (joined.split("nsec1").skip(1))
+            .any(|after| after.chars().take_while(|c| is_letter(*c)).count() >= LETTERS)
+        || (NAMES.iter()).any(|name| {
+            input
+                .split_once(name)
+                .is_some_and(|(_, after)| has_hex(after))
         })
 }
 
@@ -581,6 +592,8 @@ mod tests {
             "a@b@example.org",
             "nsec",
             "how to keep an nsec safe",
+            "how to keep an nsec 1 day safe",
+            "a private relay with a secret",
             &hex_event[1..],
             "1:22:d",
             "\u{0}",
@@ -628,6 +641,13 @@ mod tests {
             format!("nsec:{hex_key}"),
             format!("NSEC = 0x{}", hex_key.to_uppercase()),
             format!("nsec{hex_key}"),
+            // in groups, also from its start on
+            format!("nsec 1 {}", &nsec[5..]),
+            format!("my key: n s e c 1 {} {}", &nsec[5..30], &nsec[30..]),
+            format!("private key: {hex_key}"),
+            format!("my secret is {hex_key}"),
+            format!("seckey={}", hex_key.to_uppercase()),
+            format!("privkey {hex_key}"),
         ] {
             let e = resolve(&input, &Closed).await.unwrap_err();
             let problem = e.problem();

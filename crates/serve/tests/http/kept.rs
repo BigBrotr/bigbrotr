@@ -41,6 +41,8 @@ async fn equal_questions_are_one_read() {
         "/v1/stats/summary",
         "/v1/stats/relays/wss://r1.example?month=2026-11",
         "/v1/stats/relay-reach",
+        "/v1/stats/relay-census?by=software",
+        "/v1/stats/one-group",
         "/v1/stats",
         "/v1/coverage?by=month",
         "/v1/coverage?limit=1",

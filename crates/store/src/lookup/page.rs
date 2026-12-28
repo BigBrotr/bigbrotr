@@ -185,14 +185,19 @@ impl WordRow {
                 )));
             }
         };
-        let moved = |(change, at_ms, session, cause): (String, i64, u64, String)| {
-            let (change, cause) = match change.as_str() {
+        // the last text is the cause of a `gone` and the method of a `back`
+        let moved = |(change, at_ms, session, how): (String, i64, u64, String)| {
+            let (change, cause, method) = match change.as_str() {
                 "gone" => {
-                    let cause = serde_json::from_value(cause.into());
+                    let cause = serde_json::from_value(how.into());
                     let cause = cause.map_err(|e| bad(format!("cause of a gone row: {e}")))?;
-                    (TransitionState::Gone, Some(cause))
+                    (TransitionState::Gone, Some(cause), None)
                 }
-                "back" => (TransitionState::Back, None),
+                "back" => {
+                    let method = serde_json::from_value(how.into());
+                    let method = method.map_err(|e| bad(format!("method of a back row: {e}")))?;
+                    (TransitionState::Back, None, Some(method))
+                }
                 other => return Err(bad(format!("change {other}"))),
             };
             Ok(Transition {
@@ -200,6 +205,7 @@ impl WordRow {
                 at_ms,
                 session,
                 cause,
+                method,
             })
         };
         Ok(Answer {

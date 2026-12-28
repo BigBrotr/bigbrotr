@@ -504,12 +504,10 @@ fn no_empty_row() {
     let mut under_v = BTreeSet::new();
     for screen in all() {
         let asked = screen.typed.ends_with(" -v");
-        // a key that is not there is what `key show` tells, and the rows of `relay show` come with #2670
-        let typed: Vec<&str> = screen.typed.split(' ').skip(1).collect();
-        let is_apart = matches!(typed[..], ["key", ..] | ["relay", "show", ..]);
-        if !asked && !is_apart {
-            let text = screen.text(&TTY);
-            let rows = text.lines().filter(|line| says_nothing(line));
+        // a key that is not there is what `key show` tells
+        if !asked && !screen.typed.starts_with("bigbrotr key") {
+            let rows = empty_rows(&screen.text(&TTY));
+            let rows = rows.into_iter();
             wrong.extend(rows.map(|row| format!("{}: {row}", screen.name)));
         }
         if !screen.typed.starts_with("bigbrotr status") {
@@ -578,6 +576,19 @@ fn what_moved_is_under_v() {
             assert!(detail.contains(row), "{name}: {row}: {detail}");
         }
     }
+}
+
+/// The rows of a text of `TTY` with no fact that says something. A line whose first word had no room in the line before it
+/// is the end of a sentence, not a row.
+fn empty_rows(text: &str) -> Vec<String> {
+    let mut before = 0;
+    let rows = text.lines().filter(|line| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        let goes_on = line.starts_with(' ') && before + 1 + width(word) > TTY.width;
+        before = width(line);
+        !goes_on && says_nothing(line)
+    });
+    rows.map(str::to_owned).collect()
 }
 
 /// A row of a terminal, `label  fact · fact`, or a line that goes on under one, with no fact that says something.
@@ -957,6 +968,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/as_of",
     ),
     (
+        "bigbrotr.stats.one_group/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.overlap/1",
         "the citation has the oldest day of the rows, `/docs/methods#overlap` the rule of a group",
         "/groups/group_containment /groups/group_min_shared /items/*/as_of /items/*/form",
@@ -1093,7 +1109,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.event_relays/1",
         "the proof has the session, the instant and the cause; `--json` what led to it",
         "/items/*/first_seen_ms /items/*/sightings/*/session /items/*/transitions \
-         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/retention/access \
+         /items/*/proof/session/ended_ms /items/*/proof/transition/change /items/*/proof/transition/method \
+         /items/*/proof/retention/access \
          /items/*/proof/retention/t_from",
     ),
     (

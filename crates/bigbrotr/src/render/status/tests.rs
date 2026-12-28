@@ -367,11 +367,10 @@ pub(in crate::render) fn stages() -> CollectDoc {
     doc.memory.postgres.limit_bytes = 265_575_491;
     doc.limits = StageLimits {
         bandwidth_bytes_per_s: Some(60_000_000),
-        live_pool_bytes: 152_000_000,
-        cold_quota_bytes: 512_000_000,
         new_connections_per_s: 20,
         wanted_max: 2_308_752,
     };
+    doc.sizes.as_mut().unwrap().cold_quota_bytes = 512_000_000;
     doc
 }
 
@@ -379,6 +378,7 @@ pub(in crate::render) fn stages() -> CollectDoc {
 fn no_stages() -> CollectDoc {
     let mut doc = stages();
     (doc.collect, doc.stages, doc.epoch) = (None, None, None);
+    doc.sizes = None;
     (doc.lag.chain_s, doc.lag.live_p95_s) = (None, None);
     doc.memory.collect.used_bytes = None;
     doc
@@ -521,7 +521,7 @@ fn full_speed(change: impl FnOnce(&mut Value)) -> HistoryDoc {
         .unwrap()
         .history_part()
         .unwrap();
-    doc.cold_quota_bytes = 512_000_000;
+    doc.cold_quota_bytes = Some(512_000_000);
     doc
 }
 
@@ -567,7 +567,7 @@ fn history_with_credit() -> HistoryDoc {
         .unwrap()
         .history_part()
         .unwrap();
-    doc.cold_quota_bytes = 512_000_000;
+    doc.cold_quota_bytes = Some(512_000_000);
     doc
 }
 
@@ -586,7 +586,7 @@ pub(in crate::render) fn slow_history() -> HistoryDoc {
         .unwrap()
         .history_part()
         .unwrap();
-    doc.cold_quota_bytes = 512_000_000;
+    doc.cold_quota_bytes = Some(512_000_000);
     doc
 }
 
@@ -1358,7 +1358,7 @@ fn census_not_announced() {
         let words: Vec<&str> = text.split_whitespace().collect();
         words.join(" ")
     };
-    let why = "68 active relays not announced: checked less often than every 2 h, no live socket";
+    let why = "68 active relays not announced: not checked every 2 h, no live socket";
     let mut doc = publishing_census();
     let counts = "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting";
     assert!(text(&doc, true).contains(&format!("{counts} {why} publish wss://")));
@@ -1653,8 +1653,8 @@ fn a_late_collect_can_hang() {
 }
 
 // Property: each word for what holds history has one sentence, and the sentence names the key that makes history faster,
-// or says that no setting does: `requests_per_minute` only while most of the hosts that hold are at it. A full disk has a
-// command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
+// or says that no setting does: `requests_per_minute` only while most of the hosts that hold are at it. That of the
+// connections says how many are open and how many may be. A full disk has a command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
 #[test]
 fn what_holds_history_and_the_key() {
     let of = |word: Option<&str>, at_key: u32| {
@@ -1695,6 +1695,12 @@ fn what_holds_history_and_the_key() {
         assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
     }
     assert!(of(None, 0).contains("No history is left to fetch."));
+    // The same two numbers as in the row of the connections.
+    let places = of(Some("sockets"), 0);
+    assert!(
+        places.contains("397 of 400 are open, and 141 relays wait for one."),
+        "{places}"
+    );
     // Every relay is done, and ids still wait for their body.
     let mut by_id = stages();
     let c = by_id.collect.as_mut().unwrap();
