@@ -124,12 +124,13 @@ impl Size {
         }
     }
 
-    /// Learns from a slice of `n` rows that began with this size and went as `went`.
+    /// Learns from a slice of `n` rows that began with this size and went as `went`. A slice that is a part of an hour can
+    /// have more rows than its size, and then so has the part of it that fitted.
     fn after(&mut self, n: u64, went: Went) {
         if went.cuts > 0 {
-            let fitted = self.rows.checked_shr(went.cuts).unwrap_or(0);
-            self.most = fitted.max(self.least.0);
-            self.rows = self.most;
+            let fitted = self.rows.max(n).checked_shr(went.cuts).unwrap_or(0);
+            self.most = fitted.max(self.least.0).min(self.most);
+            self.rows = self.rows.min(self.most);
             return;
         }
         let (n, ms) = (n.max(1), millis(went.took).max(1));
@@ -173,8 +174,14 @@ pub async fn each_sliced(
 ) -> Result<(), Error> {
     let mut size = Size::new(most, first);
     let mut left = cells.iter().copied().rev().collect();
-    while let Some((slice, n)) = next_slice(&mut left, size.rows) {
-        size.after(n, cut_to_fit(job, session, fill, slice).await?);
+    while let Some((slice, mut n)) = next_slice(&mut left, size.rows) {
+        let went = cut_to_fit(job, session, fill, slice).await?;
+        if went.cuts > 0 {
+            // `n` is what its time says, not what it has.
+            let has = count(job, fill.tables, fill.days, slice.a..=slice.b, u64::MAX).await?;
+            n = has.hours.values().sum();
+        }
+        size.after(n, went);
     }
     Ok(())
 }
@@ -475,8 +482,9 @@ mod tests {
     use super::{Keys, Piece, Size, Went, between, packed};
     use crate::stats::run::Slice;
 
-    // Property: after a slice that was cut the next one has the rows of its largest part, and time makes none larger than
-    // that; never less than a 64th of the most rows, nor none. Source of truth: the numbers written here.
+    // Property: after a slice that was cut the next one has at most the rows of its largest part, by the rows that the
+    // slice had, and time makes none larger than that; never less than a 64th of the most rows, nor none. Source of truth:
+    // the numbers written here.
     #[test]
     fn a_slice_begins_with_the_largest_part() {
         let cut = |cuts| Went {
@@ -500,6 +508,18 @@ mod tests {
         let mut size = Size::new(3, 1);
         size.after(1, cut(5));
         assert_eq!(size.rows, 1);
+
+        // A part of an hour that has eight times its size: a quarter of it fits, so the size is not too large.
+        let mut size = Size::new(6_400, 400);
+        size.after(3_200, cut(2));
+        assert_eq!((size.rows, size.most), (400, 800));
+        size.after(400, cut(0));
+        assert_eq!(size.rows, 800);
+        // What fits only falls.
+        size.after(6_400, cut(1));
+        assert_eq!((size.rows, size.most), (800, 800));
+        size.after(6_400, cut(4));
+        assert_eq!((size.rows, size.most), (400, 400));
     }
 
     // Property: a fill begins small. A statement that ended soon is followed by one of twice its rows at most, up to the
