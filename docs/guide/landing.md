@@ -141,7 +141,7 @@ starts again.
 <!-- before the first release -->
 ```sh
 # write the installation, in an empty folder
-mkdir bigbrotr && cd bigbrotr
+mkdir bigbrotr && cd bigbrotr && \
 docker run --rm --user "$(id -u):$(id -g)" \
   -e TZ="$(date +%z)" \
   -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
@@ -160,7 +160,8 @@ docker compose up -d
 curl -fsSL https://bigbrotr.com/install | sh
 
 # start it
-cd bigbrotr && docker compose up -d
+cd bigbrotr
+docker compose up -d
 
 # look
 ./bigbrotr status

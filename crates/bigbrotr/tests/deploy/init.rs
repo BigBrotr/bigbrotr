@@ -366,6 +366,55 @@ fn next_release(machine: &Machine) {
     machine.done("0:0", &["sh", "-c", make]);
 }
 
+/// Property: after the short line root types the printed lines in their order, in the folder above the installation: they
+/// give the install folder to the user of the services and no other one, also when the `cd` is left out. Source of truth:
+/// the owners of the two folders in the container.
+#[test]
+fn root_types_the_printed_lines() {
+    let name = fresh_name();
+    let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let _removed = Removed(at.clone());
+    fs::create_dir_all(&at).unwrap();
+    let machine = Machine::new(&name, &at, &["-e", "BIGBROTR_FOLDER=/run/bigbrotr"]);
+    let init = [
+        BIN,
+        "init",
+        "--json",
+        "--yes",
+        "--force",
+        "--relay",
+        "wss://relay.example.com",
+    ];
+    let out = Command::new("docker")
+        .args(["exec", &machine.0])
+        .args(init)
+        .output()
+        .unwrap();
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let next: Vec<&str> = doc["next"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap())
+        .collect();
+    let start = next
+        .iter()
+        .position(|c| *c == "docker compose up -d")
+        .unwrap();
+    assert_eq!(next[0], "cd /run/bigbrotr", "{next:?}");
+    for typed in [&next[..start], &next[1..start]] {
+        machine.done("0:0", &["chown", "0:0", "/root", "/run/bigbrotr"]);
+        let lines = format!("cd /root\n{}", typed.join("\n"));
+        machine.done("0:0", &["sh", "-c", &lines]);
+        let owners = ["stat", "-c", "%n %u:%g", "/root", "/run/bigbrotr"];
+        assert_eq!(
+            machine.done("0:0", &owners),
+            "/root 0:0\n/run/bigbrotr 65532:65532\n",
+            "{typed:?}"
+        );
+    }
+}
+
 /// Property: `init` as root makes an installation of the user of the image: every folder and file that it made
 /// belongs to uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner,
 /// every service runs as that uid, and the screen says it. As root `config env`, `key new`, `init --secrets` and

@@ -30,8 +30,8 @@ says what the answer costs in disk, traffic and memory, and it writes no file of
 - Another release: `curl -fsSL https://bigbrotr.com/install | BIGBROTR_VERSION=0.1.0 sh`.
 - To put the data on another disk, type [the same by hand](#by-hand), which can give that disk to `init`.
 - On a host where you are root, no service runs as root: `init` gives the files to the user 65532, and the first line
-  that it prints under `next:` is a `chown` of the folder. Type it in the folder, before the next step. What you make by
-  hand later has to be of that user too: [Set up](setup.md#root) says how.
+  that it prints under `next:` after the `cd` is a `chown` of the folder. Type both, in this order, before the next step. What
+  you make by hand later has to be of that user too: [Set up](setup.md#root) says how.
 
 **Keep a copy of `secrets/identity_key` off this host.** It is the name of your installation on the network, and no backup
 holds it.
@@ -43,7 +43,7 @@ The line above does this, and gives the same files:
 <!-- test: run:hand -->
 ```sh
 docker version --format '{{.Server.Version}}'
-mkdir bigbrotr && cd bigbrotr
+mkdir bigbrotr && cd bigbrotr && \
 docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 ```
@@ -72,8 +72,11 @@ An error means: do not run it.
 
 <!-- test: run:install -->
 ```sh
-cd bigbrotr && docker compose up -d
+cd bigbrotr
+docker compose up -d
 ```
+
+Leave out the first line when you are in the folder already.
 
 ## 3. See that it works
 

@@ -1054,7 +1054,7 @@ class Front(unittest.TestCase):
         page = self.repo / "docs/guide/landing.md"
         was = page.read_text()
         self.assertEqual(guide.check(self.repo / "docs/guide", self.repo), [])
-        page.write_text(was.replace("\ndocker compose up -d", "\ndocker compose up"))
+        page.write_text(was.replace("\ndocker compose up -d", "\ndocker compose up", 1))
         errors = guide.check(self.repo / "docs/guide", self.repo)
         page.write_text(was)
         self.assertEqual(len(errors), 1)

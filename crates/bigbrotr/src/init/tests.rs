@@ -62,6 +62,7 @@ fn host(seeds: &Seeds) -> Host<'_> {
         uid: rustix::process::geteuid().as_raw(),
         gid: rustix::process::getegid().as_raw(),
         instance: "bigbrotr".into(),
+        folder: None,
         seeds,
     }
 }
@@ -1860,6 +1861,29 @@ fn one_relay_for_each_answer() {
         shown.doc.unwrap().answers.relays,
         "wss://a.example.com wss://b.example.com"
     );
+}
+
+/// Property: when the person is in another folder than the installation, `next:` begins with the way into it; else no
+/// command is a `cd`. Source of truth: docs/spec/deploy.md#one-line. What root types: `init::root_types_the_printed_lines`
+/// of the deploy tests.
+#[test]
+fn next_begins_in_the_folder() {
+    let seeds = fixture(3_000_000);
+    for (folder, cd) in [
+        (None, None),
+        (Some("/root/bigbrotr"), Some("cd /root/bigbrotr")),
+        (Some("/srv/it's $HOME"), Some(r"cd '/srv/it'\''s $HOME'")),
+    ] {
+        empty("next");
+        let host = Host {
+            folder: folder.map(str::to_owned),
+            ..host(&seeds)
+        };
+        let next = yes(&[], &host).doc.unwrap().next;
+        let first = next.iter().find(|c| c.starts_with("cd "));
+        assert_eq!(first.map(String::as_str), cd);
+        assert_eq!(next[0].starts_with("cd "), cd.is_some(), "{next:?}");
+    }
 }
 
 /// Property: `init --restore` makes an install folder whose `bigbrotr.toml` is a placeholder with the memory of this

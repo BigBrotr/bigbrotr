@@ -66,7 +66,7 @@ The smallest supported machine has 250 GB of SSD and does not hold the first col
 
 To try it first: `init --yes --relays seeds:20 --since 7d` collects within a minute; to leave: [Remove an installation](#remove).
 
-<a id="one-line"></a>**The short line.** `curl -fsSL https://bigbrotr.com/install | sh` is the first command of the guide, and the long line of the session below stands under it as "The same by hand". It runs `deploy/install.sh`, a script for any POSIX `sh`. The script looks at the host, makes the folder, and gives Docker the words of the long line, so the folder is the same. It installs no Docker, calls no `sudo`, downloads nothing but the image of its release, and starts no service, because a person reads the answers first.
+<a id="one-line"></a>**The short line.** `curl -fsSL https://bigbrotr.com/install | sh` is the first command of the guide, and the long line of the session below stands under it as "The same by hand". It runs `deploy/install.sh`, a script for any POSIX `sh`. The script looks at the host, makes the folder, and gives Docker the words of the long line and the path of the folder, so the folder is the same. It installs no Docker, calls no `sudo`, downloads nothing but the image of its release, and starts no service, because a person reads the answers first.
 
 What it looks at, in this order. What does not fit is one sentence and the way to repair it, on stderr, with exit 1; the folder is made after the last check, so nothing is left.
 
@@ -74,29 +74,29 @@ What it looks at, in this order. What does not fit is one sentence and the way t
 |---|---|
 | `BIGBROTR_VERSION`, when it is set, in the form `X.Y.Z` | the variable picks another release, and goes into the name of the image. With none the script takes the release that it belongs to, never `latest` |
 | Linux, also in WSL | on a Mac BigBrotr is only to try ([Platforms](#platforms)): the way is the long line |
-| `docker`, whose context is a socket of this host (`unix://`) | a Docker of another host makes the folder there |
+| `docker` that is not podman under this name, whose context is a socket of this host (`unix://`) | a Docker of another host makes the folder there |
 | an answer of Docker to this user | the repair of a missing right is another one than that of a stopped Docker |
 | Docker and Compose at the oldest versions above | `init` runs in a container and sees neither |
 | no rootless Docker and no `userns-remap` | a container with the uid of the person cannot write a folder of that person there (measured with Docker 29.4.3) |
 | a terminal, or a flag of `init` | stdin of the shell is the script, so `init` reads `/dev/tty`. With no terminal it can ask nothing |
 | a folder that is not there or is empty, can be written, and has no `:` in its path | `bigbrotr`, or the first argument when that does not start with `-`. Every other argument goes to `init` |
 
-It ends with what `init` prints and with its exit code, and then with one more line, `cd <folder>`: a script cannot change the folder of the shell that called it, and the commands of `next:` work in the install folder. When `init` wrote nothing (an error, `--help`, Ctrl-C), a folder that the script made is gone again. Where no Docker is, the way is the script of Docker, `https://get.docker.com`, which a person types; for an older Docker or Compose it is the page of Docker, because that script breaks half way over the packages of Debian 13 (tried on 2026-12-28).
+It ends with what `init` prints and with its exit code. A script cannot change the folder of the shell that called it, so it gives `init` the whole path of the folder as `BIGBROTR_FOLDER`: `next:` then begins with `cd <folder>`, and the `chown` of a run as root names that path and no `.`, so that no order of the lines gives another folder away (with `/root` of another user, sshd refuses the key of root). When `init` wrote nothing (an error, `--help`, Ctrl-C), a folder that the script made is gone again. Where no Docker is, the way is the script of Docker, `https://get.docker.com`, which a person types; for an older Docker or Compose it is the page of Docker, because that script breaks half way over the packages of Debian 13 (tried on 2026-12-28).
 
 - **A download that was cut runs nothing.** The script is one function that the last line calls, and that line is a group in braces: a script that ends at any byte before the last brace is no whole command.
 - **One version, one place.** The file in the repository is the file of the release and of the site, byte for byte. A test holds its version against `Cargo.toml`, and its oldest versions against those of `doctor`, of this section and of the guide.
 - **When it is there.** The site has `/install` from the first public release on, always from the tag of the newest one: `docs/guide/build` takes the public releases as `--released`, apart from the tags, because the image comes between the two. The site workflow names none yet, so it writes no `/install` (not built yet: #2922). GitHub Pages sends a file with no suffix as a download, so the same bytes are at `/install.txt` for a browser.
 - **What a person trusts.** With the short line: `bigbrotr.com`, which is GitHub Pages of this repository, and TLS. The registry comes after it, as with the long line, which a person can read whole before typing it. The signature adds that the bytes come from the release workflow and a tag of this repository, whoever serves them ([Signed releases](#signed-releases)).
 
-Tests: `one_line::each_refusal_names_its_repair`, `one_line::it_runs_the_long_line`, `one_line::it_leaves_no_empty_folder`, `one_line::a_script_that_was_cut_runs_nothing` (each in dash, bash and the shell of busybox), `one_line::it_says_what_the_repository_says` (with shellcheck); the docs job types the short line and the long one on a real Docker and compares the two folders, but for the secrets, their sums, and what the host has free at that moment ([product.md#smaller-outputs](product.md#smaller-outputs)).
+Tests: `one_line::each_refusal_names_its_repair`, `one_line::it_runs_the_long_line`, `one_line::it_leaves_no_empty_folder`, `one_line::a_script_that_was_cut_runs_nothing` (each in dash, bash and the shell of busybox), `one_line::it_says_what_the_repository_says` (with shellcheck), `init::next_begins_in_the_folder` and `init::root_types_the_printed_lines`; the docs job types the short line and the long one on a real Docker and compares the two folders, but for the secrets, their sums, and what the host has free at that moment ([product.md#smaller-outputs](product.md#smaller-outputs)).
 
-The session with the long line:
+The session with the long line. From `mkdir` on it is one command: where the folder is there already, `docker run` alone would make the installation in the folder above.
 
 ```
 $ docker version --format '{{.Server.Version}}'        # 27 or newer
 27.4.0
-$ mkdir bigbrotr && cd bigbrotr
-$ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+$ mkdir bigbrotr && cd bigbrotr && \
+  docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
     ghcr.io/bigbrotr/bigbrotr:0.5.0 init
   … four questions, a summary, the files written: the full session is in cli.md#init
 $ docker compose up -d
@@ -123,7 +123,7 @@ $ ./bigbrotr open                                      # the link that opens the
 
 <a id="root"></a>**Run as root.** On a server where the only login is root, `$(id -u)` is 0, and no service of BigBrotr runs as root. So one rule holds for `init`, for `init --secrets` and for each command that writes into the install folder (`config env`, `key new`, `key import`, `upgrade`): with the effective uid 0 the command gives each folder and file that it made to the user of the installation. For a new installation that is uid and gid 65532, the user of the image (`USER` of the `Dockerfile`), which `init` writes as `BIGBROTR_UID` and `BIGBROTR_GID`; for one that is there it is what `.env` says. It is the same under `sudo`: no command reads `SUDO_UID`, so an operator with a login of their own runs `init` as that user.
 
-- A folder or a file that the command did not make keeps its owner. The install folder itself is one, and `./bigbrotr` runs as uid 65532 and writes a new `.env` in it, so the `next:` block of `init` starts with `chown 65532:65532 .`.
+- A folder or a file that the command did not make keeps its owner. The install folder itself is one, and `./bigbrotr` runs as uid 65532 and writes a new `.env` in it, so the `next:` block of `init` starts with `chown 65532:65532 .`, or with the `cd` and the whole path after the [short line](#one-line).
 - A new file has its mode (0600 for a secret) from its first byte, so no other user can read a secret before it has its owner.
 - As root a command goes through no symbolic link to a place where it makes or gives something: a file of the install folder, `secrets/`, the data folder, `local/observe`, the folder of a `file://` backup target, and each folder on the way to them. The user of the installation can make one, and it could name any folder or file of the host. The command says which link it is and writes nothing; and it opens each folder of the way from the one before, so a link that is put there while it runs ends it too. A folder that is there and belongs to the right user is not checked, because nothing is made in it.
 - A file system that refuses the change of owner ends the command with an error, and no file or folder of root stays.

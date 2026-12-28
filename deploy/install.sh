@@ -35,6 +35,7 @@ main() {
   docker=${server%% *}
   if [ -z "$docker" ]; then
     why=$(docker info --format '{{.ServerVersion}}' 2>&1 > /dev/null | tail -n 1)
+    case $(docker --version 2> /dev/null) in podman*) no "docker is podman on this host, and BigBrotr needs Docker" "$packages" ;; esac
     # shellcheck disable=SC2016 # the shell of the reader fills it in
     case $why in *'permission denied while trying to connect'*) no "you may not use Docker" \
       'sudo usermod -aG docker "$USER"   # then log in again; it gives you the rights of root' ;; esac
@@ -59,6 +60,7 @@ main() {
   case $folder in *:*) no "Docker takes no folder with a colon in its path: $folder" "$other" ;; esac
   made=
   if [ ! -d "$folder" ]; then
+    [ ! -L "$folder" ] || no "$folder is a link to a folder that is not there" "$other"
     made=$(mkdir "$folder" 2>&1) || no "$folder cannot be made: ${made##*: }" "$other"
     made=yes
   elif [ ! -r "$folder" ] || [ ! -w "$folder" ] || [ ! -x "$folder" ]; then
@@ -70,10 +72,8 @@ main() {
   trap : INT # Ctrl-C ends docker, and the lines after it run
   # shellcheck disable=SC2086 # no word at all without a terminal
   docker run --rm $terminal --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$folder:/run/bigbrotr" -w /run/bigbrotr \
-    "ghcr.io/bigbrotr/bigbrotr:$version" init "$@" < $input
+    -e BIGBROTR_FOLDER="$folder" "ghcr.io/bigbrotr/bigbrotr:$version" init "$@" < $input
   code=$?
-  [ ! -f "$folder/compose.yaml" ] ||
-    printf "first, go into the folder:\n  cd '%s'\n" "$(printf '%s\n' "$folder" | sed "s/'/'\\\\''/g")" >&2
   [ -z "$made" ] || rmdir "$folder" 2> /dev/null # it is empty when init wrote nothing
   exit $code
 }

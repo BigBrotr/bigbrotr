@@ -24,6 +24,7 @@ at=${0%/*}/..
 echo "$1 $2" >> "$at/calls"
 case "$1 $2" in
   'context inspect') echo "${T_HOST-unix:///var/run/docker.sock}" ;;
+  '--version ') echo "${T_IS-Docker version 29.10.1, build 1}" ;;
   'info --format')
     if [ "$T_SAYS" ]; then echo ' []'; echo "$T_SAYS" >&2; exit "${T_CODE-1}"; fi
     echo "${T_SERVER-29.10.1} ${T_SECURITY-[name=seccomp,profile=builtin name=cgroupns]}" ;;
@@ -72,7 +73,7 @@ impl Host {
         }
         // All that the script runs beside docker. The docker of this machine is in the same folder of the system.
         for tool in [
-            "date", "find", "head", "id", "mkdir", "rmdir", "sed", "sort", "tail", "uname",
+            "date", "find", "head", "id", "mkdir", "rmdir", "sort", "tail", "uname",
         ] {
             symlink(
                 Path::new("/usr/bin").join(tool),
@@ -208,16 +209,32 @@ fn said(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// A `docker run` that a page of the guide shows, from `docker run` to the end of its block, by what it holds.
+/// The long line that a page shows, from the folder that it makes to its last word, by what it holds.
 fn long_line(page: &str, holds: &str) -> String {
     let text = read(page);
     let block = text
         .split("```")
         .find(|b| b.contains("docker run") && b.contains(holds))
         .unwrap_or_else(|| panic!("{page}: no block with {holds}"));
-    let from = block.find("docker run").unwrap();
-    let line = block[from..].split("\ndocker compose").next().unwrap();
+    let from = block.find("mkdir ").unwrap();
+    let after = ["\n\n", "\ndocker compose"];
+    let line = after
+        .iter()
+        .fold(&block[from..], |line, end| line.split(end).next().unwrap());
     line.trim_end().to_owned()
+}
+
+/// The words of the long line, typed in `HERE/bigbrotr`, as the script gives them for the folder `name`.
+fn with_folder(long: &[String], name: &str) -> Vec<String> {
+    let image = |w: &str| w.starts_with("ghcr.io/");
+    let mut out = Vec::new();
+    for word in long {
+        if image(word) {
+            out.extend(["-e".to_owned(), format!("BIGBROTR_FOLDER=HERE/{name}")]);
+        }
+        out.push(word.replace("HERE/bigbrotr:", &format!("HERE/{name}:")));
+    }
+    out
 }
 
 /// Property: for each host and each folder that does not fit the script prints one sentence and the way to repair it on
@@ -228,26 +245,25 @@ fn long_line(page: &str, holds: &str) -> String {
 fn each_refusal_names_its_repair() {
     type Case<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str], &'a str, &'a str);
     let host = Host::new();
+    let refused_in = |here: &Path, shell: Shell, (env, args, says, way): Case| {
+        let before = held(here);
+        let out = host.line(shell, here, env, args);
+        let says = says.replace("HERE", here.to_str().unwrap());
+        let want = format!("error: {says}\nways forward:\n  {way}\nnothing was written\n");
+        assert_eq!(said(&out.stderr), want, "{shell:?} {env:?} {args:?}");
+        assert_eq!(
+            (out.status.code(), said(&out.stdout)),
+            (Some(1), String::new())
+        );
+        assert_eq!(held(here), before, "{shell:?} {env:?} {args:?}");
+        assert_eq!(host.ran(here), None, "{shell:?} {env:?} {args:?}");
+    };
     let refused = |cases: &[Case], prepare: &dyn Fn(&Path)| {
         for shell in SHELLS {
-            for (env, args, says, way) in cases {
+            for case in cases {
                 let here = host.here();
                 prepare(&here);
-                let before = held(&here);
-                let out = host.line(shell, &here, env, args);
-                let of = |text: &str| text.replace("HERE", here.to_str().unwrap());
-                let want = format!(
-                    "error: {}\nways forward:\n  {}\nnothing was written\n",
-                    of(says),
-                    of(way)
-                );
-                assert_eq!(said(&out.stderr), want, "{shell:?} {env:?} {args:?}");
-                assert_eq!(
-                    (out.status.code(), said(&out.stdout)),
-                    (Some(1), String::new())
-                );
-                assert_eq!(held(&here), before, "{shell:?} {env:?} {args:?}");
-                assert_eq!(host.ran(&here), None, "{shell:?} {env:?} {args:?}");
+                refused_in(&here, shell, *case);
             }
         }
     };
@@ -273,6 +289,7 @@ fn each_refusal_names_its_repair() {
     let rights =
         "sudo usermod -aG docker \"$USER\"   # then log in again; it gives you the rights of root";
     let stopped = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
+    let podman = "Error: template: info:1:2: executing \"info\" at <.ServerVersion>: can't evaluate field ServerVersion in type system.infoReport";
     let no_answer = format!("Docker does not answer: {stopped}");
     let maps = "init cannot write your files in a rootless Docker, or in one with userns-remap";
     let ordinary = format!("an ordinary Docker: {PAGE}");
@@ -319,6 +336,17 @@ fn each_refusal_names_its_repair() {
                 yes,
                 maps,
                 &ordinary,
+            ),
+            // What podman 6.2.1 says under the name `docker` (the package podman-docker).
+            (
+                &[
+                    ("T_IS", "podman version 6.2.1"),
+                    ("T_HOST", ""),
+                    ("T_SAYS", podman),
+                ],
+                yes,
+                "docker is podman on this host, and BigBrotr needs Docker",
+                &packages,
             ),
             (
                 &[("T_COMPOSE", "")],
@@ -387,6 +415,18 @@ fn each_refusal_names_its_repair() {
 
     // The folder.
     let other = format!("another folder: {LINE} -s -- FOLDER");
+    let folders = |here: &Path| {
+        for name in ["full", "hidden", "locked"] {
+            fs::create_dir(here.join(name)).unwrap();
+        }
+        fs::write(here.join("file"), "mine").unwrap();
+        fs::write(here.join("full/file"), "mine").unwrap();
+        fs::write(here.join("hidden/.file"), "mine").unwrap();
+        symlink("full", here.join("to-full")).unwrap();
+        symlink("nothing", here.join("to-nothing")).unwrap();
+        let read_only = fs::Permissions::from_mode(0o555);
+        fs::set_permissions(here.join("locked"), read_only).unwrap();
+    };
     refused(
         &[
             (&[], &["full", "--yes"], "HERE/full is not empty", &other),
@@ -405,26 +445,8 @@ fn each_refusal_names_its_repair() {
             (&[], &[".", "--yes"], "HERE/. is not empty", &other),
             (
                 &[],
-                &["file", "--yes"],
-                "HERE/file cannot be made: File exists",
-                &other,
-            ),
-            (
-                &[],
                 &["to-nothing", "--yes"],
-                "HERE/to-nothing cannot be made: File exists",
-                &other,
-            ),
-            (
-                &[],
-                &["none/below", "--yes"],
-                "HERE/none/below cannot be made: No such file or directory",
-                &other,
-            ),
-            (
-                &[],
-                &["locked/new", "--yes"],
-                "HERE/locked/new cannot be made: Permission denied",
+                "HERE/to-nothing is a link to a folder that is not there",
                 &other,
             ),
             (
@@ -440,36 +462,39 @@ fn each_refusal_names_its_repair() {
                 &other,
             ),
         ],
-        &|here| {
-            for name in ["full", "hidden", "locked"] {
-                fs::create_dir(here.join(name)).unwrap();
-            }
-            fs::write(here.join("file"), "mine").unwrap();
-            fs::write(here.join("full/file"), "mine").unwrap();
-            fs::write(here.join("hidden/.file"), "mine").unwrap();
-            symlink("full", here.join("to-full")).unwrap();
-            symlink("nothing", here.join("to-nothing")).unwrap();
-            let read_only = fs::Permissions::from_mode(0o555);
-            fs::set_permissions(here.join("locked"), read_only).unwrap();
-        },
+        &folders,
     );
-    let here = host.here();
-    let out = host.line(Shell::Busybox, &here, &[], &["/full/new", "--yes"]);
-    let want = "error: /full/new cannot be made: No space left on device\n";
-    assert!(said(&out.stderr).starts_with(want), "{out:?}");
-    assert_eq!((out.status.code(), host.ran(&here)), (Some(1), None));
+
+    // The reason is that of `mkdir`, and each build of it has words of its own.
+    for shell in SHELLS {
+        for name in ["file", "none/below", "locked/new", "/full/new"] {
+            // Only the container has the full disk.
+            if name.starts_with('/') && shell != Shell::Busybox {
+                continue;
+            }
+            let here = host.here();
+            folders(&here);
+            let env = [("LC_ALL", "C")];
+            let own = host.shell(shell, &here, &env, "mkdir \"$1\"", &[name]);
+            let own = said(&own.stderr);
+            let reason = own.trim_end().rsplit(": ").next().unwrap();
+            assert!(!reason.is_empty(), "{shell:?} {name}");
+            let folder = here.join(name);
+            let says = format!("{} cannot be made: {reason}", folder.display());
+            refused_in(&here, shell, (&[], &[name, "--yes"], &says, &other));
+        }
+    }
 }
 
 /// Property: on a host that fits, the script gives Docker the words of the long line of the guide, for each name of a
-/// folder, and it has the terminal as input when there is one; the last line that it prints goes into that folder. Source
-/// of truth: the long lines of docs/guide, typed in the same shell with the same `docker`.
+/// folder, and the whole path of that folder for the first command of `next:`; it has the terminal as input when there is
+/// one. Source of truth: the long lines of docs/guide, typed in the same shell with the same `docker`.
 #[test]
 fn it_runs_the_long_line() {
     let host = Host::new();
     let typed = |shell: Shell, line: &str| {
         let here = host.here();
-        let line = format!("mkdir bigbrotr && cd bigbrotr && {line}");
-        text(&host.shell(shell, &here, &[], &line, &[]), "the long line");
+        text(&host.shell(shell, &here, &[], line, &[]), "the long line");
         host.ran(&here).unwrap()
     };
     let flags = ["--yes", "--relays", "seeds:20", "--since", "7d"];
@@ -493,23 +518,8 @@ fn it_runs_the_long_line() {
             let args: Vec<&str> = given.as_deref().into_iter().chain(flags).collect();
             let out = host.line(shell, &here, &[], &args);
             assert_eq!((out.status.code(), &out.stdout[..]), (Some(0), &[][..]));
-            // The last line, typed in another folder, goes into the new one.
-            let shown = said(&out.stderr);
-            let cd = shown
-                .strip_prefix("first, go into the folder:\n  ")
-                .expect(&shown);
-            let there = Command::new("/bin/sh")
-                .args(["-c", &format!("{cd} [ -f compose.yaml ] && pwd -P")])
-                .output();
-            let folder = here.join(name).canonicalize().unwrap();
-            assert_eq!(
-                text(&there.unwrap(), cd).trim_end(),
-                folder.to_str().unwrap()
-            );
-            let want: Vec<String> = want
-                .iter()
-                .map(|w| w.replace("HERE/bigbrotr:", &format!("HERE/{name}:")))
-                .collect();
+            assert_eq!(said(&out.stderr), "");
+            let want = with_folder(&want, name);
             assert_eq!(host.ran(&here).unwrap(), want, "{shell:?} {name}");
             assert!(here.join(name).join("compose.yaml").is_file());
         }
@@ -532,6 +542,20 @@ fn it_runs_the_long_line() {
             let image = format!("ghcr.io/bigbrotr/bigbrotr:{image}");
             assert!(host.ran(&here).unwrap().contains(&image), "{env:?}");
         }
+    }
+
+    // Where the folder is there already, the long line of each page makes no installation in the folder above it.
+    for page in [
+        "README.md",
+        "docs/guide/landing.md",
+        "docs/guide/try.md",
+        "docs/guide/install.md",
+    ] {
+        let here = host.here();
+        fs::create_dir(here.join("bigbrotr")).unwrap();
+        let out = host.shell(Shell::Dash, &here, &[], &long_line(page, "docker run"), &[]);
+        assert_ne!(out.status.code(), Some(0), "{page}");
+        assert_eq!(host.ran(&here), None, "{page}");
     }
 
     // A terminal: what a person types reaches `init`, and not the rest of the script.
@@ -558,7 +582,7 @@ fn it_runs_the_long_line() {
     std::io::Write::write_all(&mut keys, b"what was typed\n").unwrap();
     drop(keys);
     text(&terminal.wait_with_output().unwrap(), "on a terminal");
-    assert_eq!(host.ran(&here).unwrap(), want);
+    assert_eq!(host.ran(&here).unwrap(), with_folder(&want, "bigbrotr"));
     let answer = fs::read_to_string(here.join("bigbrotr/answer")).unwrap();
     assert_eq!(answer, "what was typed\n");
 }
@@ -587,7 +611,6 @@ fn it_leaves_no_empty_folder() {
                 let what = format!("{shell:?} {init} {own}: {}", said(&out.stderr));
                 assert_eq!(out.status.code(), Some(code), "{what}");
                 assert_eq!(folder.is_dir(), stays || own, "{what}");
-                assert!(!said(&out.stderr).contains("cd "), "{what}");
             }
         }
     }
