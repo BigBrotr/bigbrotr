@@ -292,7 +292,7 @@ fn each_refusal_names_its_repair() {
     let podman = "Error: template: info:1:2: executing \"info\" at <.ServerVersion>: can't evaluate field ServerVersion in type system.infoReport";
     let no_answer = format!("Docker does not answer: {stopped}");
     let gone = "failed to connect to the docker API at unix:///gone.sock; check if the path is correct and if the daemon is running: dial unix /gone.sock: connect: no such file or directory";
-    let lost = "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open /home/me/.docker/contexts/meta/ca37/meta.json: no such file or directory";
+    let lost = "Failed to initialize: unable to resolve docker endpoint: context \"nope\": context not found: open .docker/contexts/meta/ca37/meta.json: no such file or directory";
     let (no_socket, no_context) = (
         format!("Docker does not answer: {gone}"),
         format!("Docker does not answer: {lost}"),
