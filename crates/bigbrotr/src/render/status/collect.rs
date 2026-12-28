@@ -592,23 +592,20 @@ fn details(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     memory(s, doc, style);
 }
 
-/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words. `sockets`
-/// and `hosts` are no stage at its limit but the pace of the relays (docs/spec/flow.md#status, step 3), and `none` is
-/// nothing left to ask: no bottleneck is named there.
+/// The stage that limits now. History at `bandwidth` is a limit that the person set: it has its own words. `sockets`,
+/// `hosts` and `none` are no stage at its limit (docs/spec/flow.md#status, steps 3 and 4). What holds history then can
+/// still be of this host, so the first sentence alone says it.
 fn bottleneck(doc: &CollectDoc) -> String {
-    let Some(c) = &doc.collect else {
-        return "bottleneck now: not known, collect has no state".to_owned();
+    let Some(c) = doc.collect.as_ref().filter(|c| runs(c.state)) else {
+        return "bottleneck now: not known, collect does not run".to_owned();
     };
     let ours = c.bottleneck == "bandwidth" || c.history.held_by.as_deref() == Some("bandwidth");
     let bandwidth = doc.limits.bandwidth_bytes_per_s.filter(|_| ours);
     if let Some(b) = bandwidth {
         return format!("bottleneck now: history bandwidth ({}/s)", size::text(b));
     }
-    let relays = "no bottleneck now: no stage is at its limit, the relays set the speed of history";
     match c.bottleneck.as_str() {
-        "none" => "no bottleneck now: no stage is at its limit, and no history is left".to_owned(),
-        "sockets" => relays.to_owned(),
-        "hosts" => format!("{relays} (most wait for the pace of their host)"),
+        "none" | "sockets" | "hosts" => "no bottleneck now: no stage is at its limit".to_owned(),
         stage => format!("bottleneck now: {}", inert_line(stage)),
     }
 }

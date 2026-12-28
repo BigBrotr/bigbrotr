@@ -56,10 +56,11 @@ impl Plan {
         match self {
             Plan::IdIndex => "the events with these ids",
             Plan::Address => "the events at these addresses",
-            Plan::EventsKey => "the events of these kinds",
+            Plan::EventsKey => "the events of these authors and kinds",
             Plan::ByAuthor => "the events of these authors",
             Plan::Tags => "the events with these tags",
-            Plan::ByTime => "all events of this time",
+            // for the kinds of the filter alone, where it has some
+            Plan::ByTime => "the events in the order of their date",
             Plan::Arrival => "the events in the order of their arrival",
             Plan::RelaySightings => "what this relay gave",
             Plan::Search => "the events with these words",
@@ -302,6 +303,29 @@ mod tests {
             let json = format!("{{{}}}", fields.join(", "));
             assert_eq!(fixed(&filter(&json)), plan, "{json}");
         }
+    }
+
+    // Property: the words of a refusal are true of every filter that takes the path: `by_time` is read for the kinds of the
+    // filter alone where it has some, so its words never say all events; the key of `events` is read for the authors too.
+    // Source of truth: the first two rows of the feeds in the table of docs/spec/api.md#read-paths, read by hand.
+    #[test]
+    fn words_of_what_is_read() {
+        let of = |fields: &[&str]| {
+            paths(&filter(&format!("{{{}}}", fields.join(", "))))[0]
+                .main
+                .plan()
+                .reads()
+        };
+        let kinds = r#""kinds": [1]"#;
+        for fields in [&[kinds][..], &[]] {
+            assert_eq!(
+                of(fields),
+                "the events in the order of their date",
+                "{fields:?}"
+            );
+        }
+        assert_eq!(of(&[A, kinds]), "the events of these authors and kinds");
+        assert_eq!(of(&[A]), "the events of these authors");
     }
 
     // Property: each filter has the paths of its fields, the conditions that a path leaves open included. Source of

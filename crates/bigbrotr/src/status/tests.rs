@@ -539,14 +539,12 @@ fn work_left_from_the_document() {
 #[test]
 fn bottleneck_reads_collects_credit_only() {
     let d = derived();
-    let none = "no bottleneck now: no stage is at its limit, and no history is left.\n";
-    let relays =
-        "no bottleneck now: no stage is at its limit, the relays set the speed of history.\n";
+    let gone = "bottleneck now: not known, collect does not run.\n";
     let ours = "bottleneck now: permits.\n";
     for (age_ms, work_left, want, says) in [
-        (31_000, false, "none", none),
-        (30_001, false, "none", none),
-        (31_000, true, "sockets", relays),
+        (31_000, false, "none", gone),
+        (30_001, false, "none", gone),
+        (31_000, true, "sockets", gone),
         (30_000, false, "permits", ours),
         (1_000, false, "permits", ours),
     ] {

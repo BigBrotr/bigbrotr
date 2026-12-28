@@ -18,7 +18,7 @@ use super::super::census::{self, tests::example as census_doc};
 use super::super::examples::{cli_status, golden};
 use super::super::mark::Mark;
 use super::super::screen::{WIDTH, width};
-use super::super::screens::{PIPE, Reference, TTY};
+use super::super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::*;
 use crate::alerts::{Part, RULES, rule as rule_of};
 use crate::cli::Style;
@@ -992,6 +992,7 @@ fn a_part_tells_its_alerts() {
         "EngineDown",
         "InsertRejected",
         "PostgresRestarts",
+        "RoleDown",
     ];
     check(Part::Collect, &of_collect, &|alerts| {
         let verdict = other.clone();
@@ -1059,11 +1060,85 @@ fn tables_of_the_disk() {
     let last = "\ntable\tt1\t1\t10\t10.0 B\ntable\tt0\t0\t0\t\u{2014}\n";
     assert!(text.contains(last), "{text}");
     let mut fills = filling_disk();
-    fills.days_to_history_guard = None;
-    let text = disk(&fills, &PIPE);
-    assert!(
-        text.contains("answer\tThe disk fills up. Make room: "),
-        "{text}"
+    for (days, says) in [
+        (None, "The disk fills up. Make room: "),
+        (
+            Some(0),
+            "The disk fills up: at this growth history stops within a day. ",
+        ),
+    ] {
+        fills.days_to_history_guard = days;
+        let text = disk(&fills, &PIPE);
+        assert!(text.contains(&format!("answer\t{says}")), "{text}");
+    }
+}
+
+// Property: a rule that judges every role is told by `status collect` only when its value names collect: one that starts
+// again and again, whose numbers are calm between two starts, and one that waits for ClickHouse, not a census that does.
+// Source of truth: docs/spec/flow.md#alerts, the values of `RoleDown` and `ClickHouseBusy` by hand.
+#[test]
+fn a_part_tells_the_alert_of_its_role() {
+    let told = |rule: &str, value: &str| {
+        let mut doc: StatusDoc = golden("status");
+        doc.alerts = Some(vec![Alert {
+            name: rule.to_owned(),
+            severity: AlertSeverity::Critical,
+            since_ms: doc.as_of_ms - 60_000,
+            value: value.to_owned(),
+            fix: Vec::new(),
+            doc: String::new(),
+        }]);
+        Fires::of(&doc, Part::Collect).len()
+    };
+    for (rule, value, is_told) in [
+        ("RoleDown", "collect restarted 5 times in 10 min", 1),
+        ("RoleDown", "census restarted 5 times in 10 min", 0),
+        ("RoleDown", "collect status row 47 s old", 0),
+        (
+            "ClickHouseBusy",
+            "census waits 6 min, collect waits 2 min: clickhouse runs 40 of 40 statements (default 35)",
+            1,
+        ),
+        (
+            "ClickHouseBusy",
+            "census waits 2 min: clickhouse runs 40 of 40 statements (collect 35)",
+            0,
+        ),
+        ("CommitSlow", "a commit gets up to 22.5 s, 5 s is usual", 1),
+    ] {
+        assert_eq!(told(rule, value), is_told, "{rule}: {value}");
+    }
+}
+
+// Property: where no stage is at its limit the last line of `status collect -v` names none, and says of history nothing
+// that the first sentence does not: whatever holds it, a place of the pool of this host too. Of a collect that does not
+// run nothing is known. Source of truth: docs/spec/flow.md#status, steps 3 and 4, and #history-limit.
+#[test]
+fn the_last_line_says_no_more_than_the_rule() {
+    let last = |doc: &CollectDoc| collect(doc, &DETAIL).lines().last().unwrap().to_owned();
+    let calm = "no bottleneck now: no stage is at its limit.";
+    // the first hour: most relays wait for a place
+    let mut p = part(NOW);
+    p["history"]["waits"]["sockets"] = json!(1_490);
+    let v = build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW).unwrap();
+    let doc = v.collect_part().unwrap();
+    let c = doc.collect.as_ref().unwrap();
+    assert_eq!(
+        (&*c.bottleneck, c.history.held_by.as_deref()),
+        ("sockets", Some("sockets"))
+    );
+    assert_eq!(last(&doc), calm);
+
+    let mut doc = stages();
+    doc.limits.bandwidth_bytes_per_s = None;
+    for word in ["none", "sockets", "hosts"] {
+        doc.collect.as_mut().unwrap().bottleneck = word.to_owned();
+        assert_eq!(last(&doc), calm);
+    }
+    doc.collect.as_mut().unwrap().state = RoleState::Stopped;
+    assert_eq!(
+        last(&doc),
+        "bottleneck now: not known, collect does not run."
     );
 }
 

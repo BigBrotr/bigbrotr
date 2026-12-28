@@ -5,6 +5,7 @@ use bigbrotr_core::doc::{
     Alert, CollectStatus, Lag, Memory, StatusDoc, Verdict, every_key_required,
 };
 use bigbrotr_query::ReadError;
+use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
 use bigbrotr_query::status::stages::{
     CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
 };
@@ -70,7 +71,15 @@ impl Fires {
     /// Those of `doc` that `part` tells, in the order of the verdict.
     pub(crate) fn of(doc: &StatusDoc, part: Part) -> Vec<Fires> {
         let firing = doc.alerts.iter().chain(&doc.warnings).flatten();
-        let tells = |a: &&Alert| alerts::rule(&a.name).is_some_and(|r| r.tells.contains(&part));
+        // Two rules judge every role, and their value names those that it is of.
+        let of_roles = [(CLICKHOUSE_BUSY, " waits "), (ROLE_DOWN, RESTARTED)];
+        let is_of_collect = |a: &Alert| {
+            let word = of_roles.iter().find(|(rule, _)| *rule == a.name);
+            word.is_none_or(|(_, word)| a.value.contains(&format!("{COLLECT}{word}")))
+        };
+        let tells = |a: &&Alert| {
+            alerts::rule(&a.name).is_some_and(|r| r.tells.contains(&part)) && is_of_collect(a)
+        };
         let fires = |a: &Alert| Fires {
             name: a.name.clone(),
             value: a.value.clone(),
