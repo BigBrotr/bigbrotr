@@ -351,3 +351,45 @@ async fn refused_filters() {
         );
     }
 }
+
+// Property: a `COUNT` by a tag that stored events of a kind can have lost is `approximate` where it finds some, as the
+// number can be too low, and a `CLOSED` with the kind where it finds none, never 0; so are several filters together. A
+// kind that keeps its tags has its number. Source of truth: NIP-45 (`approximate`, and `CLOSED` for a refusal), the
+// levels and the bodies of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_by_a_lost_tag() {
+    let db = world().await;
+    let rules = [(Selector::Kind(Kind(7)), Level::Meta)];
+    let kinds = KindPolicy::new(&rules, Level::Full).unwrap();
+    let store = async || db.store_as(&db.reader().await).await;
+    let operator = common::query_storing(&db, store().await, kinds.clone()).await;
+    let visitor = common::query_storing(&db, store().await, kinds).await;
+    let installation = Box::pin(common::installation(&db.postgres_url())).await;
+    let app = App::public(common::access(), operator, visitor, installation);
+    let addr = start(std::sync::Arc::new(app.limited(common::HOUR))).await;
+    let mut client = Client::open(addr).await;
+    let of = |kinds: &[u16], tag: &str| json!({ "kinds": kinds, "#t": [tag] });
+    let notes = client.req(&whole(&[of(&[1], "nostr")])).await.0.len();
+    // with the reactions that came before the kind went down to `meta`
+    let both = client.req(&whole(&[of(&[1, 7], "nostr")])).await.0.len();
+    assert!(notes > 0 && both > notes);
+    let why = "unsupported: stored events of kind 7 can be without their tags, so a filter by a tag can miss them";
+    let closed = json!(["CLOSED", "s", why]);
+    let number = |count: Value| json!(["COUNT", "s", count]);
+    for (filters, want) in [
+        (vec![of(&[1], "nostr")], number(json!({ "count": notes }))),
+        (vec![of(&[1], "none")], number(json!({ "count": 0 }))),
+        (
+            vec![of(&[1, 7], "nostr")],
+            number(json!({ "count": both, "approximate": true })),
+        ),
+        (vec![of(&[1, 7], "none")], closed.clone()),
+        (
+            vec![of(&[1], "nostr"), of(&[1, 7], "none")],
+            number(json!({ "count": notes, "approximate": true })),
+        ),
+        (vec![of(&[1], "none"), of(&[1, 7], "none")], closed),
+    ] {
+        assert_eq!(client.count(&filters).await, want, "{filters:?}");
+    }
+}

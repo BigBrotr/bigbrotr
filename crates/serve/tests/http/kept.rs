@@ -1,6 +1,6 @@
 //! The answers that serve gives a second time (docs/spec/api.md#kept), over a socket.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -172,6 +172,32 @@ async fn a_new_state_is_read() {
     assert_eq!(checks().await, 200);
 }
 
+// Property (`http::the_answers_stay_without_the_turns`): while PostgreSQL does not give the turns of the headlines, an
+// answer that needs none of them stands as before, and goes with a new state of the tables. Source of truth: the rows
+// written here, and docs/spec/api.md#kept.
+#[tokio::test]
+async fn the_answers_stay_without_the_turns() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    let gone = "ALTER TABLE job RENAME TO job_gone";
+    db.postgres().batch_execute(gone).await.unwrap();
+    assert_eq!(answer(addr, "/v1/stats/summary").await.status, 503);
+    let target = "/v1/stats/events?month=2026-11&kinds=1&period=month";
+    let events = async || document(addr, target).await["items"][0]["events"].clone();
+    assert_eq!(events().await, json!(10));
+    run(format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES (20786, 1, {D}, 7, 70, 0)"
+    ))
+    .await;
+    assert_eq!(events().await, json!(10));
+    run("INSERT INTO derived_state SELECT * REPLACE (updated + 1 AS updated) FROM derived_state FINAL \
+         WHERE tbl = 'kind_day'"
+        .to_owned())
+    .await;
+    assert_eq!(events().await, json!(17));
+}
+
 // Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of a person, from memory after its
 // removal, though no state of a table changes with it; an author whom a `prune --author` takes is in no answer from the
 // start of the action on, not among the authors and not in their number. Source of truth: the event 1 and the author of
@@ -215,20 +241,25 @@ async fn a_removed_event_is_gone() {
     assert_eq!(receivers().await, 0);
 }
 
-// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the
-// headline log goes with these rows, also with a second headline of the same day, as each is written when its own tables
-// are done. Source of truth: docs/spec/statistics.md#headline-log, the rows written here.
+// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the turn of a
+// headline goes with that turn: with its first row of the day, with a second one, and with a turn that gave no row,
+// after which the name is missing no more. Source of truth: docs/spec/statistics.md#headline-log, the rows and the
+// marks written here.
 #[tokio::test]
 async fn a_new_headline_is_read() {
     let db = world().await;
     let addr = keeping(&db).await;
     let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
-    let last_day = async || document(addr, "/v1/stats/summary").await["complete_to"].clone();
-    run(format!(
-        "INSERT INTO derived_state SELECT * REPLACE ({D} + 1 AS done_ins, updated + 1 AS updated) FROM derived_state FINAL"
-    ))
-    .await;
-    assert_eq!(last_day().await, json!("2026-12-09"));
+    let summary = async || document(addr, "/v1/stats/summary").await;
+    // the job marks a name after its rows
+    let turn = async |written: &[&str]| {
+        let mark = json!({ "day": D + 1, "written": written });
+        let sql = format!(
+            "DELETE FROM job WHERE name = 'headline'; INSERT INTO job (name, state, checkpoint) \
+             VALUES ('headline', 'running', '{mark}')"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+    };
     let headline = async |name: &str| {
         run(format!(
             "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
@@ -236,21 +267,26 @@ async fn a_new_headline_is_read() {
         ))
         .await;
     };
+    run(format!(
+        "INSERT INTO derived_state SELECT * REPLACE ({D} + 1 AS done_ins, updated + 1 AS updated) FROM derived_state FINAL"
+    ))
+    .await;
+    assert_eq!(summary().await["complete_to"], json!("2026-12-09"));
     headline("events_day").await;
-    assert_eq!(last_day().await, json!("2026-12-10"));
-    let shown = async || {
-        let doc = document(addr, "/v1/stats/summary").await;
-        let items = doc["items"].as_array().unwrap().iter();
-        let names: BTreeSet<String> = items
-            .filter(|item| item["last"]["as_of"] == "2026-12-10")
-            .map(|item| item["name"].as_str().unwrap().to_owned())
-            .collect();
-        names
-    };
-    assert_eq!(shown().await, BTreeSet::from(["events_day".to_owned()]));
+    turn(&["events_day"]).await;
+    let first = summary().await;
+    assert_eq!(first["complete_to"], json!("2026-12-10"));
+    assert_eq!(first["missing"]["authors_day"], json!("not_yet"));
     headline("authors_day").await;
-    let both = ["authors_day", "events_day"].map(ToOwned::to_owned);
-    assert_eq!(shown().await, BTreeSet::from(both));
+    turn(&["events_day", "authors_day"]).await;
+    let second = summary().await;
+    assert_eq!(second["missing"]["authors_day"], Value::Null);
+    assert_eq!(second["missing"]["authors_note_month"], json!("not_yet"));
+    turn(&["events_day", "authors_day", "authors_note_month"]).await;
+    assert_eq!(
+        summary().await["missing"]["authors_note_month"],
+        Value::Null
+    );
 }
 
 // Property: counts of several filters that are asked at one time are each the length of the list of its own filter, also
