@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::Part;
-use bigbrotr_query::stats::{self, RelayCensusAsk};
+use bigbrotr_query::stats::{self, Range, RelayCensusAsk, Since, When};
 
 use super::author_volume::rest_of;
 use super::over_time::{Line, MOST_DAYS, OverTime};
@@ -25,6 +25,8 @@ use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::all;
 use crate::web::html::Html;
+use crate::web::person::Person;
+use crate::web::relay_cells::cut;
 use crate::web::state;
 
 /// The values that have a line: as many as one drawing has room for (docs/spec/web.md#charts).
@@ -87,7 +89,13 @@ impl Asks for Census {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
         let days = stats::relay_census(q, &self.ask, paging, budget).await?;
-        let Some((day, range)) = self.last_day(&days) else {
+        let last = if self.goes_on(&days) {
+            self.last_counted(visit, &days).await?
+        } else {
+            None
+        };
+        let last = last.or_else(|| of_one(&items(&days).last()?.day));
+        let Some((day, range)) = last else {
             return Ok(Read { days, last: None });
         };
         let ask = RelayCensusAsk {
@@ -186,7 +194,7 @@ impl Asks for Census {
             question.next = next;
             question.what = Some("list of every day");
         }
-        if self.ask.by != CensusFact::All && question.answer.is_some() {
+        if self.ask.by != CensusFact::All && self.values(read).next().is_some() {
             let lines = [
                 (!is_drawn).then_some(
                     "These are too many values for a chart: the table has those of the last day.",
@@ -235,10 +243,20 @@ fn name(by: CensusFact) -> &'static str {
     }
 }
 
-/// The value of an item in the words of the page.
-fn value(item: &RelayCensus) -> &str {
-    let value = item.value.as_deref();
-    value.unwrap_or("keys that one relay each states")
+/// The value of an item that has none: the operators whose key no other relay states.
+const NO_VALUE: &str = "keys that one relay each states";
+
+/// The characters of a value in a line of text or in the key of a chart; the table has it whole.
+const LONGEST: usize = 40;
+
+/// The value of an item of `by` in a line of text: a relay can state a long one, and an operator is a key.
+fn value(by: CensusFact, item: &RelayCensus) -> String {
+    let value = item.value.as_deref().unwrap_or(NO_VALUE);
+    let person = (by == CensusFact::Operator).then(|| Person::of(value, None));
+    match person.flatten() {
+        Some(person) => person.short(),
+        None => cut(&fmt::visible(value), LONGEST),
+    }
 }
 
 fn items(doc: &RelayCensusDoc) -> &[RelayCensus] {
@@ -274,15 +292,30 @@ impl Census {
         }
     }
 
-    /// The last day with a number, and the range of it alone.
-    fn last_day(&self, doc: &RelayCensusDoc) -> Option<(String, stats::Range)> {
-        let last = items(doc).last()?;
-        if !self.goes_on(doc) {
-            return of_one(&last.day);
-        }
-        let (_, to) = self.own.span(&doc.range, Period::Day);
-        let cut = Date::parse_day(&doc.citation.cut.as_of)?.days();
-        of_one(&fmt::day(to.min(cut)))
+    /// The last day of the request on which the census counted, and the range of it alone, where `doc` can end before it:
+    /// from the list of the days with no fact, which has one row for each.
+    async fn last_counted(
+        &self,
+        visit: &Visit,
+        doc: &RelayCensusDoc,
+    ) -> Result<Option<(String, Range)>, ReadError> {
+        let (from, to) = self.own.span(&doc.range, Period::Day);
+        let cut = Date::parse_day(&doc.citation.cut.as_of).map_or(to, Date::days);
+        let to = to.min(cut);
+        let at = |day| When::parse(&fmt::day(day)).ok();
+        let (Some(since), until) = (at(from.max(to - i64::from(MOST_DAYS))), at(to)) else {
+            return Ok(None);
+        };
+        let ask = RelayCensusAsk {
+            range: Range {
+                since: Since::At(since),
+                until,
+            },
+            by: CensusFact::All,
+            ..self.ask.clone()
+        };
+        let days = stats::relay_census(visit.query(), &ask, all(), visit.budget()).await?;
+        Ok(items(&days).last().and_then(|item| of_one(&item.day)))
     }
 
     /// The values of the last day, that of the most relays first.
@@ -326,7 +359,7 @@ impl Census {
                     .iter()
                     .map(|(day, item)| (*day, vec![fmt::count(item.counted)]));
                 Line {
-                    name: fmt::visible(value(last)),
+                    name: value(self.ask.by, last),
                     values: days
                         .iter()
                         .map(|day| (*day, Value::Whole(fmt::float(relays(day)))))
@@ -364,7 +397,18 @@ impl Census {
         if let Some(Err(e)) = &last.values {
             return Some(failed(&format!("The relays of {day}"), e));
         }
-        let first = self.values(read).next()?;
+        // a value has a name, but for the rest of the operators
+        let named = self.values(read).find(|item| item.value.is_some());
+        let Some(first) = named.or_else(|| self.values(read).next()) else {
+            // the days before it have some
+            let words = format!("of the relays has a value on {day}: {}", name(self.ask.by));
+            let none = Answer {
+                value: state::unknown("none"),
+                words: fmt::said(&words),
+                ..Answer::default()
+            };
+            return (!items(&read.days).is_empty()).then(|| none.into());
+        };
         let relays = fmt::things(first.relays, "relay");
         let answer = if self.ask.by == CensusFact::All {
             let (words, beside) = match self.ask.scope {
@@ -379,10 +423,11 @@ impl Census {
             };
             let other = last.other.as_ref().and_then(|doc| doc.as_ref().ok());
             let other = other.and_then(|doc| items(doc).first());
-            let addresses = (
-                fmt::number(first.addresses),
-                format!("{} outside a CDN", fmt::things(first.addresses, "address")),
-            );
+            let addresses = match first.addresses {
+                1 => "address outside a CDN",
+                _ => "addresses outside a CDN",
+            };
+            let addresses = (fmt::number(first.addresses), addresses.to_owned());
             Answer {
                 value: fmt::rounded(first.relays),
                 words: fmt::said(&words),
@@ -406,7 +451,7 @@ impl Census {
                 words: fmt::said(&format!(
                     "{relays} on {day}: {} {}",
                     name(self.ask.by),
-                    fmt::visible(value(first))
+                    value(self.ask.by, first)
                 )),
                 change: None,
                 also: share.into_iter().collect(),
@@ -427,6 +472,7 @@ impl Census {
             Head::Number("Relays at the start"),
         ];
         let last = read.last.as_ref()?;
+        self.values(read).next()?;
         let all = items(&read.days);
         // the first day whole: a day after it is in the document too
         let first = all.first().filter(|first| {
@@ -449,10 +495,11 @@ impl Census {
                 fmt::number(item.addresses_cdn),
             ];
             let cells = cells.into_iter().chain(start(item).map(fmt::number));
-            [Cell::name(value(item), None)]
-                .into_iter()
-                .chain(cells.map(Cell::from))
-                .collect()
+            let value = match item.value.as_deref() {
+                Some(key) if self.ask.by == CensusFact::Operator => Cell::author(context, key),
+                value => Cell::name(value.unwrap_or(NO_VALUE), None),
+            };
+            [value].into_iter().chain(cells.map(Cell::from)).collect()
         };
         let heads = if first.is_some() {
             &HEADS[..]

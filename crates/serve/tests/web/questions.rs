@@ -1212,6 +1212,7 @@ async fn the_largest_address_has_its_budget() {
         "/stats/relay-census?since=2025-11&by=software",
         "/stats/relay-census?by=software",
         "/stats/relay-census?by=version",
+        "/stats/relay-census?since=2026-08&by=tls_issuer&limit=500",
         "/stats/one-group?since=all",
         "/stats/one-group?since=all&by=country",
         "/stats/one-group?since=all&by=software",

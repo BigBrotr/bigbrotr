@@ -434,13 +434,9 @@ impl Alone {
         let (rows, more): (Vec<Vec<Cell>>, _) = match (&of.groups, self.ask.by) {
             (Some(Err(e)), _) => return block(failed(&head, e)),
             (Some(Ok(doc)), Some(by)) => {
-                if let Some(word) = state::word("items", &doc.missing) {
-                    return Some(Block {
-                        id: "groups",
-                        head,
-                        body: Body::Missing(word, None),
-                        is_wide: true,
-                    });
+                // the answer says that the property is not known
+                if doc.items.is_none() {
+                    return None;
                 }
                 let named = counted(doc).map(|item| (group(context, item), item));
                 let is_cut = counted(doc).nth(ROWS).is_some();
@@ -508,6 +504,8 @@ fn group(context: &Context, item: &OneGroup) -> Cell {
     let name = item.name.as_deref().unwrap_or_default();
     if name.contains("://") {
         relay::link(context, name).into()
+    } else if item.by == Common::Operator {
+        Cell::author(context, name)
     } else {
         Cell::name(name, None)
     }
