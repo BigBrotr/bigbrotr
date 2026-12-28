@@ -75,7 +75,7 @@ impl Resolve for Loopback {
 }
 
 /// What an actor told collect about a session: its relay, method, open or final status, and its filter; at its end,
-/// when it ended and its counts by reject reason.
+/// when it ended, the window that it covered and its counts by reject reason.
 #[derive(Debug)]
 struct Saw {
     relay: RelayId,
@@ -83,6 +83,7 @@ struct Saw {
     status: Status,
     filter: String,
     ended_ms: Option<i64>,
+    window: bigbrotr_core::Window,
     rejected: BTreeMap<String, u32>,
 }
 
@@ -235,6 +236,7 @@ async fn guard_closes_subscriptions() {
                     status: Status::Open,
                     filter: o.filter.clone(),
                     ended_ms: None,
+                    window: bigbrotr_core::Window::EMPTY,
                     rejected: BTreeMap::new(),
                 }),
                 Report::SessionEnd(e) => Some(Saw {
@@ -243,6 +245,7 @@ async fn guard_closes_subscriptions() {
                     status: e.status,
                     filter: e.filter.clone(),
                     ended_ms: Some(e.ended_ms),
+                    window: e.window,
                     rejected: e.rejected.clone(),
                 }),
                 _ => None,
@@ -933,6 +936,7 @@ fn tap(
                     status: Status::Open,
                     filter: o.filter.clone(),
                     ended_ms: None,
+                    window: bigbrotr_core::Window::EMPTY,
                     rejected: BTreeMap::new(),
                 }),
                 Report::SessionEnd(e) => Some(Saw {
@@ -941,6 +945,7 @@ fn tap(
                     status: e.status,
                     filter: e.filter.clone(),
                     ended_ms: Some(e.ended_ms),
+                    window: e.window,
                     rejected: e.rejected.clone(),
                 }),
                 _ => None,
