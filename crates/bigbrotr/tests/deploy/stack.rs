@@ -890,7 +890,7 @@ fn secrets_readable_under_compose() {
         let psql = ["postgres", "psql", "-U", "bigbrotr", "-qc", sql];
         text(&release.compose(&[&EXEC[..], &psql].concat()), sql);
         let said = super::reader::one_count_in_each_container(&release);
-        assert!(said.starts_with("38,151 events"), "{said}");
+        assert!(said.starts_with("38151 events"), "{said}");
         assert!(!said.lines().next().unwrap().contains("relay"), "{said}");
     });
     cases.run("a_relay_on_loopback_is_refused", || {
