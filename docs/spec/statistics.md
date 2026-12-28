@@ -1713,20 +1713,20 @@ Questions: q-108 (the change, the revision). Needs: the tables it reads. Not mea
 Release: v0.4; `relays_answered` v0.5
 
 <a id="sighting-count"></a>
-**The one count of sightings.** Each surface that says how many sightings there are prints one number: each event once for each relay that gave or announced it, an alias counted as its relay ([data.md#canonical](data.md#canonical)). With it go the relays that they are on, the first and the last arrival, and the time between them. All of it is of one cut, which the surface prints: "up to 2027-05-17" for the last closed insert day, "so far, at 10:14 UTC" before the first one. One function reads it, `sightings` of `crates/query/src/sightings.rs`; `status`, `GET /v1/status` and its page, the home and `doctor` call it, and none counts anything of its own.
+**The one count of sightings.** Each surface that says how many sightings there are prints one number: each event once for each relay that gave or announced it, an alias counted as its relay ([data.md#canonical](data.md#canonical)). With it go the relays that they are on, the first and the last arrival, and the time between them. All of it is of one cut, which the surface prints: "up to 2027-05-17" for the last closed insert day, "so far, at 10:14 UTC" before the first one. One function reads it, `sightings` of `crates/query/src/sightings.rs`; `status`, `GET /v1/status` and its page, the home and `doctor` call it, and none counts anything of its own. A visitor of a `public` installation gets the number of the operator ([api.md#without-a-token](api.md#without-a-token)).
 
 - **After the first closed day** it is one read of two small tables: the count is the sum of `events_on_relays` of `seen_day` ([#seen-day](#seen-day)), as in the headline `events_on_relays_total`, and the relays and the times are from the one row of each relay of `relay_span` ([#relay-span](#relay-span)). A time is one of this installation, never of an import. A removal of whole months does not lower the count, as no other sum of `seen_day` ([data.md#exact-counts](data.md#exact-counts)).
-- **Before it** the function counts the table `sightings` itself, by the same rules, up to 2 M rows (start value; measured with 2 threads, below the 4 of a reader: 0.6 s, and 1.9 s for 4 M).
+- **Before it** the function counts the table `sightings` itself, by the same rules, up to 2 M rows (start value; measured with 2 threads, below the 4 of a reader: 0.6 s, and 1.9 s for 4 M). A new installation has more after some minutes, 15 M after 90 (measured on the staging), so from there on there is no count (`not_yet`), and `count_at_most` has the number of the rows, from the marks of the parts: no row is read for it, also after a [prune](data.md#prune), whose hidden rows it still counts. It is an upper bound, and each surface says "at most"; a short form of it is rounded up. An event that came again from the same relay by another method is one row more, an alias has its own rows, and rows that wait for a merge count twice: 0.7 % more than the pairs in a sample of 1/32 of that staging. The count, the relays and the times wait for the first closed day.
 
-It has 1 s for all of it (start value). A value that is not there has its word ([api.md#conventions](api.md#conventions), "Missing words"):
+It has 3 s for all of it, and the read of each pair 1 s of them (start values); no other statement of it reads more rows than a request of a visitor may. A value that is not there has its word ([api.md#conventions](api.md#conventions), "Missing words"):
 
 | Word | When |
 |---|---|
-| `not_yet` | no insert day is closed, and the record has more rows than the first read takes; the relays and the times alone, while the step of `seen_day` fails and `relay_span` is a day ahead |
+| `not_yet` | no insert day is closed, and the record has more rows than the first read takes or that read did not end in its time. With an import from a dump that names no relay there is no `count_at_most` either: its rows are on no relay, and only a read of each row leaves them out; the relays and the times alone, while the step of `seen_day` fails and `relay_span` is a day ahead |
 | `not_recorded` | there are events and not one sighting: provenance was always off |
 | `not_read` | ClickHouse did not give it in the time: it is down or slow, or it refused the read |
 
-Tests: `one_count::sightings_are_one_count`, `one_count::first_day_so_far`.
+Tests: `one_count::sightings_are_one_count`, `one_count::first_day_so_far`, `web::a_visitor_misses_no_number`.
 
 <a id="facet-month"></a>
 ### facet_month
