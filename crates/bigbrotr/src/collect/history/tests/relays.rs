@@ -644,7 +644,7 @@ async fn stored_events_sent_again_keep_live_open() {
         watch::channel(()).0,
         Arc::clone(&role.actors),
         shares,
-        u64::MAX,
+        Quota::new(u64::MAX),
     );
     steer.live(Live::NoOtherClosed, now_ms());
     role.until(

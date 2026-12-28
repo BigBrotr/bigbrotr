@@ -1045,7 +1045,8 @@ impl Governed {
             cold_per_relay: wiring.cold_per_relay,
             ..of.split(config::Demand::of(1))
         };
-        Share::new(of, sizes, (pool, ListRoom::of_rest(1 << 30)))
+        let lists = bigbrotr_net::neg::ListRoom::of_rest(1 << 30);
+        Share::new(of, sizes, (pool, lists))
     }
 }
 

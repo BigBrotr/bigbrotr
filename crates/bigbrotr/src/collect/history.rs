@@ -164,7 +164,8 @@ pub(super) type Lookup =
 /// keep the wall clock.
 pub(super) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
-/// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance, and how often it reads and plans, on which clock.
+/// What the runner reads beside the store: the relays of `[collect] relays`, the networks, `since` and provenance, and
+/// how often it reads and plans, on which clock.
 #[derive(Clone)]
 pub(super) struct Setup {
     /// `None`: `"discovered"`, every relay of the registry.

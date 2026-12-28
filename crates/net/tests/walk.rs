@@ -3705,6 +3705,34 @@ async fn grown_page_waits_for_no_room() {
     assert!(limits.iter().all(|l| *l <= 1_250), "{limits:?}");
 }
 
+/// The pool gets smaller between two walks of one relay, as when the registry grows: the next walk asks at most 1/16 of the
+/// pool of now, also from a relay whose page was larger, and a pool that is larger again gives the page back. Source of
+/// truth: docs/spec/collect.md#page and docs/spec/flow.md#sizes-follow; 1/16 of a pool of 16,000 events and of one of 9,600.
+#[tokio::test(start_paused = true)]
+async fn page_follows_the_pool() {
+    let net = replay(config_replay(fixtures::synthetic(3_000), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), None).await;
+    let of = |events: usize| u64::try_from(events * EVENT_BYTES_START).unwrap();
+    let pool = Pool::new(POOL_BYTES, of(16_000), POOL_BYTES);
+    pool.credit().set(of(16_000));
+    let mut run = spawn_in(tap.addr, pool.clone(), limits());
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 3_000,
+    };
+    let mut largest = Vec::new();
+    for (session, events) in [(101, 16_000), (102, 9_600), (103, 16_000)] {
+        pool.resize(POOL_BYTES, of(events));
+        pool.credit().set(of(events));
+        let before = limits_of(&tap).len();
+        run.actor.history(w, Class::Paged, SessionId(session), None);
+        let (_, _, end) = walk_to_end(&mut run, SessionId(session), &[]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        largest.push(limits_of(&tap)[before..].iter().copied().max().unwrap());
+    }
+    assert_eq!(largest, [1_000, 600, 1_000]);
+}
+
 /// A relay that refuses a page above 500 with a `NOTICE` pauses its host once: the walk after the pause asks 500 and no more,
 /// and goes to its end. Source of truth: docs/spec/collect.md#req-walk, rule 4, and #backoff (a `NOTICE` with the word
 /// `limit` is a refusal); the requests on the wire.

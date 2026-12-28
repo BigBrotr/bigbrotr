@@ -14,7 +14,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_store::chain::{Inputs, Item};
+use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::pg::rows::marked_day::Locator;

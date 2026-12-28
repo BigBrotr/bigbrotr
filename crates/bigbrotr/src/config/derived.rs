@@ -785,10 +785,11 @@ mod tests {
         })
     }
 
-    // config::parts_fit_the_share. Property: from 6 to 512 GB, with every layout, count of relays, `bandwidth` and
+    // config::parts_fit_the_share. Property: from 3 to 512 GB, with every layout, count of relays, `bandwidth` and
     // `connections`, what collect may hold at once is at most its share: the memory of its sockets, the pool of the
-    // messages, the working memory, and the parts of the rest with the lists of the running reconciliations. Source of
-    // truth: the rows of docs/spec/flow.md#permits and #neg-lists, added here by hand.
+    // messages, the working memory, and the parts of the rest with the lists of the running reconciliations; the rest
+    // keeps the pool floor, however many relays the registry has. Source of truth: the rows of
+    // docs/spec/flow.md#permits and #neg-lists, added here by hand.
     #[test]
     fn parts_fit_the_share() {
         let bandwidths = [None, Some(100_000), Some(10_000_000), Some(1_000_000_000)];
@@ -798,13 +799,18 @@ mod tests {
             Connections::Fixed(500),
             Connections::Fixed(50_000),
         ];
-        for memory in [6, 7, 8, 12, 16, 24, 32, 64, 128, 256, 512].map(|gb| gb * GB) {
+        for memory in [3, 5, 6, 7, 8, 12, 16, 24, 32, 64, 128, 256, 512].map(|gb| gb * GB) {
             for layout in layouts().filter(|l| l.collects && l.least() <= memory) {
                 let share = Split::of(memory, &layout).collect;
-                for relays in [0, 1, 20, 400, 1_812, 5_000, 50_000] {
+                for relays in [0, 1, 20, 400, 1_812, 5_000, 100_000] {
                     for bandwidth in bandwidths {
                         for connections in connections {
-                            let c = Collect::of(share, relays, bandwidth, connections);
+                            let of = CollectShare {
+                                bytes: share,
+                                bandwidth,
+                                connections,
+                            };
+                            let c = of.split(Demand::of(relays));
                             let neg_lists = c.rest / 8;
                             let of_rest = c.map_bytes
                                 + c.live_bytes
@@ -815,7 +821,7 @@ mod tests {
                             let all =
                                 c.sockets() * SOCKET + MESSAGE_POOL + WORKING_MEMORY + of_rest;
                             assert!(
-                                all <= share,
+                                all <= share && c.rest >= POOL_FLOOR && c.sockets() <= c.most,
                                 "{all} of {share}: {memory} {relays} {bandwidth:?} {connections:?} {layout:?}"
                             );
                         }
@@ -951,41 +957,6 @@ mod tests {
         };
         let c = room_for(300, Connections::Auto).split(some);
         assert_eq!((c.live, c.history_pool), (40, 100));
-    }
-
-    // Property (#2955): whatever the registry has, the sockets, the fixed parts and the queues together stay inside the
-    // share, and the queues keep at least the pool floor; the connections stay inside `connections`. Source of truth:
-    // docs/spec/flow.md#permits, the list of the parts of the share.
-    #[test]
-    fn a_growing_registry_stays_inside_the_share() {
-        for gb in [3, 5, 8, 10, 16, 64] {
-            let bytes = Split::of(gb * GB, &Layout::default()).collect;
-            for bandwidth in [None, Some(5 * MB)] {
-                for most in [None, Some(1), Some(15), Some(60)] {
-                    let connections = most.map_or(Connections::Auto, Connections::Fixed);
-                    let share = CollectShare {
-                        bytes,
-                        bandwidth,
-                        connections,
-                    };
-                    for relays in [0, 1, 20, 723, 1_560, 5_000, 100_000] {
-                        let c = share.split(Demand::of(relays));
-                        let what = format!("{gb} GB, {share:?}, {relays} relays: {c:?}");
-                        let queues = c.map_bytes
-                            + c.live_bytes
-                            + c.history_cap
-                            + c.cold_total
-                            + c.rest / 8
-                            + c.lists;
-                        assert!(queues <= c.rest && c.rest >= POOL_FLOOR, "{what}");
-                        let all = c.sockets() * SOCKET + MESSAGE_POOL + WORKING_MEMORY + c.rest;
-                        assert!(all <= bytes, "{what}");
-                        let most = most.unwrap_or(u64::MAX).min(c.socket_room);
-                        assert!(c.sockets() <= most, "{what}");
-                    }
-                }
-            }
-        }
     }
 
     // Property (#2955): a registry that grows takes no live place back, also where a small `connections` gives the
