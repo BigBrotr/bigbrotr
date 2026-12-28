@@ -159,13 +159,19 @@ async fn newest_of_a_record_that_ended() {
     let last = now() - 365 * 86_400;
     let author = format!("unhex('{A1}')");
     let at = format!("{last} - number * 60");
-    bodies(&db, "e", 300, ["number % 2", &author, &at, "[]"]).await;
+    bodies(
+        &db,
+        "e",
+        300,
+        ["if(number % 2 = 0, 1, 7)", &author, &at, "[]"],
+    )
+    .await;
     rebuild(&db, &ALL).await;
     // the past of the feed alone, older than each event of the pages
     run(
         &db,
         &format!(
-            "INSERT INTO by_time SELECT number % 2, {last} - 86400 - number * 30, \
+            "INSERT INTO by_time SELECT if(number % 2 = 0, 1, 7), {last} - 86400 - number * 30, \
              substring(SHA256(toString(number)), 1, 8), unhex('{}') FROM numbers(3000000)",
             &A1[..8]
         ),
@@ -174,7 +180,7 @@ async fn newest_of_a_record_that_ended() {
     merge(&db, &["by_time"]).await;
     let q = query(&db).await;
     let expected = direct(&db, "1").await;
-    for fields in ["", r#""kinds": [0, 1], "#] {
+    for fields in ["", r#""kinds": [1, 7], "#] {
         let f = filter(&format!(r#"{{{fields}"limit": 100}}"#));
         let (mut got, mut after) = (Vec::new(), None);
         for _ in 0..3 {
