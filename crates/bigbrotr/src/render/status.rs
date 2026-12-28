@@ -21,7 +21,7 @@ use bigbrotr_core::doc::{
     SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState,
 };
 use bigbrotr_core::path::KEEP_MS;
-use bigbrotr_core::service::{Service, only_reads};
+use bigbrotr_core::service::{self, Service, only_reads};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
@@ -370,10 +370,11 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     // A role that waits for `migrate` waits again after a start, and one that starts needs none.
     let waits = doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
     let mends = !waits && doc.verdict.state != VerdictState::Starting;
-    // The verdict starts all the roles that are down with one command.
+    // The verdict starts all the roles that are down with one command, which names none of them when it is every role.
+    let every = doc.verdict.fix.contains(&service::start(&Service::ALL));
     let given = doc.verdict.fix.iter().filter(|f| !only_reads(f));
     let given: Vec<&str> = given.flat_map(|f| f.split_whitespace()).collect();
-    let starts = |role: Service| mends && !given.contains(&role.name());
+    let starts = |role: Service| mends && !every && !given.contains(&role.name());
     match &r.collect {
         None if doc.collects => no_state(s, Service::Collect, starts(Service::Collect)),
         None => {}

@@ -259,7 +259,8 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
-/// The first minutes behind a network that broke at the key; `holds`: it takes no connection beside so many.
+/// The first minutes behind a network that broke at the key; `broken`: it takes no new connection now, `holds`: beside so
+/// many.
 fn on_a_slow_network(broken: Option<Broken>, holds: Option<u32>) -> StatusDoc {
     let mut doc = first_start();
     let now = doc.as_of_ms;
@@ -390,7 +391,7 @@ fn behind() -> CollectDoc {
     doc
 }
 
-/// The network takes two connections a second; with `holds`, no more than these at one time.
+/// The network takes two connections a second, or with `broken` none now; with `holds`, no more than these at one time.
 fn slow_network(broken: Option<Broken>, holds: Option<u32>) -> CollectDoc {
     let mut doc = stages();
     doc.network = on_a_slow_network(broken, holds)
