@@ -432,7 +432,7 @@ pub(super) fn a_prune_runs() -> StatusDoc {
 #[test]
 fn what_ends_a_stopped_prune() {
     let mut doc = a_prune_runs();
-    let line = "if it stopped, maintain ends it in the next minutes";
+    let line = "if it stopped, maintain ends it in minutes when nothing holds it up";
     assert!(status(&doc, &PIPE).contains(line));
     for state in [RoleState::Stopped, RoleState::Stale] {
         doc.roles.maintain.as_mut().unwrap().state = state;

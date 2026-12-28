@@ -933,7 +933,7 @@ fn open_prune(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let left = "an answer can still hold what it removes".to_owned();
     let maintain = doc.roles.maintain.as_ref();
     let ends = if maintain.is_some_and(|m| runs(m.state)) {
-        "if it stopped, maintain ends it in the next minutes"
+        "if it stopped, maintain ends it in minutes when nothing holds it up"
     } else {
         "if it stopped, a start of maintain or the next prune ends it"
     };
