@@ -215,7 +215,7 @@ impl Query {
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (mut items, relays, next, complete_to) = read.await?;
             if let CoverageItems::Relays(items) = &mut items {
-                // how far history is changes all day
+                // how far history is changes with each tick of collect, and is kept until the next one
                 let now = Box::pin(reaches(self, &relays, rest)).await?;
                 for (item, relay) in items.iter_mut().zip(&relays) {
                     item.history = now.get(relay).copied().unwrap_or_default();

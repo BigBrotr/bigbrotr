@@ -80,7 +80,7 @@ pub(crate) async fn collections(
     let Some((closed, periods)) = closed else {
         return Ok(all);
     };
-    let (history, audited) = history(r, relay.as_ref().map(std::slice::from_ref)).await?;
+    let (history, audited) = history(q, relay.as_ref().map(std::slice::from_ref), rest).await?;
     all.keeps = keeps(r, relay, &audited).await?;
     all.declared_by = match closed.day("relay_list_stats") {
         _ if q.never_collects(&[RELAY_LIST]) => Err(MissingWord::NotCollected),
@@ -424,8 +424,19 @@ pub(crate) async fn reaches(
     if relays.is_empty() {
         return Ok(HashMap::new());
     }
-    let (of, _) = history(Reads::of_part(q, rest), Some(relays)).await?;
+    let (of, _) = history(q, Some(relays), rest).await?;
     Ok(of.into_iter().map(|(id, of)| (id, of.reach)).collect())
+}
+
+/// The history of each relay, and when an audit that ended ok last compared it with the record.
+type Histories = (HashMap<u32, History>, HashMap<u32, i64>);
+
+/// `read_history`, once for all who ask of the same `relays` between two ticks of collect (docs/spec/api.md#kept): it
+/// reads every session of them.
+async fn history(q: &Query, relays: Option<&[u32]>, rest: Rest) -> Result<Histories, ReadError> {
+    let read = Box::pin(read_history(Reads::of_part(q, rest), relays));
+    q.kept(("history", relays), Rests::OnTick, rest.left(), read)
+        .await
 }
 
 /// The history of each relay, or of those with the canonical numbers `relays`, of every address of it: its sessions up
@@ -434,11 +445,7 @@ pub(crate) async fn reaches(
 /// never asks a covered window again. But a revisit of the recent window and a live recovery are no history: neither
 /// has a say in the status. A relay with nothing else, of which collect says nothing, has no history. A session of the
 /// present state of people alone goes far below the rest, so it is left out (docs/spec/collect.md#present-state).
-/// Beside it, when an audit that ended ok last compared each relay with the record.
-async fn history(
-    r: Reads<'_>,
-    relays: Option<&[u32]>,
-) -> Result<(HashMap<u32, History>, HashMap<u32, i64>), ReadError> {
+async fn read_history(r: Reads<'_>, relays: Option<&[u32]>) -> Result<Histories, ReadError> {
     let said = async {
         let coordination = r.q.coordination.lock().await;
         Ok(coordination.histories(Wall.now_ms()).await?)
@@ -458,10 +465,10 @@ async fn history(
     let now_ms = Wall.now_ms();
     let second = |ms: i64| u64::try_from(ms).unwrap_or(0) / 1_000;
     // what is open says nothing of the time after the last tick
-    let at = second(if said.runs {
+    let at = second(if said.now.runs {
         now_ms
     } else {
-        said.at_ms.unwrap_or(now_ms)
+        said.now.at_ms.unwrap_or(now_ms)
     });
     // What live read came as it was written, so no session of history asks for that time: its window is its run. The
     // events before the EOSE of a live REQ have a session with no `until`, which asked no window. Two windows, one after
@@ -524,7 +531,7 @@ async fn history(
         let ends = state.map(|_| second(now_ms));
         HistoryReach {
             state,
-            state_ms: said.at_ms.filter(|_| state.is_some()),
+            state_ms: said.now.at_ms.filter(|_| state.is_some()),
             t_from,
             uncovered_s: t_from.map(|from| uncovered(windows, live, from, ends)),
             oldest_event: oldest.get(&relay).copied(),

@@ -35,7 +35,9 @@ use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events::{self, Publication};
 use crate::pg::rows::registry;
-use crate::pg::rows::relay_status::{self, Histories, HostStatus, Listed, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{
+    self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
+};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
@@ -181,6 +183,15 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let rows = relay_status::list(&c).await;
             (c, rows)
+        })
+        .await
+    }
+
+    /// Whether collect asks at `now_ms` (`relay_status::asking`).
+    pub async fn asking(&self, now_ms: i64) -> Result<Asking, Error> {
+        self.run(Again::Always, |c| async move {
+            let row = relay_status::asking(&c, now_ms).await;
+            (c, row)
         })
         .await
     }

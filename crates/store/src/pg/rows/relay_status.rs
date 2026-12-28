@@ -543,12 +543,10 @@ fn history(word: Option<&str>) -> Option<HistoryState> {
     HistoryState::ALL.into_iter().find(|s| s.as_str() == word)
 }
 
-/// What collect says of the history of the relays.
-#[derive(Clone, Debug, Default)]
-pub struct Histories {
-    /// Of each relay that it reads.
-    pub of: HashMap<RelayId, HistoryState>,
-    /// The time of its last tick; `None`: it never ran.
+/// Whether collect asks now. It changes with each tick of collect, and when the ticks end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Asking {
+    /// The time of the last tick; `None`: collect never ran.
     pub at_ms: Option<i64>,
     /// It ticks now.
     pub runs: bool,
@@ -556,19 +554,27 @@ pub struct Histories {
     asks: bool,
 }
 
+/// What collect says of the history of the relays.
+#[derive(Clone, Debug, Default)]
+pub struct Histories {
+    /// Of each relay that it reads.
+    pub of: HashMap<RelayId, HistoryState>,
+    pub now: Asking,
+}
+
 impl Histories {
     /// The state of `relay` now: one that is asked is `stopped` while nothing is asked.
     pub fn state(&self, relay: RelayId) -> Option<HistoryState> {
         self.of.get(&relay).map(|state| match state {
-            HistoryState::Asking if !self.asks => HistoryState::Stopped,
+            HistoryState::Asking if !self.now.asks => HistoryState::Stopped,
             state => *state,
         })
     }
 }
 
-/// `Histories` at `now_ms`.
-pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories, Error> {
-    let at = "read the history of the relays";
+/// `Asking` at `now_ms`.
+pub async fn asking(c: &impl GenericClient, now_ms: i64) -> Result<Asking, Error> {
+    let at = "read whether history is asked";
     let tick = c
         .query_opt(
             "SELECT (stages #>> '{collect,at_ms}')::bigint, stages #> '{collect,stopped}' = 'true', \
@@ -578,14 +584,27 @@ pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories,
         )
         .await
         .map_err(pg_error(at))?;
-    let mut all = Histories::default();
-    if let Some(r) = &tick {
-        all.at_ms = get(r, 0, at)?;
-        let is_stopped: Option<bool> = get(r, 1, at)?;
-        let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
-        all.runs = is_stopped != Some(true) && all.at_ms.is_some_and(ticks);
-        all.asks = all.runs && get(r, 2, at)?;
-    }
+    let Some(r) = &tick else {
+        return Ok(Asking::default());
+    };
+    let at_ms: Option<i64> = get(r, 0, at)?;
+    let is_stopped: Option<bool> = get(r, 1, at)?;
+    let ticks = |at_ms: i64| now_ms.saturating_sub(at_ms) <= STALE_MS;
+    let runs = is_stopped != Some(true) && at_ms.is_some_and(ticks);
+    Ok(Asking {
+        at_ms,
+        runs,
+        asks: runs && get(r, 2, at)?,
+    })
+}
+
+/// `Histories` at `now_ms`.
+pub async fn histories(c: &impl GenericClient, now_ms: i64) -> Result<Histories, Error> {
+    let at = "read the history of the relays";
+    let mut all = Histories {
+        now: asking(c, now_ms).await?,
+        ..Histories::default()
+    };
     let sql = "SELECT relay, history FROM relay_status WHERE history IS NOT NULL";
     for r in &c.query(sql, &[]).await.map_err(pg_error(at))? {
         let relay: i32 = get(r, 0, at)?;
