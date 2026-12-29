@@ -509,13 +509,25 @@ async fn an_end_with_no_request_leaves_nothing() {
 }
 
 // Property (#2655): a target that the record says the relay lost, and that it serves by id, is back by a row of an `ok`
-// session alone. So after any other end its request counts as not asked, and the next session asks it again; after the
-// `ok` end no session does. Targets with none that is back are asked once, whatever the end. Source of truth:
+// session alone. So after any other end its request waits for the next session, which asks it again; after the `ok` end no
+// session does, and the row of that end has no `targets_left`. Targets with none that is back are asked once, whatever
+// the end. Source of truth:
 // docs/spec/collect.md#spot-checks ("Deleted targets") and the ends written here.
 #[tokio::test]
 async fn a_target_that_is_back_is_asked_until_an_ok_end() {
     let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
-    let target = &synthetic(1)[0];
+    let events = synthetic(2);
+    let (target, request) = (&events[0], (events[1].created_at, events[1].id));
+    let (a, b) = (RelayId(3), RelayId(4));
+    hub.requests_before(GivenBefore::default(), 81, (0, 0));
+    for relay in [a, b] {
+        let given = Given {
+            created_at: request.0,
+            id: request.1,
+            at_ms: 6_000,
+        };
+        hub.gave(relay, given);
+    }
     let asked = async |s: &mut Stage, n: u64, relay: RelayId, lost: bool, status: Status| {
         neg_session(s, &hub, n, relay, false).await;
         let known = Known {
@@ -546,24 +558,26 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
             assert!(s.take(end).await.is_ok());
             hub.end(SessionId(n));
         }
-        hub.targets_since(relay).0
+        hub.requests_due(relay, i64::MAX).unwrap()
     };
-    let (a, b) = (RelayId(3), RelayId(4));
-    assert_eq!(asked(&mut s, 1, a, true, Status::Interrupted).await, None);
-    assert_eq!(asked(&mut s, 2, a, true, Status::Ok).await, Some(7_000));
-    assert_eq!(
-        asked(&mut s, 3, b, false, Status::Interrupted).await,
-        Some(7_000)
-    );
+    let (cut, waits, none) = (Status::Interrupted, (0, vec![request]), (7_000, Vec::new()));
+    assert_eq!(asked(&mut s, 1, a, true, cut).await, waits);
+    assert_eq!(asked(&mut s, 2, a, true, Status::Ok).await, none);
+    assert_eq!(asked(&mut s, 3, b, false, cut).await, none);
     // W passes the ends, so the final rows go.
     assert!(s.advance(now_ms() + 60_000).await.is_ok());
     drop(s);
-    let mut back = Vec::new();
+    let (mut back, mut ends) = (Vec::new(), Vec::new());
     while let Some(item) = chain.recv().await {
-        if let Item::Transition(t) = item {
-            back.push((t.session, t.state, t.id));
+        match item {
+            Item::Transition(t) => back.push((t.session, t.state, t.id)),
+            Item::Session(row, ..) if row.ended_ms != 0 => {
+                ends.push((row.id, row.filter.contains("targets_left")));
+            }
+            _ => {}
         }
     }
+    assert_eq!(ends, [1, 2, 3].map(|n| (SessionId(n), false)));
     assert_eq!(back, [(SessionId(2), TransitionState::Back, target.id)]);
 }
 
