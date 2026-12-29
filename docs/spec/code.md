@@ -1195,9 +1195,9 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 | `exchange` | 16, 0 | 16, 0 |
 | `exchange-bare` | 16, 9 | 16, 8 |
 
-`exchange-bare` is what `migrate` would do for the table `kinds` with no second write: nothing that ClickHouse syncs follows its exchange. A statistics table has the insert into `derived_state` after it, which ClickHouse syncs before PostgreSQL says `ok`. On one disk that insert takes the exchange along: the same step with it and with no second write brought the old table back in 0 of 28 cuts, and in 17 of 28 with the disk `derived` on a file system of its own. With the second write it holds there too (14 cuts on ext4, 0).
+`exchange-bare` is what `migrate` would do for the table `kinds` with no second write: nothing that ClickHouse syncs follows its exchange. A statistics table has the insert into `derived_state` after it, which ClickHouse syncs before PostgreSQL says `ok`. On one disk that insert takes the exchange along: the same step with it and with no second write brought the old table back in 0 of 28 cuts, and in 17 of 28 with the disk `derived` on a file system of its own. With the second write it holds there too (28 cuts, 0).
 
-In each cut that `once` lost, the session of the epoch of 160 months was on the disk and 60 to 170 of its 200 bodies were not.
+In the 8 cuts that `once` lost, the acknowledged rows were all there. The session of the epoch of 160 months was on the disk and 60 to 170 of its 200 bodies were not, so nobody would ask for them again.
 
 <a id="acceptance"></a>
 ### Acceptance checks
