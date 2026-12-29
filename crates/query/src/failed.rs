@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{FailedTable, FirstCount};
+use bigbrotr_core::doc::{FailedTable, FirstCount, MissingWord};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::pg::rows::role_status::Role;
 
@@ -17,13 +17,16 @@ const RANK: &str = "rank";
 
 impl Query {
     /// The tables that failed and those that wait behind them, as maintain last said it. They are beside the numbers of an
-    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or no row of maintain that says it,
-    /// `None`, and the answer is given without them.
+    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or a maintain that did not say it yet,
+    /// `None`, and the answer has the word of `not_read` for them.
     pub(crate) async fn failed(&self, rest: Rest) -> Option<Vec<FailedTable>> {
         let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
         let roles = rest.half().within(roles).await.ok()?;
-        let maintain = roles.iter().find(|r| r.role == Role::Maintain)?;
-        field(maintain, FAILED)
+        match roles.iter().find(|r| r.role == Role::Maintain) {
+            Some(maintain) => field(maintain, FAILED),
+            // no maintain ever ran, so no run of it failed
+            None => Some(Vec::new()),
+        }
     }
 
     /// The run of the ranking that failed, or that waits for a table that did, by the rule of `failed`.
@@ -51,12 +54,15 @@ impl Query {
         };
         match of(&failed, is_read, asked) {
             Some(failed) => with(first, failed.clone(), unix_ms(SystemTime::now())),
-            None => FirstCount {
-                failed: Some(None),
-                ..first
-            },
+            None => first,
         }
     }
+}
+
+/// The word in `missing` for the `failed` of an answer: with none it would say that every table is made.
+pub(crate) fn not_read<T>(failed: Option<&T>) -> Option<(String, MissingWord)> {
+    let word = || ("failed".to_owned(), MissingWord::NotRead);
+    failed.is_none().then(word)
 }
 
 /// The first of `failed` that is one of the tables of an answer: one that failed itself before one that waits. `asked`:
@@ -94,7 +100,7 @@ fn with(first: FirstCount, failed: FailedTable, now_ms: i64) -> FirstCount {
     FirstCount {
         at_ms: failed.next(now_ms),
         in_s: wait_s(&failed, now_ms),
-        failed: Some(Some(Box::new(failed))),
+        failed: Some(Box::new(failed)),
         ..first
     }
 }

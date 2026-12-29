@@ -158,7 +158,7 @@ pub async fn summary(
             is_named(name) && will_come
         });
         let missing = missing.map(|(name, word)| (name.as_str().to_owned(), word));
-        let missing = Missing(missing.collect());
+        let missing = Missing(missing.chain(failed::not_read(failed.as_ref())).collect());
         // The log keeps the number of its day, whatever map came later.
         let cut = cut(r, day, &states, |_| false).await?;
         let link = filter.link(Question::Summary);
@@ -180,7 +180,7 @@ pub async fn summary(
             complete: Complete {
                 complete_to: date(newest.into()),
                 rebuilding: None,
-                failed: failed.map(|failed| {
+                failed: failed.and_then(|failed| {
                     failed::of(&failed, |table| states.contains_key(table), None).cloned()
                 }),
             },

@@ -26,6 +26,7 @@ use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
+use crate::failed;
 use crate::names::Names;
 use crate::status::RANK;
 use crate::{Budget, Query, ReadError};
@@ -280,6 +281,7 @@ impl Query {
                 lists.err().map(|word| ("items.followers".to_owned(), word)),
                 names.missing("seed_names", run.seeds.iter()),
                 names.missing("items.name", keys.iter().map(|key| &key.pubkey)),
+                failed::not_read(failed.as_ref()),
             ];
             Ok(RankDoc {
                 format: RankFormat::V1,
@@ -307,7 +309,7 @@ impl Query {
                     .map(|key| key.item(lists.is_ok(), &names))
                     .collect(),
                 missing: Missing(missing.into_iter().flatten().collect()),
-                failed,
+                failed: failed.flatten(),
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),
                     plan: "rank".to_owned(),

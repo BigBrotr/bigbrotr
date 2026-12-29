@@ -777,7 +777,8 @@ fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
     // the rebuild that failed is the one that the first notice tells of
     let failed = complete
-        .failed()
+        .failed
+        .as_ref()
         .map(|of| failure(of, &complete.complete_to));
     failed.or(rebuilt).into_iter()
 }

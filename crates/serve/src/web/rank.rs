@@ -306,7 +306,7 @@ impl RankPage {
             }
         });
         self.keys = keys.collect();
-        let failed = doc.failed.as_ref().and_then(Option::as_deref);
+        let failed = doc.failed.as_deref();
         let failed = failed.map(|of| question::failure(of, &doc.as_of));
         self.notices.extend(failed);
         self.unknown = unknown(&doc.missing);

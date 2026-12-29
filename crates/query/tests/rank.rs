@@ -178,7 +178,7 @@ async fn list_document() {
     let seed = nip19::encode(&nip19::Input::Author(PubKey(key(1))));
     let expected = json!({
         "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "seed_names": [null],
-        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "algorithm": 1, "nodes": 12,
+        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "failed": null, "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
         "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });
@@ -816,7 +816,8 @@ async fn a_wait_names_what_it_waits_for() {
 
 // Property: with no run that has its keys a run that failed is why there is no ranking, before a last run that did not
 // converge, with its reason, its tries and the next one, for the problem and for the page of a key; a table that the
-// ranking waits for is named. With a run in force its keys stay, and the document has the failure beside them. Source of
+// ranking waits for is named. With a run in force its keys stay, and the document has the failure beside them; a `null` that nobody read has the word
+// of it. Source of
 // truth: docs/spec/statistics.md#failed, docs/spec/api.md#res-rank, the failure written here.
 #[tokio::test]
 async fn a_run_that_failed() {
@@ -856,10 +857,19 @@ async fn a_run_that_failed() {
     }
     small(4).write(&db).await;
     let doc = page(&q, &all, 5, None).await;
-    assert_eq!(
-        (doc.run, doc.failed.unwrap().unwrap().table.as_str()),
-        (4, "rank")
-    );
+    assert_eq!((doc.run, doc.failed.unwrap().table.as_str()), (4, "rank"));
+    let said = async || {
+        let doc = page(&q, &all, 5, None).await;
+        let word = doc.missing.0.into_iter().find(|(of, _)| of == "failed");
+        (doc.failed, word.map(|(_, word)| word))
+    };
     maintain_says_failed(&db, "ready", None).await;
-    assert_eq!(page(&q, &all, 5, None).await.failed, Some(None));
+    assert_eq!(said().await, (None, None));
+    // a tick that could not read the failures says none, and the answer says that it does not know
+    maintain_says(
+        &db,
+        &json!({"state": "ready", "in_force": 4, "last": null, "over": null}),
+    )
+    .await;
+    assert_eq!(said().await, (None, Some(MissingWord::NotRead)));
 }

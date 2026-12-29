@@ -762,7 +762,8 @@ fn page(
     let notice = doc.first_count.as_ref().map(|first| {
         // the questions that do not read the table that failed have their numbers without it
         let others = first
-            .failed()
+            .failed
+            .as_ref()
             .map_or("", |_| ". The others come here one after the other");
         let (text, fix) = (format!("{}{others}", first.when()), None);
         state::block("The statistics", first.word(), &Reason { text, fix })

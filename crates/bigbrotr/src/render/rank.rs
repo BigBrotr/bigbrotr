@@ -182,7 +182,7 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     }
     facts.extend(unknown(&doc.missing));
     // the run that these keys are not of
-    facts.extend(doc.failed.iter().flatten().map(|failed| {
+    facts.extend(doc.failed.as_ref().map(|failed| {
         let why = vec![inert_line(&failed.says())];
         ("failed", vec![why, vec![failed.tried(), failed.next_at()]])
     }));

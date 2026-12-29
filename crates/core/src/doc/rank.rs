@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::page::costed;
-use super::{FailedTable, Links, Missing, Page, present};
+use super::{FailedTable, Links, Missing, Page};
 
 format_word!(RankFormat, "bigbrotr.rank/1");
 costed!(RankDoc: page.cost);
@@ -61,14 +61,8 @@ pub struct RankDoc {
     pub missing: Missing,
     // docs/spec/statistics.md#failed.
     /// The newer run that failed, or that waits for a table that did: the keys are right, of the insert day `as_of`.
-    /// Absent while PostgreSQL does not say it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<FailedTable>")]
-    pub failed: Option<Option<Box<FailedTable>>>,
+    /// Null with `not_read` in `missing` while PostgreSQL does not say it.
+    pub failed: Option<Box<FailedTable>>,
     #[serde(flatten)]
     pub page: Page,
 }

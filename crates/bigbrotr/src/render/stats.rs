@@ -240,7 +240,7 @@ fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
             inert_line(&r.good_as_of)
         ));
     }
-    if let Some(failed) = complete.failed() {
+    if let Some(failed) = &complete.failed {
         to.push(inert_line(&failed.says()));
         to.push(failed.tried());
         to.push(failed.next_at());
@@ -328,8 +328,14 @@ pub(crate) fn notes_of_walk(said: &mut Vec<String>, notes: Vec<String>) {
 pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
     for (path, word) in &missing.0 {
-        let label = word.label();
-        let part = inert_line(&path.replace('_', " "));
+        let (part, label) = match path.as_str() {
+            // the one part of these documents that is in the other engine
+            "failed" => (
+                "a count that failed".to_owned(),
+                "unknown: PostgreSQL did not give it",
+            ),
+            path => (inert_line(&path.replace('_', " ")), word.label()),
+        };
         match facts.iter_mut().find(|(l, _)| l == label) {
             Some((_, parts)) => parts.push(part),
             None => facts.push((label.into(), vec![part])),
@@ -1337,7 +1343,7 @@ fn piped_index(doc: &StatsIndexDoc, style: &Style) -> String {
 /// The first day of an installation: when its first numbers are there, and what answers until then.
 pub(crate) fn first_day(first: &FirstCount, style: &Style) -> String {
     let mut s = String::new();
-    let said = match first.failed() {
+    let said = match first.failed {
         // it begins with the name of a table, which keeps its letters
         Some(_) => inert_line(&format!("{}.", first.when())),
         None => sentence(&first.when()),

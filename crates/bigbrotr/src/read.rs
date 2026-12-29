@@ -609,7 +609,7 @@ fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Resul
         read => return read,
     };
     let first = failure.problem.first_count.as_ref();
-    let Some(first) = first.filter(|first| first.failed().is_none()) else {
+    let Some(first) = first.filter(|first| first.failed.is_none()) else {
         return Err(failure);
     };
     let is_rank = failure.problem.is(ProblemType::RankUnavailable);

@@ -178,7 +178,7 @@ fn end_ms(complete: &Complete, citation: &Citation) -> i64 {
 /// What stands in the place of numbers that are not there.
 fn no_numbers(head: &str, e: &ReadError) -> Html {
     match e {
-        ReadError::NoStatistics(first) if first.failed().is_some() => super::not_yet(head, first),
+        ReadError::NoStatistics(first) if first.failed.is_some() => super::not_yet(head, first),
         ReadError::NoStatistics(_) => {
             state::block(head, MissingWord::NotYet, &why(MissingWord::NotYet))
         }

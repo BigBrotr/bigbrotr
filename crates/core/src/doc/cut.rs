@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
 use super::stats::Period;
-use super::{FailedTable, MissingWord, present};
+use super::{FailedTable, MissingWord};
 use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
@@ -366,14 +366,8 @@ pub struct FirstCount {
     /// The command that counts what is stored now.
     pub meanwhile: String,
     /// The table whose count failed: then `at_ms` is the next try, null while it is due or runs, and the first numbers
-    /// are there when a try ends well. Null while nothing failed; absent while PostgreSQL does not say it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<FailedTable>")]
-    pub failed: Option<Option<Box<FailedTable>>>,
+    /// are there when a try ends well. Null while nothing failed, or while PostgreSQL does not say it.
+    pub failed: Option<Box<FailedTable>>,
 }
 
 impl FirstCount {
@@ -386,14 +380,9 @@ impl FirstCount {
         Some(format!("{at}, in {}", age(u64::from(self.in_s) * 1000)))
     }
 
-    /// The table whose count failed, where that is known.
-    pub fn failed(&self) -> Option<&FailedTable> {
-        self.failed.as_ref()?.as_deref()
-    }
-
     /// Its word: `failed` is no other form of `not_yet`.
     pub fn word(&self) -> MissingWord {
-        match self.failed() {
+        match self.failed {
             Some(_) => MissingWord::Failed,
             None => MissingWord::NotYet,
         }
@@ -401,7 +390,7 @@ impl FirstCount {
 
     /// The clause that every surface says.
     pub fn when(&self) -> String {
-        if let Some(failed) = self.failed() {
+        if let Some(failed) = &self.failed {
             let now_ms = (self.at_ms).map_or(i64::MAX, |at| at - i64::from(self.in_s) * 1000);
             return failed.clause(now_ms);
         }
@@ -438,22 +427,9 @@ pub struct Complete {
     /// Null unless a table of the answer is being rebuilt; then the answer is its last good state.
     pub rebuilding: Option<Rebuilding>,
     /// Null unless the last run of a table of the answer failed, or waits for one that did; then the answer has the
-    /// numbers of the runs before, which are right, and lacks what the failed one was to add. Absent while PostgreSQL,
-    /// which has the state of the job, does not say it.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "present"
-    )]
-    #[schemars(with = "Option<FailedTable>")]
-    pub failed: Option<Option<FailedTable>>,
-}
-
-impl Complete {
-    /// The table of the answer that failed, where that is known.
-    pub fn failed(&self) -> Option<&FailedTable> {
-        self.failed.as_ref()?.as_ref()
-    }
+    /// numbers of the runs before, which are right, and lacks what the failed one was to add. Null with
+    /// `not_read` in `missing` while PostgreSQL, which has the state of the job, does not say it.
+    pub failed: Option<FailedTable>,
 }
 
 /// What to cite of a statistics answer (docs/spec/api.md#cut).

@@ -2145,3 +2145,15 @@ fn an_answer_names_its_periods() {
     assert_eq!(text.matches("relays covered").count(), 1, "{text}");
     assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
 }
+
+// Property: an answer whose `failed` was not read says so on its line `missing`, with the engine that has it. Source of
+// truth: docs/spec/statistics.md#failed.
+#[test]
+fn a_failure_that_was_not_read() {
+    let ranked: RankDoc = changed("rank", |doc| {
+        doc["missing"] = json!({ "failed": "not_read" });
+    });
+    let line = "missing    a count that failed: unknown: PostgreSQL did not give it\n";
+    let text = of_rank(&ranked, &TTY);
+    assert!(text.contains(line), "{text}");
+}

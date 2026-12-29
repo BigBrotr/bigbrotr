@@ -920,7 +920,7 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         ));
     }
     let first = known.first_count.as_ref();
-    let failed = first.is_some_and(|first| first.failed().is_some());
+    let failed = first.is_some_and(|first| first.failed.is_some());
     if let Some(first) = first.filter(|_| failed) {
         return Some(note(
             "One of the first counts failed",

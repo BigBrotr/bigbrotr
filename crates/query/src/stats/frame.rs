@@ -528,24 +528,30 @@ impl<const N: usize> Frame<N> {
     }
 
     /// The failed table that the answer lacks rows of: one whose days are of an earlier cut are not missing in it.
-    fn failed_table(&self) -> Option<Option<FailedTable>> {
+    fn failed_table(&self) -> Option<&FailedTable> {
         let is_newest = self.day == self.newest || !self.question.per_insert_day();
         let is_read = |table: &str| is_newest && self.states.contains_key(table);
-        let failed = self.failed.as_deref()?;
-        Some(failed::of(failed, is_read, Some(self.months)).cloned())
+        failed::of(self.failed.as_deref()?, is_read, Some(self.months))
     }
 
-    pub(super) fn complete(&self) -> Complete {
+    /// The last insert day that the tables of the answer have.
+    pub(super) fn complete_to(&self) -> String {
+        date(self.newest.into())
+    }
+
+    /// How complete the tables of the answer are; `missing` gets the word of what is not known of it.
+    pub(super) fn complete(&self, missing: &mut Missing) -> Complete {
+        missing.0.extend(failed::not_read(self.failed.as_ref()));
         // a table with no complete day has no good state, and its part of the answer is null
         let rebuilding = self.states.values();
         let rebuilding = rebuilding.filter(|s| s.is_rebuilding && s.done_ins > 0);
         Complete {
-            complete_to: date(self.newest.into()),
+            complete_to: self.complete_to(),
             rebuilding: rebuilding.min_by_key(|s| s.done_ins).map(|s| Rebuilding {
                 since_ms: s.updated_ms,
                 good_as_of: date(s.done_ins.into()),
             }),
-            failed: self.failed_table(),
+            failed: self.failed_table().cloned(),
         }
     }
 

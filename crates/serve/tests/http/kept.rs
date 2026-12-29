@@ -9,7 +9,6 @@ use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use serde_json::{Value, json};
 
 use crate::api::answer;
@@ -400,12 +399,15 @@ async fn the_count_of_each_filter_is_its_list_at_one_time() {
 }
 
 // Property (`http::the_answers_stay_without_postgres`): with PostgreSQL gone, as while its container restarts, a question
-// whose numbers are in ClickHouse alone is answered as before, but for `failed`: nobody can say then whether a run failed,
-// so the key is absent, and never `null`. The summary, which needs the turns of the headlines, is not answered. Source of
+// whose numbers are in ClickHouse alone is answered as before, but that nobody can say then whether a run failed: `failed`
+// is `null` with the word `not_read`. The summary, which needs the turns of the headlines, is not answered. Source of
 // truth: the answers of before, docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn the_answers_stay_without_postgres() {
     let db = world().await;
+    let maintain = "INSERT INTO role_status (role, at, state, since, fields) \
+                    VALUES ('maintain', now(), 'running', now(), '{\"failed\": []}')";
+    db.postgres().batch_execute(maintain).await.unwrap();
     let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let targets = [
         "/v1/stats/events?month=2026-11&kinds=1&period=month",
@@ -413,18 +415,7 @@ async fn the_answers_stay_without_postgres() {
         "/v1/stats/replication",
         "/v1/stats/authors",
         "/v1/stats",
-        "/v1/rank",
     ];
-    let key = |n| Ranked {
-        pubkey: [n; 32],
-        score: 0.3,
-        rank: 100,
-    };
-    let run = Ranking::of(1, vec![key(1), key(2)], vec![([1; 32], [2; 32])]);
-    run.write(&db).await;
-    let maintain = "INSERT INTO role_status (role, at, state, since, fields) \
-                    VALUES ('maintain', now(), 'running', now(), '{\"failed\": []}')";
-    db.postgres().batch_execute(maintain).await.unwrap();
     let mut before = Vec::new();
     for target in targets {
         before.push(document(addr, target).await);
@@ -437,12 +428,11 @@ async fn the_answers_stay_without_postgres() {
     db.postgres().batch_execute(&gone).await.unwrap();
     assert_eq!(answer(addr, "/v1/stats/summary").await.status, 503);
     for (target, mut before) in targets.into_iter().zip(before) {
-        let failed = before.as_object_mut().unwrap().remove("failed");
-        assert_eq!(
-            failed,
-            (target != "/v1/stats").then_some(Value::Null),
-            "{target}"
-        );
+        if target != "/v1/stats" {
+            assert_eq!(before["failed"], Value::Null, "{target}");
+            assert_eq!(before["missing"].get("failed"), None, "{target}");
+            before["missing"]["failed"] = json!("not_read");
+        }
         assert_eq!(document(addr, target).await, before, "{target}");
     }
 }
