@@ -173,18 +173,30 @@ pub struct Arrived {
     pub epochs: Option<(u64, u64)>,
 }
 
-/// One read of `Store::mentions`: the events of a source in an `Arrived`, of the authors whose first byte is one of
-/// `authors`, the first and the last one. The key of `events` is the kind and then the author, so the reads of a source
-/// take no part of the table twice.
+/// One read of `Store::mentions`: the events of a source in an `Arrived`, of the kinds `kinds` and of the authors whose
+/// first byte is one of `authors`, each the first and the last one. The key of `events` is the kind and then the author,
+/// so a read of several kinds takes every author: with a part of them it would open every one of its kinds in every part
+/// of the table, and so would each read after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cut {
     pub source: Events,
+    /// `None`: every kind of the source, which has one alone.
+    pub kinds: Option<(u16, u16)>,
     pub authors: (u8, u8),
     /// The events that arrived; of whole days the rows, so an event with two copies counts twice.
     pub events: u64,
 }
 
 impl Cut {
+    /// The condition on the kind, after another one.
+    fn kinds_in(&self) -> String {
+        match self.kinds {
+            None => String::new(),
+            Some((first, last)) if first == last => format!(" AND kind = {first}"),
+            Some((first, last)) => format!(" AND kind BETWEEN {first} AND {last}"),
+        }
+    }
+
     /// The condition on the author in `column`, after another one.
     fn authors_in(&self, column: &str) -> String {
         let (first, last) = self.authors;
@@ -202,9 +214,65 @@ struct Counted {
     events: Vec<u64>,
 }
 
-/// The reads of `source`, in the order of the authors: about `most` events in each, or those of one first byte that has
-/// more. `counts`: the events of each first byte, in order.
-fn cuts(source: Events, counts: impl Iterator<Item = (u8, u64)>, most: u64) -> Vec<Cut> {
+/// The events of a source on whole insert days, of one kind.
+#[derive(clickhouse::Row, Deserialize)]
+struct OfKind {
+    kind: u16,
+    events: u64,
+}
+
+/// The events of a source on whole insert days, of one kind and of the authors with one first byte.
+#[derive(clickhouse::Row, Deserialize)]
+struct OfAuthors {
+    kind: u16,
+    author: u8,
+    events: u64,
+}
+
+/// The reads of `source` in the order of the key of `events`: kinds that follow each other share one of about `most`
+/// events, and a kind with more has its own, by the first byte of the author. `kinds`: the events of each kind, in order;
+/// `authors`: those of each kind over `most`.
+fn cuts_by_kind(source: Events, kinds: &[OfKind], authors: &[OfAuthors], most: u64) -> Vec<Cut> {
+    let mut cuts: Vec<Cut> = Vec::new();
+    // The last cut takes more kinds.
+    let mut open = false;
+    for of in kinds {
+        if of.events > most {
+            let mine = authors.iter().filter(|a| a.kind == of.kind);
+            let mine = mine.map(|a| (a.author, a.events));
+            cuts.extend(cuts_by_author(source, Some((of.kind, of.kind)), mine, most));
+            open = false;
+            continue;
+        }
+        match cuts.last_mut() {
+            Some(Cut {
+                kinds: Some((_, last)),
+                events,
+                ..
+            }) if open && *events + of.events <= most => {
+                *last = of.kind;
+                *events += of.events;
+            }
+            _ => cuts.push(Cut {
+                source,
+                kinds: Some((of.kind, of.kind)),
+                authors: (0, u8::MAX),
+                events: of.events,
+            }),
+        }
+        open = true;
+    }
+    cuts
+}
+
+/// The reads of the kinds `kinds` of `source`, in the order of the authors: about `most` events in each, or those of one
+/// first byte that has more. `counts`: the events of each first byte, in order.
+fn cuts_by_author(
+    source: Events,
+    kinds: Option<(u16, u16)>,
+    counts: impl Iterator<Item = (u8, u64)>,
+    most: u64,
+) -> Vec<Cut> {
     let mut cuts: Vec<Cut> = Vec::new();
     for (byte, events) in counts.filter(|(_, events)| *events > 0) {
         let first = match cuts.last_mut() {
@@ -220,6 +288,7 @@ fn cuts(source: Events, counts: impl Iterator<Item = (u8, u64)>, most: u64) -> V
         };
         cuts.push(Cut {
             source,
+            kinds,
             authors: (first, u8::MAX),
             events,
         });
@@ -385,7 +454,7 @@ impl Store {
     }
 
     /// The reads that take what `arrived` for `sources`, of about `most` events each: none for a source that got nothing.
-    /// One read of `by_arrival` counts the events of all of them; whole days are counted in `events`.
+    /// One read of `by_arrival` counts the events of all of them; whole days are counted in `events` (`whole_days`).
     pub async fn arrived_of(
         &self,
         sources: &[Events],
@@ -396,25 +465,22 @@ impl Store {
             let of: Vec<String> = sources.iter().map(|&source| form(source)).collect();
             of.join(by)
         };
-        let sql = match arrived.epochs {
-            Some((after, to)) => format!(
-                "SELECT reinterpretAsUInt8(substring(pk4, 1, 1)) AS author, [{}] AS events FROM by_arrival \
-                 WHERE epoch > {after} AND epoch <= {to} AND ({}) GROUP BY author ORDER BY author",
-                each(
-                    &|s| format!("uniqExactIf(reinterpretAsUInt64(id8), {})", s.kinds()),
-                    ", "
-                ),
-                each(&|s| s.kinds().to_owned(), " OR ")
-            ),
-            None => format!(
-                "SELECT reinterpretAsUInt8(substring(pubkey, 1, 1)) AS author, [{}] AS events FROM events \
-                 WHERE ins BETWEEN {} AND {} AND ({}) GROUP BY author ORDER BY author",
-                each(&|s| format!("countIf({})", s.rows()), ", "),
-                arrived.days.0,
-                arrived.days.1,
-                each(&|s| format!("({})", s.rows()), " OR ")
-            ),
+        let Some((after, to)) = arrived.epochs else {
+            let mut cuts = Vec::new();
+            for &source in sources {
+                cuts.append(&mut self.whole_days(source, arrived.days, most).await?);
+            }
+            return Ok(cuts);
         };
+        let sql = format!(
+            "SELECT reinterpretAsUInt8(substring(pk4, 1, 1)) AS author, [{}] AS events FROM by_arrival \
+             WHERE epoch > {after} AND epoch <= {to} AND ({}) GROUP BY author ORDER BY author",
+            each(
+                &|s| format!("uniqExactIf(reinterpretAsUInt64(id8), {})", s.kinds()),
+                ", "
+            ),
+            each(&|s| s.kinds().to_owned(), " OR ")
+        );
         let counts: Vec<Counted> = self
             .pass_query(&sql)
             .await?
@@ -425,9 +491,45 @@ impl Store {
             let counts = counts
                 .iter()
                 .map(move |c| (c.author, c.events.get(i).copied().unwrap_or(0)));
-            cuts(source, counts, most)
+            cuts_by_author(source, None, counts, most)
         };
         Ok(sources.iter().enumerate().flat_map(of).collect())
+    }
+
+    /// The reads that take the events of `source` on the whole insert days `days`, of about `most` events each. The authors
+    /// are counted for the kinds that need more than one read alone, so an answer has at most one row for each kind.
+    async fn whole_days(
+        &self,
+        source: Events,
+        (from, to): (Day, Day),
+        most: u64,
+    ) -> Result<Vec<Cut>, Error> {
+        let at = "count the events of whole days";
+        let rows = format!("ins BETWEEN {from} AND {to} AND {}", source.rows());
+        let kinds: Vec<OfKind> = self
+            .pass_query(&format!(
+                "SELECT kind, count() AS events FROM events WHERE {rows} GROUP BY kind ORDER BY kind"
+            ))
+            .await?
+            .fetch_all()
+            .await
+            .map_err(ch_error(at))?;
+        let large = kinds.iter().filter(|of| of.events > most);
+        let large: Vec<String> = large.map(|of| of.kind.to_string()).collect();
+        let mut authors: Vec<OfAuthors> = Vec::new();
+        if !large.is_empty() {
+            authors = self
+                .pass_query(&format!(
+                    "SELECT kind, reinterpretAsUInt8(substring(pubkey, 1, 1)) AS author, count() AS events FROM events \
+                     WHERE {rows} AND kind IN ({}) GROUP BY kind, author ORDER BY kind, author",
+                    large.join(", ")
+                ))
+                .await?
+                .fetch_all()
+                .await
+                .map_err(ch_error(at))?;
+        }
+        Ok(cuts_by_kind(source, &kinds, &authors, most))
     }
 
     /// The URLs that the events of `cut` in `arrived` name, by arrival and never by `created_at`, so an old event that
@@ -459,7 +561,12 @@ impl Store {
     ) -> Result<(Mentions, u64), Error> {
         let source = cut.source;
         let (levels, urls) = (source.levels(), source.urls());
-        let mut wanted = vec![format!("{}{}", source.kinds(), cut.authors_in("pubkey"))];
+        let mut wanted = vec![format!(
+            "{}{}{}",
+            source.kinds(),
+            cut.kinds_in(),
+            cut.authors_in("pubkey")
+        )];
         if let Some((from, to)) = days {
             wanted.push(format!("ins BETWEEN {from} AND {to}"));
         }
@@ -738,7 +845,7 @@ mod tests {
     #[test]
     fn cuts_take_each_author_once() {
         let cut = |counts: &[(u8, u64)], most| -> Vec<((u8, u8), u64)> {
-            let cuts = cuts(Events::Contacts, counts.iter().copied(), most);
+            let cuts = cuts_by_author(Events::Contacts, None, counts.iter().copied(), most);
             cuts.iter().map(|c| (c.authors, c.events)).collect()
         };
         assert_eq!(cut(&[], 10), []);
@@ -755,6 +862,7 @@ mod tests {
         assert_eq!(cut(&counts, 10), of);
         let authors = |authors| Cut {
             source: Events::Contacts,
+            kinds: None,
             authors,
             events: 1,
         };
@@ -763,5 +871,54 @@ mod tests {
             authors((9, 254)).authors_in("pk4"),
             " AND pk4 >= unhex('09') AND pk4 < unhex('ff')"
         );
+    }
+
+    // Property (`store::cuts_follow_the_key`): the reads of whole days take each kind once and in order. Kinds that follow
+    // each other share a read up to the bound, with every author; a kind over the bound has reads of its own, by first
+    // byte, and no kind goes into a read before it or after it. Source of truth: the counts written here.
+    #[test]
+    fn cuts_follow_the_key() {
+        let of = |kinds: &[(u16, u64)], authors: &[(u16, u8, u64)]| -> Vec<_> {
+            let kinds: Vec<OfKind> = kinds
+                .iter()
+                .map(|&(kind, events)| OfKind { kind, events })
+                .collect();
+            let authors: Vec<OfAuthors> = authors
+                .iter()
+                .map(|&(kind, author, events)| OfAuthors {
+                    kind,
+                    author,
+                    events,
+                })
+                .collect();
+            let cuts = cuts_by_kind(Events::Links, &kinds, &authors, 10);
+            cuts.iter()
+                .map(|c| (c.kinds.unwrap(), c.authors, c.events))
+                .collect()
+        };
+        assert_eq!(of(&[], &[]), []);
+        let all = (0, 255);
+        let kinds = [(0, 4), (1, 25), (3, 6), (5, 4), (7, 1), (9, 10), (11, 1)];
+        let authors = [(1, 0, 6), (1, 9, 7), (1, 200, 12)];
+        let want = [
+            ((0, 0), all, 4),
+            ((1, 1), (0, 8), 6),
+            ((1, 1), (9, 199), 7),
+            ((1, 1), (200, 255), 12),
+            ((3, 5), all, 10),
+            ((7, 7), all, 1),
+            ((9, 9), all, 10),
+            ((11, 11), all, 1),
+        ];
+        assert_eq!(of(&kinds, &authors), want);
+        let cut = |kinds| Cut {
+            source: Events::Links,
+            kinds,
+            authors: all,
+            events: 1,
+        };
+        assert_eq!(cut(None).kinds_in(), "");
+        assert_eq!(cut(Some((7, 7))).kinds_in(), " AND kind = 7");
+        assert_eq!(cut(Some((3, 5))).kinds_in(), " AND kind BETWEEN 3 AND 5");
     }
 }
