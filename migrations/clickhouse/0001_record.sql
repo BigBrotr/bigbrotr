@@ -906,7 +906,8 @@ CREATE TABLE IF NOT EXISTS deletion (
   hit    SimpleAggregateFunction(max, Tuple(at UInt64, found UInt8, kind Int32)) DEFAULT (0, 0, -1) COMMENT 'e: what the record had of the target when the job last looked it up, at (Unix milliseconds, 0: never). found: 2 an event of the author, 1 one of another author, 0 none. kind: of that event of the author, or -1.',
   INDEX hit_mm hit.at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,  -- the marks of a page ask for single targets
+         fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 -- The lists of an author over time (docs/spec/statistics.md#lists). A day writes the rows of the authors with a new version.
