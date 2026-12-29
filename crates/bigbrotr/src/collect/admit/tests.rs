@@ -510,8 +510,8 @@ async fn an_end_with_no_request_leaves_nothing() {
 
 // Property (#2655): a target that the record says the relay lost, and that it serves by id, is back by a row of an `ok`
 // session alone. So after any other end its request waits for the next session, which asks it again; after the `ok` end no
-// session does, and the row of that end has no `targets_left`. Targets with none that is back are asked once, whatever
-// the end. Source of truth:
+// session does, and the row of that end says up to when they were asked, as the next start reads it (`targets_to`); the row
+// of the other end does not. Targets with none that is back are asked once, whatever the end. Source of truth:
 // docs/spec/collect.md#spot-checks ("Deleted targets") and the ends written here.
 #[tokio::test]
 async fn a_target_that_is_back_is_asked_until_an_ok_end() {
@@ -572,12 +572,14 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
         match item {
             Item::Transition(t) => back.push((t.session, t.state, t.id)),
             Item::Session(row, ..) if row.ended_ms != 0 => {
-                ends.push((row.id, row.filter.contains("targets_left")));
+                ends.push((row.id, row.filter));
             }
             _ => {}
         }
     }
-    assert_eq!(ends, [1, 2, 3].map(|n| (SessionId(n), false)));
+    let asked = r#"{"targets_to":7000}"#;
+    let want = [(1, "{}"), (2, asked), (3, asked)];
+    assert_eq!(ends, want.map(|(n, f)| (SessionId(n), f.to_owned())));
     assert_eq!(back, [(SessionId(2), TransitionState::Back, target.id)]);
 }
 

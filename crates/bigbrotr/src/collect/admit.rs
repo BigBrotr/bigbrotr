@@ -2576,8 +2576,9 @@ impl Stage {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
+        // The runner has ended the session already (`Hub::end`), so the hub has no note of the call above.
         let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
-        let filter = match asked {
+        let filter = match asked.or(once_ok) {
             Some(to_ms) => targets_to(&e.filter, to_ms),
             None => e.filter,
         };
