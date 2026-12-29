@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use bigbrotr_store::sql::{self, Body, Estimate, Rows, SqlAnswer, Written};
+use bigbrotr_store::sql::{self, Body, Estimate, Rows, SqlAnswer, Written, in_order, is_over};
 use bigbrotr_store::testkit::{TempDb, fresh_name};
 use bigbrotr_store::{Error, Report, StoreCmd};
 use clap::Parser;
@@ -1896,4 +1896,83 @@ async fn dry_run_marks_a_scan() {
     // one granule of `events` at most
     assert!((1..=8_192).contains(&got.rows), "{got:?}");
     assert!(got.subquery_rows > 0, "{got:?}");
+}
+
+/// The rows of a month of sightings, and the bytes over which the engine writes their groups to the disk.
+const ROWS: u64 = 90_000;
+const GROUPS: u64 = 3_000_000;
+
+// Property: a question for a month of `bb.sighting` whose groups do not fit writes none of them to the disk, and has
+// the answer that it has without the settings, which writes them. A question for one day of the month has no need of
+// them, a heavy subquery has it, and a statement that is none is not said to be over. Source of truth: the rows written
+// here, and `ExternalAggregationWritePart` of `system.query_log`.
+#[tokio::test]
+async fn a_month_of_sightings_spills_nothing() {
+    let db = TempDb::new().await;
+    let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+    canon_loader(&db).await;
+    run("INSERT INTO relays (id, url, network, host) \
+         SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(1, 50)")
+    .await;
+    for part in 0..3 {
+        run(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT 1793491200 + cityHash64(n) % 2592000, SHA256(toString(n)), 1 + number % 50, 'live', 0, \
+                    fromUnixTimestamp64Milli(toInt64(1793491200000 + number)), 20773, 1 \
+             FROM (SELECT number, intDiv(number, 3) + {part} AS n FROM numbers({}))",
+            ROWS / 3
+        ))
+        .await;
+    }
+    let from = format!("{}.bb_sighting", db.name());
+    let month = format!("SELECT relay, count() AS n FROM {from} GROUP BY relay ORDER BY relay");
+    let day = "created_at BETWEEN 1793491200 AND 1793491200 + 86399";
+    let one_day = format!("SELECT count() FROM {from} WHERE {day}");
+    let subquery = format!("SELECT (SELECT uniqExact(relay) FROM {from})");
+    // as the user of `bigbrotr sql`, whose profile allows the two settings of the question
+    let reader = db.store_as(&db.reader().await).await;
+    let most = ROWS / 4;
+    for (statement, over) in [
+        (month.as_str(), true),
+        (&one_day, false),
+        (&subquery, true),
+        ("SELECT count() FROM relays", false),
+        ("SELECT nothing FROM nowhere", false),
+        ("SET max_threads = 1", false),
+    ] {
+        assert_eq!(
+            is_over(reader.clickhouse(), statement, most).await,
+            over,
+            "{statement}"
+        );
+    }
+
+    let capped = (db.store().clickhouse().clone())
+        .with_setting("max_threads", "4")
+        // the engine writes only groups that it has split in two levels, by default from 100,000 of a thread on
+        .with_setting("group_by_two_level_threshold", "1000")
+        // it looks at its memory after each block
+        .with_setting("max_block_size", "8192")
+        .with_setting("max_bytes_before_external_group_by", GROUPS.to_string());
+    let mut found: Vec<(Vec<(String, u64)>, u64)> = Vec::new();
+    for (name, reader) in [("memory", capped.clone()), ("order", in_order(capped))] {
+        let id = format!("{}_{name}", db.name());
+        let rows = reader.query(&month).with_setting("query_id", id.clone());
+        let rows = rows.fetch_all().await.unwrap();
+        let written = format!(
+            "SELECT ProfileEvents['ExternalAggregationWritePart'] FROM system.query_log \
+             WHERE query_id = concat(?, '_{name}') AND type = 'QueryFinish'"
+        );
+        let log: Vec<u64> = db.query_log(&written, 1).await;
+        found.push((rows, log[0]));
+    }
+    let [(plain, plain_wrote), (ordered, ordered_wrote)] = &found[..] else {
+        panic!("two reads");
+    };
+    assert_eq!(plain, ordered);
+    assert_eq!(plain.len(), 50);
+    assert!(
+        *plain_wrote > 0 && *ordered_wrote == 0,
+        "{plain_wrote} {ordered_wrote}"
+    );
 }

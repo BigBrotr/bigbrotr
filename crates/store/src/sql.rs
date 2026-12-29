@@ -29,6 +29,8 @@ use serde_json::Value;
 pub use self::cell::Cell;
 use self::cell::{Shape, json_string};
 pub use self::estimate::{Estimate, Limits, TableEstimate};
+#[cfg(feature = "testkit")]
+pub use self::spill::{in_order, is_over};
 use crate::client::{Bytes, Client, Query};
 use crate::migrations::secret::read_secret;
 use crate::{Error, Store, interrupt};

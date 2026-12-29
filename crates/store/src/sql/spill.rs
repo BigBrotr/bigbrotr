@@ -6,9 +6,13 @@ use super::statement_error;
 use crate::client::Client;
 use crate::{Error, IN_ORDER};
 
-/// Half of the memory of a statement holds one group of `sightings` for each so many bytes of the whole: the engine takes 80
-/// bytes for each row that it groups, the first arrival and the relay in it (start value, measured on 26.8.73).
+/// The bytes of the cap of a statement for each row that it can group in memory (start value): the engine takes about 80
+/// for a row (measured on 26.8.73), and goes to the disk at half of the cap.
 const ROW_BYTES: u64 = 170;
+
+/// The most seconds of the question (start value), and the least that the profile of the reader allows. To plan a
+/// statement the engine runs its `IN` and scalar subqueries, which its run then does again.
+const SECONDS: &str = "1";
 
 /// Whether the statement of `reader` with the text `canonical` reads so many rows that the groups of `bb.sighting` would go
 /// to the disk. `false` for one that does not name it, and for one that the engine does not plan: its run says why.
@@ -32,11 +36,12 @@ pub(super) async fn spills(
 const NAME: &[u8] = b"sighting";
 
 /// Whether `statement` reads more than `most` rows. The plan of the engine counts those of each table and of each
-/// subquery, and refuses the statement before it reads one.
-async fn is_over(reader: &Client, statement: &str, most: u64) -> bool {
+/// subquery, and refuses the statement before it reads one. `false` where it does not say so in `SECONDS`.
+pub async fn is_over(reader: &Client, statement: &str, most: u64) -> bool {
     let plan = reader
         .clone()
         .with_setting("max_rows_to_read", most.max(1).to_string())
+        .with_setting("max_execution_time", SECONDS)
         .query_raw(&format!("EXPLAIN ESTIMATE {statement}"));
     matches!(
         plan.execute().await,
@@ -45,98 +50,9 @@ async fn is_over(reader: &Client, statement: &str, most: u64) -> bool {
 }
 
 /// The client of a statement whose groups do not fit: it holds them in the order of the key.
-pub(super) fn in_order(reader: Client) -> Client {
+pub fn in_order(reader: Client) -> Client {
     let settings = IN_ORDER.split(", ").filter_map(|s| s.split_once(" = "));
     settings.fold(reader, |reader, (name, value)| {
         reader.with_setting(name, value)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{in_order, is_over};
-    use crate::testkit::TempDb;
-
-    /// The rows of a month in the test, and its cap in bytes that the engine keeps for the groups.
-    const ROWS: u64 = 90_000;
-    const GROUPS: u64 = 3_000_000;
-
-    // Property: a question for a month of `bb.sighting` whose groups do not fit writes none of them to the disk, and has
-    // the answer that it has without the settings, which writes them. A question for one day of the month has no need of
-    // them, a heavy subquery has it, and a statement that is none is not said to be over. Source of truth: the rows written
-    // here, and `ExternalAggregationWritePart` of `system.query_log`.
-    #[tokio::test]
-    async fn a_month_of_sightings_spills_nothing() {
-        let db = TempDb::new().await;
-        let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
-        // the user that loads the dictionary `canon`, which an installation has from `deploy/clickhouse/users.d`
-        run("CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'").await;
-        run(&format!(
-            "GRANT SELECT ON {}.relay_canon TO canon_loader",
-            db.name()
-        ))
-        .await;
-        run("INSERT INTO relays (id, url, network, host) \
-             SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(1, 50)")
-        .await;
-        for part in 0..3 {
-            run(&format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT 1793491200 + cityHash64(n) % 2592000, SHA256(toString(n)), 1 + number % 50, 'live', 0, \
-                        fromUnixTimestamp64Milli(toInt64(1793491200000 + number)), 20773, 1 \
-                 FROM (SELECT number, intDiv(number, 3) + {part} AS n FROM numbers({}))",
-                ROWS / 3
-            ))
-            .await;
-        }
-        let from = format!("{}.bb_sighting", db.name());
-        let month = format!("SELECT relay, count() AS n FROM {from} GROUP BY relay ORDER BY relay");
-        let day = "created_at BETWEEN 1793491200 AND 1793491200 + 86399";
-        let one_day = format!("SELECT count() FROM {from} WHERE {day}");
-        let subquery = format!("SELECT (SELECT uniqExact(relay) FROM {from})");
-        let most = ROWS / 4;
-        for (statement, over) in [
-            (month.as_str(), true),
-            (&one_day, false),
-            (&subquery, true),
-            ("SELECT count() FROM relays", false),
-            ("SELECT nothing FROM nowhere", false),
-            ("SET max_threads = 1", false),
-        ] {
-            assert_eq!(
-                is_over(db.store().clickhouse(), statement, most).await,
-                over,
-                "{statement}"
-            );
-        }
-
-        let capped = (db.store().clickhouse().clone())
-            .with_setting("max_threads", "4")
-            // the engine writes only groups that it has split in two levels, by default from 100,000 of a thread on
-            .with_setting("group_by_two_level_threshold", "1000")
-            // it looks at its memory after each block
-            .with_setting("max_block_size", "8192")
-            .with_setting("max_bytes_before_external_group_by", GROUPS.to_string());
-        let mut found: Vec<(Vec<(String, u64)>, u64)> = Vec::new();
-        for (name, reader) in [("memory", capped.clone()), ("order", in_order(capped))] {
-            let id = format!("{}_{name}", db.name());
-            let rows = reader.query(&month).with_setting("query_id", id.clone());
-            let rows = rows.fetch_all().await.unwrap();
-            let written = format!(
-                "SELECT ProfileEvents['ExternalAggregationWritePart'] FROM system.query_log \
-                 WHERE query_id = concat(?, '_{name}') AND type = 'QueryFinish'"
-            );
-            let log: Vec<u64> = db.query_log(&written, 1).await;
-            found.push((rows, log[0]));
-        }
-        let [(plain, plain_wrote), (ordered, ordered_wrote)] = &found[..] else {
-            panic!("two reads");
-        };
-        assert_eq!(plain, ordered);
-        assert_eq!(plain.len(), 50);
-        assert!(
-            *plain_wrote > 0 && *ordered_wrote == 0,
-            "{plain_wrote} {ordered_wrote}"
-        );
-    }
 }
