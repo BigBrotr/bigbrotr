@@ -26,7 +26,8 @@ use serde_json::json;
 
 use common::whole::Whole as _;
 use common::{
-    ANSWER, budget, database, done, maintain_says, query, query_storing, rebuild, run, too_broad,
+    ANSWER, Reads, anonymous, budget, database, done, maintain_says, query, query_storing, rebuild,
+    rows, run, too_broad,
 };
 use fixture::{Rec, Ss, instant};
 
@@ -2035,6 +2036,125 @@ async fn months_over_the_budget() {
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);
+}
+
+/// `n` notes of `key`, one a minute back from the end of the window; those from the number `tie` on are of one second. A
+/// third of them was seen on r1. A version of its relay list `days` before names r1 for writes.
+async fn notes(db: &TempDb, key: [u8; 32], (list, days): (u8, u64), n: u64, tie: u64) {
+    event(db, list, key, 10_002, ago(days), TAGS).await;
+    lists(db, key, &[(ago(days), list, &[1])], &[]).await;
+    let key = hex::encode(key);
+    let last = start(0) + DAY - 60;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, unhex('{key}'), {last} - 60 * least(number, {tie}), SHA256(concat('{key}', toString(number))), \
+                    'full', {D} FROM numbers({n})"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli({last}000), {D}, kind FROM events \
+             WHERE pubkey = unhex('{key}') AND kind = 1 AND cityHash64(id) % 3 = 0"
+        ),
+    ] {
+        run(db, &sql).await;
+    }
+}
+
+/// `by_author` of every event of the record.
+async fn located(db: &TempDb) {
+    run(
+        db,
+        "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events",
+    )
+    .await;
+}
+
+// Property: the outbox check takes at most the newest 10,000 events of the 90 days, the largest ids first in one second,
+// and the document says from when it counts exactly when it leaves out older ones. An author with 10,000 or none has the
+// check of all of them. More events cost no more rows, and hidden kinds change nothing, for a reader with no token
+// neither. Source of truth: the events and the sightings written here, in the order of a direct query, and
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn outbox_of_the_newest_events() {
+    const BOUND: u64 = 10_000;
+    let db = database().await;
+    relays(&db, [1]).await;
+    let (just, over, tied, none, many) = ([1; 32], [2; 32], [3; 32], [4; 32], [5; 32]);
+    notes(&db, just, (0xe1, 80), BOUND - 1, u64::MAX).await;
+    notes(&db, over, (0xe2, 80), BOUND, u64::MAX).await;
+    notes(&db, tied, (0xe3, 80), BOUND + 50, BOUND - 50).await;
+    notes(&db, none, (0xe4, 120), 0, 0).await;
+    notes(&db, many, (0xe5, 80), 4 * BOUND, u64::MAX).await;
+    let window = (0, start(0) + DAY);
+    sessions(&db, vec![walk(1, 1, window, D)]).await;
+    let hidden = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+         SELECT 4, unhex('{}'), {} - number, SHA256(concat('hidden', toString(number))), 'full', {D} FROM numbers(500)",
+        hex::encode(over),
+        start(0)
+    );
+    run(&db, &hidden).await;
+    close(&db, D).await;
+    located(&db).await;
+    let (operator, visitor) = (query(&db).await, anonymous(&db).await);
+    let mut costs = BTreeMap::new();
+    for (name, key, is_cut) in [
+        ("just", just, false),
+        ("over", over, true),
+        ("tied", tied, true),
+        ("none", none, false),
+        ("many", many, true),
+    ] {
+        let newest = format!(
+            "SELECT count(), countIf(is_seen), min(created_at) FROM ( \
+               SELECT created_at, (created_at, id) IN (SELECT created_at, id FROM sightings) AS is_seen FROM events FINAL \
+               WHERE pubkey = unhex('{}') AND kind != 4 AND created_at >= {} \
+               ORDER BY created_at DESC, kind DESC, id DESC LIMIT {BOUND})",
+            hex::encode(key),
+            start(0) + DAY - 90 * DAY
+        );
+        let (expected, seen, from): (u64, u64, u64) =
+            db.clickhouse().query(&newest).fetch_one().await.unwrap();
+        for q in [&operator, &visitor] {
+            let reads = Reads::from_now(&db).await;
+            let doc = author(q, key).await;
+            let want = match expected {
+                0 => "r1 NoEvents".to_owned(),
+                _ => format!("r1 {seen}/{expected}"),
+            };
+            assert_eq!(outbox(&doc), [want], "{name}");
+            assert_eq!(doc.checked_from, is_cut.then_some(from), "{name}");
+            let mut sent = reads.all_so_far(&db).await;
+            sent.retain(|r| r.sql.contains("is_kept_list") || r.sql.contains("OFFSET 9999"));
+            // the log names no statement of a visitor
+            if !sent.is_empty() {
+                costs.insert(name, (sent.len(), rows(&sent)));
+            }
+        }
+    }
+    assert!(costs.values().all(|(sent, _)| *sent == 2), "{costs:?}");
+    assert!(costs["many"].1 <= costs["just"].1 * 3 / 2, "{costs:?}");
+}
+
+// Property: a check that does not fit the budget of the request takes nothing else from the document: each relay that the
+// author declares for writes says why it has no counts. Source of truth: the same document with a budget for all.
+#[tokio::test]
+async fn outbox_over_the_budget() {
+    let db = database().await;
+    relays(&db, [1, 2]).await;
+    notes(&db, A, (0xe1, 80), 5_000, u64::MAX).await;
+    lists(&db, A, &[(ago(80), 0xe1, &[1])], &[2]).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    close(&db, D).await;
+    located(&db).await;
+    let q = query(&db).await;
+    let whole = author(&q, A).await;
+    assert_eq!(whole.relay_list.as_ref().unwrap().len(), 2);
+    let cut = q.author(&PubKey(A), budget(12_000)).await.unwrap();
+    assert_eq!(outbox(&cut), ["r1 OverBudget", "r2 NotDeclaredForWrites"]);
+    assert_eq!((cut.checked_from, cut.events), (None, whole.events));
+    assert_eq!((cut.found_on, cut.follows), (whole.found_on, whole.follows));
 }
 
 /// What the job writes of the lists of `author` of the kind `kind` that hold one after the other: `(created_at, id, the

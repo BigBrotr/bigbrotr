@@ -2,8 +2,8 @@
 //! facts. The profile is stranger text: it passes `inert`.
 
 use bigbrotr_core::doc::{
-    AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, DeletionRequest, DeletionRequests,
-    Marker, RelaysPerEvent, Stored,
+    AuthorCounts, AuthorDoc, AuthorMarked, CHECKED_EVENTS, DeclaredRelay, DeletionRequest,
+    DeletionRequests, Marker, RelaysPerEvent, Stored,
 };
 use serde_json::Value;
 
@@ -83,7 +83,15 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
     let relays = doc.relay_list.as_deref().unwrap_or_default();
     let (reads, writes): (Vec<&DeclaredRelay>, Vec<_>) =
         relays.iter().partition(|r| r.marker == Marker::Read);
-    let writes: Vec<Vec<String>> = writes.iter().map(|r| declared(r, &last, style)).collect();
+    let checked = match doc.checked_from {
+        Some(from) => {
+            let newest = count(style, CHECKED_EVENTS.into());
+            format!("its newest {newest} since {}", day(secs_ms(from)))
+        }
+        None => last.clone(),
+    };
+    let writes = writes.iter().map(|r| declared(r, &checked, style));
+    let writes: Vec<Vec<String>> = writes.collect();
     row("writes to", &writes);
     let reads: Vec<Vec<String>> = reads.iter().map(|r| vec![inert(&r.relay)]).collect();
     row("reads from", &reads);

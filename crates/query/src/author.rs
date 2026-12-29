@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, DeclaredRelay, DeclaredRelayFields,
-    FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile,
-    Sought, Stored, share,
+    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, CHECKED_EVENTS, DeclaredRelay,
+    DeclaredRelayFields, FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents,
+    OutboxReason, Profile, Sought, Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -170,6 +170,9 @@ impl Query {
     }
 }
 
+/// The `created_at`, the kind and the first eight bytes of the id of an event, in hex.
+type Oldest = (u64, u16, String);
+
 impl<'a> Author<'a> {
     fn of(q: &'a Query, pubkey: &PubKey, rest: Rest) -> Author<'a> {
         let hex = hex::encode(pubkey.0);
@@ -230,13 +233,20 @@ impl<'a> Author<'a> {
             }
         };
         let follows = with_tags("follows", FOLLOWS).map(|w| w.follows);
+        let mut checked_from = None;
         let relay_list = match with_tags("relay_list", RELAY_LIST) {
             Some(list) => {
-                let checked = match day {
-                    Some(day) => self.outbox(day, &off).await?,
-                    None => Vec::new(),
+                let (checked, why) = match day {
+                    Some(day) => match self.outbox(day, &off).await? {
+                        Some((checked, from)) => {
+                            checked_from = from;
+                            (checked, OutboxReason::NotYet)
+                        }
+                        None => (Vec::new(), OutboxReason::OverBudget),
+                    },
+                    None => (Vec::new(), OutboxReason::NotYet),
                 };
-                Some(declared_relays(list.relays, checked)?)
+                Some(declared_relays(list.relays, checked, why)?)
             }
             None => None,
         };
@@ -269,6 +279,7 @@ impl<'a> Author<'a> {
             restricted_kinds: self.q.left_out(&[]),
             one_time_key,
             last: "90d".to_owned(),
+            checked_from,
             relay_list,
             found_on,
             relays_per_event: None,
@@ -463,15 +474,66 @@ impl<'a> Author<'a> {
         Ok(found)
     }
 
-    /// The relays of the current list, each with its outbox check at the end of the insert day `day`; `off`: the days
-    /// without provenance.
-    async fn outbox(&self, day: u16, off: &[Days]) -> Result<Vec<DeclaredRelay>, LookupError> {
+    /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`
+    /// of the oldest event of the check when it leaves out older ones of the 90 days; `off`: the days without provenance.
+    /// `None` when the check does not fit half of the time that is left, or another limit: the document stands without it.
+    async fn outbox(
+        &self,
+        day: u16,
+        off: &[Days],
+    ) -> Result<Option<(Vec<DeclaredRelay>, Option<u64>)>, LookupError> {
+        let check = async {
+            let oldest = self.oldest_checked(day).await?;
+            let checked = self.checked(day, off, oldest.as_ref()).await?;
+            Ok((checked, oldest.map(|(created_at, ..)| created_at)))
+        };
+        match self.rest.half().within(check).await {
+            Err(e) if e.limit().is_some() => Ok(None),
+            check => check.map(Some),
+        }
+    }
+
+    /// The oldest of the newest `CHECKED_EVENTS` events of the 90 days before the end of the insert day `day`, or `None` when
+    /// there are no more. The order is that of the key of `by_author`, and the limit inside ends the read, however many the
+    /// author has: `LIMIT BY` alone reads them all. It leaves room for a second row of each event, until a merge; with more
+    /// of them the check takes every event. The restricted kinds are no part of the read, so what a reader without a token
+    /// gets says nothing of them.
+    async fn oldest_checked(&self, day: u16) -> Result<Option<Oldest>, LookupError> {
+        let sql = format!(
+            "WITH (toUInt64({day}) + 1) * 86400 AS w_to \
+             SELECT created_at, kind, lower(hex(id8)) AS id FROM ( \
+               SELECT created_at, kind, id8 FROM bigbrotr.by_author \
+               WHERE pk8 = {} AND restricted = 0 AND kind != {VANISH} \
+                 AND created_at >= w_to - 7776000 AND created_at < w_to \
+               ORDER BY created_at DESC, kind DESC, id8 DESC LIMIT {}) \
+             ORDER BY created_at DESC, kind DESC, id8 DESC \
+             LIMIT 1 BY created_at, kind, id8 LIMIT 2 OFFSET {}",
+            self.pk8,
+            2 * (u32::from(CHECKED_EVENTS) + 1),
+            CHECKED_EVENTS - 1
+        );
+        let rows: Vec<Oldest> = self
+            .q
+            .read(&sql, "newest events of the author", self.rest)
+            .await?;
+        Ok((rows.len() > 1).then(|| rows.into_iter().next()).flatten())
+    }
+
+    async fn checked(
+        &self,
+        day: u16,
+        off: &[Days],
+        oldest: Option<&Oldest>,
+    ) -> Result<Vec<DeclaredRelay>, LookupError> {
+        let (from, kind, id) = oldest.map_or((0, 0, ""), |(from, kind, id)| (*from, *kind, id));
         let off_to = off.last().map_or(0, |(_, last)| *last);
         let restricted: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
         let sql = include_str!("../sql/outbox.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{OFF_TO}", &off_to.to_string())
+            .replace("{FROM}", &from.to_string())
+            .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
             .replace("{RESTRICTED}", &format!("({})", restricted.join(", ")));
         let rows: Vec<Checked> = self
             .q
@@ -654,10 +716,12 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
 }
 
 /// The relays of the current list, `(url, marker)` of each `r` tag, by URL, with the outbox check that the last closed
-/// day has of each: `checked` is of the list of that day, which can be an older one.
+/// day has of each: `checked` is of the list of that day, which can be an older one. `why`: the reason of a write relay
+/// that it lacks.
 fn declared_relays(
     list: Vec<(String, String)>,
     checked: Vec<DeclaredRelay>,
+    why: OutboxReason,
 ) -> Result<Vec<DeclaredRelay>, LookupError> {
     // as `write_relay_span` has them (docs/spec/statistics.md#write-relay-span)
     let relays: BTreeSet<(String, &str)> = list
@@ -681,7 +745,7 @@ fn declared_relays(
         }
         let reason = match marker {
             Marker::Read => OutboxReason::NotDeclaredForWrites,
-            _ => OutboxReason::NotYet,
+            _ => why,
         };
         item(DeclaredRelayFields {
             relay,

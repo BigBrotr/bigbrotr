@@ -8,9 +8,9 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, DeletionRequests, EventsDoc,
-    FollowsChange, FoundOn, KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile,
-    RelaysBucket, RelaysPerEvent, Stored,
+    AuthorCounts, AuthorDoc, AuthorRankRun, CHECKED_EVENTS, DeclaredRelay, DeletionRequests,
+    EventsDoc, FollowsChange, FoundOn, KindEvents, Marker, MissingWord, MonthEvents, OutboxReason,
+    Profile, RelaysBucket, RelaysPerEvent, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
@@ -195,7 +195,7 @@ impl<'a> AuthorPage<'a> {
         list.sort_by_key(|item| !is_write(item));
         let list = list
             .into_iter()
-            .map(|item| declared(&context, item, seen_on(&item.relay)));
+            .map(|item| declared(&context, item, seen_on(&item.relay), doc.checked_from));
         let found_on = doc.found_on.as_deref().unwrap_or_default();
         let found = found_on.iter().map(|found| {
             (
@@ -291,6 +291,15 @@ impl<'a> AuthorPage<'a> {
     /// The events of 90 days with the relays that held them, for the lines beside the chart.
     fn per_event(&self) -> Option<&RelaysPerEvent> {
         self.doc.relays_per_event.as_ref()
+    }
+
+    /// The day of the oldest event of the outbox check, when it leaves out older ones of the 90 days.
+    fn checked_from(&self) -> Option<String> {
+        self.doc.checked_from.map(created_day)
+    }
+
+    fn checked_events(&self) -> String {
+        fmt::count(CHECKED_EVENTS.into())
     }
 
     /// Of them, those on no declared relay, and those with one.
@@ -421,6 +430,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::NotCovered) => "not covered",
         Some(OutboxReason::BelowRetention) => "below retention",
         Some(OutboxReason::NotYet) => MissingWord::NotYet.label(),
+        Some(OutboxReason::OverBudget) => MissingWord::OverBudget.label(),
         None => "",
     }
 }
@@ -448,7 +458,12 @@ impl Declared {
     }
 }
 
-fn declared(context: &Context, item: &DeclaredRelay, events: Option<String>) -> Declared {
+fn declared(
+    context: &Context,
+    item: &DeclaredRelay,
+    events: Option<String>,
+    checked_from: Option<u64>,
+) -> Declared {
     let counts = counts(item);
     let meter = counts.map(|(seen, expected)| {
         let part = |share, name, count| Part { share, name, count };
@@ -479,7 +494,12 @@ fn declared(context: &Context, item: &DeclaredRelay, events: Option<String>) -> 
         counts,
         meter: meter.unwrap_or_default(),
         events,
-        reason: reason(item.reason),
+        reason: match item.reason {
+            Some(OutboxReason::NoEvents) if checked_from.is_some() => {
+                "none of these events is one that this relay has to hold"
+            }
+            why => reason(why),
+        },
     }
 }
 
@@ -1298,8 +1318,20 @@ mod tests {
                 "wss:// relay.damus.io none 2023-01-01 54 of 61",
                 "inbox.example.org read – a read relay",
                 "paid.example.net write 2026-06-01 not covered",
+                "last 90 days",
+                "Seen of expected, 90 d",
             ],
         );
+        // more events than the check takes: it says of which, and no number of the block is of the 90 days
+        doc.checked_from = Some(1_796_083_200);
+        let of_these = [
+            "its newest 10,000 events since 2026-12-01 · to 2026-12-09",
+            "54 of 61",
+        ];
+        says(&doc, "declared", &of_these);
+        let page = text(&doc, None, Operator::default());
+        assert!(!page.contains("Seen of expected, 90 d"), "{page}");
+        doc.checked_from = None;
         says(
             &doc,
             "kinds",

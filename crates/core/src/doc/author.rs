@@ -13,6 +13,9 @@ use super::{Links, Missing, RelaysBucket, Stored};
 
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
+/// The outbox check counts the newest events of the author in its 90 days, this many (start value).
+pub const CHECKED_EVENTS: u16 = 10_000;
+
 /// One author: profile, counts per kind, follows, declared relays with the outbox check, where its events are
 /// found, events per month, its rank and the counts beside it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +44,11 @@ pub struct AuthorDoc {
     pub one_time_key: bool,
     /// The span of `seen`, `expected` and `share` of each item of `relay_list`: `90d`.
     pub last: String,
+    /// The `created_at` of the oldest event of these three numbers, when the author has more than 10,000 events in the
+    /// span: then they are of its newest 10,000 alone. Absent when they are of the whole span.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub checked_from: Option<u64>,
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
@@ -356,8 +364,8 @@ pub enum OutboxReason {
     NotDeclaredForWrites,
     /// No session of the relay in the 90 days, and no check of collect; the counts are null.
     NotCollected,
-    /// The record holds no event of the last 90 days that names the relay as a write relay and that the relay still has
-    /// to hold: the current version, neither deleted nor expired; the counts are 0.
+    /// The record holds no event of the span that names the relay as a write relay and that the relay still has to hold:
+    /// the current version, neither deleted nor expired; the counts are 0.
     NoEvents,
     /// Such events exist, and provenance was off on or after the insert day of each, so no relay of a copy was written
     /// then; the counts are 0.
@@ -371,6 +379,8 @@ pub enum OutboxReason {
     /// The list came after the last closed insert day, or no day is closed: the next daily job checks it; the counts are
     /// null.
     NotYet,
+    /// The check did not fit the budget of the request; the counts are null.
+    OverBudget,
 }
 
 // docs/spec/api.md#res-author.
@@ -442,7 +452,8 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
             Some(
                 OutboxReason::NotDeclaredForWrites
                 | OutboxReason::NotCollected
-                | OutboxReason::NotYet,
+                | OutboxReason::NotYet
+                | OutboxReason::OverBudget,
             ) => {
                 if f.seen.is_some() || f.expected.is_some() || f.share.is_some() {
                     return bad("the counts and the share are null");
@@ -491,6 +502,7 @@ impl fmt::Display for OutboxError {
             Some(OutboxReason::NotCovered) => "not_covered",
             Some(OutboxReason::BelowRetention) => "below_retention",
             Some(OutboxReason::NotYet) => "not_yet",
+            Some(OutboxReason::OverBudget) => "over_budget",
         };
         write!(f, "{}: with the reason {reason}, {}", self.relay, self.why)
     }
