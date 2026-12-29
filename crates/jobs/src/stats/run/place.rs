@@ -14,7 +14,7 @@
 //! begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
-use bigbrotr_store::disk_sync;
+use bigbrotr_store::disk_sync::after_exchange;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::author;
 
@@ -185,7 +185,7 @@ pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Erro
     let attach = format!("ALTER TABLE {table}_whole ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "whole").await?;
     swap(store, table, "whole").await?;
-    disk_sync::exchanged(store.clickhouse(), table).await?;
+    run(store, &after_exchange(table), table, "exchanged").await?;
     let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_next").await?;
     author::take_out(store, table, table, day).await?;
