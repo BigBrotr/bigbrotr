@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
-use crate::plan::{self, Path, Table};
+use crate::plan::{self, Path, SEEN, Table};
 use crate::slice::{Slice, Slicer};
 use crate::{ReadError, TooBroad};
 
@@ -55,6 +55,8 @@ pub(super) struct Cost {
     pub(super) parts: u64,
     /// The same with the weight of each (`Path::read`).
     pub(super) read: u64,
+    /// The rows of its sets, with their weight: a granule at least for each key value in each part, however short the range.
+    pub(super) sets: u64,
     /// The most events that its rows can be.
     pub(super) events: u64,
     /// With what the open conditions cost (`Path::follow`), to compare the ways.
@@ -68,6 +70,7 @@ impl Cost {
         let is_held = |(i, rows): (usize, &Option<u64>)| rows.filter(|n| i == 0 || *n <= SET);
         let rows: Option<Vec<u64>> = rows.iter().enumerate().map(is_held).collect();
         let read = rows.as_deref().map_or(u64::MAX, Path::read);
+        let main = rows.as_ref().and_then(|rows| rows.first()).copied();
         // no more events than the smallest of its tables has rows
         let events = rows.iter().flatten().fold(w.events, |n, rows| n.min(*rows));
         Cost {
@@ -75,9 +78,16 @@ impl Cost {
             parts: estimates.first().copied().flatten().map_or(0, |e| e.parts),
             rows: rows.map(|rows| rows.iter().fold(0, |sum, n| n.saturating_add(sum))),
             read,
+            sets: main.map_or(0, |main| read.saturating_sub(main)),
             events,
             all: read.saturating_add(w.path.follow(events, kin)),
         }
+    }
+
+    /// Whether its sets are most of it, and more than a granule of `sightings` in each part: then a range many times as long
+    /// costs about the same, and saves more than the files that its estimate opens.
+    fn is_of_sets(self) -> bool {
+        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(SEEN)
     }
 
     /// Whether it is at most twice `other`.
@@ -322,6 +332,36 @@ impl Reads<'_> {
             estimates.push(estimate);
         }
         Ok(Cost::of(way, of, &estimates, w.kin))
+    }
+
+    /// The longest slice from the top of `slice` that costs at most twice `first`, the cost of `slice`, and that cost. A slice
+    /// of `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it
+    /// is: with short ones a list with few events reads them again and again. Only where the sets are most of the cost is
+    /// a month asked that the walk has not reached.
+    pub(super) async fn longest(
+        &mut self,
+        w: &Walk<'_>,
+        slicer: &Slicer,
+        start: &Start,
+        slice: Slice,
+        first: Cost,
+    ) -> Result<(Slice, Cost), ReadError> {
+        let way = &w.ways[first.way];
+        let mut longest = (slice, first);
+        while way.is_of_months() {
+            let Some(longer) = slicer.longer(&longest.0, first.is_of_sets()) else {
+                break;
+            };
+            let cost = self
+                .cost(w, first.way, &longer, start, &mut HashMap::new())
+                .await?;
+            let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
+            if !cost.is_near(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
+                break;
+            }
+            longest = (longer, cost);
+        }
+        Ok(longest)
     }
 
     /// The rows of `events` of the kinds of `f`, and of its authors, in `whole`.

@@ -174,6 +174,18 @@ impl Slicer {
         }
     }
 
+    /// A longer slice from the top of `s`: down to the start of the month where `s` starts, whose parts are open. From there
+    /// the next length, only with `opens_months`. `None` when there is none.
+    pub(crate) fn longer(&self, s: &Slice, opens_months: bool) -> Option<Slice> {
+        let month = self.slice_from(s.to, start_of_partition(s.from));
+        let longer = match month.from < s.from {
+            true => month,
+            false if opens_months => self.slice(s.to, s.len.saturating_mul(self.growth)),
+            false => return None,
+        };
+        (longer.from < s.from).then_some(longer)
+    }
+
     /// `s` without the older half of its time before the request; `None` when that is one second, or one month of a
     /// search.
     pub(crate) fn halved(&self, s: &Slice) -> Option<Slice> {
@@ -436,6 +448,30 @@ mod tests {
         assert_eq!((ahead.from, ahead.to), (NOW + 10, None));
         assert_eq!(s.halved(&ahead), None);
         assert_eq!(s.whole(None), ahead);
+    }
+
+    // Property: a slice gets longer from the same top: first to the start of the month where it starts, which opens no month,
+    // then, only where that is asked, to 16 times its length and at last to the second 0; never below `since`. Source of
+    // truth: docs/spec/api.md#read-paths ("The rest of the range of a sorted read"), the dates and lengths by hand.
+    #[test]
+    fn a_slice_gets_longer() {
+        let s = Slicer::of_cut(None, NOW, 100);
+        // 2027-01-15 08:00, and 2027-01-01
+        let (hour, jan) = (s.next(Some(NOW)), 1_798_761_600);
+        let month = s.longer(&hour, false).unwrap();
+        assert_eq!((month.from, month.to), (jan, Some(NOW)));
+        assert_eq!(s.longer(&month, false), None);
+        let longer = s.longer(&month, true).unwrap();
+        assert_eq!((longer.len, longer.to), (month.len * 16, Some(NOW)));
+        let mut last = longer;
+        while let Some(longer) = s.longer(&last, true) {
+            assert!(longer.from < last.from);
+            last = longer;
+        }
+        assert_eq!(last.from, 0);
+        let s = Slicer::of_cut(Some(jan + 5), NOW, 100);
+        let all = s.longer(&hour, true).unwrap();
+        assert_eq!((all.from, s.longer(&all, true)), (jan + 5, None));
     }
 
     // Property: each slice of a search starts where a partition of `events` does, the first one with the month of the

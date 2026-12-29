@@ -1470,7 +1470,7 @@ impl<'q> Reads<'q> {
             w.lazy = None;
         }
         let mut halved = false;
-        let mut cost = loop {
+        let cost = loop {
             let costs = self.costs(w, &slice, start, |_| true).await?;
             let fits = |c: &&Cost| {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
@@ -1511,9 +1511,13 @@ impl<'q> Reads<'q> {
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
             let is_large = w.ways[left.way].is_large(left);
             if left.is_near(cost) && left.rows.is_some_and(fits) && !is_large {
-                (slice, cost) = (whole, left);
+                return Ok(self.take(w, slicer, whole, left));
             }
         }
+        let (slice, cost) = match halved {
+            true => (slice, cost),
+            false => self.longest(w, slicer, start, slice, cost).await?,
+        };
         Ok(self.take(w, slicer, slice, cost))
     }
 
