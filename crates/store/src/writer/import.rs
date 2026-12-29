@@ -142,10 +142,11 @@ pub struct Turn<'a> {
     _gate: RwLockReadGuard<'a, ()>,
 }
 
-#[derive(Default)]
 struct Copied {
     relays: HashSet<u32>,
     hosts: HashSet<u32>,
+    /// Those that the source names (`ImportWriter::brings`).
+    of_source: HashSet<u32>,
 }
 
 impl Store {
@@ -191,7 +192,11 @@ impl Store {
             run,
             job,
             checkpoint,
-            copied: Mutex::new(Copied { relays, hosts }),
+            copied: Mutex::new(Copied {
+                relays,
+                hosts,
+                of_source: HashSet::new(),
+            }),
             waits_for_disk: std::sync::Mutex::default(),
             meta_kinds: Mutex::new(HashSet::new()),
             ch,
@@ -361,6 +366,13 @@ impl ImportWriter {
         &self.checkpoint
     }
 
+    /// The relays that the source names, once they are in the registry: the first block that cites one of them copies them
+    /// all, so a source of many blocks writes `hosts` and `relays` once (docs/spec/data.md#import, "Addresses").
+    pub async fn brings(&self, relays: impl IntoIterator<Item = RelayId>) {
+        let relays = relays.into_iter().map(|r| r.0);
+        self.copied.lock().await.of_source.extend(relays);
+    }
+
     /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
     /// (docs/spec/collect.md#prune-pause, step 3), so a run that waits for something else, as for the go-ahead of the
     /// governor, takes turns in that wait too, or it holds up each prune. No prune removes a row while the turn lasts: what
@@ -407,8 +419,7 @@ impl ImportWriter {
         .await
     }
 
-    /// Sets the job row `done` and frees the job lock. Every block is on disk by then: the tables of the record sync each
-    /// insert.
+    /// Sets the job row `done` and frees the job lock. Every block is on the disk by then: each one waited for that.
     pub async fn finish(self) -> Result<(), Error> {
         let (job, key) = (self.job, lock::Key::import(self.run));
         self.on_session("end the job row", async |pg| {
@@ -461,7 +472,12 @@ impl ImportWriter {
                 e => return Err(e),
             }
             since = self.disk.since();
-            *self.copied.lock().await = Copied::default();
+            {
+                // Not `of_source`: a block beside this one can count on a relay that this one copied and does not cite.
+                let mut copied = self.copied.lock().await;
+                copied.relays.clear();
+                copied.hosts.clear();
+            }
             self.copy_registry(epoch).await?;
         }
         // No body of it came `Unsure`: the import read its keys.
@@ -584,10 +600,11 @@ impl ImportWriter {
     /// The copies of the relays that the sightings cite, and of their hosts, before the first row that cites them.
     async fn copy_registry(&self, epoch: &Epoch) -> Result<(), Error> {
         let mut copied = self.copied.lock().await;
-        let relays = epoch.relays();
+        let mut relays = epoch.relays();
         if relays.is_subset(&copied.relays) {
             return Ok(());
         }
+        relays.extend(&copied.of_source);
         let known = (&copied.relays, &copied.hosts);
         let (hosts, relays) = self
             .on_session("read the registry rows", async |pg| {

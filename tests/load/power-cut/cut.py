@@ -4,9 +4,10 @@
                                     acknowledgement and at CUTS points between them
   cut.py errors FS                  what syncfs says of a failed write and of a disk that hangs
 
-FORM: once (one syncfs before each acknowledgement: history), live (the epoch whole in PostgreSQL first, its inserts with
-no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
-replace (once, with partitions replaced as prune does), merges (once, and no syncfs between a merge and the removal of
+FORM: history (a syncfs after the bodies of an epoch, before a row speaks for them, and one before its acknowledgement), once
+(the second one alone: a control, as a cut in the middle of it can keep a session and take the bodies), live (the epoch whole in
+PostgreSQL first, its inserts with no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
+replace (history, with partitions replaced as prune does), merges (history, and no syncfs between a merge and the removal of
 the parts that it replaced), merges-bare (the same, with merges that ClickHouse does not sync: a control too).
 """
 
@@ -25,7 +26,7 @@ KEPT = "cityHash64(id) % 2 = 0"
 # The seconds that ClickHouse keeps the sources of a merge in these forms, in place of 480.
 MERGES, LIFE = ("merges", "merges-bare"), 8
 # With nothing that syncs, or not all: a cut of these takes rows, else it shows nothing.
-CONTROLS = ("none", "merges-bare")
+CONTROLS = ("none", "merges-bare", "once")
 SYNCED_MERGE = "min_rows_to_fsync_after_merge = 1"
 # What stands for the bytes of an epoch in the journal: 1 MB, as a full epoch of 2 s.
 WHOLE = "(SELECT string_agg(sha512(int4send(g)), '') FROM generate_series(1, 16000) g)"
@@ -315,7 +316,7 @@ def write(form, fs, epochs):
     server.ask("CREATE DATABASE bigbrotr", database="default")
     for name, ddl in schema():
         ddl = ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0"))
-        server.ask(ddl.replace(SYNCED_MERGE, SYNCED_MERGE.replace("1", "0")) if form in CONTROLS else ddl)
+        server.ask(ddl.replace(SYNCED_MERGE, SYNCED_MERGE.replace("1", "0")) if form in ("none", "merges-bare") else ddl)
         if form in MERGES and name in TABLES:
             soon = f"old_parts_lifetime = {LIFE}, cleanup_delay_period = 1, cleanup_delay_period_random_add = 0, max_cleanup_delay_period = 2"
             server.ask(f"ALTER TABLE {name} MODIFY SETTING {soon}")
@@ -337,8 +338,10 @@ def write(form, fs, epochs):
             if journal:
                 journal.take(n)
                 mark(f"safe-{n}")
-            for step in steps(n, n in wide):
+            for at, step in enumerate(steps(n, n in wide)):
                 list(pool.map(server.ask, step))
+                if at == 0 and form in ("history", "replace", *MERGES):
+                    sync()
             journal.acknowledge(n) if journal else sync()
             mark(f"ack-{n}")
             if n % 5 == 0:
@@ -370,7 +373,7 @@ def write(form, fs, epochs):
 
 
 def missing(server, form, acked, wide):
-    """By table, the rows of the epochs 1..acked that are not there."""
+    """By table, the rows of the epochs 1..acked that are not there; for history, the bodies too that a row speaks for."""
     of = "(" + " UNION ALL ".join(f"SELECT * FROM {bodies(n, n in wide)}" for n in range(1, acked + 1)) + ")"
 
     def not_in(key, table, columns, where="1"):
@@ -390,6 +393,12 @@ def missing(server, form, acked, wide):
     if form == "each":  # a new boot of the host marks the last days of the others (docs/spec/data.md#unclean-stop)
         synced = [name for name, ddl in schema() if SYNCED in ddl]
         queries = {table: query for table, query in queries.items() if table in synced}
+    queries = queries if acked else {}
+    if form in ("history", "once"):  # and of the epoch that the cut fell into, no row without what it speaks for
+        n = acked + 1
+        gone = f"(SELECT count() FROM {bodies(n, n in wide)} WHERE id NOT IN (SELECT id FROM events))"
+        queries["a body with a sighting"] = "SELECT count() FROM sightings WHERE id NOT IN (SELECT id FROM events)"
+        queries["a body with a session"] = f"SELECT if((SELECT count() FROM sessions WHERE intDiv(id, 10) = {n}) > 0, {gone}, 0)"
     lost = {}
     for table, query in queries.items():
         try:
@@ -428,7 +437,7 @@ def look(image, port, form, fs, acked, wide):
         broken = "SELECT concat(table, ' ', toString(count())) FROM system.detached_parts GROUP BY table ORDER BY table"
         return {
             **(sent_again(server, port, mount, acked, wide) if form == "live" else {}),
-            "lost": missing(server, form, acked, wide) if acked else {},
+            "lost": missing(server, form, acked, wide) if acked or form in ("history", "once") else {},
             "broken": server.ask(broken).split("\n"),
             "check": [t for t in TABLES if server.ask(f"CHECK TABLE {t} SETTINGS check_query_single_value_result = 1") != "1"],
         }
@@ -475,7 +484,7 @@ def cuts(form, fs, epochs, count):
     tables = sorted({table for found in looks for table in found.get("lost", {})})
     print(
         f"{form} on {fs}: {len(looks)} cuts of {epochs} epochs, {len(looks) - count} at a mark and {count} between: {of('lost')} lost "
-        f"acknowledged rows{' of ' + ', '.join(tables) if tables else ''}, {of('no_start')} kept ClickHouse from its start, "
+        f"rows{' of ' + ', '.join(tables) if tables else ''}, {of('no_start')} kept ClickHouse from its start, "
         f"{of('check')} failed CHECK TABLE, {of('broken')} left broken parts"
         + (f", {of('gone')} had lost rows before the journal was sent again" if form == "live" else ""),
         flush=True,

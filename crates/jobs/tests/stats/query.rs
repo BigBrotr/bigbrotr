@@ -453,7 +453,7 @@ const KEPT: [&str; 5] = [
 // day in it moves. Source of truth: the answers that were saved before.
 #[tokio::test]
 async fn analytics_as_of() {
-    let (rig, _) = days_and_months().await;
+    let (rig, _) = Box::pin(days_and_months()).await;
     let q = query(&rig).await;
     // The fixture has no map version: the first rebuild gives the tables theirs. A day has no step for a table of
     // relays that waits for its rebuild with a new map, and the document of a relay waits for the three others.

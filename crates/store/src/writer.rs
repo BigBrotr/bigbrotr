@@ -2306,10 +2306,8 @@ async fn registry_rows(
                 discovered_source: r.get(7),
             })
             .collect();
-        if let Some(&relay) = missing
-            .iter()
-            .find(|m| !new_relays.iter().any(|c| c.id == **m))
-        {
+        let found: HashSet<u32> = new_relays.iter().map(|r| r.id).collect();
+        if let Some(&relay) = missing.iter().find(|id| !found.contains(id)) {
             return Err(Error::NoRelay { relay });
         }
     }

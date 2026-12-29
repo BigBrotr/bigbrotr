@@ -615,23 +615,25 @@ Release: per row
 <a id="shares"></a>
 ## Shares: how memory becomes limits
 
-A service gets the memory that its work needs first. What `memory` has beyond that goes to ClickHouse and collect, which turn it into speed. The part of a service is also called its share.
+A service gets the memory that its work needs first. What `memory` has beyond that goes to ClickHouse and collect, which turn it into speed: to collect up to what its relays use, and from there to ClickHouse alone. The part of a service is also called its share.
 
 1. **What each service needs.** PostgreSQL, serve, the census and maintain keep the part of this table at every size of the installation: their work does not grow with `memory`, and grows little with the relays (the [measured table](#shares-measured)).
 
 | Part | Need | What it holds | What makes it grow |
 |---|---|---|---|
 | `clickhouse` | 1.25 GiB | the server, inserts, merges, the reads of a page | the events and the text index ([What the index costs](#search-cost)): from the rest |
-| `collect` | 786 MB: 64 MiB of messages, 0.5 GB of work, 0.2 GB of pools, 40 sockets | the sockets, the messages, the dedupe map, the lists of history | 464 KiB a socket: from the rest |
+| `collect` | 786 MB: 64 MiB of messages, 0.5 GB of work, 0.2 GB of pools, 40 sockets | the sockets, the messages, the dedupe map, the lists of history | 464 KiB a socket: from the rest, up to [its most](#collect-most) |
 | `postgres` | 256 MiB | 1/8 shared buffers, 30 connections at rest at 2 to 4 MiB each, a health check of 4.5 MiB, sorts, autovacuum, a backup and the journal of collect: 185 MiB with all of them at once | the relays, a little |
 | `serve` | 256 MiB; 128 MiB without `"relay"` in `[serve] surfaces` | the answers on their way to a reader, those that it gives again ([api.md#kept](api.md#kept)), and what says how complete a count is ([api.md#count-windows](api.md#count-windows)), each 4 MiB at most for a class of callers; 128 MiB for the NIP-77 sessions of the archive relay | the records that open sessions hold, which have a bound ([api.md#relay](api.md#archive-relay)); not the NIP-85 floor set: with 82,000 assertions, 6 subscriptions open on all of them, both places of its answers taken, 16 sessions on it and 12 `COUNT`s of it at one moment, serve grows by 135 MB, 52 MB of them the records of the sessions (measured on 27 December 2026, in the test `a_floor_set_is_in_no_memory`) |
 | `census` | 128 MiB; 384 MiB with `geo_database` or `asn_database` | a round of checks, the addresses that it hears; each database whole, and a new edition beside the one before while it is read: DB-IP City Lite of December 2026 has 125 MB (measured) | the relays, a little; the databases: for files above 128 MB together write `census` by hand, twice their size and 128 MiB |
 | `maintain` | 64 MiB | its jobs: their data stays in the engines. What passes through the process does so a part at a time: the different relay URLs of the lists for the URL rules, at most 512 KiB at once ([statistics.md#relay-urls](statistics.md#relay-urls)) | the ranking (point 3); a little the relays: a row for each in the relay map and in the health of a day |
 | the Tor proxy, when it runs | 256 MiB (start value) | | |
 
-2. **The rest.** ClickHouse gets 69% of it and collect 31%. Where collect does not run ([the questions](#questions)), its part is 0 and ClickHouse gets all of the rest.
+2. **The rest.** ClickHouse gets 69% of it and collect 31%, until collect has its most; ClickHouse gets all that is left then. Where collect does not run ([the questions](#questions)), its part is 0 and ClickHouse gets all of the rest.
+
+   <a id="collect-most"></a>**The most of collect** is what it can use for its relays: 64 MiB of messages, 0.5 GB of work, for each relay a live and a history socket of 464 KiB, and 4.1 GB of pools, where one relay has the most cold rows that it ever gets, 32 MB ([flow.md#permits](flow.md#permits)). At 5 MB/s `bandwidth` is what holds its history there, and no longer collect: 80 MB of events of an old month from one relay at 5 MB/s took 120 s with 3.9 MB of cold rows, 39 s with 14.1 MB and 20 s with 32 MB (measured on 29 December 2026). The relays are those of the list in whole thousands, so a relay more gives no engine another limit: 5.61 GB up to 1,000 relays, which collect has from `"19GB"` on. With `"discovered"` they are 4,000, as the file does not say how many the registry has, and one that grows gets its live sockets: 8.46 GB, from `"28GB"` on. 4,000 is no limit: more active relays get their live sockets from the memory of the pools, 16,179 of them at most. The others are read by the daily revisit, `status` says so of each, and `config check` names the `collect` by hand that holds them all. No key but `relays` moves the most, so a new `bandwidth` or `connections` changes the part of no service, and no engine starts again for it. Why a most: 31% of `"512GB"` is 158.6 GB, and nothing in collect fills it. On staging collect held 0.68 of its 2.07 GB with 1,204 live relays at 20 MB/s, and 0.03 of the 0.81 GB of its pools (one reading, 28 December 2026). 4,000 is a start value.
 3. **The ranking.** With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the same amount, for the graph of rank from another key and the counters of its walks: 4 B per edge and 20 B per node, about 0.34 GB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)). The computation needs 4 B per edge and 24 B per node, so a run that maintain could compute always fits in serve, and `config env` needs no number of a run.
-4. **A part by hand.** Each part is a key of `[resources.memory_parts]`, `"auto"` by default. A size keeps that part as written; the other parts share what is left. The ranking is inside it: with `maintain` by hand its bound is the size less 64 MiB, and with `serve` by hand the graph gets what the answers and the NIP-77 sessions leave, at most the bound of maintain. `config check` prints both numbers. One reason to set one: `serve` for a public archive relay with many NIP-77 sessions; `postgres` when its log names a killed backend; `clickhouse` when its queries run out of memory. A part below the least size of the service is an error, and so are parts that need more than `memory` together: the error names the keys and the memory that holds them ([Errors](#errors)).
+4. **A part by hand.** Each part is a key of `[resources.memory_parts]`, `"auto"` by default. A size keeps that part as written; the other parts share what is left. With `clickhouse` by hand nobody takes what is above the most of collect: `config check` says how much of `memory` goes to no service. The ranking is inside it: with `maintain` by hand its bound is the size less 64 MiB, and with `serve` by hand the graph gets what the answers and the NIP-77 sessions leave, at most the bound of maintain. `config check` prints both numbers. One reason to set one: `serve` for a public archive relay with many NIP-77 sessions; `postgres` when its log names a killed backend; `clickhouse` when its queries run out of memory. A part below the least size of the service is an error, and so are parts that need more than `memory` together: the error names the keys and the memory that holds them ([Errors](#errors)).
 5. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes the settings of ClickHouse and PostgreSQL that follow their parts ([deploy.md#sizing](deploy.md#sizing)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
 6. Three services have a fixed limit that is not a part of `memory`: `reader` 256 MiB, always; Caddy 256 MiB, with the profile `proxy`; Prometheus 512 MiB, with the profile `observe` ([deploy.md#compose-yaml](deploy.md#compose-yaml)). `init` compares only `memory` with the available memory of the machine. `reader` was far below its limit in each measurement ([deploy.md#reader-service](deploy.md#reader-service)).
 
@@ -645,7 +647,19 @@ The parts at the default keys:
 | `"7GB"` | 4.19 GB | 2.07 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
 | `"9GB"` | 5.57 GB | 2.69 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
 | `"16GB"` | 10.40 GB | 4.86 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
-| `"32GB"` | 21.44 GB | 9.82 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
+| `"32GB"` | 22.80 GB | 8.46 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
+| `"64GB"` | 54.80 GB | 8.46 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
+| `"128GB"` | 118.80 GB | 8.46 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
+| `"512GB"` | 502.80 GB | 8.46 GB | 0.27 GB | 0.27 GB | 0.13 GB | 0.07 GB |
+
+<a id="parts-by-relays"></a>The parts of ClickHouse and collect by the relays, the other keys at their defaults; the other parts are those above:
+
+| `memory` | 1 relay | 100 relays | 2,000 relays | `"discovered"` |
+|---|---|---|---|---|
+| `"3GB"` | 1.43 + 0.83 GB | 1.43 + 0.83 GB | 1.43 + 0.83 GB | 1.43 + 0.83 GB |
+| `"8GB"` | 4.88 + 2.38 GB | 4.88 + 2.38 GB | 4.88 + 2.38 GB | 4.88 + 2.38 GB |
+| `"64GB"` | 57.65 + 5.61 GB | 57.65 + 5.61 GB | 56.70 + 6.56 GB | 54.80 + 8.46 GB |
+| `"512GB"` | 505.65 + 5.61 GB | 505.65 + 5.61 GB | 504.70 + 6.56 GB | 502.80 + 8.46 GB |
 
 <a id="shares-measured"></a>**Measured** on 24 December 2026, build 23f206e0f, the release Compose on 4 cores, history and live on, limits so wide that no service met one: the most that each service held at one moment, in MiB. File pages that the kernel can take back are not counted. A first start and a restart of each case; with 100 relays every number stood still after five minutes, and with `"discovered"` the census brings the relays in over hours. The last column is one reading of an installation with a record of days, 4 hours after the start of its containers; the most since that start, with file pages counted, was 3,273 for ClickHouse and 1,696 for collect.
 
@@ -665,8 +679,11 @@ The collect part holds the sockets, the large-message pool, working memory, and 
 
 ```
 needs           = the sum of point 1    # 2.87 GB at the default keys
-collect part    = 786 MB + 31% × (memory − needs)
 R               = 464 KiB per socket    # 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB
+collect part    = min(786 MB + 31% × (memory − needs),
+                      message pool + working memory + relays × 2 × R + 4.1 GB)
+                                        # relays: those of the list in whole thousands,
+                                        # 4,000 with "discovered"
 message pool    = 64 MiB                # shared byte permits for messages above 128 KiB
 working memory  = 0.5 GB
 pool floor      = 0.2 GB                # the least rest: the map, the pools, the lists (flow.md#permits)
@@ -683,7 +700,7 @@ computed need   = needs + (what (active relays + min(relays, max(80 per MB/s, hi
                    + message pool + working memory + pool floor is above 786 MB) ÷ 0.31
 ```
 
-The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. Where `config check` reads the registry, it counts its active relays in place of those of the list, as collect does ([flow.md#sizes-follow](flow.md#sizes-follow)); what its warning says to write gives each of them a live socket and history its full pool (test `check::the_connections_follow_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
+The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. Where `config check` reads the registry, it counts its active relays in place of those of the list, as collect does ([flow.md#sizes-follow](flow.md#sizes-follow)); what its warning says to write gives each of them a live socket and history its full pool (test `check::the_connections_follow_the_registry`); where that is above [the most of collect](#collect-most), it is `collect` by hand and the `memory` for it. A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
 
 The events a day do not change the need: what the rest holds of the dedupe map is a part of the memory, and an id that it lost costs a read of the record ([collect.md#dedupe-map](collect.md#dedupe-map)).
 
@@ -704,7 +721,7 @@ The default in numbers: 2,212 sockets × 464 KiB = 1.05 GB, with 0.07, 0.5 and 0
 
 All factors are estimates or start values: 464 KiB per socket is a formula, its parts checked on 1,000 sockets ([flow.md#socket-memory](flow.md#socket-memory)), the pool of 64 MiB, the history pool of 80 sockets per MB/s, the history floor of 20 sockets, 0.5 GB of work and the 0.2 GB pool floor are start values; the v0.2 load test measures the history pool, and the scale test of v1.0 (whole network, computed memory) and the smallest-memory test measure the rest. Memory is measured on the cgroup, never on RSS. A need changes only by such a measurement or a row of [DECISIONS.md](../../DECISIONS.md), never to make a test pass: work that runs out of memory at its part in a test is a product defect, fixed inside the part.
 
-Tests: `relays::live_first_under_memory` (at `"3GB"` and 1,812 active relays, collect opens 107 live sockets and a history pool of 20, and every relay out of live gets its daily revisit), `config::derived::each_service_gets_what_it_needs`, `deploy::memory::memory_of_the_answers` (the release at the memory that `init` proposes for 1 and for 100 relays: no service is out of memory), `init::smallest_memory_of_the_answers` (what `init` proposes for 1, 100, 1,000 and 2,000 relays, and what `config check` says one GB below it).
+Tests: `relays::live_first_under_memory` (at `"3GB"` and 1,812 active relays, collect opens 107 live sockets and a history pool of 20, and every relay out of live gets its daily revisit), `config::derived::each_service_gets_what_it_needs`, `env::memory_goes_where_it_is_used` (the limits of `config env` at each size and each number of relays of the table), `check::memory_of_no_service_is_named`, `deploy::memory::memory_of_the_answers` (the release at the memory that `init` proposes for 1 and for 100 relays: no service is out of memory), `init::smallest_memory_of_the_answers` (what `init` proposes for 1, 100, 1,000 and 2,000 relays, and what `config check` says one GB below it).
 
 Release: v0.1 (parts), v0.2 (history pool), v0.3 (`config env` block, the computed need, live first with the history floor; these `connections` semantics are settled at the tag `0.1.0`; frozen at v1.0)
 
@@ -977,7 +994,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | NIP-77 sample proof | 20 random announced ids fetched per session, and 20 ids of the `have` list | a relay can announce ids it does not hold, and leave out ids it holds |
 | Governor | every 10 s; parts > 300, merges > 0.9 with 150 parts, or chain > 50% of the epoch: credit halved; parts > 600: credit 0 | thresholds from the load test, not taste |
 | Hot months | 2: the current and the previous one | each hot month is one more part per epoch; the rows of the others wait for each other ([flow.md#hot-and-cold](flow.md#hot-and-cold)) |
-| Memory of each service | what its work needs, then ClickHouse 69% and collect 31% of the rest ([Shares](#shares)) | measured; `[resources.memory_parts]` sets one by hand |
+| Memory of each service | what its work needs, then ClickHouse 69% and collect 31% of the rest, collect at most what its relays use ([Shares](#shares)) | measured; `[resources.memory_parts]` sets one by hand |
 | Smallest supported memory | the needs together, `"3GB"` at the default keys; below it `config check` exits 2, and on a machine with less available memory `init` writes nothing and exits 2 (`--force` writes) | the release runs there with one relay (`deploy::memory::memory_of_the_answers`) and the small-memory load test (`seeds:20`) |
 | REQ page | min(500, the page size that the probe measures on the relay); from v0.5 also at most the NIP-11 `max_limit`, which the census fetches | the relay shows its own limit; no NIP-11 fetch before v0.5 ([collect.md#class](collect.md#class)) |
 | Dedupe map | 1/8 of the rest of the collect share, no time limit ([flow.md#permits](flow.md#permits)) | an id that it no longer holds costs a read, never a second body |
@@ -1152,7 +1169,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 
 | Key | Effect | Read by |
 |---|---|---|
-| `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay; the list that `ListedRelayDown` watches ([flow.md#alerts](flow.md#alerts)); from no relay to some or back, collect stops or starts and the parts change ([Shares](#shares)) | collect, census, maintain, migrate, serve |
+| `relays` | new relays: actor and history from `since`; removed relays: sockets closed, rows stay; the list that `ListedRelayDown` watches ([flow.md#alerts](flow.md#alerts)); from no relay to some or back, collect stops or starts and the parts change; they change too where a list passes a whole thousand and collect has its most ([Shares](#collect-most)) | collect, census, maintain, migrate, serve |
 | `networks` | turns a network on or off; the `tor` service starts or stops (`scale`); with `"tor"` the 256 MiB of the proxy change the parts of ClickHouse and collect ([Shares](#shares)) | collect, census, maintain (from v0.5), migrate (from v0.5), serve |
 | `since` | further back: new windows; further forward: history stops asking for old months | collect |
 | `keep` | shorter or smaller: maintain removes the months that fell out, at most one per round, announced 24 h before; longer, larger or `"off"`: removal stops, nothing comes back; history asks no window below the first kept month | maintain, collect (from v0.4) |

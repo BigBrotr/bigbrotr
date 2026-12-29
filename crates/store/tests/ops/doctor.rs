@@ -719,10 +719,10 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     assert_eq!(report.exit_code(), 3);
 }
 
-/// The rows of `events` and `sightings`, before any merge.
+/// The rows of `events` and `sightings`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
 async fn data_counts(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT assumeNotNull((SELECT count() FROM events)), assumeNotNull((SELECT count() FROM sightings))")
+        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM sightings FINAL))")
         .fetch_one()
         .await
         .unwrap()

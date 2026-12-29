@@ -740,6 +740,7 @@ impl<'s> Work<'s> {
             }
         };
         let relays = registry::enter(pg, number, found, &open, now_ms, &mut entered).await?;
+        self.writer.brings(relays.relays()).await;
         let placeholder = export.manifest.placeholder();
         self.tell("relays", addresses, addresses, said);
         let (mut read, mut seen, mut looked) = (0, 0, 0);

@@ -1008,7 +1008,7 @@ async fn reads_no_relay() {
     // the file does not say which relay had it, so "no relay had it" is not known
     let event = read(&format!("/events/{}", recorded::id(1))).await;
     assert!(
-        event.contains("This installation saw it on no relay up to this instant."),
+        event.contains("Which relays had it: not collected") && !event.contains("on no relay"),
         "{event}"
     );
     let list = read("/events").await;

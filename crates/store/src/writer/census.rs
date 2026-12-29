@@ -819,11 +819,6 @@ impl Writer {
         Ok(ack)
     }
 
-    /// One INSERT of all `rows` into `table` with the census id of `table` (docs/spec/data.md#writer-stopped), so the
-    /// next census start stops it when this process leaves it running; none when there is no row. Returns the rows
-    /// inserted. Code 216 is `Error::ChainHeld`: an earlier request of this writer with the id that the server still
-    /// runs after a lost connection, or still lists a moment after its answer (#1518); the census chain sends the epoch
-    /// again after its wait. No `system.processes` read: `census` may not read it.
     /// A call for the rows of `epoch` since `since`. After an error not every row is on the disk: the next attempt writes each
     /// again, also those of the plain tables.
     async fn census_on_disk(&mut self, epoch: &mut CensusEpoch, since: Since) -> Result<(), Error> {
@@ -835,6 +830,11 @@ impl Writer {
         })
     }
 
+    /// One INSERT of all `rows` into `table` with the census id of `table` (docs/spec/data.md#writer-stopped), so the
+    /// next census start stops it when this process leaves it running; none when there is no row. Returns the rows
+    /// inserted. Code 216 is `Error::ChainHeld`: an earlier request of this writer with the id that the server still
+    /// runs after a lost connection, or still lists a moment after its answer (#1518); the census chain sends the epoch
+    /// again after its wait. No `system.processes` read: `census` may not read it.
     async fn insert_census<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
         table: &'static str,

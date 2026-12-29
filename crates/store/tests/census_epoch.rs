@@ -5,6 +5,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome};
@@ -312,48 +313,54 @@ async fn failure_at_each_step_acknowledges_nothing() {
     }
 }
 
-// Property: a census epoch is acknowledged only after a sync of the disk that comes after its last row; after a failed
-// one no copy counts as there, and the epoch is sent again whole. Source of truth: the rows of a pair that ran with no
-// fault, each once or, in a plain table, twice.
+// Property: a power cut can leave any part of what one call covers, so what a row speaks for is on the disk before it: the
+// documents, the certificates and the addresses before the checks that cite them, the checks and the states before the
+// round that says that they are all there. After a call that failed no row counts as there, and the epoch is sent again
+// whole; it is acknowledged after the call that follows its last row. Source of truth: the rows at each failed call, and
+// those of the epoch sent again, by SQL.
 #[tokio::test]
-async fn a_census_epoch_waits_for_the_disk() {
-    let mut db = TempDb::new().await;
-    let mut calls = 0;
-    db.sync_with(move || {
-        calls += 1;
-        if calls == 1 {
-            Err("a test disk that fails".to_owned())
-        } else {
-            Ok(())
-        }
-    });
-    for (table, _) in STEPS {
-        // A merge would hide the second send. Named, as the server is shared.
-        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
-        db.clickhouse().query(&stop).execute().await.unwrap();
-    }
-    let mut w = db.census_writer().await;
-    let mut epoch = fixture();
-    let rows = async || {
-        let mut rows = Vec::new();
+async fn a_census_epoch_goes_onto_the_disk_in_order() {
+    for failed in 1..=3 {
+        let mut db = TempDb::new().await;
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = Arc::clone(&calls);
+        db.sync_with(move || {
+            if called.fetch_add(1, Ordering::SeqCst) + 1 == failed {
+                Err("a test disk that fails".to_owned())
+            } else {
+                Ok(())
+            }
+        });
         for (table, _) in STEPS {
-            let all = count(&db, &format!("SELECT count() FROM {table}")).await;
-            let distinct = format!("SELECT count() FROM (SELECT DISTINCT * FROM {table})");
-            rows.push((all, count(&db, &distinct).await));
+            // A merge would hide the second send. Named, as the server is shared.
+            let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+            db.clickhouse().query(&stop).execute().await.unwrap();
         }
-        rows
-    };
-    let told = w.commit_census(&mut epoch).await.unwrap_err().to_string();
-    assert!(told.contains("a test disk that fails"), "{told}");
-    let once = rows().await;
-    assert!(
-        once.iter()
-            .all(|&(all, distinct)| all > 0 && all == distinct),
-        "{once:?}"
-    );
-    w.commit_census(&mut epoch).await.unwrap();
-    let twice: Vec<(u64, u64)> = once.iter().map(|&(all, _)| (2 * all, all)).collect();
-    assert_eq!(rows().await, twice);
+        let mut w = db.census_writer().await;
+        let mut epoch = fixture();
+        let rows = async || {
+            let mut rows = Vec::new();
+            for (table, _) in STEPS {
+                let all = count(&db, &format!("SELECT count() FROM {table}")).await;
+                let distinct = format!("SELECT count() FROM (SELECT DISTINCT * FROM {table})");
+                rows.push((table, all, count(&db, &distinct).await));
+            }
+            rows
+        };
+        let told = w.commit_census(&mut epoch).await.unwrap_err().to_string();
+        assert!(told.contains("a test disk that fails"), "{failed}: {told}");
+        let last_step = [2, 3, 5][usize::try_from(failed - 1).unwrap()];
+        for ((table, all, distinct), (_, step)) in rows().await.into_iter().zip(STEPS) {
+            assert_eq!(all > 0, step <= last_step, "{failed}: {table}");
+            assert_eq!(all, distinct, "{failed}: {table}");
+        }
+        w.commit_census(&mut epoch).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), failed + 3);
+        for ((table, all, distinct), (_, step)) in rows().await.into_iter().zip(STEPS) {
+            let sent = if step <= last_step { 2 } else { 1 };
+            assert_eq!(all, sent * distinct, "{failed}: {table}");
+        }
+    }
 }
 
 // Property: a census that ends between a failed call and the next good one leaves documents, certificates and addresses
@@ -384,7 +391,7 @@ async fn a_start_of_the_census_writes_again_what_it_trusts() {
     let rows = async || -> Vec<String> {
         let mut rows = Vec::new();
         for table in TABLES {
-            let sql = format!("SELECT hex(toString(tuple(*))) FROM {table} ORDER BY 1");
+            let sql = format!("SELECT DISTINCT hex(toString(tuple(*))) FROM {table} ORDER BY 1");
             let of: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
             assert!(!of.is_empty(), "{table}");
             rows.extend(of);

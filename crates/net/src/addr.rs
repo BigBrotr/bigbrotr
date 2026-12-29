@@ -571,6 +571,8 @@ struct State {
     probed: (i64, Path),
     /// The relays that their last direct dial reached over IPv6: a break of IPv4 alone is none for them.
     over_v6: HashSet<String>,
+    /// A direct dial reached a relay over IPv4 since the start.
+    had_v4: bool,
 }
 
 /// The new connections that can go now to a host whose budget is back at `full_ms`, beside `kept`, or the wait. A host of the
@@ -585,6 +587,11 @@ fn host_room(own: bool, full_ms: i64, unix_ms: i64, kept: usize) -> Result<usize
 impl State {
     fn has_way(&self, relay: &RelayUrl) -> bool {
         self.probed.1 == Path::BrokenV4 && self.over_v6.contains(relay.as_str())
+    }
+
+    /// The host has IPv6 and no IPv4: a relay with IPv4 alone has no route, whatever the path does.
+    fn v6_alone(&self) -> bool {
+        !self.had_v4 && !self.over_v6.is_empty()
     }
 
     /// A new connection of `relay` goes at `unix_ms`, or with `back` one that never reached it comes back.
@@ -925,11 +932,15 @@ impl Table {
             Some(Tcp::Ok) => _ = state.over_v6.insert(relay.as_str().to_owned()),
             _ => _ = state.over_v6.remove(relay.as_str()),
         }
+        state.had_v4 |= outcomes.v4.is_some_and(passed);
+        let v6_alone = state.v6_alone();
         let done = &mut state.done;
-        if let Some(tcp) = outcomes.v4.filter(|tcp| *tcp != Tcp::NotTried) {
+        // A host with no IPv4, or no IPv6, says nothing of its path.
+        if let Some(tcp) =
+            (outcomes.v4).filter(|tcp| *tcp != Tcp::NotTried && !(v6_alone && *tcp == Tcp::Monitor))
+        {
             done.v4.add(passed(tcp));
         }
-        // A host with no IPv6 says nothing of its path.
         if let Some(tcp) = (outcomes.v6).filter(|tcp| !matches!(tcp, Tcp::NotTried | Tcp::Monitor))
         {
             done.v6.add(passed(tcp));
@@ -959,7 +970,10 @@ impl Table {
             ) => true,
         };
         if self.on_path(relay) {
-            self.inner.state().done.fresh.add(passed);
+            let mut state = self.inner.state();
+            if !(state.v6_alone() && matches!(failed, Some(DialError::Monitor))) {
+                state.done.fresh.add(passed);
+            }
         }
     }
 
@@ -1923,6 +1937,32 @@ mod tests {
             live: 0,
         };
         assert_eq!(table.opens(), want);
+    }
+
+    /// Property: on a host that reaches relays over IPv6 and never one over IPv4, a relay that has IPv4 alone counts
+    /// nowhere; with no relay reached, or after one was over IPv4, the missing route is a failed dial. Source of truth:
+    /// docs/spec/collect.md#learned-pace, "The counts", the cases by hand.
+    #[test]
+    fn a_host_with_ipv6_alone() {
+        let table = Table::new(Arc::new(Hand::default()), &NetMetrics::default());
+        let relays: Vec<RelayUrl> = others(3).into_iter().map(|(url, _)| url).collect();
+        let tried = |asked, passed| Tried { asked, passed };
+        let dial = |relay: usize, v4, v6, failed| {
+            table.raced(&relays[relay], Outcomes { v4, v6 });
+            table.fresh(&relays[relay], failed);
+            let opens = table.opens();
+            (opens.v4, opens.v6, opens.fresh)
+        };
+        let (no_route, monitor) = (Some(Tcp::Monitor), Some(DialError::Monitor));
+        let down = dial(0, no_route, None, monitor);
+        assert_eq!(down, (tried(1, 0), tried(0, 0), tried(1, 0)));
+        let over_v6 = (tried(1, 0), tried(1, 1), tried(2, 1));
+        assert_eq!(dial(1, None, Some(Tcp::Ok), None), over_v6);
+        assert_eq!(dial(0, no_route, None, monitor), over_v6);
+        let over_v4 = (tried(2, 1), tried(1, 1), tried(3, 2));
+        assert_eq!(dial(2, Some(Tcp::Ok), None, None), over_v4);
+        let lost = (tried(3, 1), tried(1, 1), tried(4, 2));
+        assert_eq!(dial(0, no_route, None, monitor), lost);
     }
 
     /// Property: from a probe that finds the path broken a relay is asked on the socket that it has and on no new one,

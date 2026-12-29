@@ -435,8 +435,8 @@ async fn a_failed_sync_sends_the_block_again() {
 // that the disk does not have. Before its number is freed, by its own next start or by `maintain`, its bodies and their
 // arrivals are written again and a call covers them: with the parts of before gone, each body is there with its insert
 // day and its number, also the one that made a poorer row richer. `maintain` waits for no call: it
-// frees the number at the tick after a good one, and a call that fails makes it write them once more. Source of truth: the
-// rows before, and the parts that this test takes away.
+// frees the number at the tick after a good one, and after a call that fails it writes them once more, 10 s later at the
+// earliest. Source of truth: the rows before, and the parts that this test takes away.
 #[tokio::test]
 async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
     for by_maintain in [false, true] {
@@ -464,13 +464,15 @@ async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
         let mut poorer = Block::default();
         poorer.push_stated(&stripped(&events[0], Level::Lean), Poorer::Lean, 6);
         good();
+        good();
         run.block(poorer, |_| Checkpoint::new()).await.unwrap();
         let day = "SELECT toUInt64(min(ins)) FROM events";
         let first_day = ch_count(&db, day).await;
         let run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
         let acknowledged = parts_of(&db).await;
 
-        // The block ends in the wait after a refusal, or in the call after it.
+        // The block ends in the wait after its second call failed, or in the call after it.
+        good();
         bad();
         let ended = tokio::time::timeout(
             Duration::from_secs(1),
@@ -493,22 +495,24 @@ async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
 
         if by_maintain {
             let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
-            let tick = async || {
+            let tick = async |after_s: u64| {
+                let now = now + Duration::from_secs(after_s);
                 let writers = db.store().free_stopped_writers(now).await.unwrap();
                 writers.into_iter().map(|(_, n)| n.unwrap()).sum::<u64>()
             };
             let sync = async || db.store().disk().sync(db.store().disk().since()).await;
             let copies = "SELECT count() FROM events";
-            assert_eq!(tick().await, 0);
+            assert_eq!(tick(0).await, 0);
             let once = ch_count(&db, copies).await;
-            assert_eq!((tick().await, ch_count(&db, copies).await), (0, once));
+            assert_eq!((tick(20).await, ch_count(&db, copies).await), (0, once));
             bad();
             assert!(sync().await.is_err());
-            assert_eq!(tick().await, 0);
+            assert_eq!((tick(9).await, ch_count(&db, copies).await), (0, once));
+            assert_eq!(tick(10).await, 0);
             assert!(ch_count(&db, copies).await > once);
             good();
             sync().await.unwrap();
-            assert_eq!(tick().await, 1);
+            assert_eq!(tick(11).await, 1);
         } else {
             good();
             import(&db, db.store()).await;
@@ -1335,4 +1339,106 @@ async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
     let known = bigbrotr_store::dedupe::known::stored(db.store(), all, &keys).await;
     let bodies = ch_count(&db, "SELECT count() FROM events").await;
     assert_eq!((known.unwrap().len(), bodies), (0, 0));
+}
+
+/// The first part of each of `hosts` and `relays`, which a failed call left in the page cache alone, goes away.
+async fn lose_the_first_copies(db: &TempDb) {
+    for table in ["hosts", "relays"] {
+        let part: String = db
+            .clickhouse()
+            .query(
+                "SELECT name FROM system.parts WHERE database = currentDatabase() AND active AND table = ? \
+                 ORDER BY min_block_number LIMIT 1",
+            )
+            .bind(table)
+            .fetch_one()
+            .await
+            .unwrap();
+        let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+}
+
+// Property: the first block of a source copies each relay that the source names, and the blocks beside it count on that.
+// When the call of that block fails, all of them go again and not those alone that it cites: with the first copies gone,
+// each relay and each host of the source is there. Source of truth: the registry, and the two tables by SQL.
+#[tokio::test]
+async fn a_failed_call_copies_the_relays_of_the_source_again() {
+    let mut db = TempDb::without_fsync().await;
+    let relays = relays(&db, 3).await;
+    let mut failed = false;
+    db.sync_with(move || match std::mem::replace(&mut failed, true) {
+        false => Err("a test disk that fails".to_owned()),
+        true => Ok(()),
+    });
+    for table in ["hosts", "relays"] {
+        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let events = synthetic(4);
+    let run = import(&db, db.store()).await;
+    run.brings(relays.iter().copied()).await;
+    for (events, relay) in events.chunks(2).zip(&relays) {
+        let done = run.block(block(events, *relay), |_| Checkpoint::new());
+        done.await.unwrap();
+    }
+    run.finish().await.unwrap();
+    lose_the_first_copies(&db).await;
+    let hosts = pg_count(&db, "SELECT count(DISTINCT host) FROM relay").await;
+    assert_eq!(ch_count(&db, "SELECT uniqExact(id) FROM relays").await, 3);
+    assert_eq!(
+        ch_count(&db, "SELECT uniqExact(id) FROM hosts").await,
+        u64::try_from(hosts).unwrap()
+    );
+}
+
+// Property: live makes no call, so it takes no body for stored that an import has not put onto the disk: a power cut
+// could take the body and leave the sighting of live, and the id would stay known. Such a copy of live goes in with its
+// body, and one whose block is acknowledged without. Source of truth: `by_arrival` by SQL, which has one row for each
+// body that a writer wrote.
+#[tokio::test]
+async fn live_counts_on_no_body_of_an_open_block() {
+    let mut db = TempDb::without_fsync().await;
+    let relays = relays(&db, 2).await;
+    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let called = Arc::clone(&calls);
+    db.sync_with(move || {
+        called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        answers.recv().unwrap()
+    });
+    let events = synthetic(4);
+    let run = import(&db, db.store()).await;
+    let (first, second) = (block(&events[..2], relays[0]), &events[2..]);
+    let second = block(second, relays[0]);
+    answer.send(Ok(())).unwrap();
+    answer.send(Ok(())).unwrap();
+    run.block(first, |_| Checkpoint::new()).await.unwrap();
+    let task = tokio::spawn(async move {
+        run.block(second, |_| Checkpoint::new()).await.unwrap();
+        run
+    });
+    while calls.load(std::sync::atomic::Ordering::SeqCst) < 3 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+
+    let mut live = db.writers().await.live;
+    let mut epoch = testkit::epoch(0);
+    for e in &events {
+        epoch.push(known_copy_at(e, relays[1], 1, Level::Full), Seen::Unsure);
+    }
+    testkit::seal(&mut epoch, SEAL_MS, SEAL_MS);
+    testkit::commit(&mut live, &mut epoch).await.unwrap();
+    let number = pg_count(&db, "SELECT max(epoch) FROM batch WHERE writer = 'live'").await;
+    let of_live = arrivals(&db).await;
+    let of_live = of_live
+        .into_iter()
+        .filter(|(epoch, _)| i64::try_from(*epoch) == Ok(number));
+    let want = arrived(u64::try_from(number).unwrap(), &events[2..]);
+    assert_eq!(of_live.collect::<Vec<_>>(), want);
+    for _ in 0..8 {
+        answer.send(Ok(())).unwrap();
+    }
+    task.await.unwrap().finish().await.unwrap();
 }

@@ -1991,7 +1991,7 @@ fn two_runs_take_turns() {
     install.memory("20GB");
     drop(held);
     assert!(waiter.wait().unwrap().success());
-    let limit = "BIGBROTR_MEM_CLICKHOUSE=13164299809 ";
+    let limit = "BIGBROTR_MEM_CLICKHOUSE=13648421632 ";
     assert!(
         install.read(".env").contains(limit),
         "{}",

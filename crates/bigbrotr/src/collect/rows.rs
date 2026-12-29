@@ -502,6 +502,8 @@ pub(super) struct Seen {
     pub(super) host_waits: BTreeMap<RelayId, String>,
     /// Those of them whose request waits for a new connection, not for the pace of the host.
     pub(super) dial_waits: BTreeSet<RelayId>,
+    /// The relays whose cold rows of history are at their part (`Acting::is_history_held`).
+    pub(super) cold_full: BTreeSet<RelayId>,
     /// The relays whose host a higher `requests_per_minute` gives more pace.
     pub(super) at_key: BTreeSet<RelayId>,
     /// The relays whose actor holds history permits: a history request in flight.
@@ -724,6 +726,10 @@ impl Rows {
         let at_ms = unix_ms(at);
         let mut seen = Seen {
             no_other: Some(self.shares.sample(at_ms)),
+            cold_full: (read_actors(&self.actors).iter())
+                .filter(|(_, actor)| actor.is_history_held())
+                .map(|(relay, _)| *relay)
+                .collect(),
             ..Seen::default()
         };
         // One flagged `broad filters refused` gets no live connection until a probe clears the flag, a week later at most:

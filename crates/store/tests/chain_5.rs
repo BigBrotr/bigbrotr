@@ -1019,6 +1019,18 @@ mod one_sync {
             self.answer.send(answer.map_err(str::to_owned)).unwrap();
         }
 
+        /// The two good calls of an epoch of history.
+        fn takes_an_epoch(&self) {
+            self.answers(Ok(()));
+            self.answers(Ok(()));
+        }
+
+        async fn call(&self, number: u32) {
+            while self.calls() < number {
+                tokio::task::yield_now().await;
+            }
+        }
+
         fn calls(&self) -> u32 {
             self.calls.load(Ordering::SeqCst)
         }
@@ -1099,7 +1111,7 @@ mod one_sync {
     }
 
     // Property: live acknowledges epochs with no call at all, and each stays in the journal; an epoch of history is
-    // acknowledged only after a call, and that one also frees the epochs of live before it, at the next epoch of live.
+    // acknowledged only after its second call, and that one also frees the epochs of live before it, at the next epoch of live.
     // Source of truth: `live_journal` and `batch` by SQL, and the calls counted here.
     #[tokio::test]
     async fn live_waits_for_no_sync_and_history_does() {
@@ -1119,18 +1131,18 @@ mod one_sync {
         let commit = tokio::spawn(async move {
             testkit::commit(&mut bulk, &mut of_history).await.unwrap();
         });
-        while disk.calls() == 0 {
-            tokio::task::yield_now().await;
+        for call in 1..=2 {
+            disk.call(call).await;
+            assert_eq!(pg_count(&db, BATCHES).await, 3, "{call}");
+            disk.answers(Ok(()));
         }
-        assert_eq!(pg_count(&db, BATCHES).await, 3);
-        disk.answers(Ok(()));
         commit.await.unwrap();
         assert_eq!(pg_count(&db, BATCHES).await, 4);
 
         let mut next = walk(0, &events[40..], &relays, 3_000);
         testkit::commit(&mut live, &mut next).await.unwrap();
         assert_eq!(pg_count(&db, EPOCHS).await, 1);
-        assert_eq!(disk.calls(), 1);
+        assert_eq!(disk.calls(), 2);
     }
 
     // Property: one call of history covers the epochs of live that ended before it began, and none that ended while it
@@ -1152,9 +1164,8 @@ mod one_sync {
             testkit::commit(&mut bulk, &mut of_history).await.unwrap();
             bulk
         });
-        while disk.calls() == 0 {
-            tokio::task::yield_now().await;
-        }
+        disk.answers(Ok(()));
+        disk.call(2).await;
         let mut beside = walk(0, &events[20..30], &relays, 3_000);
         testkit::commit(&mut live, &mut beside).await.unwrap();
         let beside = pg_count(&db, last).await;
@@ -1166,13 +1177,13 @@ mod one_sync {
         let after = pg_count(&db, last).await;
         assert_eq!(kept().await, format!("{beside} {after}"));
 
-        disk.answers(Ok(()));
+        disk.takes_an_epoch();
         let mut of_history = walk(0, &events[40..50], &relays, 5_000);
         testkit::commit(&mut bulk, &mut of_history).await.unwrap();
         let mut end = walk(0, &events[50..], &relays, 6_000);
         testkit::commit(&mut live, &mut end).await.unwrap();
         assert_eq!(kept().await, pg_count(&db, last).await.to_string());
-        assert_eq!(disk.calls(), 2);
+        assert_eq!(disk.calls(), 4);
     }
 
     // Property: after a power cut the next start gives back every row of each acknowledged epoch of live that no call had
@@ -1310,9 +1321,9 @@ mod one_sync {
 
     // Property: a process that ends between a failed call and the next good one, by a stop or by a kill in the middle of
     // the call, leaves an epoch of history that ClickHouse still shows and that the disk does not have. The next start on
-    // the same boot writes each row again that it takes for stored. In the first call these are the bodies: with the parts
-    // of before gone they are all there, with their arrivals and sightings, and history asks their window again. In the
-    // second one also the samples, the removals and the sessions are, and the window is covered. The repeated bodies are
+    // the same boot writes each row again that it takes for stored. In the first call these are the bodies and the
+    // removals: with the parts of before gone they are all there, with their arrivals and sightings, and history asks their
+    // window again. After the second one the samples and the sessions are too, and the window is covered. The repeated bodies are
     // counted for the compaction. Source of truth: the rows before the start, and the parts that this test takes away.
     #[tokio::test]
     async fn a_start_writes_again_what_a_failed_sync_lost() {
@@ -1330,9 +1341,7 @@ mod one_sync {
                 let commit = tokio::spawn(async move {
                     let _ = testkit::commit(&mut bulk, &mut epoch).await;
                 });
-                while disk.calls() < call {
-                    tokio::task::yield_now().await;
-                }
+                disk.call(call).await;
                 commit.abort();
                 assert!(commit.await.unwrap_err().is_cancelled());
                 disk.answers(Err("a test disk that fails"));
@@ -1360,8 +1369,9 @@ mod one_sync {
                     let of = rows.iter().find(|(t, _)| t == table).unwrap();
                     of.1.clone()
                 };
-                // The first call stands before every row that speaks for a body.
-                let is_later = call == 1 && !["events", "by_arrival"].contains(table);
+                // The first call stands before every row that speaks for a body or a removal.
+                let first = ["relays", "hosts", "events", "by_arrival", "transitions"];
+                let is_later = call == 1 && !first.contains(table);
                 assert_eq!(then.is_empty(), is_later, "{case}: {table}");
                 if !is_later {
                     assert_eq!(has(&now), *then, "{case}: {table}");
@@ -1384,9 +1394,7 @@ mod one_sync {
         let (db, disk, relays) = setup().await;
         stop_merges(&db).await;
         let Lanes { mut live, mut bulk } = db.writers().await;
-        for _ in 0..2 {
-            disk.answers(Ok(()));
-        }
+        disk.takes_an_epoch();
         let mut epoch = whole(&synthetic(10), &relays, 1_000);
         testkit::commit(&mut bulk, &mut epoch).await.unwrap();
         let counts = async || {
@@ -1448,7 +1456,7 @@ mod one_sync {
         drop(bulk);
         let part = damage(&db, "events").await;
 
-        for _ in 0..4 {
+        for _ in 0..8 {
             disk.answers(Ok(()));
         }
         let took = loop {
@@ -1524,7 +1532,7 @@ mod one_sync {
         let mut of_history = walk(0, &events[10..20], &relays, 2_000);
         let failed = testkit::commit(&mut bulk, &mut of_history).await;
         assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
-        disk.answers(Ok(()));
+        disk.takes_an_epoch();
         testkit::commit(&mut bulk, &mut of_history).await.unwrap();
         assert_eq!(
             (sent(&db, &events[0]).await, sent(&db, &events[10]).await),
@@ -1540,7 +1548,7 @@ mod one_sync {
         assert_eq!(pg_count(&db, EPOCHS).await, 2);
         assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
 
-        disk.answers(Ok(()));
+        disk.takes_an_epoch();
         let mut of_history = walk(0, &events[30..40], &relays, 4_000);
         testkit::commit(&mut bulk, &mut of_history).await.unwrap();
         let mut third = walk(0, &events[40..50], &relays, 5_000);
@@ -1559,7 +1567,7 @@ mod one_sync {
         let Lanes { mut live, mut bulk } = db.writers().await;
         let mut covered = walk(0, &events[..10], &relays, 1_000);
         testkit::commit(&mut live, &mut covered).await.unwrap();
-        disk.answers(Ok(()));
+        disk.takes_an_epoch();
         let mut of_history = walk(0, &events[10..20], &relays, 2_000);
         testkit::commit(&mut bulk, &mut of_history).await.unwrap();
 
@@ -1580,7 +1588,7 @@ mod one_sync {
         let mut of_history = walk(0, &events[30..40], &relays, 4_000);
         let failed = testkit::commit(&mut bulk, &mut of_history).await;
         assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
-        disk.answers(Ok(()));
+        disk.takes_an_epoch();
         testkit::commit(&mut bulk, &mut of_history).await.unwrap();
 
         live.commit(&second).await.unwrap();
@@ -1863,9 +1871,7 @@ mod one_sync {
             let commit = tokio::spawn(async move {
                 let _ = testkit::commit(&mut bulk, &mut epoch).await;
             });
-            while disk.calls() == 0 {
-                tokio::task::yield_now().await;
-            }
+            disk.call(1).await;
             commit.abort();
             assert!(commit.await.unwrap_err().is_cancelled());
             disk.answers(Err("the machine is off"));
@@ -1887,43 +1893,85 @@ mod one_sync {
         }
     }
 
-    // Property: the same cut takes the removals of the epoch and not the row of the session that found them: no journal has a
-    // removal, so either it is there after the next start, or the window of its session is asked again. Source of truth:
-    // `transitions` by SQL and the coverage.
+    // Property: the start that ends a cut epoch keeps the same order: at its call no sighting stands for a body that this
+    // call covers, so a power cut in it leaves no known id without a body. Source of truth: `sightings` at the call of the
+    // start and after it, by SQL.
     #[tokio::test]
-    async fn removals_that_a_cut_in_the_call_took_are_found_again() {
+    async fn a_start_writes_no_sighting_before_its_bodies_are_on_the_disk() {
         let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let events = synthetic(20);
+        let mut epoch = whole(&events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        disk.answers(Err("a test disk that fails"));
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
+        drop(bulk);
+        let sightings = "SELECT count() FROM sightings FINAL";
+        assert_eq!(ch_count(&db, sightings).await, 0);
+        // The removals of the epoch, then its bodies.
+        disk.answers(Ok(()));
+        let mut next = db.writers().await.live;
+        let calls = disk.calls();
+        let start = tokio::spawn(async move { next.complete_journal().await.map(|_| ()) });
+        while disk.calls() < calls + 2 {
+            assert!(!start.is_finished());
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 40);
+        assert_eq!(ch_count(&db, sightings).await, 0);
+        disk.answers(Ok(()));
+        disk.answers(Ok(()));
+        start.await.unwrap().unwrap();
+        assert_eq!(ch_count(&db, sightings).await, 40);
+    }
+
+    // Property: at the first call of an epoch of history no row stands that speaks for a body or a removal, and every body,
+    // arrival and removal does. So a power cut in the second call, which takes all that came after the first, leaves each
+    // of them, and the window of the session is asked again: no journal has a removal. Source of truth: the rows at the
+    // first call, by SQL, and the coverage.
+    #[tokio::test]
+    async fn a_session_speaks_only_for_what_is_on_the_disk() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
         let events = synthetic(20);
         let mut epoch = whole(&events, &relays, 1_000);
         let mut bulk = db.writers().await.bulk;
         let commit = tokio::spawn(async move {
             let _ = testkit::commit(&mut bulk, &mut epoch).await;
         });
-        for call in 1.. {
-            while disk.calls() < call && !commit.is_finished() {
-                tokio::task::yield_now().await;
+        disk.call(1).await;
+        let counts = async |tables: &[&str]| {
+            let mut counts = Vec::new();
+            for table in tables {
+                counts.push(ch_count(&db, &format!("SELECT count() FROM {table}")).await);
             }
-            let ended = "SELECT count() FROM sessions WHERE status != 'open'";
-            if ch_count(&db, ended).await > 0 {
-                break;
-            }
-            // A call before the one that covers the row of the session.
-            disk.answers(Ok(()));
-        }
+            counts
+        };
+        let data = ["events", "by_arrival", "transitions", "relays"];
+        assert_eq!(counts(&data).await, [20, 20, 1, 2]);
+        let speak = ["sightings", "sessions", "samples", "id_index", "by_time"];
+        assert_eq!(counts(&speak).await, [0; 5]);
+        let on_the_disk = parts(&db).await;
+        disk.answers(Ok(()));
+        disk.call(2).await;
+        assert!(counts(&speak).await.iter().all(|&n| n > 0));
         commit.abort();
         assert!(commit.await.unwrap_err().is_cancelled());
         disk.answers(Err("the machine is off"));
-        let cut = "TRUNCATE TABLE transitions";
-        db.clickhouse().query(cut).execute().await.unwrap();
+        let mut lost = parts(&db).await;
+        lost.retain(|part| !on_the_disk.contains(part));
+        lose(&db, &lost).await;
+
         for _ in 0..8 {
             disk.answers(Ok(()));
         }
         let mut next = db.writers().await.live;
         next.complete_journal().await.unwrap();
         next.close_open_sessions().await.unwrap();
-        let removals = ch_count(&db, "SELECT count() FROM transitions").await;
-        let (_, covered) = taken_for_stored(&db, &events, relays[0]).await;
-        assert!(removals > 0 || covered == 0, "{covered} windows covered");
+        let removals = "SELECT count() FROM transitions FINAL";
+        assert_eq!(ch_count(&db, removals).await, 1);
+        let taken = taken_for_stored(&db, &events, relays[0]).await;
+        assert_eq!(taken, (20, 0));
     }
 
     // Property: ClickHouse gives the block numbers of the highest parts again once these are gone and it has started again

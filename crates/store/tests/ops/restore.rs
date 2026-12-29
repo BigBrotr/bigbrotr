@@ -530,9 +530,9 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
-    // The call of the restore covers what it brought, so the first start writes none of it again (docs/spec/flow.md#doubt).
-    for e in &m.tables {
-        assert_eq!(b.in_doubt(&e.table).await, [""; 0], "{}", e.table);
+    // The restore merged the tables of which a start writes each row in doubt again (docs/spec/flow.md#doubt).
+    for table in ["sessions", "transitions", "docs", "certs", "ip_info"] {
+        assert_eq!(b.in_doubt(table).await, [""; 0], "{table}");
     }
     // No piece holds a table of the views: it is computed from the rows that came back.
     let there = read_times(&a, OF_ROWS).await;
