@@ -1015,6 +1015,9 @@ mod tests {
             ],
         );
         assert!(!text(&doc, Some("held"), Operator::default()).contains("declared"));
+        let held = doc.relays_per_event.as_mut().unwrap();
+        (held.events, held.of_events, held.not_recorded) = (1, 1, 0);
+        says(&doc, "held", &["1 event."]);
 
         doc.relays_per_event = None;
         let word = ("relays_per_event".to_owned(), MissingWord::OverBudget);

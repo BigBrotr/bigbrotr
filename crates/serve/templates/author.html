@@ -56,7 +56,7 @@
   <div class="head"><h2 id="h-held">Relays per event</h2><span class="aside">last {{ fmt::quantity("90", "days") }}{% if let Some(day) = doc.complete_to %}&nbsp;· to <span class="d nowrap">{{ day }}</span>{% endif %}</span></div>
   <p class="say">On one relay only: {{ fmt::number(of.on_one_relay) }}{% if let Some((none, declared)) = self.elsewhere() %}&nbsp;· on no relay that the author declared: {{ fmt::number(*none) }} of {{ fmt::number(*declared) }}{% endif %}.</p>
   {{ chart.figure }}
-  <p class="cap">{% if of.of_events > of.events %}The newest {{ fmt::number(of.events) }} of {{ fmt::number(of.of_events) }} events.{% else %}{{ fmt::number(of.events) }} events.{% endif %}</p>
+  <p class="cap">{% if of.of_events > of.events %}The newest {{ fmt::number(of.events) }} of {{ fmt::number(of.of_events) }} events.{% else %}{{ fmt::number(of.events) }} {{ fmt::things(of.events, "event") }}.{% endif %}</p>
   {%- if of.not_recorded > 0 %}<p class="cap">The record names no relay of {{ fmt::number(of.not_recorded) }} of them.</p>{% endif %}
 </section>
 {%- endif %}

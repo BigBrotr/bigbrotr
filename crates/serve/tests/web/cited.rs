@@ -112,7 +112,7 @@ async fn the_list_of_a_day_is_its_document() {
     for part in [
         "1,412 authors referred to the most cited event, on 9 December 2026",
         "Authors are keys: one person can hold many.",
-        "The numbers are those of the relays that this installation collects.",
+        "The numbers are those of this record, not of the whole network.",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }

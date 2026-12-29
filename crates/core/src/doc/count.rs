@@ -120,9 +120,14 @@ impl Behind {
         let read = match self.0 {
             Ok(c) if c.relays_collected == 0 => format!("no relay was read for this {}", c.of()),
             Ok(c) => format!(
-                "{} of {} relays read for this {}{}",
+                "{} of {} {} read for this {}{}",
                 thousands(c.relays_covered),
                 thousands(c.relays_collected),
+                if c.relays_collected == 1 {
+                    "relay"
+                } else {
+                    "relays"
+                },
                 c.of(),
                 if c.low_coverage {
                     " (low coverage)"

@@ -208,7 +208,7 @@ impl Asks for Cited {
         }
         let mut under = vec![
             Html::text("Authors are keys: one person can hold many."),
-            Html::text("The numbers are those of the relays that this installation collects."),
+            Html::text("The numbers are those of this record, not of the whole network."),
         ];
         under.extend(doc.ranking.as_ref().map(|run| ranked_by(context, run)));
         under.extend(not_here(&doc.missing));

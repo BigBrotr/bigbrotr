@@ -253,6 +253,9 @@ async fn reads(name: &str) {
             for never in shape.never.iter().filter(|never| text.contains(*never)) {
                 fails(&ask, format!("says {never:?}"));
             }
+            if let Some(count) = one_of_many(&text) {
+                fails(&ask, format!("says {count:?}"));
+            }
         }
         let Some(document) = &row.document else {
             continue;
@@ -319,6 +322,36 @@ async fn reads(name: &str) {
     assert!(wrong.is_empty(), "on the shape {name}\n{wrong}");
 }
 
+/// A count of one with the word for many in the text of a page: `1 relays`. In `kind 1 events` the number is a name.
+fn one_of_many(text: &str) -> Option<String> {
+    const MANY: [&str; 18] = [
+        "authors",
+        "checks",
+        "days",
+        "events",
+        "files",
+        "groups",
+        "hours",
+        "items",
+        "keys",
+        "kinds",
+        "months",
+        "nodes",
+        "partitions",
+        "parts",
+        "passes",
+        "relays",
+        "requests",
+        "rows",
+    ];
+    let all: Vec<&str> = text.split_whitespace().collect();
+    all.windows(3).find_map(|near| {
+        let thing = near[2].trim_end_matches(|c: char| !c.is_alphanumeric());
+        let is_name = near[0].to_lowercase().starts_with("kind");
+        (near[1] == "1" && MANY.contains(&thing) && !is_name).then(|| near.join(" "))
+    })
+}
+
 macro_rules! web_states_matrix {
     ($($test:ident: $name:literal,)*) => {
         const SHAPES: &[&str] = &[$($name),*];
@@ -326,7 +359,7 @@ macro_rules! web_states_matrix {
         // Property (`web::web_states_matrix`, `web::matrix_no_zero_for_unknown`): on each shape every page and every
         // resource answers 200 or its documented error; a value that is missing has the word of its case on the page, in
         // the document and in the text of the command; and no page says what the shape never says, as a zero for a thing
-        // that the installation did not measure. Source of truth: the tables of docs/spec/web.md#states and
+        // that the installation did not measure, nor `1 relays`. Source of truth: the tables of docs/spec/web.md#states and
         // docs/spec/api.md#conventions, as `shapes.toml` has them for each page.
         mod web_states_matrix {
             $(
