@@ -352,7 +352,7 @@ The hold ends when the total is below 3/4 of the quota (start value). `status hi
 | the unserved ids of a session, until its final row | 32 B an id |
 | a hash of each id whose body a NIP-77 session asked, for its spot check | 8 B an id |
 | a held `neg` sighting, until the spot checks pass | 48 B an id |
-| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 64 B for each `gone` row, until the record has it |
+| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 72 B for each `gone` row, until the record has it |
 | the copies of a walk since its last spot check: `created_at` and a hash of the id | 16 B a copy, 0.8 MB taken at its start (the 50,000 events between two checks) |
 | the `samples` rows of the spot checks of a session, until its final row | 64 B a row; for a NIP-77 session at most 20 and 40 for each month of its window, and 5,000 more when its need sample failed; for each check of a walk at most 40 for each month of its stretch |
 

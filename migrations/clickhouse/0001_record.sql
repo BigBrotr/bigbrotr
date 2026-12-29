@@ -4072,13 +4072,13 @@ WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restrict
 -- people, which are in no coverage (docs/spec/statistics.md#coverage). `skipped`: the runs of kinds that
 -- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
 -- `auth`: it was authenticated; an anonymous one says nothing of what only such sessions got (docs/spec/data.md#silence).
--- `asked_at`: its relay was asked at that time or later (docs/spec/data.md#presence).
+-- `asked_at`: its relay was asked at that time or later, and by `ended` (docs/spec/data.md#two-times).
 CREATE OR REPLACE VIEW ok_windows AS
 WITH JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept
 SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay,
        method = 'neg' AND compared > 0 AS audit, access = 'auth' AS auth, t_from, t_to,
        if(JSONHas(filter, 'lists_ms'), fromUnixTimestamp64Milli(JSONExtractInt(filter, 'lists_ms'), 'UTC'), started)
-         AS asked_at,
+         AS asked_at, ended,
        -- with a list of kept kinds, the skipped ones are the kinds between its runs
        if(JSONHas(filter, 'kept'),
           arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),

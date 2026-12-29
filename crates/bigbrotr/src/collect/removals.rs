@@ -21,7 +21,8 @@ use super::spot::{AskedKinds, Targets};
 /// An id of a have list: `created_at` and the id.
 const HAVE_ID: u64 = 40;
 /// A `gone` row that the chain holds.
-const ROW: u64 = 64;
+const ROW: u64 = 72;
+const _: () = assert!(size_of::<Transition>() == 72, "ROW is its size");
 /// The ids whose kinds and versions one step reads.
 const STEP: usize = 10_000;
 

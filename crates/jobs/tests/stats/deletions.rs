@@ -62,19 +62,21 @@ WITH
       AND (h.created_at, h.id) NOT IN (SELECT created_at, id FROM old)
       AND (t.access = 'auth' OR (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM open))),
   moments AS (
-    SELECT created_at, id, r, t_req AS at, 0 AS audit FROM held
+    SELECT created_at, id, r, t_req AS at, 0 AS audit, t_req AS began FROM held
     UNION ALL
-    SELECT h.created_at, h.id, h.r, s.ended, 1
+    SELECT h.created_at, h.id, h.r, s.ended, 1, s.started
     FROM held AS h INNER JOIN sessions AS s ON if(s.relay = 3, 1, s.relay) = h.r
     WHERE s.method = 'neg' AND s.status = 'ok' AND s.compared > 0 AND s.t_from <= h.created_at AND h.created_at < s.t_to
       AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')
       AND (s.access = 'auth' OR (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM open))),
   states AS (
-    SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, argMax(m.p, (m.at, m.p)) AS last,
+    SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, t.began AS began,
+           argMax(m.p, (m.at, m.p)) AS last,
            last = 1 AS gone
     FROM moments AS t INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id AND m.r = t.r
     -- a removal of an audit that still ran when the request came says nothing of that time
-    WHERE m.at <= t.at AND (t.audit OR m.known <= t.at) GROUP BY created_at, id, r, at, audit),
+    WHERE m.at <= t.at AND (t.audit OR m.known <= t.at) GROUP BY created_at, id, r, at, audit, began),
+  -- an audit has its place at its end, and what it says is of its start
   said AS (
     SELECT created_at, id, if(relay = 3, 1, relay) AS r, asked_at AS at, if(outcome = 'served', 'served', 'removed') AS v
     FROM samples WHERE claim = 'deleted_target' AND outcome != 'not_checkable'
@@ -85,7 +87,7 @@ WITH
            if(s.method = 'req' OR (t.id, t.relay, t.session) IN (SELECT * FROM answers), 'served', 'announced')
     FROM transitions AS t INNER JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay WHERE t.state = 'back'
     UNION ALL
-    SELECT created_at, id, r, at, multiIf(gone, 'removed', last = 4, 'served', 'announced') FROM states
+    SELECT created_at, id, r, began, multiIf(gone, 'removed', last = 4, 'served', 'announced') FROM states
     WHERE audit AND (last IN (1, 4) OR (created_at, id) NOT IN (SELECT created_at, id FROM old))),
   latest AS (
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
@@ -115,7 +117,8 @@ pub(crate) enum Says {
     Audit(&'static str, u64),
     /// A sighting of a method that had not given the target.
     Given(&'static str, u64),
-    /// `gone`, or a `horizon` above the target, of an audit that ran from the one second to the other.
+    /// `gone`, a `horizon` above the target, `back`, or nothing (`audit`), of an audit that ran from the one second to the
+    /// other.
     Within(&'static str, u64, u64),
 }
 pub(crate) use Says::{Audit, Back, Below, Check, Given, Gone, Horizon, ServedBack, Within};
@@ -164,9 +167,22 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
         Horizon(at) => vec![horizon("anon", "[]", at)],
         Below(access, skipped, at) => vec![horizon(access, skipped, at)],
         Within(what, from, to) => {
+            let audit = format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
+                 VALUES ({from}, {address}, 'anon', 'neg', '', {START}, {T}, {from}, {to}, 'ok', 1)"
+            );
+            // The row that collect writes has both times of its session.
+            let back = format!(
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
+                 ({ca}, unhex('{id}'), {address}, {}, {}, 'back', {from})",
+                time(from),
+                time(to)
+            );
             let (row, table) = match what {
                 "gone" => (change("gone", from), "transitions"),
-                _ => (horizon("anon", "[]", from), "retention"),
+                "horizon" => (horizon("anon", "[]", from), "retention"),
+                "back" => return write(rig, &[audit, back]).await,
+                _ => return write(rig, &[audit]).await,
             };
             let to = format!(
                 "ALTER TABLE {table} UPDATE ended = {} WHERE relay = {address} AND session = {from} \
@@ -183,8 +199,12 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
             of.kind
         )],
     };
+    write(rig, &rows).await;
+}
+
+async fn write(rig: &Rig, rows: &[String]) {
     for sql in rows {
-        rig.ch(&sql).await;
+        rig.ch(sql).await;
     }
 }
 
@@ -226,7 +246,7 @@ async fn deletion_compliance_equals_direct() {
     let before = T - 5 * DAY;
 
     // One note, one request of its author, and what each relay said after it.
-    let cases: [(u32, &str, Vec<Says>); 33] = [
+    let cases: [(u32, &str, Vec<Says>); 35] = [
         (10, "unknown", vec![]),
         (11, "served", vec![Check("served", LATER)]),
         (12, "removed", vec![Check("not_served", LATER)]),
@@ -336,6 +356,18 @@ async fn deletion_compliance_equals_direct() {
             46,
             "removed",
             vec![Within("horizon", ASKED - 60, ASKED + 60), Audit("", LATER)],
+        ),
+        // The audit that finds the note back runs for 10 min: it says that the relay has it.
+        (
+            47,
+            "announced",
+            vec![Gone(LATER), Within("back", LATER + DAY, LATER + DAY + 600)],
+        ),
+        // The relay can have said what it holds within the hour, though the audit ended after it.
+        (
+            48,
+            "unknown",
+            vec![Within("audit", ASKED + HOUR - 300, ASKED + HOUR + 300)],
         ),
         // The relay counts as its canonical one: the address 3 is another one of 1.
         (3, "served", vec![Check("served", LATER)]),
