@@ -1336,6 +1336,7 @@ CREATE TABLE relay (
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
+CREATE INDEX relay_host ON relay (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
 
 CREATE TABLE candidate (                 -- URLs waiting for validation; no relay id yet
   url               text PRIMARY KEY,          -- canonical URL
