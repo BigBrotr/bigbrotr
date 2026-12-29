@@ -107,6 +107,9 @@ struct Checkpoint {
     /// The parts that this repair took out of a table, `<table>/<part>` (`take_out`): ClickHouse gives no reason for them.
     #[serde(default)]
     taken: Vec<String>,
+    /// The time of the last error of ClickHouse that `take_out` looked into, Unix seconds.
+    #[serde(default)]
+    looked: u32,
 }
 
 impl Checkpoint {
@@ -218,54 +221,113 @@ pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
 /// none.
 const ERRORS_S: u32 = 60;
 
-/// Takes the parts out of their tables that the last errors of ClickHouse name and that `CHECK TABLE` cannot read, but only
-/// those that an insert made and that no call may have covered: on a disk that refused a write such a part is gone, and
-/// each read and each merge that meets it fails for ever. The name goes into the checkpoint first, so a part that is out is
-/// always counted. A damaged part that was on the disk stays for a person: it is a fault of the disk.
+/// The codes of ClickHouse for a file that it cannot read: too short, or with a wrong size, sum, codec or mark.
+const UNREADABLE: [i32; 8] = [32, 33, 39, 40, 228, 246, 271, 432];
+
+fn says_no_part(e: &clickhouse::error::Error) -> bool {
+    matches!(e, clickhouse::error::Error::BadResponse(text) if text.starts_with("Code: 232"))
+}
+
+/// Takes the parts out of their tables that ClickHouse can no longer read, but only those that an insert made and that no
+/// call may have covered: on a disk that refused a write such a part is gone, and each read and each merge that meets it
+/// fails for ever. A new error of ClickHouse starts the look: one of `UNREADABLE`, or one that names such a part. Then
+/// `CHECK TABLE` reads all of them, as ClickHouse keeps the message of most errors with no name of a file (a wrong size, a
+/// file cut short), and a disk that refused one write refused more. The names go into the checkpoint first, so a part
+/// that is out is always counted. A damaged part that was on the disk stays for a person: it is a fault of the disk.
 async fn take_out(
     store: &Store,
     stored: &mut Checkpoint,
     now: SystemTime,
 ) -> Result<Vec<String>, Error> {
     #[derive(clickhouse::Row, Deserialize)]
-    struct Named {
+    struct Said {
+        at: u32,
+        is_unreadable: bool,
+        message: String,
+    }
+    #[derive(clickhouse::Row, Deserialize)]
+    struct Doubted {
         table: String,
         name: String,
+        path: String,
     }
+    const OF_A_FILE: &str = "/store/";
     let ch = store.clickhouse();
-    let named: Vec<Named> = ch
+    let said: Vec<Said> = ch
         .query(
-            "WITH (SELECT groupArray(last_error_message) FROM system.errors \
-                   WHERE last_error_time > now() - ?) AS errors \
-             SELECT table, name FROM system.parts \
-             WHERE database = currentDatabase() AND active AND min_block_number = max_block_number AND level <= 1 \
-               AND arrayExists(e -> position(e, path) > 0, errors) ORDER BY table, name",
+            "SELECT toUnixTimestamp(last_error_time) AS at, has(?, code) AS is_unreadable, last_error_message AS message \
+             FROM system.errors WHERE at > ? AND last_error_time > now() - ? \
+               AND (is_unreadable OR position(message, ?) > 0)",
         )
+        .bind(UNREADABLE.as_slice())
+        .bind(stored.looked)
         .bind(ERRORS_S)
+        .bind(OF_A_FILE)
         .fetch_all()
         .await
-        .map_err(ch_error("read the parts that an error names"))?;
-    let mut took = Vec::new();
-    for part in named {
-        let good: u8 = ch
+        .map_err(ch_error("read the last errors of ClickHouse"))?;
+    if said.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Not a statistics table, whose inserts ClickHouse syncs, nor a working table, which its job makes new.
+    let doubted: Vec<Doubted> = ch
+        .query(
+            "SELECT table, name, path FROM system.parts \
+             WHERE database = currentDatabase() AND active AND min_block_number = max_block_number AND level <= 1 \
+               AND (has(?, table) OR table IN (SELECT name FROM system.tables \
+                 WHERE database = currentDatabase() AND storage_policy = 'record')) ORDER BY table, name",
+        )
+        .bind(
+            REBUILT
+                .iter()
+                .map(|l| l.as_str())
+                .chain(view_tables::TABLES)
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the parts in doubt"))?;
+    let is_of_them = |e: &&Said| match e.message.contains(OF_A_FILE) {
+        true => doubted.iter().any(|p| e.message.contains(&p.path)),
+        false => e.is_unreadable,
+    };
+    let Some(last) = said.iter().filter(is_of_them).map(|e| e.at).max() else {
+        return Ok(Vec::new());
+    };
+    let mut damaged = Vec::new();
+    for part in &doubted {
+        let good = ch
             .query(&format!("CHECK TABLE `{}` PART ?", part.table))
             .bind(&part.name)
             .with_setting("check_query_single_value_result", "1")
-            .fetch_one()
-            .await
-            .map_err(ch_error("check a part that an error names"))?;
-        if good == 1 {
-            continue;
+            .fetch_one::<u8>()
+            .await;
+        match good {
+            Ok(good) if good == 1 => {}
+            Ok(_) => damaged.push(part),
+            // A merge took it, which had to read it whole.
+            Err(e) if says_no_part(&e) => {}
+            Err(e) => return Err(ch_error("check a part in doubt")(e)),
         }
-        let name = format!("{}/{}", part.table, part.name);
-        stored.taken.push(name.clone());
-        job::set_position(store.postgres(), JOB, &json(stored), now).await?;
+    }
+    let took: Vec<String> = damaged
+        .iter()
+        .map(|p| format!("{}/{}", p.table, p.name))
+        .collect();
+    stored.looked = last;
+    for part in &took {
+        // A run that stopped before it took the part out has it there already.
+        if !stored.taken.contains(part) {
+            stored.taken.push(part.clone());
+        }
+    }
+    job::set_position(store.postgres(), JOB, &json(stored), now).await?;
+    for part in damaged {
         ch.query(&format!("ALTER TABLE `{}` DETACH PART ?", part.table))
             .bind(&part.name)
             .execute()
             .await
             .map_err(ch_error("take a damaged part out of its table"))?;
-        took.push(name);
     }
     Ok(took)
 }
@@ -339,7 +401,12 @@ pub async fn run(
     let is_start = stored
         .as_ref()
         .is_none_or(|c| now_seen.has_started_since(&c.seen));
-    if is_start {
+    let of_a_view = |part: &String| {
+        view_tables::TABLES
+            .iter()
+            .any(|t| part.starts_with(&format!("{t}/")))
+    };
+    if is_start || took.iter().any(of_a_view) {
         view_tables::fill(ch, now).await?;
     }
     let is_whole = match &stored {
@@ -354,7 +421,10 @@ pub async fn run(
     };
     let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
     let at_boot = at_boot.cloned();
-    let taken = stored.as_ref().map(|c| c.taken.clone()).unwrap_or_default();
+    let (taken, looked) = stored
+        .as_ref()
+        .map(|c| (c.taken.clone(), c.looked))
+        .unwrap_or_default();
     let (lost, cut) = set_aside(store, at_boot.as_ref(), &taken).await?;
     for part in &cut {
         ch.query(&format!(
@@ -420,6 +490,7 @@ pub async fn run(
         on_disk: on_disk.or(kept),
         at_boot,
         taken,
+        looked,
     };
     let checkpoint = json(&checkpoint);
     let at = "write the repair after a start";

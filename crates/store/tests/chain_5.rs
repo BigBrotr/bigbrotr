@@ -1435,8 +1435,9 @@ mod one_sync {
     // Property: a part of an insert that ClickHouse can no longer read, as a page that the disk refused is out of the
     // cache, ends each start of collect; `maintain` takes it out of its table at a tick, names it and counts it as lost,
     // and the next start goes on: the bodies of the epoch are not found, so nothing of it is acknowledged and the relay
-    // is asked again. A damaged part that a merge made was on the disk: it stays for a person. Source of truth: the
-    // bytes that this test overwrites, and `system.parts`.
+    // is asked again. It does so also when ClickHouse keeps an error with no name of a file, and takes every such part
+    // at once, not only that of the error. A damaged part that a merge made was on the disk: it stays for a person.
+    // Source of truth: the bytes that this test overwrites, and `system.parts`.
     #[tokio::test]
     async fn a_damaged_part_holds_no_start_for_ever() {
         let (db, disk, relays) = setup().await;
@@ -1454,7 +1455,8 @@ mod one_sync {
         disk.answers(Err("a test disk that fails"));
         testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
         drop(bulk);
-        let part = damage(&db, "events").await;
+        let arrivals = damage(&db, "by_arrival", CODEC).await;
+        let part = damage(&db, "events", SIZE).await;
 
         for _ in 0..8 {
             disk.answers(Ok(()));
@@ -1462,13 +1464,17 @@ mod one_sync {
         let took = loop {
             // Another test of this server can make a newer error of the same name in between.
             let start = db.writers().await.live.complete_journal().await;
-            assert!(matches!(start, Err(Error::ClickHouse { .. })), "{start:?}");
+            let told = start.unwrap_err().to_string();
+            assert!(told.contains("Too large size_compressed"), "{told}");
             let took = tick().await.took;
             if !took.is_empty() {
                 break took;
             }
         };
-        assert_eq!(took, [format!("events/{part}")]);
+        assert_eq!(
+            took,
+            [format!("by_arrival/{arrivals}"), format!("events/{part}")]
+        );
         assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
         let done = db.writers().await.live.complete_journal().await.unwrap();
         assert_eq!((done.len(), done[0].not_found), (1, 20));
@@ -1486,7 +1492,7 @@ mod one_sync {
         db.clickhouse().query(&start).execute().await.unwrap();
         let merge = "OPTIMIZE TABLE sessions FINAL";
         db.clickhouse().query(merge).execute().await.unwrap();
-        damage(&db, "sessions").await;
+        damage(&db, "sessions", CODEC).await;
         for _ in 0..3 {
             let read = "SELECT * FROM sessions FORMAT Null";
             db.clickhouse().query(read).execute().await.unwrap_err();
@@ -1494,8 +1500,13 @@ mod one_sync {
         }
     }
 
-    /// Writes zeros over the start of the columns of the one part of `table`; returns its name.
-    async fn damage(db: &TempDb, table: &str) -> String {
+    /// A block of a column begins with 16 bytes of checksum, 1 of codec and 4 of size. A codec that does not exist, or a size
+    /// that is too large: ClickHouse keeps the name of the file in its error for the first, and not for the second.
+    const CODEC: (u8, &str) = (0, r"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    const SIZE: (u8, &str) = (17, r"\377\377\377\343");
+
+    /// Writes `bytes` over the columns of the one part of `table`, from the byte `at` on; returns its name.
+    async fn damage(db: &TempDb, table: &str, (at, bytes): (u8, &str)) -> String {
         let (host, name, path): (String, String, String) = db
             .clickhouse()
             .query(
@@ -1506,11 +1517,11 @@ mod one_sync {
             .fetch_one()
             .await
             .unwrap();
-        let zeros = format!(
-            "for f in {path}*.bin; do dd if=/dev/zero of=\"$f\" bs=64 count=1 conv=notrunc 2>/dev/null; done"
+        let write = format!(
+            "for f in {path}*.bin; do printf '{bytes}' | dd of=\"$f\" bs=1 seek={at} conv=notrunc 2>/dev/null; done"
         );
         let done = std::process::Command::new("docker")
-            .args(["exec", &host, "sh", "-c", &zeros])
+            .args(["exec", &host, "sh", "-c", &write])
             .status()
             .unwrap();
         assert!(done.success(), "docker exec {host}");
@@ -1832,7 +1843,7 @@ mod one_sync {
         disk.answers(Err("a test disk that fails"));
         testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
         drop(bulk);
-        damage(&db, "events").await;
+        damage(&db, "events", SIZE).await;
         for _ in 0..8 {
             disk.answers(Ok(()));
         }
