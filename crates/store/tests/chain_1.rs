@@ -1271,9 +1271,10 @@ async fn newest_id_is_the_newest_own_sighting() {
 }
 
 // Property: for a relay with a large history, the read takes the newest sighting from the end of the key order and
-// stops there: it reads at most two granules, also when the sightings of another relay with newer times lie above it,
+// stops there: it reads a few granules, also when the sightings of another relay with newer times lie above it,
 // which the skip index of the relays passes unread; the answer is the fold of the copies. Source of truth: `read_rows`
-// of the query in `system.query_log` with the granule of 8,192 rows of the DDL, and the fold `newest_of`.
+// of the query in `system.query_log`, for backwards the engine reads 1, 2, 4 granules of 2,048 rows and so on, and the
+// fold `newest_of`.
 #[tokio::test]
 async fn newest_id_reads_backwards() {
     const N: usize = 40_000;
@@ -1307,7 +1308,7 @@ async fn newest_id_reads_backwards() {
     assert_eq!(read.len(), 3, "{read:?}");
     // a: its newest lies below the N rows of b, and one granule can hold rows of both. b: its newest is the last row.
     // b below `start + 100`: it has none there.
-    assert!(read.iter().all(|rows| *rows <= 2 * 8_192), "{read:?}");
+    assert!(read.iter().all(|rows| *rows <= 7 * 2_048), "{read:?}");
 }
 
 mod writer {
