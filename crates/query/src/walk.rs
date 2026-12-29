@@ -1545,9 +1545,9 @@ impl<'q> Reads<'q> {
                     true => self.ids_on_relay(f, groups).await?,
                     false => (groups.len(), None),
                 };
-                let bytes = 2 * usize::from(way.source.main.bytes);
+                let hex = 2 * way.source.main.bytes;
                 let prefixes: Option<HashSet<&str>> = (seen.as_ref())
-                    .map(|seen| seen.iter().map(|id| &id[..bytes.min(id.len())]).collect());
+                    .map(|seen| seen.iter().map(|id| &id[..hex.min(id.len())]).collect());
                 let has_body =
                     |l: &&Loc| (prefixes.as_ref()).is_none_or(|p| p.contains(l.idp.as_str()));
                 let wanted = locs[..n].iter().filter(has_body).count();

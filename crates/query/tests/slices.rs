@@ -493,10 +493,7 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
             .over(q.events(&f, Newest::OfAnyDate, None, ANSWER))
             .await
             .unwrap();
-        assert_eq!(
-            (ids_of(&page), page.page.plan.as_str()),
-            (expected.clone(), "by_author")
-        );
+        assert_eq!(ids_of(&page), expected);
         let sent = reads.all_so_far(&db).await;
         // the statements of a reader with no token have no name in the log
         if sent.is_empty() {
@@ -507,7 +504,8 @@ async fn an_author_of_few_events_is_asked_at_the_relay_first() {
             .filter(|r| r.reads("events"))
             .map(|r| r.rows)
             .sum();
-        let most = 2 * 256 * expected.len() as u64;
+        let most = 2 * 256 * u64::try_from(expected.len()).unwrap();
+        assert!(sent.iter().any(|r| r.reads("by_author")), "{sent:?}");
         assert!(
             bodies > 0 && bodies <= most,
             "{bodies} rows for {} bodies",
