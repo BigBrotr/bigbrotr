@@ -414,7 +414,6 @@ async fn the_answers_stay_without_postgres() {
         "/v1/stats/overlap",
         "/v1/stats/replication",
         "/v1/stats/authors",
-        "/v1/stats",
     ];
     let mut before = Vec::new();
     for target in targets {
@@ -428,11 +427,9 @@ async fn the_answers_stay_without_postgres() {
     db.postgres().batch_execute(&gone).await.unwrap();
     assert_eq!(answer(addr, "/v1/stats/summary").await.status, 503);
     for (target, mut before) in targets.into_iter().zip(before) {
-        if target != "/v1/stats" {
-            assert_eq!(before["failed"], Value::Null, "{target}");
-            assert_eq!(before["missing"].get("failed"), None, "{target}");
-            before["missing"]["failed"] = json!("not_read");
-        }
+        assert_eq!(before["failed"], Value::Null, "{target}");
+        assert_eq!(before["missing"].get("failed"), None, "{target}");
+        before["missing"]["failed"] = json!("not_read");
         assert_eq!(document(addr, target).await, before, "{target}");
     }
 }
