@@ -559,8 +559,10 @@ async fn said(
     let npub = nip19::encode(&nip19::Input::Author(key));
     let bearer = format!("Authorization: Bearer {}", ops());
     let page = |ask: &str| {
+        // the last one: the relays behind a number did not fit the time of a page
+        let late = ["problems#busy\"", "how many relays gave it is not known"];
         let is_none = |(_, _, body): &(u16, String, String)| {
-            is_late(body) || body.contains("problems#busy\"")
+            is_late(body) || late.iter().any(|said| body.contains(said))
         };
         let (status, _, body) = again(|| page(addr, ask, &[&bearer]), is_none);
         (status, body)
@@ -581,8 +583,9 @@ async fn said(
             .replace("{author}", &npub)
             .replace("{nip11}", &sha256("bb"));
         let (status, body) = page(&ask);
-        let text = words(&body);
-        let text = text.split("request_id").next().unwrap();
+        // a space for each tag, so the text of two cells does not run together
+        let text = words(&body.replace('<', " <"));
+        let text = ageless(text.split("request_id").next().unwrap());
         out.insert(ask, format!("{status} {text}"));
     }
     for pair in pairs(event, author, at_ms / 1_000, &month) {
@@ -616,6 +619,25 @@ async fn said(
         *text = timeless(text, at_ms);
     }
     out
+}
+
+/// The words of a page with each age as `age`: it is counted up to now, and the documents have the time that it is of.
+fn ageless(text: &str) -> String {
+    let bare = |word: &str| {
+        word.trim_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_owned()
+    };
+    let (mut out, mut words) = (Vec::new(), text.split_whitespace().peekable());
+    while let Some(word) = words.next() {
+        let is_number = bare(word).parse::<u64>().is_ok();
+        let is_unit = |next: &&str| ["s", "min", "h", "d"].contains(&bare(next).as_str());
+        if !is_number || words.next_if(is_unit).is_none() {
+            out.push(word);
+        } else if out.last() != Some(&"age") {
+            out.push("age");
+        }
+    }
+    out.join(" ")
 }
 
 /// The statistics tables that the jobs have written.
@@ -684,6 +706,9 @@ async fn once_and_twice() -> [BTreeMap<String, String>; 2] {
     let shape = matrix.shape.iter().find(|shape| shape.name == "default");
     let (db, names) = Box::pin(written(shape.unwrap())).await;
     closed_days(&db, &names[1]).await;
+    // the first two minutes of an installation have a verdict of their own
+    let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+    record::pg(&db, old).await;
     count_again(&db).await;
     let (folder, env) = installed(&db, "").await;
     let (_role, addr, _) = serving(&env).await;
