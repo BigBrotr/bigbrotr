@@ -7,8 +7,10 @@ use super::chart::{self, Axis, Chart, Frame, PartOf, Plot, Series, Value};
 use super::fmt::{self, DAY_MS};
 use super::html::Html;
 
-/// A period with a row, and no live event in it to measure.
+/// A period that was measured, and no live event in it.
 const NO_EVENT: &str = "no live event";
+/// The period of now, before the first sample of a collect that runs (docs/spec/flow.md#hours).
+const NOT_MEASURED: &str = "not measured yet";
 const HOUR_MS: i64 = 3_600_000;
 /// The only period there is, before its first row or the first event: with no mark at all the chart would say nothing of it.
 const NOT_COUNTED: &str = "not counted yet";
@@ -25,8 +27,13 @@ pub(super) struct Moved {
     pub chart: Chart,
 }
 
-/// The charts of `doc`. `to`: the address of the page with another span.
-pub(super) fn movement(doc: &StatusHoursDoc, to: impl Fn(&str) -> String) -> Movement {
+/// The charts of `doc`. `collects`: a collect runs, so what the period of now does not have yet comes. `to`: the address of
+/// the page with another span.
+pub(super) fn movement(
+    doc: &StatusHoursDoc,
+    collects: bool,
+    to: impl Fn(&str) -> String,
+) -> Movement {
     let spans = [
         ("24 hours", "day", Last::Day),
         ("30 days", "month", Last::Month),
@@ -42,7 +49,12 @@ pub(super) fn movement(doc: &StatusHoursDoc, to: impl Fn(&str) -> String) -> Mov
             groups: vec![("How far back", spans.into())],
         }
         .into(),
-        charts: vec![events(doc), delay(doc), disk(doc), memory(doc)],
+        charts: vec![
+            events(doc),
+            delay(doc, collects),
+            disk(doc, collects),
+            memory(doc, collects),
+        ],
     }
 }
 
@@ -105,14 +117,24 @@ pub(super) fn events(doc: &StatusHoursDoc) -> Moved {
     }
 }
 
-/// One line through the periods, from one field of each.
+/// One line through the periods, from one field of each. A period with no value says `not recorded`, that of now
+/// `not measured yet` while its value can still come.
 fn line(
-    doc: &StatusHoursDoc,
+    (doc, collects): (&StatusHoursDoc, bool),
     frame: &Frame<'_>,
     unit: &'static str,
-    of: impl Fn(&StatusHour) -> Value,
+    of: impl Fn(&StatusHour) -> Option<Value>,
 ) -> Chart {
-    let values = doc.items.iter().map(of).collect();
+    let periods = doc.items.len();
+    let values = doc.items.iter().enumerate().map(|(k, item)| {
+        let none = if collects && k + 1 == periods {
+            NOT_MEASURED
+        } else {
+            MissingWord::NotRecorded.label()
+        };
+        of(item).unwrap_or(Value::None(none))
+    });
+    let values = values.collect();
     let line = Series {
         name: frame.what,
         values,
@@ -123,7 +145,7 @@ fn line(
 /// A line of sizes, all in one unit: in GB with one decimal, in TB with two from 1 TB on, and in whole MB where each is
 /// under 1 GB. A size under one unit stays as it is, so that no small one reads as 0.
 fn sizes(
-    doc: &StatusHoursDoc,
+    (doc, collects): (&StatusHoursDoc, bool),
     frame: &Frame<'_>,
     of: impl Fn(&StatusHour) -> Option<u64>,
 ) -> Chart {
@@ -133,16 +155,17 @@ fn sizes(
         Some(1_000_000_000..) | None => ("GB", 1e9, 10.0),
         Some(_) => ("MB", 1e6, 1.0),
     };
-    line(doc, frame, unit, |item| match of(item) {
-        Some(bytes) => Value::Whole(match fmt::float(bytes) / one {
-            size if size < 1.0 => size,
-            size => (size * steps).round() / steps,
-        }),
-        None => Value::None(MissingWord::NotRecorded.label()),
+    line((doc, collects), frame, unit, |item| {
+        let size = fmt::float(of(item)?) / one;
+        Some(Value::Whole(if size < 1.0 {
+            size
+        } else {
+            (size * steps).round() / steps
+        }))
     })
 }
 
-fn delay(doc: &StatusHoursDoc) -> Moved {
+fn delay(doc: &StatusHoursDoc, collects: bool) -> Moved {
     let frame = Frame {
         id: "delay",
         what: "From the relay to this page",
@@ -152,7 +175,7 @@ fn delay(doc: &StatusHoursDoc) -> Moved {
         id: "delay",
         of: frame.what.to_owned(),
         text: "The time from the receipt of a live event to its row in the database, which every page reads: 95 of \
-               100 events were faster. It is measured over the last minute before the reading of each hour; a day and \
+               100 events were faster. It is measured over one minute of each hour, and not in the first ten minutes after a start; a day and \
                two weeks show the highest one. History that is read later is not in it."
             .to_owned(),
     };
@@ -160,17 +183,18 @@ fn delay(doc: &StatusHoursDoc) -> Moved {
         id: "live-delay",
         name: frame.what,
         info: Some(info.into()),
-        chart: line(doc, &frame, "seconds", |item| {
-            match (item.delay_p95_ms, item.tables_bytes) {
-                (Some(ms), _) => Value::Whole((fmt::float(ms) / 10.0).round() / 100.0),
-                (None, Some(_)) => Value::None(NO_EVENT),
-                (None, None) => Value::None(MissingWord::NotRecorded.label()),
+        chart: line((doc, collects), &frame, "seconds", |item| {
+            match (item.delay_p95_ms, item.memory_bytes) {
+                (Some(ms), _) => Some(Value::Whole((fmt::float(ms) / 10.0).round() / 100.0)),
+                // the memory is of the same samples
+                (None, Some(_)) => Some(Value::None(NO_EVENT)),
+                (None, None) => None,
             }
         }),
     }
 }
 
-fn disk(doc: &StatusHoursDoc) -> Moved {
+fn disk(doc: &StatusHoursDoc, collects: bool) -> Moved {
     let frame = Frame {
         id: "free",
         what: "Free disk",
@@ -180,11 +204,11 @@ fn disk(doc: &StatusHoursDoc) -> Moved {
         id: "free-disk",
         name: frame.what,
         info: None,
-        chart: sizes(doc, &frame, |item| item.disk_free_bytes),
+        chart: sizes((doc, collects), &frame, |item| item.disk_free_bytes),
     }
 }
 
-fn memory(doc: &StatusHoursDoc) -> Moved {
+fn memory(doc: &StatusHoursDoc, collects: bool) -> Moved {
     let frame = Frame {
         id: "used-memory",
         what: "Memory of collect",
@@ -194,7 +218,7 @@ fn memory(doc: &StatusHoursDoc) -> Moved {
         id: "collect-memory",
         name: frame.what,
         info: None,
-        chart: sizes(doc, &frame, |item| item.memory_bytes),
+        chart: sizes((doc, collects), &frame, |item| item.memory_bytes),
     }
 }
 
@@ -229,6 +253,13 @@ mod tests {
         }
     }
 
+    /// The text of `html`.
+    fn words(html: &Html) -> String {
+        let parts = html.as_str().split('<');
+        let texts = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+        texts.collect()
+    }
+
     /// The whole columns of a chart: one path has them all, each a part of its own.
     fn columns(figure: &str) -> usize {
         let paths = figure.split("<path d=\"").skip(1);
@@ -248,7 +279,7 @@ mod tests {
             row(Some(7)),
             row(None),
         ];
-        let moved = movement(&doc(Last::Day, items), |word| {
+        let moved = movement(&doc(Last::Day, items), true, |word| {
             format!("/status?last={word}")
         });
         let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
@@ -271,7 +302,9 @@ mod tests {
             disk_free_bytes: None,
             ..row(Some(7))
         };
-        let moved = movement(&doc(Last::Day, vec![start, row(None)]), |_| String::new());
+        let moved = movement(&doc(Last::Day, vec![start, row(None)]), true, |_| {
+            String::new()
+        });
         let figures = moved.charts.iter().map(|m| m.chart.figure.as_str());
         let gaps: Vec<bool> = figures.map(|f| f.contains("not recorded")).collect();
         assert_eq!(gaps, [false, false, true, false]);
@@ -280,11 +313,13 @@ mod tests {
             memory_bytes: Some(45_300_000),
             ..row(None)
         };
-        let moved = movement(&doc(Last::Day, vec![small, row(None)]), |_| String::new());
+        let moved = movement(&doc(Last::Day, vec![small, row(None)]), true, |_| {
+            String::new()
+        });
         let gb = moved.charts[3].chart.figure.as_str();
         assert!(gb.contains("> GB<") && gb.contains(">1.3<"), "{gb}");
         assert!(gb.contains(">0.05<"), "{gb}");
-        let moved = movement(&doc(Last::Day, vec![small, small]), |_| String::new());
+        let moved = movement(&doc(Last::Day, vec![small, small]), true, |_| String::new());
         let mb = moved.charts[3].chart.figure.as_str();
         assert!(mb.contains("> MB<") && mb.contains(">45<"), "{mb}");
         // a day with a row at both its midnights is whole, and one that began at 15:00 is a part
@@ -292,7 +327,7 @@ mod tests {
             events_hours: Some(hours),
             ..row(Some(7))
         };
-        let days = movement(&doc(Last::Month, vec![of(9), of(24), of(5)]), |_| {
+        let days = movement(&doc(Last::Month, vec![of(9), of(24), of(5)]), true, |_| {
             String::new()
         });
         let days = &days.charts[0].chart;
@@ -304,16 +339,20 @@ mod tests {
         let numbers = days.numbers.as_str();
         assert!(numbers.contains("9 of 24 hours counted") && numbers.contains("so far"));
         // in the first hour of a day the last count is of the day before
-        let days = movement(&doc(Last::Month, vec![of(24), of(9), row(None)]), |_| {
-            String::new()
-        });
+        let days = movement(
+            &doc(Last::Month, vec![of(24), of(9), row(None)]),
+            true,
+            |_| String::new(),
+        );
         let days = days.charts[0].chart.figure.as_str();
         assert!(
             days.contains(" in part") && !days.contains("so far"),
             "{days}"
         );
         // two weeks each from 2026-12-08 on: a tick has its month and its year
-        let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), |_| String::new());
+        let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), true, |_| {
+            String::new()
+        });
         let long = long.charts[2].chart.figure.as_str();
         assert!(
             long.contains(">Dec 2026<") && long.contains(">Dec 2027<"),
@@ -324,7 +363,9 @@ mod tests {
             disk_free_bytes: Some(3_204_600_000_000),
             ..row(None)
         };
-        let moved = movement(&doc(Last::Day, vec![large, row(None)]), |_| String::new());
+        let moved = movement(&doc(Last::Day, vec![large, row(None)]), true, |_| {
+            String::new()
+        });
         let large = moved.charts[2].chart.figure.as_str();
         assert!(large.contains(">3.2<") && large.contains(">0.9<"));
         assert!(large.contains("> TB<") && !large.contains("GB"));
@@ -334,6 +375,32 @@ mod tests {
         assert_eq!(path.matches('M').count(), 2, "{path}");
     }
 
+    // Property: the period of now with no sample yet says so where a collect runs, and `not recorded` where none does; the
+    // one before it is over, and says `not recorded`. Source of truth: docs/spec/web.md#status.
+    #[test]
+    fn a_sample_can_still_come() {
+        let none = StatusHour {
+            memory_bytes: None,
+            ..row(Some(7))
+        };
+        let said = |items: Vec<StatusHour>, collects| {
+            let moved = movement(&doc(Last::Day, items), collects, |_| String::new());
+            [1, 3].map(|k: usize| words(&moved.charts[k].chart.numbers))
+        };
+        for numbers in said(vec![none], true) {
+            assert!(numbers.contains("not measured yet"), "{numbers}");
+            assert!(!numbers.contains("no live event"), "{numbers}");
+        }
+        for numbers in said(vec![none], false) {
+            assert!(!numbers.contains("not measured yet"), "{numbers}");
+            assert!(numbers.contains("not recorded"), "{numbers}");
+        }
+        for numbers in said(vec![none, row(None)], true) {
+            assert!(numbers.contains("not recorded"), "{numbers}");
+            assert!(!numbers.contains("not measured yet"), "{numbers}");
+        }
+    }
+
     // Property: before the first event of an installation, and before the first row of maintain, the chart of the events
     // says that they are not counted yet: no sentence about a question, and no zero. Source of truth:
     // docs/spec/web.md#status.
@@ -341,11 +408,17 @@ mod tests {
     fn the_first_hour_is_not_counted_yet() {
         for only in [row(None), StatusHour::default()] {
             for last in [Last::Day, Last::Month, Last::All] {
-                let moved = movement(&doc(last, vec![only]), |_| String::new());
-                let events = moved.charts[0].chart.figure.as_str();
+                let moved = movement(&doc(last, vec![only]), true, |_| String::new());
+                let events = words(&moved.charts[0].chart.figure);
                 assert!(events.contains("not counted yet"), "{events}");
                 assert!(!events.contains("the question names"), "{events}");
-                assert!(!events.contains("class=\"bar\""), "{events}");
+                assert!(
+                    !moved.charts[0]
+                        .chart
+                        .figure
+                        .as_str()
+                        .contains("class=\"bar")
+                );
             }
         }
     }

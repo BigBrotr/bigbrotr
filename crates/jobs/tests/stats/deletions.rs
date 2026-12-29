@@ -226,7 +226,7 @@ async fn deletion_compliance_equals_direct() {
     let before = T - 5 * DAY;
 
     // One note, one request of its author, and what each relay said after it.
-    let cases: [(u32, &str, Vec<Says>); 32] = [
+    let cases: [(u32, &str, Vec<Says>); 33] = [
         (10, "unknown", vec![]),
         (11, "served", vec![Check("served", LATER)]),
         (12, "removed", vec![Check("not_served", LATER)]),
@@ -272,6 +272,8 @@ async fn deletion_compliance_equals_direct() {
             "served",
             vec![Check("served", LATER), Audit("", LATER + DAY)],
         ),
+        // The audit that got the answer can end in the same millisecond.
+        (43, "served", vec![Check("served", LATER), Audit("", LATER)]),
         (
             35,
             "served",
@@ -326,12 +328,12 @@ async fn deletion_compliance_equals_direct() {
         ),
         // The request came while the audit ran: the relay can have dropped the note for it.
         (
-            43,
+            45,
             "removed",
             vec![Within("gone", ASKED - 60, ASKED + 60), Audit("", LATER)],
         ),
         (
-            44,
+            46,
             "removed",
             vec![Within("horizon", ASKED - 60, ASKED + 60), Audit("", LATER)],
         ),

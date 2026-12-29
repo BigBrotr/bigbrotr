@@ -6,13 +6,13 @@ use std::time::SystemTime;
 
 use askama::Template;
 use axum::extract::RawQuery;
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindItem, MissingWord, MonthCoverage, Period,
-    StatsEventsDoc,
+    AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindCount, KindItem, MissingWord, MonthCoverage,
+    Period, StatsEventsDoc,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When,
@@ -107,7 +107,7 @@ pub(super) async fn kinds(
         tables,
         ..visit.page("Kinds")
     };
-    let read = match read(&visit, &own, &families).await {
+    let not_yet = match read(&visit, &own, &families).await {
         Ok(Some(read)) => Ok(read),
         Ok(None) => {
             let text = "no month of the record has ended".to_owned();
@@ -116,6 +116,10 @@ pub(super) async fn kinds(
         }
         Err(ReadError::NoStatistics(first)) => Err(not_yet(NUMBERS, &first)),
         Err(e) => return Err(e.into()),
+    };
+    let read = match not_yet {
+        Ok(read) => Ok(read),
+        Err(why) => Err((why, so_far(&visit, &own, &families).await?)),
     };
     let mut silent = None;
     if let Ok(read) = &read
@@ -128,7 +132,73 @@ pub(super) async fn kinds(
 }
 
 /// What the page has, in the sentence that says why it has none.
-const NUMBERS: &str = "The events of each kind";
+const NUMBERS: &str = "The events of each kind by month";
+
+/// Before the first counted month: the largest kinds as the home has them, `None` with no event and where they have no
+/// bounded read.
+async fn so_far(
+    visit: &Visit,
+    own: &Own,
+    families: &[Family],
+) -> Result<Option<Table<'static>>, ReadError> {
+    const HEADS: [Head; 5] = [
+        Head::Words("Kind"),
+        Head::Words("Defined by"),
+        Head::Words("Family"),
+        Head::Words("Kept here"),
+        Head::Number("Events so far, about"),
+    ];
+    let q = visit.query();
+    let every = usize::from(u16::MAX);
+    let found = match q.largest_kinds(every, visit.budget()).await {
+        Ok(found) => found.kinds,
+        Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let is_asked = |kind: u16| families.is_empty() || families.contains(&Kind(kind).family());
+    let found = found.into_iter().filter(|of| is_asked(of.kind));
+    // a question names 1,000 kinds at most, and a stranger can make more
+    let found: Vec<KindCount> = found.take(usize::from(ROWS)).collect();
+    // a question with no kind asks for every one
+    if found.is_empty() {
+        return Ok(None);
+    }
+    let asks = KindsAsk {
+        kinds: found.iter().map(|of| of.kind).collect(),
+        families: Vec::new(),
+    };
+    let registry = q.kinds(&asks, unix_ms(SystemTime::now()))?.items;
+    let rows = found.iter().filter_map(|found| {
+        let of = registry.iter().find(|of| of.kind_min == found.kind)?;
+        let mut row = facts(own, of);
+        row.push(Cell::from(fmt::rounded(found.count)));
+        Some(row)
+    });
+    let rows: Vec<Vec<Cell>> = rows.collect();
+    Ok((!rows.is_empty()).then_some(Table {
+        what: "The largest kinds so far",
+        heads: &HEADS,
+        rows,
+    }))
+}
+
+/// The first cells of the row of a kind: its name, its NIP, its family and what is kept of it here.
+fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
+    let family = of.family.as_str();
+    let nip = of.nip.as_ref();
+    vec![
+        Cell::name(
+            &kind_said(of.kind_min),
+            Some(format!("{PATH}/{}", of.kind_min)),
+        ),
+        Cell::name(
+            &nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
+            None,
+        ),
+        Cell::name(family, Some(own.to(&["cursor"], &[("family", family)]))),
+        Cell::name(kept(of.level), None),
+    ]
+}
 
 /// `None`: no month has ended.
 async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Read>, ReadError> {
@@ -251,7 +321,7 @@ fn shown(
     base: Page,
     own: &Own,
     families: &[Family],
-    read: Result<Read, Html>,
+    read: Result<Read, (Html, Option<Table<'static>>)>,
     silent: Option<Html>,
 ) -> Html {
     let context = visit.context();
@@ -275,8 +345,15 @@ fn shown(
     };
     let read = match read {
         Ok(read) => read,
-        Err(notice) => {
+        Err((notice, so_far)) => {
             page.notices.push(notice);
+            page.head = "The largest kinds so far".to_owned();
+            if so_far.is_some() {
+                let now_ms = unix_ms(SystemTime::now());
+                page.page.as_of_ms = Some(now_ms);
+                page.page.sources = vec![Source::new(&["bb.event"], now_ms)];
+            }
+            page.table = so_far.map(Html::from);
             return Html::of(&page);
         }
     };
@@ -461,22 +538,15 @@ fn table(own: &Own, read: &Read, of: &OfKinds, lines: &Sparklines) -> Table<'sta
     let row = |(item, line): (&EventsPerPeriod, &Html)| -> Option<Vec<Cell>> {
         let kind = item.group.kind?;
         let of = of.registry.iter().find(|of| of.kind_min == kind)?;
-        let family = of.family.as_str();
-        let nip = of.nip.as_ref();
         let change = against(item.against.as_ref(), |_| String::new()).pop();
-        Some(vec![
-            Cell::name(&kind_said(kind), Some(format!("{PATH}/{kind}"))),
-            Cell::name(
-                &nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
-                None,
-            ),
-            Cell::name(family, Some(own.to(&["cursor"], &[("family", family)]))),
-            Cell::name(kept(of.level), None),
+        let mut row = facts(own, of);
+        row.extend([
             Cell::from(fmt::number(item.numbers.events)),
             Cell::from(fmt::said(&change.unwrap_or_default())),
             Cell::from(keys(kind)),
             Cell::from(line.clone()),
-        ])
+        ]);
+        Some(row)
     };
     Table {
         what: "The kinds and what was seen of each",

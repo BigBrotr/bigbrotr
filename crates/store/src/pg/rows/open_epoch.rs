@@ -13,8 +13,8 @@ use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Client, GenericClient, Row};
 
 use super::epoch_journal::{self, Held, Journal};
-use super::get;
 use super::marked_day::{LOCATORS, Locator};
+use super::{get, live_journal};
 use crate::pg::lock::Key;
 use crate::writer::{Lane, Lanes};
 use crate::{Error, pg_error};
@@ -90,7 +90,7 @@ pub async fn take(
         (&days, Type::INT4_ARRAY),
     ];
     let sql = format!("{TAKE_FROM} RETURNING epoch");
-    let (row, _) = locked(c, &lost(writer), &sql, &values, &[]).await?;
+    let (row, _) = locked(c, &lost(writer), &sql, &values, "", &[]).await?;
     number(&row)
 }
 
@@ -125,13 +125,80 @@ pub(crate) async fn take_with_journal(
             values
         })
         .collect();
-    let (row, written) = locked(c, &lost(writer), &sql, &values, &rows).await?;
+    let (row, written) = locked(c, &lost(writer), &sql, &values, ROW, &rows).await?;
     if !(written && get(&row, 1, AT)?) {
         return Err(Error::CollectLocked);
     }
     let epoch = number(&row)?;
     let rows = columns.iter().map(epoch_journal::Columns::digest).collect();
     Ok((epoch, journal.map(|_| Held { epoch, rows })))
+}
+
+/// `take` of the lane live, with its epoch `whole` in `live_journal` under the number that it gives, in the same
+/// transaction: with this commit the epoch is safe (docs/spec/flow.md#one-sync). `whole` as `live_journal::pack` made
+/// it, `None` for an epoch with no row and no cursor move; `ins`: its insert day. `CollectLocked` as for
+/// `take_with_journal`.
+pub(crate) async fn take_whole(
+    c: &Client,
+    seal_ms: i64,
+    ins: u16,
+    whole: Option<&[u8]>,
+) -> Result<u64, Error> {
+    let writer = BodyWriter::Collect(Lane::Live);
+    let (name, ins) = (writer.to_string(), i32::from(ins));
+    let days: &[i32] = &[];
+    let sql = format!("{TAKE_FROM} RETURNING epoch");
+    let values: [(&(dyn ToSql + Sync), Type); 3] = [
+        (&seal_ms, Type::INT8),
+        (&name, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+    ];
+    let parts: Vec<&[u8]> = whole.map_or(Vec::new(), |w| live_journal::parts(w).collect());
+    let n = i32::try_from(parts.len()).unwrap_or(i32::MAX);
+    let numbered: Vec<(i32, &[u8])> = (0..).zip(parts).collect();
+    let rows: Vec<Vec<(&(dyn ToSql + Sync), Type)>> = numbered
+        .iter()
+        .map(|(part, bytes)| -> Vec<(&(dyn ToSql + Sync), Type)> {
+            vec![
+                (&name, Type::TEXT),
+                (part, Type::INT4),
+                (&n, Type::INT4),
+                (&ins, Type::INT4),
+                (bytes, Type::BYTEA),
+            ]
+        })
+        .collect();
+    let row = "INSERT INTO live_journal (epoch, part, parts, ins, whole) \
+               SELECT epoch, $2, $3, $4, $5 FROM open_epoch WHERE writer = $1";
+    let (taken, written) = locked(c, &lost(writer), &sql, &values, row, &rows).await?;
+    if !written {
+        return Err(Error::CollectLocked);
+    }
+    number(&taken)
+}
+
+/// An open number of live for an epoch of `live_journal` that is sent again: a walk by arrival can have passed its own.
+/// Unlike `take` it deletes no open row: before the first epoch of a run the epoch that a crash cut has one.
+pub(crate) async fn take_again(c: &Client, now_ms: i64) -> Result<u64, Error> {
+    let name = BodyWriter::Collect(Lane::Live).to_string();
+    let days: &[i32] = &[];
+    let values: [(&(dyn ToSql + Sync), Type); 3] = [
+        (&now_ms, Type::INT8),
+        (&name, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+    ];
+    let sql = format!("{TAKE_FROM} RETURNING epoch");
+    let (row, _) = locked(c, "", &sql, &values, "", &[]).await?;
+    number(&row)
+}
+
+/// Whether `epoch` is open.
+pub(crate) async fn is_open(c: &impl GenericClient, epoch: u64) -> Result<bool, Error> {
+    let at = "look for an open epoch number";
+    let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
+    let sql = "SELECT EXISTS (SELECT FROM open_epoch WHERE epoch = $1)";
+    let row = c.query_one(sql, &[&epoch]).await.map_err(pg_error(at))?;
+    get(&row, 0, at)
 }
 
 /// An open number for `held`, the journal rows of an epoch that a crash cut: its own while that is open. After the
@@ -164,7 +231,7 @@ pub(crate) async fn reopen(c: &Client, held: Held, now_ms: i64) -> Result<Held, 
         (&epoch, Type::INT8),
         (&digests, Type::BYTEA_ARRAY),
     ];
-    let (row, _) = locked(c, &lock, &sql, &values, &[]).await?;
+    let (row, _) = locked(c, &lock, &sql, &values, "", &[]).await?;
     if !get::<bool>(&row, 1, AT)? {
         return Err(Error::CollectLocked);
     }
@@ -186,7 +253,8 @@ fn number(row: &Row) -> Result<u64, Error> {
 fn lost(writer: BodyWriter) -> String {
     match writer {
         BodyWriter::Collect(lane) => format!(
-            "WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch) \
+            "WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch), \
+             live AS (DELETE FROM live_journal AS j USING lost WHERE j.epoch = lost.epoch) \
              DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch",
             lane.as_str()
         ),
@@ -194,18 +262,21 @@ fn lost(writer: BodyWriter) -> String {
     }
 }
 
+const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows, m, samples) \
+     SELECT epoch, $2, $3, $4, $5, $6, $7, $8 FROM open_epoch WHERE writer = $1";
+
 /// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`. After `sql` it writes
-/// `journal`, each the name of a lane and the columns of an `epoch_journal` row, under the open number of that lane:
-/// `sql` took it. The second value is `false` when a row of that number and part is there: nothing is committed.
+/// `journal` with the statement `row`, each the name of a lane and the columns of a journal row, under the open number
+/// of that lane: `sql` took it. The second value is `false` when a row of that number and part is there: nothing is
+/// committed.
 async fn locked(
     c: &Client,
     first: &str,
     sql: &str,
     values: &[(&(dyn ToSql + Sync), Type)],
+    row: &str,
     journal: &[Vec<(&(dyn ToSql + Sync), Type)>],
 ) -> Result<(Row, bool), Error> {
-    const ROW: &str = "INSERT INTO epoch_journal (epoch, part, parts, ins, n, rows, m, samples) \
-         SELECT epoch, $2, $3, $4, $5, $6, $7, $8 FROM open_epoch WHERE writer = $1";
     let begin = format!(
         "BEGIN; SELECT pg_advisory_xact_lock({}); {first}",
         Key::EPOCH_NUMBER.sql()
@@ -214,7 +285,7 @@ async fn locked(
     // and with it the takes of every other writer, for no longer than the server needs. `COMMIT` alone waits for the
     // answers of the journal rows, so no order of theirs can put one after it.
     let rows = async {
-        let written = join_all(journal.iter().map(|row| c.execute_typed(ROW, row))).await;
+        let written = join_all(journal.iter().map(|values| c.execute_typed(row, values))).await;
         (written, c.batch_execute("COMMIT").await)
     };
     let (begun, row, (written, committed)) = tokio::join!(
@@ -272,6 +343,32 @@ pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)
         .collect()
 }
 
+/// The open numbers of `writer`, each with the insert days of its bodies.
+pub(crate) async fn of_writer(
+    c: &impl GenericClient,
+    writer: BodyWriter,
+) -> Result<Vec<(i64, Vec<i32>)>, Error> {
+    let at = "read the open numbers of a writer";
+    c.query(
+        "SELECT epoch, days FROM open_epoch WHERE writer = $1 ORDER BY epoch",
+        &[&writer.to_string()],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+    .collect()
+}
+
+/// The open numbers of every import.
+pub(crate) async fn of_imports(c: &impl GenericClient) -> Result<Vec<u64>, Error> {
+    let at = "read the open numbers of the imports";
+    let sql = "SELECT epoch FROM open_epoch WHERE starts_with(writer, 'import:')";
+    let rows = c.query(sql, &[]).await.map_err(pg_error(at))?;
+    let number = |r| get::<i64>(r, 0, at).map(|n| u64::try_from(n).unwrap_or(0));
+    rows.iter().map(number).collect()
+}
+
 /// Deletes the row of `epoch`, in the transaction that writes its `batch` row: the number is acknowledged.
 pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
     let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
@@ -288,7 +385,7 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 /// The same statement marks the `days` of each row for the four locators: the block stopped after its bodies, perhaps,
 /// and no later run writes their locator rows, as it finds the bodies stored. So the rebuild of the marked days does
 /// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete. The marks go in
-/// the order of `Writer::mark_days`: an epoch of collect that marks the same days waits for them, never in a cycle.
+/// the order of `writer::in_order`: an epoch of collect that marks the same days waits for them, never in a cycle.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
     let at = format!("release the epoch numbers of {writer}");
     let row = c
@@ -298,7 +395,7 @@ pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, 
                SELECT tbl, ins, to_timestamp(min(epoch) / 1000.0) \
                FROM gone, unnest(days) AS ins, unnest($2::text[]) AS tbl GROUP BY tbl, ins \
                ORDER BY ins, tbl COLLATE \"C\" \
-               ON CONFLICT (tbl, ins) DO NOTHING) \
+               ON CONFLICT (tbl, ins, taken) DO NOTHING) \
              SELECT count(*) FROM gone",
             &[
                 &writer.to_string(),

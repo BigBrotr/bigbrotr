@@ -22,8 +22,8 @@ text_enum! {
     }
 }
 
-/// The locators that a mark can name (docs/spec/data.md#locators): the chain skips them under load, and a power loss can
-/// drop their last rows. `by_arrival` is written with the bodies and synced, so it is not one of them.
+/// The locators that a mark can name (docs/spec/data.md#locators): the chain skips them under load, and a stop can
+/// come before their rows. `by_arrival` is written with the bodies and never skipped, so it is not one of them.
 pub const LOCATORS: [Locator; 4] = [
     Locator::IdIndex,
     Locator::Tags,
@@ -57,7 +57,7 @@ pub struct Mark {
 }
 
 /// Marks the insert day `ins` of `tbl` at `since`. A day already marked keeps its first `since`: the rows are
-/// missing from that time on. Returns whether the mark is new.
+/// missing from that time on. A mark that a rebuild has taken is another one. Returns whether the mark is new.
 pub async fn mark(
     c: &impl GenericClient,
     tbl: Locator,
@@ -66,7 +66,7 @@ pub async fn mark(
 ) -> Result<bool, Error> {
     let added = c
         .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ($1, $2, $3) ON CONFLICT (tbl, ins) DO NOTHING",
+            "INSERT INTO marked_day (tbl, ins, since) VALUES ($1, $2, $3) ON CONFLICT (tbl, ins, taken) DO NOTHING",
             &[&tbl.as_str(), &ins, &since],
         )
         .await
@@ -74,12 +74,37 @@ pub async fn mark(
     Ok(added == 1)
 }
 
-/// The open marks, by table and day.
+/// The mark of the day is that of a rebuild from here on: the rebuild reads after it, and a skip after it marks the day
+/// again. A mark that a killed rebuild took stays, and this one closes it.
+pub(crate) async fn take(c: &impl GenericClient, tbl: Locator, ins: i32) -> Result<(), Error> {
+    c.execute(
+        "WITH mine AS (DELETE FROM marked_day WHERE tbl = $1 AND ins = $2 AND NOT taken RETURNING since) \
+         INSERT INTO marked_day (tbl, ins, since, taken) SELECT $1, $2, since, true FROM mine \
+         ON CONFLICT (tbl, ins, taken) DO NOTHING",
+        &[&tbl.as_str(), &ins],
+    )
+    .await
+    .map_err(pg_error("take the mark of an insert day"))?;
+    Ok(())
+}
+
+/// Deletes the mark that `take` took.
+pub(crate) async fn close(c: &impl GenericClient, tbl: Locator, ins: i32) -> Result<(), Error> {
+    c.execute(
+        "DELETE FROM marked_day WHERE tbl = $1 AND ins = $2 AND taken",
+        &[&tbl.as_str(), &ins],
+    )
+    .await
+    .map_err(pg_error("delete a rebuilt mark"))?;
+    Ok(())
+}
+
+/// The open marks, by table and day: one for each day, also while a rebuild has it.
 pub async fn list(c: &impl GenericClient) -> Result<Vec<Mark>, Error> {
     let at = "read the marked days";
     let rows = c
         .query(
-            "SELECT tbl, ins, since FROM marked_day ORDER BY tbl, ins",
+            "SELECT tbl, ins, min(since) FROM marked_day GROUP BY tbl, ins ORDER BY tbl, ins",
             &[],
         )
         .await

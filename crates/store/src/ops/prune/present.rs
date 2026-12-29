@@ -181,6 +181,7 @@ async fn replace(
         let sent = ch.query(&sql).execute().await;
         sent.map_err(ch_error(format!("leave the newest versions in {table}")))
     };
+    let since = store.disk().since();
     lock.prove().await?;
     // A name of the steps of the statistics, which no backup and no part snapshot takes for a table of the record.
     run(format!("DROP TABLE IF EXISTS {table}_next {NO_DROP_LIMIT}")).await?;
@@ -210,6 +211,8 @@ async fn replace(
         0 => format!("DROP PARTITION ID '{p}'"),
         _ => format!("REPLACE PARTITION ID '{p}' FROM {table}_next"),
     };
+    // ClickHouse removes the replaced parts at once.
+    store.disk().sync(since).await?;
     lock.prove().await?;
     run(format!("ALTER TABLE {table} {change} {NO_DROP_LIMIT}")).await?;
     if let (true, Ok(part)) = (stays > 0, i32::try_from(p)) {

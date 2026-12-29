@@ -116,7 +116,11 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         str::to_owned,
     );
     let Some(lag) = doc.lag.live_p95_s else {
-        let why = "Collect waits for new events: none came in the last minute.";
+        let why = if c.is_measured(doc.as_of_ms) {
+            "Collect waits for new events: none came in the last minute."
+        } else {
+            "Collect began less than a minute ago: how fast it stores a new event is not measured yet."
+        };
         return (format!("{why} {speed}"), way_on(c));
     };
     let after = duration(whole((lag * 1000.0).round()));

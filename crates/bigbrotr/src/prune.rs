@@ -33,6 +33,8 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     let ran = runtime.block_on(async {
         let failed = |e| Failure::store(&e);
         let store = Store::connect(&ch, &pg).await.map_err(failed)?;
+        let folder = crate::machine::disk_folder();
+        let store = store.with_disk(folder.as_deref()).await.map_err(failed)?;
         if ask {
             let form = args.action().map_err(failed)?;
             let plan = Args {

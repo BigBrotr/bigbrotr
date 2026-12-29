@@ -431,6 +431,7 @@ fn handles_reach_the_role() {
             disk_free_ratio,
             disk_free_min_bytes,
             epoch_commit_limit_seconds,
+            unsynced_bytes,
             dedupe_entries,
             refusals: _, // the client of the store is its one writer
             engines,
@@ -458,6 +459,7 @@ fn handles_reach_the_role() {
         epoch_commit_limit_seconds
             .get_or_create(&LaneLabel::of(Lane::Bulk))
             .set(7.5);
+        unsynced_bytes.set(47);
         dedupe_entries.set(30);
         let CollectMetrics {
             live_lag_seconds,
@@ -532,6 +534,7 @@ fn handles_reach_the_role() {
             ("bb_net_received_bytes_total{method=\"neg\"}", 16.0),
             ("bb_net_sockets{state=\"connected\"}", 17.0),
             ("bb_store_epoch_commit_limit_seconds{lane=\"bulk\"}", 7.5),
+            ("bb_store_unsynced_bytes", 47.0),
             ("bb_store_dedupe_entries", 30.0),
             ("bb_store_statements_refused_total", 0.0),
             (

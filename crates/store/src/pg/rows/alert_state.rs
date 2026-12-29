@@ -1,4 +1,4 @@
-//! `alert_state`: one row per alert rule, written by maintain at each tick (docs/spec/flow.md#alerts). maintain
+//! `alert_state`: one row per alert rule, written by maintain when it changes (docs/spec/flow.md#alerts). maintain
 //! evaluates the rules; this keeps their state. `crates/bigbrotr` holds no PostgreSQL client
 //! (docs/spec/code.md#dependency-rules, rule 7), so it reads and writes the rows through the doors of `Coordination`.
 
@@ -107,8 +107,7 @@ impl Coordination {
         .await
     }
 
-    /// Writes the rows of one tick of maintain in one transaction: a reader sees every row of this tick or none of
-    /// them. Each row is the whole row of its rule, so a call whose answer was lost runs again whole.
+    /// Writes the rows that one tick of maintain changed in one transaction: a reader sees all of them or none. Each row is the whole row of its rule, so a call whose answer was lost runs again whole.
     pub async fn put_alerts(&self, alerts: &[Alert]) -> Result<(), Error> {
         self.run(Again::Always, |mut c| async move {
             let written = async {

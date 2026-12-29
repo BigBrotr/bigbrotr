@@ -18,7 +18,7 @@ Why each item is costly to change later; its checks and proofs are in [spec/data
 | The meaning and statuses of `sessions` (with `inconsistent`, `remote_ids`); the presence rule (unknown is not zero) with the `restricted` set (kinds 4, 1059, 78, 30078) | every coverage and absence answer |
 | Relay identity: canonical URL with path, the URL rules, ids never reused, one id per address in every sighting; the canonical relay applied at read time through the relay map ([spec/data.md#canonical](spec/data.md#canonical)) | the relay id is in the key of every sighting; alias decisions live in the map, never in the record |
 | Partition granularity: `events` and `sightings` by month of `created_at` (no kind list) | a month: about 85 GB of `events` in the base case, 345 GB in the heavy case, kept in a few parts below the engine merge limit (150 GiB) |
-| Fsync policy: record, statistics and `by_arrival` synced with the part directory; other locators not | the chain time and what a power loss can lose |
+| Fsync policy: ClickHouse syncs every merged part; a `syncfs` covers the inserts, of the record and of every locator, and where it cannot reach the disk of ClickHouse each insert of the record, the statistics and `by_arrival` has its own sync ([spec/flow.md#one-sync](spec/flow.md#one-sync)) | the chain time and what a power loss can lose |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | a codec change rewrites the parts |
 
 `samples`, `transitions`, `retention`, the census tables and the `bb.*` views freeze then too. Never frozen: every derived table (rebuilt from the record) and the codecs of small tables. The API, the `--json` documents, the export format and the configuration freeze at the same release.
@@ -32,7 +32,7 @@ flowchart LR
     batch[batch: one row per acknowledged epoch] --- derived[derived: checkpoint per table]
     refetch[refetch] --- job[job] --- gov[governor / relay_status] --- inv[invariant_day / repeats]
   end
-  subgraph REC[ClickHouse record, fsync]
+  subgraph REC[ClickHouse record]
     events[(events)] --> sightings[(sightings)]
     sightings --- sessions[(sessions)] --- samples[(samples)]
     sessions --- removal[(transitions / retention: no writer yet)]

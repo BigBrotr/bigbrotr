@@ -4,7 +4,7 @@
 use bigbrotr_core::kinds::{Line, rows};
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, ch_error, disk_sync};
 
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 struct Row {
@@ -51,5 +51,6 @@ pub(super) async fn set(store: &Store, lines: &[Line]) -> Result<(), Error> {
         .await
         .map_err(ch_error(at))?;
     run("EXCHANGE TABLES kinds_next AND kinds").await?;
+    disk_sync::exchanged(ch, "kinds").await?;
     run("DROP TABLE kinds_next").await
 }

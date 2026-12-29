@@ -42,12 +42,14 @@ use super::{
     gigabytes_up, sighted, thousands,
 };
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
+use crate::disk_sync;
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
 use crate::pg::rows::role_status;
 use crate::pg::rows::{installation, job, marked_day, seen};
+use crate::writer::doubt;
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL] [--dry-run]`.
@@ -623,6 +625,8 @@ async fn restore(
         },
     )
     .await?;
+    disk_sync::set_form(store).await?;
+    let since = store.disk().since();
     set_users(store, r.secrets, r.users, None)
         .await
         .map_err(|e| match e {
@@ -666,6 +670,8 @@ async fn restore(
         Some(cut) => orphans(store, cut).await?,
         None => (0, 0),
     };
+    doubt::merge_restored(store).await?;
+    store.disk().sync(since).await?;
     Ok(RestoreDoc {
         format: RestoreFormat::V1,
         ok: scrub.ok && damaged.is_empty(),
@@ -1096,6 +1102,7 @@ impl<'a> Record<'a> {
                 .execute()
                 .await
                 .map_err(ch_error("put the ledger of the backup in place"))?;
+            disk_sync::exchanged(ch, LEDGER).await?;
             ch.query(&format!("DROP TABLE {LEDGER_RESTORED} SYNC"))
                 .execute()
                 .await

@@ -64,7 +64,7 @@ fn state(credit: u64, bulk: Bulk) -> State {
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
 // a halving below 1% of the cap is 0 and pauses bulk. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
-// 150/300/600 parts, 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
+// 150/300/600 parts, 0.9 merges from 150 parts, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
     let calm = sig(100, 0.5, 0.1);
@@ -91,8 +91,14 @@ fn decide() {
             at(400 * MB),
         ),
         (
+            "a full merge pool with few parts is calm",
+            with(|s| (s.parts, s.merge_pool) = (149, 1.0)),
+            at(400 * MB),
+            at(450 * MB),
+        ),
+        (
             "dead band by merges",
-            with(|s| s.merge_pool = 0.8),
+            with(|s| (s.parts, s.merge_pool) = (299, 0.9)),
             at(400 * MB),
             at(400 * MB),
         ),
@@ -116,7 +122,7 @@ fn decide() {
         ),
         (
             "hot by merges",
-            with(|s| s.merge_pool = 0.91),
+            with(|s| (s.parts, s.merge_pool) = (150, 0.91)),
             at(400 * MB),
             at(200 * MB),
         ),
@@ -375,8 +381,8 @@ fn time(s: u64) -> SystemTime {
 }
 
 /// Ticks from `t` on until the credit is above 0; the next tick time. No chain is in flight, so L is 0 unless the
-/// caller sent chain times. The merge pool is shared with every other test on the engine: a busy moment can make one
-/// tick a dead band, so the credit rises within a few ticks.
+/// caller sent chain times. The delayed inserts are those of the whole engine, which every test shares: they can make
+/// a tick hot, so the credit rises within a few ticks.
 async fn raise_credit(g: &mut Governor, pool: &Pool, db: &TempDb, mut t: u64) -> u64 {
     let end = t + 20 * 10;
     while pool.credit().get() == 0 && t < end {
@@ -1214,8 +1220,8 @@ const FREE: DiskFreeMin = DiskFreeMin::Bytes(0);
 /// The ticks that a test of the go-ahead tries before it takes the engine as busy.
 const CALM_TRIES: usize = 20;
 
-/// `go_ahead` with no session on the collect lock, again until it gives `may_start`. The merge pool is shared with every
-/// other test on the engine: a busy moment can make one tick a dead band, so a calm tick comes within a few.
+/// `go_ahead` with no session on the collect lock, again until it gives `may_start`: a delayed insert of another test
+/// on the engine makes a tick hot, so a calm tick comes within a few.
 async fn alone_may_start(db: &TempDb, min: DiskFreeMin) {
     for _ in 0..CALM_TRIES {
         if gov::go_ahead(db.store(), min).await == Bulk::MayStart {
@@ -1294,7 +1300,7 @@ async fn go_ahead_without_collect() {
     );
 
     for (min, bulk, guard) in under_guards(free_space(&db).await) {
-        // A busy moment of the shared merge pool gives `pause`, as in `alone_may_start`.
+        // A delayed insert of another test gives `pause`, as in `alone_may_start`.
         let mut got = Bulk::Pause;
         for _ in 0..CALM_TRIES {
             row::upsert(db.postgres(), &row_at(SystemTime::now(), Bulk::MayStart))
@@ -1318,17 +1324,11 @@ async fn go_ahead_without_collect() {
     assert!(r.reason.contains("parts 601 > 600"), "{}", r.reason);
 }
 
-/// The class of a merge pool use M in the rule: under the calm 0.7, up to the hot 0.9, above it.
-fn merge_class(m: Option<f32>) -> Option<u8> {
-    let m = f64::from(m?);
-    Some(u8::from(m >= 0.7) + u8::from(m > 0.9))
-}
-
 // Property (differential): on the same engine state, the `bulk` of the tick without collect equals the `bulk` that
 // collect's governor writes with live load 0 (its writer alive with no chain in flight, nothing received, a `collect`
 // part sent), each from the state after a start: on calm engines (`may_start` at least once), under the history guard
-// (`days` at least once), under the collection guard and over the parts limit. Only the merge pool, shared with every test on the engine, can
-// change between the two ticks; a pair whose rows read M in two classes of the rule (0.7, 0.9) is no same state, and
+// (`days` at least once), under the collection guard and over the parts limit. Only the delayed inserts, which are those
+// of every test on the engine, can change between the two ticks; a pair whose rows read them apart is no same state, and
 // the pair runs again.
 // Source of truth: collect's governor itself (`Governor::new` with the history cap of a test and the same
 // `disk_free_min`), on the engines that the tick without collect read; "the disk guards and the parts limit hold the
@@ -1367,12 +1367,12 @@ async fn go_ahead_alone_equals_collect_tick() {
                 c.stages.get("collect").is_some() && c.l == Some(0.0),
                 "{c:?}"
             );
-            if merge_class(a.m).is_none() || merge_class(a.m) != merge_class(c.m) {
+            if (a.delayed > 0) != (c.delayed > 0) {
                 continue;
             }
             assert_eq!(alone, c.bulk, "{min:?}: {a:?} against {c:?}");
             if alone != want {
-                // A dead band or a hot moment of the shared merge pool gives both `pause`.
+                // A delayed insert of another test gives both `pause`.
                 assert_eq!(alone, Bulk::Pause, "{min:?}");
                 continue;
             }

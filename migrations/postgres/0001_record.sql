@@ -90,7 +90,8 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
   tbl   text,
   ins   integer,
   since timestamptz NOT NULL,
-  PRIMARY KEY (tbl, ins)
+  taken boolean DEFAULT false,           -- a rebuild has it: a skip from then on writes a row of its own
+  PRIMARY KEY (tbl, ins, taken)
 );
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
@@ -369,6 +370,16 @@ CREATE TABLE epoch_journal (             -- v0.2: the epochs of collect whose bo
   rows     bytea NOT NULL,                -- n entries of 88 B, one for each sighting of a body of the epoch: kind 2, pubkey 32, created_at 8, id 32 (the events key), relay 4, method 1, first_seen 8 (ms), level 1 (the stored number at which the body arrives, 0 when the store held it before the epoch: api.md#arrival); little-endian; relay, method and first_seen 0 for a body with no sighting (provenance off)
   m        integer NOT NULL DEFAULT 0,   -- v0.3: samples rows in samples
   samples  bytea NOT NULL DEFAULT '',    -- v0.3: m `samples` rows of the epoch's final session rows, 64 B each in the column order of data.md#samples: relay 4, session 8, id 32, created_at 8, kind 2, claim 1, outcome 1 (the stored numbers), asked_at 8 (ms); little-endian; their ins is the row's ins
+  PRIMARY KEY (epoch, part)
+);
+
+CREATE TABLE live_journal (              -- each epoch of live from its seal until a sync has put it on the disk of ClickHouse, whole (flow.md#one-sync); empty where ClickHouse syncs each insert, and after a clean stop
+  epoch    bigint NOT NULL,              -- the number of the epoch
+  part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
+  parts    integer NOT NULL,             -- how many rows the epoch has
+  ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
+  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row, and its cursors have moved
+  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table and its cursor moves, as JSON in one zstd frame
   PRIMARY KEY (epoch, part)
 );
 

@@ -655,11 +655,12 @@ async fn a_removal_between_the_look_and_the_place() {
     ];
     let mut nexts = Vec::new();
     for (table, column) in of {
-        nexts.push(place::next(store, table).await.unwrap());
+        let next = place::next(store, table).await.unwrap();
         rig.ch(&format!(
             "INSERT INTO {table}_next SELECT * FROM {table} WHERE startsWith({column}, unhex('{GONE:02x}'))"
         ))
         .await;
+        nexts.push(place::settle(store, next).await.unwrap());
         rig.ch(&format!("SYSTEM STOP MERGES {table}_next")).await;
     }
     remove(&rig, 1).await.unwrap();

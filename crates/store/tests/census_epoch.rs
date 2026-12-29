@@ -5,12 +5,14 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::disk_sync;
 use bigbrotr_store::testkit::{self, INSERT_INTO, Manual, TempDb};
 use bigbrotr_store::writer::{
     CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
@@ -309,6 +311,119 @@ async fn failure_at_each_step_acknowledges_nothing() {
         assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9, "{table}");
         assert_eq!(dump(&db).await, want, "{table}");
     }
+}
+
+// Property: a power cut can leave any part of what one call covers, so what a row speaks for is on the disk before it: the
+// documents, the certificates and the addresses before the checks that cite them, the checks and the states before the
+// round that says that they are all there. After a call that failed no row counts as there, and the epoch is sent again
+// whole; it is acknowledged after the call that follows its last row. Source of truth: the rows at each failed call, and
+// those of the epoch sent again, by SQL.
+#[tokio::test]
+async fn a_census_epoch_goes_onto_the_disk_in_order() {
+    for failed in 1..=3 {
+        let mut db = TempDb::new().await;
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = Arc::clone(&calls);
+        db.sync_with(move || {
+            if called.fetch_add(1, Ordering::SeqCst) + 1 == failed {
+                Err("a test disk that fails".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        for (table, _) in STEPS {
+            // A merge would hide the second send. Named, as the server is shared.
+            let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+            db.clickhouse().query(&stop).execute().await.unwrap();
+        }
+        let mut w = db.census_writer().await;
+        let mut epoch = fixture();
+        let rows = async || {
+            let mut rows = Vec::new();
+            for (table, _) in STEPS {
+                let all = count(&db, &format!("SELECT count() FROM {table}")).await;
+                let distinct = format!("SELECT count() FROM (SELECT DISTINCT * FROM {table})");
+                rows.push((table, all, count(&db, &distinct).await));
+            }
+            rows
+        };
+        let told = w.commit_census(&mut epoch).await.unwrap_err().to_string();
+        assert!(told.contains("a test disk that fails"), "{failed}: {told}");
+        let last_step = [2, 3, 5][usize::try_from(failed - 1).unwrap()];
+        for ((table, all, distinct), (_, step)) in rows().await.into_iter().zip(STEPS) {
+            assert_eq!(all > 0, step <= last_step, "{failed}: {table}");
+            assert_eq!(all, distinct, "{failed}: {table}");
+        }
+        w.commit_census(&mut epoch).await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), failed + 3);
+        for ((table, all, distinct), (_, step)) in rows().await.into_iter().zip(STEPS) {
+            let sent = if step <= last_step { 2 } else { 1 };
+            assert_eq!(all, sent * distinct, "{failed}: {table}");
+        }
+    }
+}
+
+// Property: a census that ends between a failed call and the next good one leaves documents, certificates and addresses
+// that the next census takes for stored. Its start writes them again before it reads one: with the parts of before gone
+// each is there. Source of truth: the rows before, and the parts that this test takes
+// away.
+#[tokio::test]
+async fn a_start_of_the_census_writes_again_what_it_trusts() {
+    const TABLES: [&str; 3] = ["docs", "certs", "ip_info"];
+    let mut db = TempDb::new().await;
+    let mut calls = 0;
+    db.sync_with(move || {
+        calls += 1;
+        if calls == 1 {
+            Err("a test disk that fails".to_owned())
+        } else {
+            Ok(())
+        }
+    });
+    for table in TABLES {
+        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let mut epoch = fixture();
+    let mut w = db.census_writer().await;
+    w.commit_census(&mut epoch).await.unwrap_err();
+    drop((w, epoch));
+    let rows = async || -> Vec<String> {
+        let mut rows = Vec::new();
+        for table in TABLES {
+            let sql = format!("SELECT DISTINCT hex(toString(tuple(*))) FROM {table} ORDER BY 1");
+            let of: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+            assert!(!of.is_empty(), "{table}");
+            rows.extend(of);
+        }
+        rows
+    };
+    let before = rows().await;
+    let parts = async || -> Vec<(String, String)> {
+        db.clickhouse()
+            .query(
+                "SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active \
+                 AND has(?, table) ORDER BY table, name",
+            )
+            .bind(TABLES.as_slice())
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let lost = parts().await;
+    let mut found = Vec::new();
+    let census = db.store_as("census").await.with_disk_of(db.store());
+    for _ in 0..2 {
+        let lock = census.census_lock().await.unwrap();
+        lock.on_disk(&census).await.unwrap();
+        found.push(parts().await.len() / TABLES.len());
+    }
+    assert_eq!(found, [2, 3], "one part more for each start");
+    for (table, part) in lost {
+        let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    assert_eq!(rows().await, before);
 }
 
 /// SplitMix64: the random epochs of a test, the same in every run.
@@ -755,6 +870,23 @@ async fn full_chain_waits() {
     assert_eq!(at, measured);
 }
 
+// Property: a census that has no call ends at the first epoch after `migrate` turned the synced inserts off beside it, and
+// does not acknowledge it. Source of truth: the end of the chain, which sends every other failed epoch again without end.
+#[tokio::test]
+async fn ends_without_a_sync_of_either_form() {
+    let mut db = TempDb::new().await;
+    db.sync_each_insert().await.unwrap();
+    let writer = db.census_writer().await;
+    db.sync_with(|| Ok(()));
+    disk_sync::set_form(db.store()).await.unwrap();
+    let (tx, rx) = tokio::sync::mpsc::channel(1);
+    let (acks, ack) = tokio::sync::watch::channel(None);
+    tx.send(fixture()).await.unwrap();
+    drop(tx);
+    chain::census::run(rx, writer, acks).await;
+    assert!(ack.borrow().is_none());
+}
+
 // Property: a check pushed in one epoch, with its `relay_latest` row and its round row in the next epoch, is stored
 // before them: while the epoch of the check is refused at `checks`, the next epoch is held, and its rows come after
 // the check. Source of truth: the query log of ClickHouse; the anti-join of `orphans`.
@@ -993,7 +1125,7 @@ async fn state_log_inserts(db: &TempDb) -> u64 {
 
 // Property: a census chain stopped in the middle of an epoch (the process ends while its insert into `relay_state_log`
 // runs, before the `rounds` step) acknowledges nothing and leaves no row without its copy and no round or
-// `relay_latest` row; the writer of the next process reads the stored copies and does not write them again. The stop
+// `relay_latest` row; the writer of the next process writes the copies again, as no merge has put them on the disk. The stop
 // ends the request of the chain and not its insert on the server: a view that sleeps keeps that insert running until it
 // is cancelled, and the census lock of the next process ends it before that process writes with the same census ids, as
 // `bigbrotr census` takes it (docs/spec/data.md#writer-stopped). Source of truth: the rows counted by SQL, with no merge, and
@@ -1050,8 +1182,8 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     let mut again = fixture();
     let ack = next.commit_census(&mut again).await.unwrap();
     assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9);
-    assert_eq!(count(&db, "SELECT count() FROM hosts").await, 2);
-    assert_eq!(count(&db, "SELECT count() FROM relays").await, 3);
+    assert_eq!(count(&db, "SELECT uniqExact(id) FROM hosts").await, 2);
+    assert_eq!(count(&db, "SELECT uniqExact(id) FROM relays").await, 3);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);
     assert_eq!(orphans(&db).await, []);
 }

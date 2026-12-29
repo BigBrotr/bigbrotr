@@ -6,8 +6,8 @@ use super::draw::{
 };
 use super::hit::draw_hits;
 use super::{
-    Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
-    silent,
+    Chart, Column, Frame, LOW, Plot, Value, alone, draw_gaps, nothing, number, numbers, plotted,
+    shown, silent,
 };
 
 /// A column is this part of its period.
@@ -21,8 +21,11 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
         return nothing(frame);
     }
     let column = [(plot.unit.to_owned(), shown(values, n))];
-    let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
     let numbers = numbers(frame, plot, n, &column);
+    if let Some(alone) = alone(frame, plot, &column[0].1, &numbers) {
+        return alone;
+    }
+    let forms = [false, true].map(|narrow| draw(plot, &column, n, narrow));
     plotted(frame, plot, Vec::new(), forms, numbers)
 }
 

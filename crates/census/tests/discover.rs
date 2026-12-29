@@ -679,6 +679,7 @@ async fn a_body_with_no_url_is_not_missing() {
         let cuts = store.arrived_of(&of, arrived, 9).await.unwrap();
         let every = Cut {
             source: Events::Contacts,
+            kinds: None,
             authors: (0, 255),
             events: 1,
         };
@@ -796,6 +797,62 @@ async fn a_large_arrival_is_read_in_parts() {
         }
         assert_eq!(together, texts(&whole), "{arrived:?}");
     }
+}
+
+// Property: the reads of a closed day follow the order of `events`, so they read each row about once, however many kinds
+// and parts the day has; together they find each event once, and the URLs of the first kind, of a large one and of the
+// last. Source of truth: `read_rows` of the engine for these reads and for the two that count, the rows written here (two
+// parts, 100 kinds of 500 rows in each, and one of 50,000), and docs/spec/data.md#events (the key).
+#[tokio::test]
+async fn a_closed_day_is_read_once() {
+    const ROWS: u64 = 100_000;
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let stop = "SYSTEM STOP MERGES events";
+    db.clickhouse().query(stop).execute().await.unwrap();
+    for part in 0..2_u64 {
+        let rows = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT if(number < 50000, 7, intDiv(number - 50000, 500) * 600) AS kind, SHA256(toString(number % 5000)), \
+               1600000000, SHA256(toString(number + {part} * {ROWS})), unhex(repeat('00', 64)), \
+               if(number % 500 = 0, [['r', concat('wss://k', toString(kind), '.example.com')]], []), '', 0, 'full', {TODAY} \
+             FROM numbers({ROWS})"
+        );
+        db.clickhouse().query(&rows).execute().await.unwrap();
+    }
+    let day = i32::try_from(TODAY).unwrap();
+    let arrived = Arrived {
+        days: (day, day),
+        epochs: None,
+    };
+    let cuts = store.arrived_of(&[Events::Links], arrived, 8_000).await;
+    let cuts = cuts.unwrap();
+    assert!(cuts.len() > 20 && cuts.iter().all(|c| c.events <= 8_000));
+    let (mut events, mut texts) = (0, BTreeSet::new());
+    for cut in &cuts {
+        let part = store.mentions(arrived, cut).await.unwrap();
+        assert_eq!(part.events, cut.events, "{cut:?}");
+        events += part.events;
+        texts.append(&mut urls(part.texts.into_iter().map(|m| m.text)));
+    }
+    assert_eq!(events, 2 * ROWS);
+    // Kind 0 to 59,400 in steps of 600, and kind 7.
+    assert_eq!(texts.len(), 101);
+    let read: Vec<(bool, u64)> = db
+        .query_log(
+            "SELECT position(query, 'LIMIT 1 BY id') > 0, read_rows FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.'))",
+            cuts.len() + 2,
+        )
+        .await;
+    let sum = |reads: bool| -> u64 {
+        let of = read.iter().filter(|(of, _)| *of == reads);
+        of.map(|(_, rows)| rows).sum()
+    };
+    let (reads, counts) = (sum(true), sum(false));
+    assert!(reads < 4 * ROWS, "{reads} rows for {} of the day", 2 * ROWS);
+    assert!(counts < 4 * ROWS, "{counts} rows to count the day");
 }
 
 // Property: no read of a pass is open while the pass writes, however long a write takes: a write that waits holds no

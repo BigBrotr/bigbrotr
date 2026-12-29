@@ -387,6 +387,18 @@
           "format": "uint64",
           "minimum": 0
         },
+        "epoch_sync": {
+          "title": "Epoch sync",
+          "description": "How the rows of an epoch come onto the disk; absent while a migration is pending.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EpochSync"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "free_bytes": {
           "title": "Free",
           "description": "The free space of the file system, in bytes.",
@@ -546,6 +558,21 @@
       "required": [
         "clickhouse",
         "postgres"
+      ]
+    },
+    "EpochSync": {
+      "description": "How the rows of an epoch come onto the disk of ClickHouse. A closed list.",
+      "oneOf": [
+        {
+          "description": "With one sync for all of them.",
+          "type": "string",
+          "const": "once"
+        },
+        {
+          "description": "With a sync of each insert, as no role is proven to see the disk of each table.",
+          "type": "string",
+          "const": "each_insert"
+        }
       ]
     },
     "Finding": {

@@ -446,6 +446,7 @@ dependencies = [
  "prometheus-client",
  "proptest",
  "regex",
+ "rustix",
  "rustls",
  "rusty-s3",
  "schemars",

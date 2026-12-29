@@ -17,6 +17,7 @@ pub mod coverage;
 pub mod dedupe;
 pub mod discover;
 pub mod disk;
+pub mod disk_sync;
 pub mod engines;
 pub mod evidence;
 pub mod governor;
@@ -130,6 +131,12 @@ pub enum Error {
     },
     /// A row of an epoch cites a relay id that the registry does not hold, so its `relays` copy cannot be written.
     NoRelay { relay: u32 },
+    /// The disk did not take the rows of this process, or `syncfs` cannot be asked (docs/spec/flow.md#one-sync): what
+    /// they belong to is not acknowledged. `reason` names the folder and the error of the kernel.
+    DiskSync { reason: String },
+    /// ClickHouse does not sync the inserts into `tables`, and no folder that this process sees is on their disk
+    /// (docs/spec/flow.md#one-sync): it writes nothing.
+    NotSynced { tables: Vec<String> },
     /// PostgreSQL did not answer a step in `after_s` seconds: the transaction of an epoch (5 s,
     /// docs/spec/flow.md#epoch) or a new connection (its connect timeout).
     Timeout { at: String, after_s: u64 },
@@ -273,6 +280,15 @@ impl fmt::Display for Error {
             Error::CensusLocked => f.write_str("another census holds this database"),
             Error::Import { run, reason } => write!(f, "import {run}: {reason}"),
             Error::NoRelay { relay } => write!(f, "relay {relay} is not in the registry"),
+            Error::DiskSync { reason } => {
+                write!(f, "the disk did not take the rows: {reason}; nothing of them is acknowledged")
+            }
+            Error::NotSynced { tables } => write!(
+                f,
+                "ClickHouse does not sync the inserts into {}, and this process sees no folder of their disk; nothing \
+                 that it writes is acknowledged",
+                tables.join(", ")
+            ),
             Error::Timeout { at, after_s } => write!(f, "postgres: {at}: no answer in {after_s} s"),
             Error::EpochInFlight { epoch, waited_s } => {
                 match epoch {
@@ -361,6 +377,8 @@ impl std::error::Error for Error {
             | Error::CensusLocked
             | Error::Import { .. }
             | Error::NoRelay { .. }
+            | Error::DiskSync { .. }
+            | Error::NotSynced { .. }
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::Behind { .. }
@@ -423,6 +441,12 @@ pub struct Store {
     ch_url: ClickHouseUrl,
     /// The database of the record: that of the URL, else the one of the user, which the first lookup asks for.
     database: tokio::sync::OnceCell<String>,
+    /// How the rows that this store and its writers send get onto the disk (`Store::with_disk`).
+    disk: disk_sync::DiskSync,
+    /// The stopped imports whose blocks `free_stopped_writers` wrote again and that wait for a call.
+    leaving: writer::Leaving,
+    /// What the last prune that stopped for room wrote in this process (`ops::prune::Copied`).
+    copied: std::sync::Mutex<Option<ops::prune::Covered>>,
 }
 
 /// An error when ClickHouse does not take the login of `client`, or does not answer. A refusal for want of a place is
@@ -614,13 +638,16 @@ impl Store {
                 ..ch.clone()
             },
             database: tokio::sync::OnceCell::new_with(ch.database.clone()),
+            disk: disk_sync::DiskSync::default(),
+            leaving: writer::Leaving::default(),
+            copied: std::sync::Mutex::default(),
         }
     }
 
     /// The writer of the record, with the ClickHouse user of this store and a PostgreSQL connection of its own.
     pub async fn writer(&self) -> Result<writer::Writer, Error> {
         let pg = pg::Connection::new(self.pg_config.clone(), None);
-        writer::Writer::open(self.ch.clone(), pg).await
+        writer::Writer::open(self.ch.clone(), pg, self.disk.clone()).await
     }
 
     /// The writers of the two lanes of collect: the connection of each holds the collect lock of `lock` and takes it
@@ -635,7 +662,7 @@ impl Store {
             live: self.ch.with_places(Places::LIVE),
             bulk: self.ch.with_places(Places::HISTORY),
         };
-        writer::Writer::lanes(clients, connections).await
+        writer::Writer::lanes(clients, connections, self.disk.clone()).await
     }
 
     /// The queries with a chain id of this installation that run now: the writer of collect has stopped only when this

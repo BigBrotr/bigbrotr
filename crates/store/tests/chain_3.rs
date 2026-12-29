@@ -1019,7 +1019,7 @@ mod chain {
     }
 
     /// The start repair of collect in the order of docs/spec/collect.md#start-stop-crash (step 3.0, then the close of
-    /// step 3.3), by a new writer: the process that wrote the epoch is gone. Returns the sessions it closed.
+    /// step 3.2), by a new writer: the process that wrote the epoch is gone. Returns the sessions it closed.
     async fn start_repair(db: &TempDb) -> u64 {
         let mut w = db.writer().await;
         w.complete_journal().await.unwrap();
@@ -1217,7 +1217,7 @@ mod chain {
             }
         });
         until_running(&db, &id, &insert).await;
-        let finals = "SELECT count() FROM sessions WHERE status = 'ok'";
+        let finals = "SELECT uniqExact(id) FROM sessions WHERE status = 'ok'";
         // A wait for a fact on either side: an insert that ended before its first row landed fails the test.
         loop {
             let ended = insert.is_finished();

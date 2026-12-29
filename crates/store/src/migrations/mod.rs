@@ -181,7 +181,7 @@ const LEDGER_CLICKHOUSE: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
   sha256  FixedString(64) CODEC(LZ4),
   applied DateTime64(3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY version
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 const LEDGER_POSTGRES: &str = "CREATE TABLE IF NOT EXISTS schema_migrations (
   version integer PRIMARY KEY,

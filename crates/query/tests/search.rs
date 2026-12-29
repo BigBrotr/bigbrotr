@@ -768,7 +768,7 @@ async fn a_search_opens_the_months_that_its_page_reaches() {
 #[tokio::test]
 async fn search_marks_inside_the_budget() {
     let (db, q) = searching("arrayMap(n -> 'gm all', range(60))").await;
-    // a request for each second event among 800,000 others
+    // a request for each second event among 800,000 others: a granule of 1,024 rows for each event
     for sql in [
         "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', unhex(hex(id)), pubkey, '', created_at FROM events WHERE created_at % 2 = 0",
         "INSERT INTO deletion (tk, target, author, scope, del_ca) SELECT 'e', SHA256(toString(number)), SHA256('b'), '', 5 FROM numbers(800000)",
@@ -783,7 +783,7 @@ async fn search_marks_inside_the_budget() {
     assert_eq!(whole.len(), 60);
 
     let mut got = Vec::new();
-    for page in pages(&q, &f, common::budget(100_000), 60).await {
+    for page in pages(&q, &f, common::budget(40_000), 60).await {
         assert_eq!(page.matching_at_most, Some(60));
         let items = page.items.unwrap();
         assert!((1..60).contains(&items.len()), "{}", items.len());
