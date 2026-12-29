@@ -297,6 +297,7 @@ fn tables_of_a_step_are_no_growth() {
         "day_pairs_slice",
         "relay_day_was",
         "relay_day_now",
+        "relay_day_whole",
     ];
     let step = step.map(of);
     assert_eq!(disk::table_bytes(&step), 0);

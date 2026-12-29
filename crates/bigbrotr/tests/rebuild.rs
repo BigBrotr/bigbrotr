@@ -1459,39 +1459,34 @@ async fn a_table_with_no_month_says_what_goes() {
 
 // Property: SIGINT after the new table went in the place of the old one ends `rebuild relay_day --drop-removed` with exit
 // 130 and says so: the rows of the removed months are gone, and the state is `rebuilding`. The same command then has no
-// month to ask for, and ends the rebuild. The governor holds the run at its last ask, that of the merge after the
-// exchange: the asks of a whole run are counted before. Source of truth: docs/spec/cli.md#output (`stop`), the rows of the
-// table by this test's SQL.
+// month to ask for, and ends the rebuild. A trigger holds the run at the write of its last row, which comes after the
+// exchange. Source of truth: docs/spec/cli.md#output (`stop`), the rows of the table by this test's SQL.
 #[tokio::test]
 async fn statistics_stopped_with_the_new_table_in_place() {
+    const HOLD: &str = "SELECT pg_advisory_lock(7); \
+        CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS \
+          $$ BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NEW; END $$; \
+        CREATE TRIGGER hold BEFORE INSERT OR UPDATE ON derived FOR EACH ROW \
+          WHEN (NEW.tbl = 'relay_day' AND NEW.state = 'ok') EXECUTE FUNCTION hold()";
+    const HELD: &str = "FROM pg_locks WHERE locktype = 'advisory' AND objid = 7 AND NOT granted \
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let (db, _collect) = pruned().await;
     let january = pairs(&db, "relay").await;
+    count_asks(&db, "now()", "'may_start'").await;
+    record::pg(&db, HOLD).await;
     let args = [
         "rebuild",
         "relay_day",
         "--drop-removed",
         "--confirm=relay_day",
     ];
-    record::ch(&db, "CREATE TABLE kept AS relay_day").await;
-    record::ch(&db, "INSERT INTO kept SELECT * FROM relay_day").await;
-    count_asks(&db, "now()", "'may_start'").await;
-    let out = bigbrotr(db.name(), &config(&db, None), &args);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let last = asks(&db).await;
-    assert_eq!(relay_day(&db).await, january);
-    record::ch(
-        &db,
-        "INSERT INTO relay_day SELECT * FROM kept WHERE toYYYYMM(day) < 202501",
-    )
-    .await;
-
-    let held = format!("CASE WHEN currval('asks') < {last} THEN 'may_start' ELSE 'pause' END");
-    let restart = "ALTER SEQUENCE asks RESTART; ";
-    record::pg(&db, &format!("{restart}{}", governor("now()", &held))).await;
     let child = spawned(&db, &args);
-    tokio::time::timeout(DEADLINE, async { while asks(&db).await < last + 1 {} })
-        .await
-        .unwrap();
+    let held = format!("SELECT 1 {HELD}");
+    tokio::time::timeout(DEADLINE, async {
+        while db.postgres().query(&held, &[]).await.unwrap().is_empty() {}
+    })
+    .await
+    .unwrap();
     let pid = child.id().to_string();
     let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
     assert!(sent.success());
@@ -1509,7 +1504,11 @@ async fn statistics_stopped_with_the_new_table_in_place() {
         "{left:?}"
     );
 
-    record::pg(&db, &governor("now()", "'may_start'")).await;
+    // The session of the ended process waits on until it gets the lock.
+    let free = format!(
+        "SELECT pg_terminate_backend(pid) {HELD}; DROP TRIGGER hold ON derived; SELECT pg_advisory_unlock(7)"
+    );
+    record::pg(&db, &free).await;
     let args = ["rebuild", "relay_day", "--drop-removed"];
     let out = bigbrotr(db.name(), &config(&db, None), &args);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));

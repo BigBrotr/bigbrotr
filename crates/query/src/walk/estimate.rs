@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
-use crate::plan::{self, Path, SEEN, Table};
+use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
 use crate::{ReadError, TooBroad};
 
@@ -29,6 +29,9 @@ const MATCHING_ROWS: u64 = 16;
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
+
+/// The rows that the files of a part are worth which an estimate opens (start value).
+const OPENED: u64 = 8_192;
 
 /// What a read takes, as the engine says before it.
 #[derive(Clone, Copy)]
@@ -84,10 +87,16 @@ impl Cost {
         }
     }
 
-    /// Whether its sets are most of it, and more than a granule of `sightings` in each part: then a range many times as long
-    /// costs about the same, and saves more than the files that its estimate opens.
+    /// Whether its sets are most of it, and more than the files are worth that the estimate of a longer range opens: that
+    /// range costs about the same.
     fn is_of_sets(self) -> bool {
-        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(SEEN)
+        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(OPENED)
+    }
+
+    /// Whether it is at most twice `other`, or has no more rows over it than the files of its parts are worth.
+    fn is_little_over(self, other: Cost) -> bool {
+        let files = other.parts.saturating_mul(OPENED);
+        self.is_near(other) || self.rows.is_some() && self.all <= other.all.saturating_add(files)
     }
 
     /// Whether it is at most twice `other`.
@@ -334,10 +343,30 @@ impl Reads<'_> {
         Ok(Cost::of(way, of, &estimates, w.kin))
     }
 
-    /// The longest slice from the top of `slice` that costs at most twice `first`, the cost of `slice`, and that cost. A slice
-    /// of `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it
-    /// is: with short ones a list with few events reads them again and again. Only where the sets are most of the cost is
-    /// a month asked that the walk has not reached.
+    /// What the sets alone of `way` cost in `slice`, with their weight (`Path::read`).
+    async fn sets(
+        &mut self,
+        w: &Walk<'_>,
+        way: usize,
+        slice: &Slice,
+        start: &Start,
+        known: &mut HashMap<String, Option<Estimate>>,
+    ) -> Result<u64, ReadError> {
+        // no row of the main table
+        let mut rows = vec![0];
+        for sql in w.ways[way].source.reads(slice, start).into_iter().skip(1) {
+            let estimate = self.estimate_of(&sql, w.f).await?;
+            rows.push(estimate.map_or(u64::MAX, |e| e.rows));
+            known.insert(sql, estimate);
+        }
+        Ok(Path::read(&rows))
+    }
+
+    /// The longest slice from the top of `slice` that costs little more than `first`, the cost of `slice`, and that cost: at
+    /// most twice as much, or no more rows over it than the files are worth that the next slice opens again. A slice of
+    /// `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it is:
+    /// with short ones a list with few events reads them again and again. Only where the sets are most of the cost is a
+    /// month asked that the walk has not reached.
     pub(super) async fn longest(
         &mut self,
         w: &Walk<'_>,
@@ -352,11 +381,16 @@ impl Reads<'_> {
             let Some(longer) = slicer.longer(&longest.0, first.is_of_sets()) else {
                 break;
             };
-            let cost = self
-                .cost(w, first.way, &longer, start, &mut HashMap::new())
-                .await?;
+            // The sets first: they are cut by no month, so their estimates open few files. Where they alone cost too much,
+            // no part of a longer range is opened.
+            let mut known = HashMap::new();
+            let sets = self.sets(w, first.way, &longer, start, &mut known).await?;
+            if !(Cost { all: sets, ..first }).is_little_over(first) {
+                break;
+            }
+            let cost = self.cost(w, first.way, &longer, start, &mut known).await?;
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if !cost.is_near(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
+            if !cost.is_little_over(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
                 break;
             }
             longest = (longer, cost);

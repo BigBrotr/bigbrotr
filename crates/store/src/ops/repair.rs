@@ -14,7 +14,7 @@ use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::client::{IN_TRANSACTION, Query};
-use crate::disk::DiskFreeMin;
+use crate::disk::{DiskFreeMin, OF_A_STEP};
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
@@ -116,15 +116,21 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         return Ok(Checked::default());
     }
     view_tables::fill(ch, now).await?;
+    // Nothing rebuilds `derived_state`: its inserts are synced, so a power loss breaks only the part of a merge, and the
+    // engine still has the parts that it merged.
     let broken: Vec<(String, String, String)> = ch
         .query(
             "SELECT table, name, assumeNotNull(partition_id) FROM system.detached_parts WHERE database = currentDatabase() \
              AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              AND table IN (SELECT name FROM system.tables \
-               WHERE database = currentDatabase() AND storage_policy = 'derived' AND NOT has(?, name)) \
+               WHERE database = currentDatabase() AND storage_policy = 'derived' AND name != 'derived_state' \
+                 AND NOT has(?, name) \
+                 AND NOT arrayExists(e -> endsWith(name, e), ?)) \
              ORDER BY table, name",
         )
         .bind(view_tables::TABLES.as_slice())
+        // The next step makes them new (docs/spec/statistics.md#settle).
+        .bind(OF_A_STEP.as_slice())
         .fetch_all()
         .await
         .map_err(ch_error("read the broken parts of the derived tables"))?;

@@ -1164,20 +1164,18 @@ impl Rebuild<'_> {
         if in_parts {
             step::sum(self.job, self.session, filled.step, self.limits).await?;
         }
+        let next = run::settled(self.job, self.session, filled.next).await?;
         self.session.prove().await?;
         if name == ZAPS[0] && !filled.dropped.is_empty() {
             self.forget(&filled.dropped).await?;
         }
         // Before the rows go: a run that stops here leaves them to the next one, which finds no copy of them.
         statistics::forget(self.job.store, name, &filled.dropped).await?;
-        place::exchange(self.job.store, filled.next, filled.read.done).await?;
+        place::exchange(self.job.store, next, filled.read.done).await?;
         (self.tell)(Said::InPlace);
         if in_parts {
             place::drop_part(self.job.store, name).await?;
         }
-        let fold = format!("OPTIMIZE TABLE {name} FINAL");
-        let kind = format!("{name}.optimize");
-        run::statement(self.job, self.session, &fold, &[], &kind).await?;
         let mut lost = uncounted(self.job, name).await?;
         lost.extend(filled.dropped);
         let step = Table::Day(filled.step);
@@ -1254,6 +1252,7 @@ impl Rebuild<'_> {
             }
             (self.tell)(Said::Again);
         };
+        let next = run::settled(self.job, self.session, next).await?;
         self.session.prove().await?;
         if keeps {
             statistics::forget(self.job.store, step.table, &without).await?;
@@ -1395,8 +1394,9 @@ impl Rebuild<'_> {
                     if self.back(table.name, &into, &[month]).await?.is_empty() {
                         continue;
                     }
-                    self.session.prove().await?;
                 }
+                let next = place::settle(self.job.store, next).await?;
+                self.session.prove().await?;
                 place::replace_partition(self.job.store, next, partition, self.last.into()).await?;
             }
         }

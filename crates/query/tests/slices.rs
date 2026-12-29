@@ -383,6 +383,55 @@ async fn a_relay_with_few_events_reads_its_keys_once() {
     }
 }
 
+// Property: a walk of a relay with an author of many events, of which the relay has 3 old ones, estimates no range of
+// `sightings` that is longer than the one that it then reads: the locator of the author alone says that a longer range costs too
+// much, and its estimate would open a file in each part of each month. Source of truth: the statements of the walk in
+// `system.query_log`, as admin, and a direct query over `events`.
+#[tokio::test]
+async fn a_busy_author_on_a_quiet_relay_opens_no_month_in_vain() {
+    const N: u64 = 40_000;
+    let db = database().await;
+    let at = format!("{} - number * {}", now() - 60, 1_800 * 86_400 / N);
+    let author = format!("unhex('{A1}')");
+    bodies(&db, "b", N, ["1", &author, &at, "[]"]).await;
+    seen_on_one_relay(&db).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
+        "INSERT INTO sightings SELECT * REPLACE (2 AS relay) FROM sightings \
+         WHERE id IN (SELECT id FROM events ORDER BY created_at LIMIT 3 OFFSET 2000)",
+    ] {
+        run(&db, sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["by_author", "by_time", "sightings"]).await;
+    let on_relay = "id IN (SELECT id FROM sightings WHERE relay = 2)";
+    let expected = direct(&db, on_relay).await;
+    assert_eq!(expected.len(), 3);
+    let q = query(&db).await;
+    let f = filter(&format!(
+        r#"{{"relay": "wss://r2.example.com", "authors": ["{A1}"]}}"#
+    ));
+    let reads = Reads::from_now(&db).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&page), expected);
+    let sent = reads.all_so_far(&db).await;
+    let ranges = sent.iter().filter(|r| r.sql.contains(".sightings"));
+    let ranges: Vec<(bool, u64)> = ranges
+        .filter_map(|r| {
+            let from = r.sql.split("created_at >= ").nth(1)?;
+            let from: String = from.chars().take_while(char::is_ascii_digit).collect();
+            Some((r.sql.starts_with("EXPLAIN"), from.parse().unwrap()))
+        })
+        .collect();
+    let reads = ranges.iter().filter(|(is_estimate, _)| !is_estimate);
+    assert!(reads.count() > 1, "{ranges:?}");
+    for (n, (_, from)) in ranges.iter().enumerate() {
+        let next = ranges[n..].iter().find(|(is_estimate, _)| !is_estimate);
+        assert!(next.is_none_or(|(_, read)| from >= read), "{n}: {ranges:?}");
+    }
+}
+
 // Property: the page of a relay, alone or with another field, reads and estimates no month of `sightings` and of `events`
 // that it has not reached, and finds the places of its events
 // among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. The largest pages after each other
@@ -547,7 +596,7 @@ async fn key_order_reads_little() {
 
 // Property: the page of a relay with 3 events, hours apart among those of the other relays, reads the granules that
 // hold them and nothing else, in one statement, under a budget that the range of all the relays does not fit. Source of
-// truth: `system.query_log`, as admin, with the granule of 8,192 rows of the DDL of `sightings` (150,003 rows in one
+// truth: `system.query_log`, as admin, with the granule of 2,048 rows of the DDL of `sightings` (150,003 rows in one
 // part), and a direct query over `events`.
 #[tokio::test]
 async fn quiet_relay_reads_its_granules() {
@@ -584,7 +633,8 @@ async fn quiet_relay_reads_its_granules() {
     assert_eq!(ids_of(&page), expected);
     let reads = reads.of(&db, "sightings").await;
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(rows(&reads) <= 3 * 8_192, "{reads:?}");
+    // the last granule of a part has the rest of its rows too
+    assert!(rows(&reads) < 4 * 2_048, "{reads:?}");
 }
 
 // Property: a read that the engine sorts takes its newest hour first, also when the whole range fits the budget: every

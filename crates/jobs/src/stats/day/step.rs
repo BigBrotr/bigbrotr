@@ -675,6 +675,7 @@ async fn in_place(
 ) -> Result<(), Error> {
     let removals = removals(job, step).await?;
     let next = made(job, session, step, days, cells, limits, Source::RECORD).await?;
+    let next = run::settled(job, session, next).await?;
     if step.relays {
         // Another map loaded meanwhile: some of these rows can count by it.
         let row = derived::get(&session.pg, step.table).await?;

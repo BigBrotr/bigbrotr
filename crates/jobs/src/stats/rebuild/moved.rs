@@ -20,7 +20,7 @@ use crate::stats::day::pass::{self, Source, Wanted};
 use crate::stats::day::step::{self, Step};
 use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, marks};
-use crate::stats::run::place::{self, Next, Target};
+use crate::stats::run::place::{self, Settled, Target};
 use crate::stats::run::{
     self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, Sliced, count, is_over_memory,
     removed, sliced, slices,
@@ -355,7 +355,7 @@ impl Group<'_> {
         &self,
         steps: &[(&'static Step, i32)],
         touches: Touches,
-    ) -> Result<Option<Vec<Next>>, Error> {
+    ) -> Result<Option<Vec<Settled>>, Error> {
         if steps.is_empty() {
             return Ok(Some(Vec::new()));
         }
@@ -369,7 +369,7 @@ impl Group<'_> {
         &self,
         steps: &[(&'static Step, i32)],
         touches: Touches,
-    ) -> Result<Option<Vec<Next>>, Error> {
+    ) -> Result<Option<Vec<Settled>>, Error> {
         const FILE: &str = "moved_share";
         let store = self.job.store;
         place::part(store, MOVED.0, MOVED.1).await?;
@@ -409,7 +409,7 @@ impl Group<'_> {
             } else {
                 self.difference(step.table).await?;
             }
-            nexts.push(next);
+            nexts.push(run::settled(self.job, self.session, next).await?);
         }
         // They hold every moved event, and the next day takes their size for that of a day (`day::no_room`).
         self.session.prove().await?;
@@ -520,7 +520,7 @@ impl Group<'_> {
     /// Puts `next` in the place of the table of `step`. The mark comes before it: a run that stops between the exchange and
     /// its checkpoint would move the same events again, so the table is built whole then. `false`: another map was loaded
     /// meanwhile, so a statement may have counted by it, and the table stays as it is for the next run.
-    async fn put(&self, step: &'static Step, next: Next) -> Result<bool, Error> {
+    async fn put(&self, step: &'static Step, next: Settled) -> Result<bool, Error> {
         let table = step.table;
         let kept = self.kept(Table::Day(step)).await?;
         let session = self.session;

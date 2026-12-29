@@ -790,7 +790,7 @@ fn no_value_absent_zero() {
             ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),
-        ("author", vec!["rank_state"]),
+        ("author", vec!["checked_from", "rank_state"]),
         ("coverage", vec![]),
         ("kinds", vec![]),
         ("stats", vec![]),
@@ -3372,7 +3372,7 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 /// Property: every count of `AuthorDoc`, `CoverageDoc` and the statistics documents that the spec allows to be
 /// unknown is `null` with a reason, never `0`. Source of truth, each with its reason:
 /// - api.md#res-author: `seen`, `expected` and `share` of a `relay_list` row are `null` with `reason`
-///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_recorded`,
+///   (`not_declared_for_writes`, `not_collected`, `over_budget`), or `0`, `0` and `null` with `reason` (`no_events`, `not_recorded`,
 ///   `removed`, `not_covered`, `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no
 ///   kind 3 or 10002 is stored at `full` or `lean`, `found_on` needs provenance `all`, `events` and `kinds` a closed
 ///   insert day: `missing` names them (api.md#conventions).
@@ -3430,6 +3430,13 @@ fn unknown_is_never_zero() {
             json!(null),
             json!(null),
             json!("not_collected"),
+        ),
+        (
+            "",
+            json!(null),
+            json!(null),
+            json!(null),
+            json!("over_budget"),
         ),
         ("", json!(0), json!(0), json!(null), json!("no_events")),
         ("", json!(0), json!(0), json!(null), json!("not_recorded")),
