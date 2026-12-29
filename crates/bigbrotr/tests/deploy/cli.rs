@@ -145,6 +145,45 @@ fn target_files(project: &Project) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
+/// No row of `system.query_log` and no line of the server log (`system.text_log`, every level) holds the S3 secret, and
+/// `system.named_collections` shows it hidden. Before that: both logs hold the two statements that carry the secret, the
+/// `CREATE` and the `ALTER` of `bb_backup`, and the server log goes down to Trace; logs without them would pass unseen.
+/// The checks compare hex with hex: a literal secret in a check would be in a line of the server log, so the check would
+/// make the leak.
+fn s3_credentials_not_in_query_log(project: &Project) {
+    let logged = project.query(
+        "SYSTEM FLUSH LOGS;
+         SELECT extract(query, '^[A-Z]+') AS verb,
+           count() = countIf(query_id IN (SELECT query_id FROM system.text_log))
+         FROM system.query_log
+         WHERE type = 'QueryFinish' AND match(query, '^(CREATE|ALTER) NAMED COLLECTION (IF NOT EXISTS )?bb_backup ')
+         GROUP BY verb ORDER BY verb;
+         SELECT max(level) FROM system.text_log",
+    );
+    assert_eq!(
+        logged, "ALTER\t1\nCREATE\t1\nTrace\n",
+        "the statements that carry the secret, each in both logs, and the last level of the server log"
+    );
+    let hex: String = SECRET.bytes().map(|b| format!("{b:02X}")).collect();
+    for (log, column) in [
+        ("query_log", "query"),
+        ("query_log", "exception"),
+        ("text_log", "message"),
+    ] {
+        let leaks = project.query(&format!(
+            "SELECT count() FROM system.{log} WHERE position(hex({column}), '{hex}') > 0"
+        ));
+        assert_eq!(leaks, "0\n", "system.{log}.{column} holds the secret");
+    }
+    let shown = project.query(
+        "SELECT toString(collection) FROM system.named_collections WHERE name = 'bb_backup'",
+    );
+    assert!(
+        shown.contains("[HIDDEN]") && !shown.contains(SECRET),
+        "{shown}"
+    );
+}
+
 /// The password of each SQL user of the user step: the one line of its file in the install folder `dir`.
 fn passwords(dir: &Path) -> Vec<(&'static str, String)> {
     USERS
@@ -177,8 +216,10 @@ fn logged_in(project: &Project, passwords: &[(&str, String)]) -> Vec<String> {
 // ends 0, the other is refused (the job lock, then the record it restored), the verify is refused and the target keeps
 // exactly the files of the one backup. Restricted: the `cli` runs with the user, the read-only root and the dropped
 // capabilities of the spec, as the uid that owns the files: it reads them through its mount of the folder and writes
-// `bigbrotr.toml.restored` there, owned by that uid. After the drop of the project, no container or network of it is
-// left. Sources of truth: the login and the grants of
+// `bigbrotr.toml.restored` there, owned by that uid. The secret of the S3 key is in no log of the server that made and
+// verified the backup, nor of the one that restored it (`s3_credentials_not_in_query_log`, docs/spec/security.md#secrets): these
+// servers keep every line of every level, and the shared one does not. After the drop of the project, no container or
+// network of it is left. Sources of truth: the login, the grants and the logs of
 // ClickHouse, USERS of the user step, the files the test writes, the exit codes of docs/spec/cli.md#exit-codes, the
 // reason that docs/spec/cli.md#backup names for a verify without disk_free_min, the files that the S3 server
 // lists under the target, and the containers and networks that Docker lists.
@@ -228,13 +269,18 @@ fn restore_sets_each_user_from_its_file() {
         "type": "bind", "source": root().join("config/tracer-seeds.txt"), "target": SEEDS, "read_only": true
     }));
     // compose.yaml keeps the data of each engine in memory, so a new container is an empty engine; the S3 server on the
-    // Compose network, so it keeps its data and its address while the engines are made again. Nothing is published.
+    // Compose network, so it keeps its data and its address while the engines are made again. Nothing is published. The
+    // `text_log` of compose.yaml stops at Information; config.d is read in the order of the names, so this file wins.
     project.set_overrides(&format!(
         "services:
-  clickhouse: {{ports: !override []}}
+  clickhouse:
+    ports: !override []
+    configs: [{{source: every-level, target: /etc/clickhouse-server/config.d/text_log.xml}}]
   postgres: {{ports: !override []}}
   s3: {{network_mode: !reset null}}
   cli: {cli}
+configs:
+  every-level: {{content: \"<clickhouse><text_log><level>trace</level></text_log></clickhouse>\"}}
 "
     ));
     std::fs::write(
@@ -330,8 +376,6 @@ fn restore_sets_each_user_from_its_file() {
     let out = backup().output().unwrap();
     let (code, text) = ended(&out);
     assert_eq!(code, Some(0), "backup run in the cli: {text}");
-    let files = target_files(&project);
-    assert!(files.contains("BACKUP.json"), "{files}");
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     let id = doc["id"]
         .as_str()
@@ -339,6 +383,14 @@ fn restore_sets_each_user_from_its_file() {
         .to_owned();
     let confirm = format!("--confirm={id}");
     let restore = || bb(&dir, &["restore", &id, &confirm]);
+    let (code, text) = ended(&verify(&[]).output().unwrap());
+    assert_eq!(code, Some(0), "backup verify in the cli: {text}");
+    let files = target_files(&project);
+    assert!(
+        files.contains("BACKUP.json") && files.contains("PROOF.json"),
+        "{files}"
+    );
+    s3_credentials_not_in_query_log(&project);
 
     // The new host: empty engines, new passwords in secrets/.
     let made = project.compose(&["rm", "--stop", "--force", "clickhouse", "postgres"]);
@@ -413,6 +465,7 @@ fn restore_sets_each_user_from_its_file() {
             }),
         "two restores at once: one restores, the other is refused: {ends:?}"
     );
+    s3_credentials_not_in_query_log(&project);
 
     assert_eq!(
         logged_in(&project, &passwords),
