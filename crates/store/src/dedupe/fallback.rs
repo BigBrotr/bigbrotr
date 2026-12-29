@@ -15,7 +15,7 @@
 //! queue would pass the limit of the query on a large record and be sent again with no end.
 
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, Query};
 use crate::{Error, Store, ch_error};
@@ -67,7 +67,7 @@ struct Row {
 
 /// What `events` holds of an id: its richest level, as `events.level`, its first insert day, and whether one of its
 /// rows is lowered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clickhouse::Row, Serialize, Deserialize)]
 pub struct Stored {
     pub id: [u8; 32],
     level: i8,
@@ -139,26 +139,9 @@ where
 {
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
-        let mut data = Vec::with_capacity(batch.len() * KEY_BYTES);
-        for k in batch {
-            data.extend_from_slice(&k.kind.0.to_le_bytes());
-            data.extend_from_slice(&k.pubkey.0);
-            data.extend_from_slice(&k.created_at.to_le_bytes());
-            data.extend_from_slice(&k.id.0);
-        }
-        let (bytes, fields) = bytes_of(&data);
-        // The offsets are those of `KEY_BYTES`, from 1.
+        let (rows, fields) = of_keys(batch);
         let sql = format!(
-            "SELECT {columns} FROM events \
-             PREWHERE id IN ({bytes} \
-             SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
-             FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-             WHERE (kind, pubkey, created_at, id) IN ({bytes} \
-             SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
-             reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
-             FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
-             range(intDiv(length(bytes), {KEY_BYTES})))) AS k)) \
-             GROUP BY kind, pubkey, created_at, id \
+            "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id \
              SETTINGS local_filesystem_read_method = 'pread'"
         );
         let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
@@ -168,6 +151,41 @@ where
         found.extend(rows);
     }
     Ok(found)
+}
+
+/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
+pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+    let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
+    for k in keys {
+        data.extend_from_slice(&k.kind.0.to_le_bytes());
+        data.extend_from_slice(&k.pubkey.0);
+        data.extend_from_slice(&k.created_at.to_le_bytes());
+        data.extend_from_slice(&k.id.0);
+    }
+    let (bytes, fields) = bytes_of(&data);
+    // The offsets are those of `KEY_BYTES`, from 1.
+    let rows = format!(
+        "FROM events \
+         PREWHERE id IN ({bytes} \
+         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
+         WHERE (kind, pubkey, created_at, id) IN ({bytes} \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
+         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
+         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
+         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
+    );
+    (rows, fields)
+}
+
+/// The first 8 bytes of ids as a subquery, and the parameters that it reads.
+pub(crate) fn id8s_of(ids: &[[u8; 8]]) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(ids.as_flattened());
+    let ids = format!(
+        "({bytes} SELECT toFixedString(substring(bytes, n * 8 + 1, 8), 8) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), 8))) AS n))"
+    );
+    (ids, fields)
 }
 
 /// `data` as the string parameters of a query, in hex, and the `WITH` that joins them again as `bytes`.
@@ -186,7 +204,7 @@ pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
 }
 
 /// `query` with the `fields` of `bytes_of`.
-pub(super) fn with_fields(mut query: Query, fields: &[String]) -> Query {
+pub(crate) fn with_fields(mut query: Query, fields: &[String]) -> Query {
     for (n, field) in fields.iter().enumerate() {
         query = query.param(&format!("k{n}"), field);
     }

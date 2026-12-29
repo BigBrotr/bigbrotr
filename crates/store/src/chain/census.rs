@@ -9,16 +9,19 @@ use std::pin::Pin;
 use tokio::sync::{mpsc, watch};
 
 use super::{RETRY_FIRST, RETRY_MAX};
+use crate::Error;
 use crate::writer::{CensusAck, CensusEpoch, Writer};
 
 /// The length of a census epoch in milliseconds, on the clock of the writer's inputs (docs/spec/code.md#roles).
 pub const EPOCH_MS: i64 = 10_000;
 
-type InFlight = Pin<Box<dyn Future<Output = (Writer, CensusAck)> + Send>>;
+type InFlight = Pin<Box<dyn Future<Output = (Writer, Option<CensusAck>)> + Send>>;
 
 /// Runs until `rows` closes, then commits the open epoch and returns. Each message is a `CensusEpoch` that the census
 /// filled; its rows join the open epoch, in the order they came. An epoch with no row is not sent. A failed commit is
-/// sent again with growing waits; the clock of the writer's inputs (`Writer::with_inputs`) sets the seal times.
+/// sent again with growing waits; the clock of the writer's inputs (`Writer::with_inputs`) sets the seal times. It
+/// returns with the epoch not acknowledged when `migrate` turned the synced inserts off beside a census with no call: the
+/// role ends, and its next start proves the disk again (docs/spec/flow.md#one-sync).
 pub async fn run(
     mut rows: mpsc::Receiver<CensusEpoch>,
     writer: Writer,
@@ -63,17 +66,25 @@ pub async fn run(
                 if chain.is_some() => {
                 chain = None;
                 idle = Some(w);
-                acks.send_replace(Some(ack));
+                if ack.is_none() {
+                    return;
+                }
+                acks.send_replace(ack);
             }
         }
     }
 }
 
-async fn commit_until_acked(w: &mut Writer, epoch: &mut CensusEpoch) -> CensusAck {
+/// `None`: no retry can acknowledge it.
+async fn commit_until_acked(w: &mut Writer, epoch: &mut CensusEpoch) -> Option<CensusAck> {
     let mut wait = RETRY_FIRST;
     loop {
         match w.commit_census(epoch).await {
-            Ok(ack) => return ack,
+            Ok(ack) => return Some(ack),
+            Err(e @ Error::NotSynced { .. }) => {
+                tracing::error!(epoch = epoch.number(), error = %e, "census epoch not acknowledged; the census ends");
+                return None;
+            }
             Err(e) => {
                 tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "census epoch not acknowledged; sent again after the wait");
                 tokio::time::sleep(wait).await;

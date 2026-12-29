@@ -529,7 +529,7 @@ async fn stopped_at(
 /// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
 const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
      sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
-     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
+     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 /// Writes the mark of a ClickHouse file that is being applied: the comment of the ledger table.
 async fn mark(db: &TempDb, text: &str) {

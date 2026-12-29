@@ -605,7 +605,7 @@ async fn terminal_is_compact() {
 
 /// The check of the lines of a run of collect with `sessions` sessions and `epochs` epochs. Each line of the role is a
 /// status event, named by its target and message, with its own bound: per session one open, one end and one socket
-/// close; one line per epoch; one start, stop and metrics line; one probe per relay, and each relay has a session (the
+/// close; one line per epoch; one start, stop, metrics and disk line; one probe per relay, and each relay has a session (the
 /// probe of a relay with no class runs at the first plan step of history, also with `since = "none"`: its result
 /// holds the broad-filters flag of the live subscription, docs/spec/collect.md#class). A line that depends on the
 /// runner is named by its target: a warning of the DNS resolver (at most one per lookup, one per session) and a
@@ -624,6 +624,7 @@ fn check_status_lines(lines: &[Value], sessions: u64, epochs: u64) -> Result<(),
             1,
         ),
         ("bigbrotr::metrics::serve", "metrics endpoints listen", 1),
+        ("bigbrotr_store::disk_sync", "how rows get onto the disk", 1),
         // One a minute and one at the stop; an epoch takes at least 2 s.
         ("bigbrotr::collect::stages", SESSIONS, epochs + 1),
         ("bigbrotr::collect::history", "relay probed", sessions),

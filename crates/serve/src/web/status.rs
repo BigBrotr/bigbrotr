@@ -105,9 +105,10 @@ pub fn page(
             prunes: false,
         }
     };
+    let collects = r.collect.as_ref().is_some_and(|c| c.state.runs());
     let movement = shown
         .hours
-        .map(|hours| movement(hours, |last| shown.to(last, shown.refresh)));
+        .map(|hours| movement(hours, collects, |last| shown.to(last, shown.refresh)));
     let last = shown
         .hours
         .map_or("day".to_owned(), |hours| word(&hours.last));
@@ -420,9 +421,14 @@ impl StatusPage<'_> {
         fmt::bytes(*bytes)
     }
 
-    fn seconds(&self, seconds: &Option<f64>) -> Html {
+    /// A time of the last minute; `none`: what is said of a minute that had none.
+    fn seconds(&self, seconds: &Option<f64>, none: &str) -> Html {
+        let collect = self.doc.roles.collect.as_ref();
         match seconds {
             Some(s) => fmt::quantity(&format!("{s:.2}"), "s"),
+            None if collect.is_some_and(|c| c.is_measured(self.doc.as_of_ms)) => {
+                state::unknown(none)
+            }
             None => state::unknown("not measured yet"),
         }
     }
@@ -453,15 +459,21 @@ impl StatusPage<'_> {
         word(value)
     }
 
-    /// The stages between a socket and a reader, each with its own p95.
-    fn stages(&self) -> [(&'static str, Option<f64>); 5] {
+    /// The stages between a socket and a reader, each with its own p95, and what a minute with none of its events says: the
+    /// last one is of live events alone, and history can come in all the same.
+    fn stages(&self) -> [(&'static str, Option<f64>, &'static str); 5] {
+        const NONE: &str = "no event in the last minute";
         let lag = &self.doc.lag;
         [
-            ("socket → admitted", lag.admit_s),
-            ("admitted → epoch closed", lag.epoch_s),
-            ("epoch → chain acknowledged", lag.chain_s),
-            ("acknowledged → derived", lag.derived_s),
-            ("receive → queryable", lag.live_p95_s),
+            ("socket → admitted", lag.admit_s, NONE),
+            ("admitted → epoch closed", lag.epoch_s, NONE),
+            ("epoch → chain acknowledged", lag.chain_s, NONE),
+            ("acknowledged → derived", lag.derived_s, NONE),
+            (
+                "receive → queryable",
+                lag.live_p95_s,
+                "no live event in the last minute",
+            ),
         ]
     }
 

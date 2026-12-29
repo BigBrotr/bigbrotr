@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use crate::common::{
     OPS, READ, asked, get, private, query, query_over, send, start, tick, with_proxy,
 };
-use crate::markup::{said, tags, within};
+use crate::first_day::in_one_hour;
+use crate::markup::{Tag, said, tags, within};
 use crate::questions::words;
 
 pub(crate) const ROLES: &str = r#"
@@ -61,6 +62,10 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 // what. The end of history is the least that it takes, with the limit that sets it in the words of a person.
 #[tokio::test]
 async fn status_clickhouse_down() {
+    in_one_hour(clickhouse_down).await;
+}
+
+async fn clickhouse_down() {
     let db = TempDb::new().await;
     let mut row = tick();
     let at_ms = bigbrotr_core::unix_ms(row.at);
@@ -169,6 +174,114 @@ async fn status_clickhouse_down() {
         assert_eq!(page.status, 200, "{last}: {}", page.text());
     }
     assert_eq!(asked(addr, "/status?last=year", OPS).await.status, 400);
+}
+
+// Property: from an empty installation on, the page says of what was not measured that it is not measured yet, never a small
+// number and never that no event came: in the first minute of collect, in the minutes before the first sample of the hour,
+// and after it the numbers of the sample stand, with one value as a number and not as a drawing. The document has null for
+// each of them, and `/v1/status` no time of a minute that is not over. Source of truth: docs/spec/flow.md#hours,
+// docs/spec/web.md#status, and the rows written here.
+#[tokio::test]
+async fn status_from_the_first_minute() {
+    in_one_hour(from_the_first_minute).await;
+}
+
+async fn from_the_first_minute() {
+    let db = TempDb::new().await;
+    db.postgres().batch_execute(ROLES).await.unwrap();
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let app = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(app, http::api(), web::with_api(web::pages())).await;
+    let mut hour = Hour {
+        at: SystemTime::now(),
+        tables: 1_000_000,
+        disk_free: Some(903_400_000_000),
+        memory: None,
+        events: None,
+        delay_ms: None,
+    };
+    let read = async |age_ms: i64, live_p95_s: f64| {
+        let mut row = tick();
+        let mut part = collect(bigbrotr_core::unix_ms(row.at));
+        part["since_ms"] = json!(bigbrotr_core::unix_ms(row.at) - age_ms);
+        part["memory"]["used_bytes"] = json!(3_000_000);
+        part["lag"]["live_p95_s"] = json!(live_p95_s);
+        row.stages["collect"] = part;
+        governor::upsert(db.postgres(), &row).await.unwrap();
+        let page = tags(asked(addr, "/status", OPS).await.text());
+        let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
+        let doc = asked(addr, "/v1/status", OPS).await.ok();
+        let last = hours["items"].as_array().unwrap().last().unwrap().clone();
+        (page, last, doc["lag"]["live_p95_s"].clone())
+    };
+    let block = |page: &[Tag], id: &str| words(within(page, id));
+
+    assert!(c.put_hour(&hour).await.unwrap());
+    for (age_ms, stage) in [
+        (20_000, "receive → queryablenot measured yet"),
+        (
+            540_000,
+            "receive → queryableno live event in the last minute",
+        ),
+    ] {
+        let (page, last, lag) = read(age_ms, 0.0).await;
+        assert!(lag.is_null());
+        assert!(words(&page).contains(stage), "{stage}: {}", words(&page));
+        for (id, field) in [
+            ("live-delay", "delay_p95_ms"),
+            ("collect-memory", "memory_bytes"),
+        ] {
+            let text = block(&page, id);
+            assert!(text.contains("not measured yet"), "{id}: {text}");
+            assert!(!text.contains("no live event"), "{id}: {text}");
+            assert!(!text.contains("MB"), "{id}: {text}");
+            assert!(last[field].is_null(), "{last}");
+        }
+        assert!(block(&page, "free-disk").contains("903.4 GB"));
+    }
+
+    // a collect that was stopped gives no sample any more, and its last minute says nothing of now
+    let mut row = tick();
+    let mut part = collect(bigbrotr_core::unix_ms(row.at));
+    part["stopped"] = json!(true);
+    part["lag"]["live_p95_s"] = json!(0.0);
+    row.stages["collect"] = part;
+    governor::upsert(db.postgres(), &row).await.unwrap();
+    let page = tags(asked(addr, "/status", OPS).await.text());
+    let text = words(&page);
+    assert!(!text.contains("event in the last minute"), "{text}");
+    for id in ["live-delay", "collect-memory"] {
+        let text = block(&page, id);
+        assert!(text.contains("not recorded"), "{id}: {text}");
+        assert!(!text.contains("not measured yet"), "{id}: {text}");
+    }
+
+    // the first sample, in a minute with no live event
+    hour.memory = Some(620_000_000);
+    c.fill_hour(&hour).await.unwrap();
+    let (page, last, _) = read(660_000, 0.0).await;
+    assert_eq!(last["memory_bytes"], json!(620_000_000));
+    let memory = block(&page, "collect-memory");
+    assert!(memory.contains("620 MB"), "{memory}");
+    let delay = block(&page, "live-delay");
+    assert!(delay.contains("no live event"), "{delay}");
+    let block = within(&page, "collect-memory");
+    assert!(block.iter().all(|tag| tag.name != "figure"), "{memory}");
+
+    // the second hour gives the chart its second point
+    let before = Hour {
+        at: hour.at - Duration::from_secs(3_600),
+        memory: Some(500_000_000),
+        ..hour
+    };
+    assert!(c.put_hour(&before).await.unwrap());
+    let (page, ..) = read(4_200_000, 1.8).await;
+    let block = within(&page, "collect-memory");
+    assert!(
+        block.iter().any(|tag| tag.name == "figure"),
+        "{}",
+        words(block)
+    );
 }
 
 // Property: with the months of every relay done and the newest profiles and lists from before still coming, the page and

@@ -17,9 +17,10 @@ use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::time::{at_second, unix_ms};
 use bigbrotr_core::{KindPolicy, RelayId};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
@@ -125,6 +126,8 @@ pub enum Said<'a> {
         done: u64,
         of: Option<u64>,
     },
+    /// The disk of ClickHouse has not taken a block since then: it hangs, or it refuses, and the block goes out again.
+    WaitsForDisk(SystemTime),
     /// The count of the sightings that the record holds of this import, the last phase: it has no progress to tell.
     Counts,
     /// A person stops the command while it writes a block.
@@ -747,14 +750,14 @@ impl<'s> Work<'s> {
                 Step::Events(file) => {
                     read += file.rows.unwrap_or(0);
                     if todo {
-                        self.events(export, file, n).await?;
+                        self.events(export, file, n, said).await?;
                     }
                     self.tell("events", read, export.events_rows(), said);
                 }
                 Step::Sightings(file) => {
                     seen += file.rows.unwrap_or(0);
                     if todo {
-                        self.sightings(export, file, &relays, &placeholder, n)
+                        self.sightings(export, file, &relays, &placeholder, n, said)
                             .await?;
                     }
                     self.tell("sightings", seen, export.rows("sightings"), said);
@@ -762,7 +765,7 @@ impl<'s> Work<'s> {
                 Step::Unseen(file) => {
                     looked += file.rows.unwrap_or(0);
                     if todo {
-                        self.unseen(export, file, pg, &placeholder, n).await?;
+                        self.unseen(export, file, pg, &placeholder, n, said).await?;
                     }
                     self.tell(NO_RELAY, looked, export.events_rows(), said);
                 }
@@ -780,13 +783,21 @@ impl<'s> Work<'s> {
         Ok(())
     }
 
-    async fn events(&mut self, export: &Export, file: &FileEntry, n: u64) -> Result<(), Stop> {
+    async fn events(
+        &mut self,
+        export: &Export,
+        file: &FileEntry,
+        n: u64,
+        said: &mut dyn FnMut(Said<'_>),
+    ) -> Result<(), Stop> {
         let turn = self.turn().await?;
         let (block, tally) = export
             .events(self.run.job, file, &self.admission, &mut self.rejects)
             .await?;
-        self.block(turn, block, n, |next, ack| next.events.add(&tally, ack))
-            .await
+        self.block(turn, block, n, said, |next, ack| {
+            next.events.add(&tally, ack)
+        })
+        .await
     }
 
     async fn sightings(
@@ -796,12 +807,13 @@ impl<'s> Work<'s> {
         relays: &Entered,
         placeholder: &str,
         n: u64,
+        said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
         let turn = self.turn().await?;
         let (block, rows) = export
             .sightings(self.run.job, file, relays, placeholder, &mut self.rejects)
             .await?;
-        self.block(turn, block, n, |next, _| {
+        self.block(turn, block, n, said, |next, _| {
             next.sightings.add(&rows);
             next.stated_on_placeholder += rows.on_placeholder;
         })
@@ -819,6 +831,7 @@ impl<'s> Work<'s> {
         pg: &Client,
         placeholder: &str,
         n: u64,
+        said: &mut dyn FnMut(Said<'_>),
     ) -> Result<(), Stop> {
         let turn = self.turn().await?;
         let events = export.unseen(self.run.job, file, self.number).await?;
@@ -830,7 +843,7 @@ impl<'s> Work<'s> {
                 block.push_sighting(placeholder_sighting(e.key, e.created_at, e.kind, relay, at));
             }
         }
-        self.block(turn, block, n, |_, _| {}).await
+        self.block(turn, block, n, said, |_, _| {}).await
     }
 
     async fn file(
@@ -855,7 +868,7 @@ impl<'s> Work<'s> {
                 )
                 .await?;
             let Some((block, tally)) = block else { break };
-            self.block(turn, block, lines.at, |next, ack| {
+            self.block(turn, block, lines.at, said, |next, ack| {
                 next.events.add(&tally, ack);
             })
             .await?;
@@ -910,6 +923,7 @@ impl<'s> Work<'s> {
         turn: Turn<'s>,
         block: Block,
         done: u64,
+        said: &mut dyn FnMut(Said<'_>),
         add: impl FnOnce(&mut Progress, &BlockAck),
     ) -> Result<(), Stop> {
         let mut next = self.progress.clone();
@@ -920,7 +934,23 @@ impl<'s> Work<'s> {
             add(&mut next, ack);
             next.checkpoint()
         });
-        Box::pin(written).await?;
+        let mut written = Box::pin(written);
+        loop {
+            match tokio::time::timeout(PROGRESS, &mut written).await {
+                Ok(written) => {
+                    written?;
+                    break;
+                }
+                Err(_) => {
+                    if let Some(since) = self.writer.waits_for_disk()
+                        && since.elapsed().is_ok_and(|waits| waits >= PROGRESS)
+                    {
+                        said(Said::WaitsForDisk(since));
+                    }
+                }
+            }
+        }
+        drop(written);
         self.progress = next;
         Ok(())
     }
@@ -1052,6 +1082,11 @@ impl fmt::Display for Said<'_> {
                 ),
                 None => writeln!(f, "{phase:<9} {}", counted(*done, "line")),
             },
+            Said::WaitsForDisk(since) => writeln!(
+                f,
+                "waits     for the disk of ClickHouse since {}",
+                at_second(unix_ms(*since))
+            ),
             Said::Stops => writeln!(
                 f,
                 "stops     after the block that it writes now; Ctrl-C again: at once"

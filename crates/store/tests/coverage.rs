@@ -2244,7 +2244,12 @@ async fn newest_versions_of_the_record() {
         (12, 10_000, 4, "", 2, 1),
         (13, 1, 1, "", 0, 0),
     ];
-    let hex = |n: u8| hex::encode([n; 32]);
+    // One ends with a zero byte, which a text of it can lose.
+    let id = |n: u8| {
+        let mut id = [n; 32];
+        id[31] = if n == 4 { 0 } else { n };
+        EventId(id)
+    };
     for (n, kind, author, d, at, ins) in events {
         let tags = if d.is_empty() {
             String::new()
@@ -2255,15 +2260,15 @@ async fn newest_versions_of_the_record() {
             format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
                  ({kind}, unhex('{}'), {}, unhex('{}'), '', [{tags}], '', 0, 'full', {})",
-                hex(author),
+                hex::encode([author; 32]),
                 from + at,
-                hex(n),
+                hex::encode(id(n).0),
                 day - 1 + ins
             ),
             format!(
                 "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
                  WHERE id = unhex('{}')",
-                hex(n)
+                hex::encode(id(n).0)
             ),
         ] {
             db.clickhouse().query_raw(&sql).execute().await.unwrap();
@@ -2271,7 +2276,7 @@ async fn newest_versions_of_the_record() {
     }
     let collect = db.store_as("collect").await;
     let mut asked: Vec<(u64, EventId)> = (events.iter())
-        .map(|(n, .., at, _)| (from + at, EventId([*n; 32])))
+        .map(|(n, .., at, _)| (from + at, id(*n)))
         .collect();
     asked.push((from, EventId([99; 32])));
     let newest = async || {
@@ -3353,4 +3358,53 @@ async fn live_day_bytes_of_the_closed_sessions() {
         days,
         HashMap::from([(RelayId(1), 2_880), (RelayId(2), 2_400)])
     );
+}
+
+// Property: an audit asks for the causes of its missing ids in the memory of a statement of the smallest installation,
+// 256 MiB, whatever the author asked for: 1,000 requests to vanish that name 19,000 relays each, 400 MB of text. None names
+// the relay, so nothing explains why its two notes are gone. One id ends with a zero byte, and counts too. Source of truth:
+// the rows written here.
+#[tokio::test]
+async fn long_requests_fit_an_audit() {
+    let db = TempDb::new().await;
+    let at = AT / 1_000;
+    let ids = [[7; 32], {
+        let mut id = [8; 32];
+        id[31] = 0;
+        id
+    }];
+    let author = "toFixedString('p', 32)";
+    let mut writes = vec![
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        "INSERT INTO relays (id, url, network) VALUES (1, 'wss://a.example', 'clearnet')"
+            .to_owned(),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+             SELECT 'v', substring({author}, 1, 32), {author}, \
+                    arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
+                                               arrayFilter(i -> i != number, range(19000))), ' '), {at} + 60 \
+             FROM numbers(1000) SETTINGS max_block_size = 64"
+        ),
+        // One part, as after its merges: a read of a small one is small.
+        "OPTIMIZE TABLE deletion FINAL".to_owned(),
+    ];
+    for id in ids {
+        let id = hex::encode(id);
+        writes.push(format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level) VALUES (1, {author}, {at}, unhex('{id}'), 'full')"
+        ));
+        writes.push(format!(
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+             WHERE id = unhex('{id}')"
+        ));
+    }
+    for sql in writes {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let limits = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 268435456";
+    let store = db.store_limited(limits).await;
+    let gone = ids.map(|id| (u64::try_from(at).unwrap(), EventId(id)));
+    let found = store.unexplained(RelayId(1), &gone, AT + 120_000, 9).await;
+    assert_eq!(found.unwrap(), 2);
 }

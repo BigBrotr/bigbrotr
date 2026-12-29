@@ -484,8 +484,8 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'derived'",
-            "ORDER BY (relay, host, type, port)\nSETTINGS storage_policy = 'record'",
+            "ORDER BY (relay, host, type, port)\nSETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived'",
+            "ORDER BY (relay, host, type, port)\nSETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record'",
             &[
                 "relay_latest: setting storage_policy: 'derived' in the migrated table, 'record' in data.md",
             ],
@@ -545,16 +545,10 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "SETTINGS non_replicated_deduplication_window = 10000,",
-            "SETTINGS non_replicated_deduplication_window = 100,",
-            &[
-                "retention: setting non_replicated_deduplication_window: 10000 in the migrated table, 100 in data.md",
-            ],
-        ),
-        (
-            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,\n         \
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, \
+             min_rows_to_fsync_after_merge = 1,\n         storage_policy = 'derived'",
+            "SETTINGS index_granularity = 1024, fsync_after_insert = 1, min_rows_to_fsync_after_merge = 1,\n         \
              storage_policy = 'derived'",
-            "SETTINGS index_granularity = 1024, fsync_after_insert = 1,\n         storage_policy = 'derived'",
             &["by_arrival: setting fsync_part_directory: 1 in the migrated table, none in data.md"],
         ),
         (

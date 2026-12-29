@@ -528,11 +528,13 @@ async fn bad_registry_stops() {
         .id;
     let m = manifest(&target, &third).await;
     let host = entry(&m, "hosts", "all").clone();
-    assert_eq!(
-        host.chain.len(),
-        1,
+    let before = manifest(&target, &second).await;
+    let before = entry(&before, "hosts", "all");
+    assert_ne!(
+        before.piece, host.piece,
         "the piece of the third backup is its own"
     );
+    assert_eq!(host.chain.last(), Some(&before.piece));
 
     let b = TempDb::unmigrated().await;
     let files = |of: &Manifest, table: &str| -> String {

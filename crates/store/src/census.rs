@@ -1,7 +1,7 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
-//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
-//! number of its last round (docs/spec/census.md#check-result), the rows of `status census`
+//! (docs/spec/census.md#registry-writes), the copies of `relay_state_log`, of the alias tests and of the relays it checks
+//! (`copies`), the number of its last round (docs/spec/census.md#check-result), the rows of `status census`
 //! (docs/spec/census.md#reading; `day`: its counts of 24 h) and what publication reads and writes (`publication`).
 
 mod copies;
@@ -16,6 +16,7 @@ use bigbrotr_core::relay_state::ChangeReason;
 use bigbrotr_core::url::{self, RelayUrl};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
+use tokio::sync::watch;
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
@@ -30,7 +31,7 @@ use crate::pg::rows::relay_status;
 use crate::pg::{Again, Ended, relay_key};
 use crate::reading::Reading;
 use crate::registry::{self, Validation};
-use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
+use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow, doubt};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 /// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 3,200 locks of all
@@ -47,9 +48,18 @@ pub struct CensusLock {
     ended: Ended,
     /// The log rows of the copies in census epochs not yet acknowledged (`copy_missing`).
     flights: std::sync::Mutex<Vec<copies::Flight>>,
+    /// Whether the epoch with the alias tests of the last `take_tests` deleted them (`copies::is_open`); `None` before
+    /// the first.
+    tests: std::sync::Mutex<Option<watch::Receiver<bool>>>,
 }
 
 impl CensusLock {
+    /// The documents, certificates and addresses that an earlier census left in doubt, onto the disk with the call of
+    /// `store` (docs/spec/flow.md#doubt): before the census reads which of them it has.
+    pub async fn on_disk(&self, store: &Store) -> Result<(), Error> {
+        doubt::whole(store.clickhouse(), store.disk(), &doubt::OF_CENSUS).await
+    }
+
     /// The session of the lock, for a write of `alias`.
     pub(crate) async fn session(&self) -> tokio::sync::MutexGuard<'_, Client> {
         self.pg.lock().await
@@ -258,6 +268,7 @@ impl Store {
             pg: tokio::sync::Mutex::new(pg),
             ended,
             flights: std::sync::Mutex::default(),
+            tests: std::sync::Mutex::default(),
         })
     }
 
@@ -390,7 +401,7 @@ impl Store {
             .query(
                 "SELECT r.unknown AS rounds_unknown, c.rows AS checks_rows, \
                    toUnixTimestamp64Milli(l.newest) AS last_check FROM \
-                   (SELECT countIf(status = 'unknown') AS unknown FROM rounds) AS r, \
+                   (SELECT uniqExactIf(round, status = 'unknown') AS unknown FROM rounds) AS r, \
                    (SELECT count() AS rows FROM checks) AS c, \
                    (SELECT maxOrNull(at) AS newest FROM relay_latest WHERE type IN ('open', 'read')) AS l",
             )

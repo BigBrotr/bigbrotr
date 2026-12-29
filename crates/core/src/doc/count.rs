@@ -33,12 +33,13 @@ pub struct CountDoc {
     /// (`not_collected`), when the count left no room to read it (`over_budget`), and for a filter with ids or
     /// coordinates, which asks for no time.
     pub coverage: Option<CountCoverage>,
-    // A count from a statistics table says how complete it is and carries its cut; any other has neither.
-    /// The last insert day that the job finished; only with a statistics table.
+    // A number that stops at the last closed day says so and carries its cut; one of now has neither, also where the
+    // statistics gave it with what arrived since.
+    /// The last insert day of the count; only when what arrived after it is not in the number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "String")]
     pub complete_to: Option<String>,
-    /// Only with a statistics table.
+    /// Only with `complete_to`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Cut")]
     pub cut: Option<Cut>,

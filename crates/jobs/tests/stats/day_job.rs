@@ -7,28 +7,32 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::GroupBy;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::export::{self, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::Form;
-use bigbrotr_jobs::stats::day::{self, Report};
+use bigbrotr_jobs::stats::day::{self, Failure, Report};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
+use bigbrotr_query::Filter;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::Turns;
-use bigbrotr_store::ops::doctor;
 use bigbrotr_store::ops::prune::{self, History, Month};
+use bigbrotr_store::ops::{Hooks, LOCATORS, doctor, repair};
 use bigbrotr_store::pg::rows::role_status::REMOVAL;
 use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
 
+use crate::query::ANSWER;
 use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, WORKING, after, hex32};
 use crate::run::killed;
 
@@ -1062,8 +1066,14 @@ async fn needs_the_user_of_maintain() {
 /// One UTC day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
-/// Epoch `number` of collect with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
+/// Epoch `number` of collect with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`: each
+/// a new event.
 fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
+    epoch_of(number, events, relay, ins, Seen::New)
+}
+
+/// The same of copies that the dedupe map found as `seen`.
+fn epoch_of(number: u64, events: &[Event], relay: RelayId, ins: i32, seen: Seen) -> Epoch {
     let mut epoch = testkit::epoch(number);
     let at = i64::from(ins) * DAY_MS + 1_000;
     let policy = KindPolicy::all(Level::Full);
@@ -1079,7 +1089,7 @@ fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
             recv_ms: at - 500,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
-        epoch.push(admit(&copy, &policy, 1 << 20, |_| None).unwrap(), Seen::New);
+        epoch.push(admit(&copy, &policy, 1 << 20, |_| None).unwrap(), seen);
     }
     testkit::seal(&mut epoch, at, at - 1_000);
     epoch
@@ -1128,8 +1138,8 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
-// row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job then
-// counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth:
+// row of that epoch; a `batch` row of each lane with `ins` D + 1 closes D, that of one lane does not, and the job, once
+// the marked locators of D are rebuilt, counts the events of the cut epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth:
 // docs/spec/statistics.md#clean-stop, the epochs that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
@@ -1170,6 +1180,14 @@ async fn closure() {
     next.bulk.commit(&idle_epoch(4)).await.unwrap();
     cut(&rig, next).await;
     assert_eq!(closed(&rig, D + 1).await, [D]);
+    // The locators can lack rows of the cut epoch, so its day is marked, and a table that asks them waits for maintain.
+    let waits = rig.run_k(D + 1, ONE).await.failed;
+    assert!(
+        matches!(&waits[..], [Failure { table, day: D, error: Error::Waits { .. } }] if *table == "deletion_log"),
+        "{waits:?}"
+    );
+    let rebuilt = repair::rebuild_marked_with(rig.db.store(), None, Hooks::default()).await;
+    assert_eq!(rebuilt.unwrap().len(), LOCATORS.len());
     rig.run(D + 1).await;
     assert_eq!(rig.checkpoints().await, all_at(D));
     let counts = "SELECT (SELECT sum(n) FROM author_kind), (SELECT sum(n) FROM author_relay)";
@@ -1181,11 +1199,57 @@ async fn closure() {
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
 }
 
+// Property: the count of a filter of whole days is the exact one of now, from the table of the closed day and what arrived
+// after it, with the rows that the two writers of collect and the job of the day leave: with an event that both lanes have,
+// one that a relay gives again on the next day, and new ones of that day in both lanes. Before the first closed day the
+// record is counted. Source of truth: the events that are written here, and `docs/spec/api.md#count-of-days`.
+#[tokio::test]
+async fn the_count_of_now() {
+    let rig = Rig::new().await;
+    let store = rig.db.store();
+    let events = synthetic(12);
+    let collect = rig.db.store_as("collect").await;
+    let mut relays = Vec::new();
+    for url in ["wss://live.example", "wss://history.example"] {
+        let url = canonical(url).unwrap();
+        relays.push(store.relay_id(&url, "operator").await.unwrap());
+    }
+    // as after a start: the map knows no id, and the chain asks the record for each
+    let epoch = |n: u64, events: &[Event], relay: usize, ins: i32| {
+        let number = u64::try_from(i64::from(ins) * DAY_MS).unwrap() + 1_000 + n;
+        epoch_of(number, events, relays[relay], ins, Seen::Unsure)
+    };
+    let q = crate::query::query(&rig).await;
+    let count = async || {
+        let every = Filter::default();
+        let doc = q.count(&every, Some(GroupBy::Kind), ANSWER).await.unwrap();
+        (doc.count, doc.plan, doc.complete_to)
+    };
+
+    let mut lanes = writers(&collect).await;
+    let live = epoch(0, &events[..5], 0, D);
+    lanes.live.commit(&live).await.unwrap();
+    let bulk = epoch(1, &events[3..7], 1, D);
+    lanes.bulk.commit(&bulk).await.unwrap();
+    assert_eq!(count().await, (Some(7), "by_time".to_owned(), None));
+
+    let next = [&events[..1], &events[7..9]].concat();
+    let live = epoch(0, &next, 1, D + 1);
+    lanes.live.commit(&live).await.unwrap();
+    let bulk = epoch(1, &events[8..], 0, D + 1);
+    lanes.bulk.commit(&bulk).await.unwrap();
+    cut(&rig, lanes).await;
+    rig.run(D + 1).await;
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(rig.read("SELECT sum(n) FROM kind_day").await, ["7"]);
+    assert_eq!(count().await, (Some(12), "kind_day".to_owned(), None));
+}
+
 // Property: the closed days of the job are those of `doctor` in each case of the tests `doctor::day_closure`,
 // `doctor::lost_session_keeps_day_open` and `doctor::journal_keeps_day_open`: an empty record, no `batch` row, one of the
 // same day and one of a later day, a day that has not ended, a cut writer, a clean end, the next take of the lock, a
-// running import with its lock and without it, a live writer that lost its lock session, a journal row, and a checked
-// day. Source of truth: the days written by hand from docs/spec/statistics.md#day-job; `closed` compares the two.
+// running import with its lock and without it, a live writer that lost its lock session, a journal row, an acknowledged
+// epoch of live that no sync covers, and a checked day. Source of truth: the days written by hand from docs/spec/statistics.md#day-job; `closed` compares the two.
 #[tokio::test]
 async fn closure_is_doctor_closure() {
     let rig = Rig::new().await;
@@ -1243,6 +1307,12 @@ async fn closure_is_doctor_closure() {
     .await;
     assert_eq!(closed(&rig, D + 3).await, [D], "a journal row");
     rig.pg("DELETE FROM epoch_journal").await;
+    rig.pg(&format!(
+        "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (3, 0, 1, {D}, true, '')"
+    ))
+    .await;
+    assert_eq!(closed(&rig, D + 3).await, none, "rows that no sync covers");
+    rig.pg("DELETE FROM live_journal").await;
     clean_end(&collect, D + 2).await;
     let four = [D, D + 1, D + 2, D + 3];
     assert_eq!(closed(&rig, D + 3).await, four, "a clean end");

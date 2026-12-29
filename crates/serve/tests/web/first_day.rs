@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +21,7 @@ use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lane;
+use futures_util::FutureExt;
 use serde_json::Value;
 
 use crate::common::{
@@ -223,12 +225,96 @@ fn tiles(page: &[Tag]) -> Vec<(String, String)> {
     of("fig-label").into_iter().zip(of("fig-num")).collect()
 }
 
+/// `/kinds` before the first counted month has the kinds that the home names, in their order and with the same numbers, then
+/// the smaller ones, with what each kind is, and when the months come; a family leaves the others out.
+async fn kinds_so_far(addr: SocketAddr) {
+    let home = words(&tags(get(addr, "/").await.text()));
+    let page = tags(get(addr, "/kinds").await.text());
+    let text = words(&page);
+    assert!(text.contains("The largest kinds so far"), "{text}");
+    assert!(text.contains("not yet"), "{text}");
+    // so few are counted
+    assert!(!text.contains("so far, about"), "{text}");
+    // the numbers are of a time, and of a view that a reader can ask
+    assert!(
+        text.contains("data as of") && text.contains("bb.event"),
+        "{text}"
+    );
+    let seen = crate::questions::rows(&page, "list");
+    let row = |row: &Vec<String>| {
+        let kind: Vec<&str> = row[0].split_whitespace().take(2).collect();
+        assert_eq!(row[3], "full", "{row:?}");
+        (kind.join(" "), row[4].clone())
+    };
+    let all: Vec<(String, String)> = seen.iter().map(row).collect();
+    let (_, named) = home.split_once("The largest kinds so far").unwrap();
+    let mut from = 0;
+    for (kind, events) in &all[..2] {
+        let at = named[from..].find(&format!("{kind} "));
+        from += at.unwrap_or_else(|| panic!("{kind}: {named}"));
+        let own: String = named[from..].chars().take(80).collect();
+        assert!(own.contains(events), "{kind} {events}: {own}");
+    }
+    // the catalogue of the questions has the first of them
+    let stats = tags(get(addr, "/stats").await.text());
+    let answer = crate::questions::answer_of(&stats, "Which kinds are in use?");
+    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][4]);
+    assert!(answer.starts_with(&first), "{answer}: {first}");
+    let notes = tags(get(addr, "/kinds?family=note").await.text());
+    let notes = crate::questions::rows(&notes, "list");
+    assert!(notes.iter().all(|row| row[2] == "note"), "{notes:?}");
+    assert_eq!(
+        notes.len(),
+        seen.iter().filter(|row| row[2] == "note").count()
+    );
+    // no event of it is stored
+    let machine = words(&tags(get(addr, "/kinds?family=machine").await.text()));
+    assert!(!machine.contains("The largest kinds so far"), "{machine}");
+}
+
+// Property (docs/spec/web.md#kinds): before the first counted month `/kinds` has its 35 largest kinds also where the record has
+// more kinds than one question can name (1,000), as a whole network has them, and a family has its own ones. Source of
+// truth: the rows written here, with two events of kind 1 and one of each other kind.
+#[tokio::test]
+async fn kinds_so_far_of_a_whole_network() {
+    let db = first_hour().await;
+    let many = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT toUInt16(40000 + number), unhex('{AUTHOR}'), {at}, unhex(leftPad(hex(number + 1000), 64, '0')), \
+                unhex(repeat('00', 64)), [], '', 0, 'full', {D} FROM numbers(1100)",
+        at = ago(1),
+    );
+    ch(&db, &many).await;
+    let addr = serve(&db).await;
+    let home = get(addr, "/").await;
+    assert_eq!(home.status, 200, "{}", home.text());
+    let page = get(addr, "/kinds").await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let rows = crate::questions::rows(&tags(page.text()), "list");
+    assert_eq!(rows.len(), 35, "{rows:?}");
+    assert!(
+        rows[0][0].starts_with("kind 1 ") && rows[0][4] == "2",
+        "{rows:?}"
+    );
+    let notes = get(addr, "/kinds?family=note").await;
+    assert_eq!(notes.status, 200, "{}", notes.text());
+    let notes = crate::questions::rows(&tags(notes.text()), "list");
+    assert!(
+        !notes.is_empty() && notes.iter().all(|row| row[2] == "note"),
+        "{notes:?}"
+    );
+}
+
 // Property (`web::home_in_the_first_hour`): with no closed day the home has the new events by hour, those of the document of
 // the hours with the hour of now, and says since when; the largest kinds with the same time, the relays that are up now, and
 // the hour of the first statistics. Before the first row of an hour there is no empty chart. Source of truth:
 // `/v1/status/hours`, `/v1/status` and `/v1/stats` over the same socket, and the rows written here.
 #[tokio::test]
 async fn home_in_the_first_hour() {
+    in_one_hour(in_the_first_hour).await;
+}
+
+async fn in_the_first_hour() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     let text = words(&tags(get(addr, "/").await.text()));
@@ -265,6 +351,7 @@ async fn home_in_the_first_hour() {
         .map(bigbrotr_core::doc::thousands)
         .collect();
     assert_eq!(events[..2], ["2", "2"], "{hours}");
+    kinds_so_far(addr).await;
     for is_operator in [false, true] {
         let home = match is_operator {
             true => asked(addr, "/", OPS).await,
@@ -301,6 +388,19 @@ async fn home_in_the_first_hour() {
     }
 }
 
+/// `test`, and once more when it is red and the UTC hour turned while it ran: its rows are of the hour in which it began,
+/// and a page read after the turn is of the next one.
+pub(crate) async fn in_one_hour(test: impl AsyncFn()) {
+    let hour = || unix_ms(SystemTime::now()).div_euclid(3_600_000);
+    let began = hour();
+    if let Err(red) = AssertUnwindSafe(test()).catch_unwind().await {
+        if hour() == began {
+            resume_unwind(red);
+        }
+        test().await;
+    }
+}
+
 /// The row of the hour `ago` hours before now, with the count of `events`.
 pub(crate) async fn hour(db: &TempDb, ago: u64, events: Option<u64>) {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -328,6 +428,10 @@ fn by_hour(page: &[Tag]) -> Vec<String> {
 // the counts here.
 #[tokio::test]
 async fn home_from_the_first_minute() {
+    in_one_hour(from_the_first_minute).await;
+}
+
+async fn from_the_first_minute() {
     let db = first_hour().await;
     let since = "UPDATE seen SET since = $1";
     let now = SystemTime::now();

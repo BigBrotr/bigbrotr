@@ -1,5 +1,5 @@
 //! The settings of the statistics tables and of the tables beside them (docs/spec/statistics.md, docs/spec/data.md):
-//! what is synced, what keeps insert tokens, and where the rows live.
+//! what is synced, that no table skips a repeated insert, and where the rows live.
 
 use std::collections::BTreeMap;
 
@@ -136,11 +136,11 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
         .collect()
 }
 
-// Property: every statistics table, imports, the logs of the closed days and by_arrival write each part synced with its directory, and
-// only retention keeps insert tokens; a working table is not synced, nor is kinds, which migrate writes again from its
-// file; every statistics table names its codec. The default of
-// the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
-// docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
+// Property: every statistics table, imports, the logs of the closed days, by_arrival and the plain tables of the record write
+// each part synced with its directory; a working table is not synced, nor is kinds, which migrate writes again from its
+// file; every statistics table names its codec; and no table remembers its inserts, so none skips a repeated one: no table
+// names the window, and the default of the engine for it is 0. Source of truth:
+// docs/spec/data.md#equal-rows, docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
 // docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
 // #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
@@ -174,7 +174,15 @@ async fn stats_tables_sync() {
     for table in ["imports", "headline_log", "deletion_log"] {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
-    assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
+    for table in ["checks", "rounds", "relay_state_log", "retention"] {
+        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
+    }
+    let remember: Vec<&String> = read
+        .iter()
+        .filter(|(_, of)| !of[3].is_empty())
+        .map(|(t, _)| t)
+        .collect();
+    assert_eq!(remember, [""; 0]);
     let default: String = db
         .clickhouse()
         .query(
@@ -186,33 +194,42 @@ async fn stats_tables_sync() {
     assert_eq!(default, "0");
 }
 
-// Property: an epoch sent again adds no second retention row, and another epoch adds its own; a statistics table
-// drops no repeated insert, so the mark of its step is what keeps a sum right. Source of truth:
-// docs/spec/data.md#transitions ("two inserts with one token gave one row"), docs/spec/statistics.md#sum-once, and the
-// rows written here.
+// Property: ClickHouse syncs each part that a merge or a mutation makes, whatever its size, in every table, the ledger
+// and the copies that a job makes too. Source of truth: docs/spec/flow.md#one-sync, and the settings as `system.tables`
+// shows them.
 #[tokio::test]
-async fn retention_token_folds_a_repeat() {
+async fn each_merge_is_synced() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    let row = "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-               VALUES (7, toDateTime64('2026-12-21 10:00:00.000', 3, 'UTC'), 9, 'anon', 1700000000, 1710000000, 3)";
-    for epoch in [41, 41, 42] {
-        ch.query(row)
-            .with_setting("insert_deduplication_token", format!("retention:{epoch}"))
-            .execute()
-            .await
-            .unwrap();
+    for copy in [
+        "CREATE TABLE events_next AS events",
+        "CREATE TABLE tags_next AS tags SETTINGS min_free_disk_bytes_to_perform_insert = 0",
+    ] {
+        ch.query(copy).execute().await.unwrap();
     }
-    let rows: u64 = ch
-        .query("SELECT count() FROM retention")
-        .fetch_one()
+    let tables: Vec<(String, bool)> = ch
+        .query(
+            "SELECT name, match(engine_full, 'min_rows_to_fsync_after_merge = 1(,|$)') FROM system.tables \
+             WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') ORDER BY name",
+        )
+        .fetch_all()
         .await
         .unwrap();
-    assert_eq!(rows, 2);
+    let without: Vec<&String> = tables.iter().filter(|t| !t.1).map(|t| &t.0).collect();
+    assert_eq!(without, [""; 0]);
+    for table in ["schema_migrations", "events_next", "tags_next", "day_pairs"] {
+        assert!(tables.iter().any(|t| t.0 == table), "{table}");
+    }
+}
 
+// Property: a statistics table drops no repeated insert, so the mark of its step is what keeps a sum right. Source of
+// truth: docs/spec/statistics.md#sum-once, and the rows written here.
+#[tokio::test]
+async fn a_repeated_insert_is_stored() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
     for _ in 0..2 {
         ch.query("INSERT INTO author_kind VALUES (unhex(repeat('ab', 32)), 1, 5, 100, 200, 20808)")
-            .with_setting("insert_deduplication_token", "author_kind:20808")
             .execute()
             .await
             .unwrap();

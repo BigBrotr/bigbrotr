@@ -51,7 +51,11 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     runtime.block_on(async {
-        let store = match Store::connect(&ch, &pg).await {
+        let connected = async {
+            let store = Store::connect(&ch, &pg).await?;
+            store.with_disk(crate::machine::disk_folder().as_deref()).await
+        };
+        let store = match connected.await {
             Ok(store) => store,
             Err(e) => return store_failed(&e, out),
         };

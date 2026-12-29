@@ -35,6 +35,7 @@ use bigbrotr_store::lookup;
 use bigbrotr_store::ops::reconcile;
 use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::writer::CensusEpoch;
 use clock::Virtual;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -303,8 +304,20 @@ impl Census {
         self.db.postgres().batch_execute(sql).await.unwrap();
     }
 
+    /// What the end of a round does with the rows of the tests (docs/spec/census.md#alias-journal): one insert of all.
+    async fn round_end(&self) {
+        let mut epoch = CensusEpoch::new();
+        self.lock.take_tests(&mut epoch).await.unwrap();
+        if !epoch.is_empty() {
+            let mut writer = self.db.census_writer().await;
+            writer.commit_census(&mut epoch).await.unwrap();
+        }
+    }
+
     /// The `alias_tests` rows of `url`, in time order; of the random paths below it for a URL that ends with `/bb-`.
+    /// The round has ended for it.
     async fn tests(&self, url: &str) -> Vec<Test> {
+        self.round_end().await;
         let rows: Vec<String> = self
             .db
             .clickhouse()
@@ -2200,41 +2213,99 @@ async fn document_rule_of_a_retest() {
     assert_eq!(c.decided("wss://own.test/x").await, moved(own));
 }
 
-// Property: a pass of the re-tests reads the relays with separate paths once, however many hosts have a due test and
-// however many tests each host gets: here an endpoint test that says separate, then the own test of the alias, whose
-// host is one of them by then. The validation after it reads them no more. Source of truth: `system.query_log` as the
-// admin user, and the tests of each host in `alias_tests`.
+// Property: the rows of the tests of a round are one insert into ClickHouse, however many tests its passes made: here two
+// for each of 12 hosts, an endpoint test and the own test of the alias, and that of a candidate. The registry says each
+// verdict before the round ends, at the time that the row of its test has. A round with no test inserts nothing. The
+// run reads the relays with separate paths once for all its passes. Source of truth: docs/spec/census.md#alias-journal
+// and #one-document; `system.query_log` as the admin user, and the rows of both engines.
 #[tokio::test]
-async fn a_pass_reads_the_separate_hosts_once() {
+async fn the_tests_of_a_round_are_one_insert() {
     const HOSTS: usize = 12;
     let c = Census::new().await;
     let asks = Recorded::new(&c.db);
     let tester = Tester::new(&asks);
+    let mut aliases = Vec::new();
     for n in 0..HOSTS {
         let of = c.put(active(&format!("wss://h{n}.test"))).await;
-        c.put(alias_of(&format!("wss://h{n}.test/x"), of)).await;
+        let url = format!("wss://h{n}.test/x");
+        c.put(alias_of(&url, of)).await;
+        aliases.push(url);
     }
-    let reads = async || -> Vec<u64> {
-        let sql = "SELECT count() FROM system.query_log WHERE current_database = ? AND type != 'QueryStart' \
-                   AND query LIKE 'SELECT DISTINCT reference FROM alias_tests%'";
-        c.db.query_log(sql, 1).await
+    let seen = async |what: &str, n: usize| -> Vec<u64> {
+        let sql = format!(
+            "SELECT written_rows FROM system.query_log WHERE current_database = ? AND type != 'QueryStart' AND {what} \
+             ORDER BY event_time_microseconds"
+        );
+        c.db.query_log(&sql, n).await
     };
+    let inserts = "query_kind = 'Insert' AND query LIKE '%alias_tests%'";
+    let reads = "query LIKE 'SELECT DISTINCT reference FROM alias_tests%'";
 
     c.retest(&tester, T0).await;
-    for n in 0..HOSTS {
-        let of = [format!("wss://h{n}.test/bb-"), format!("wss://h{n}.test/x")];
-        for url in of {
-            let tests = c.tests(&url).await;
-            let verdicts: Vec<&str> = tests.iter().map(|t| t.verdict.as_str()).collect();
-            assert_eq!(verdicts, ["separate"], "{url}");
-        }
-    }
-    assert_eq!(reads().await, [1]);
-
-    c.candidates(&["wss://h0.test/y", "wss://h1.test/y"]).await;
+    c.candidates(&["wss://h0.test/y"]).await;
     c.validate(&tester, T0 + 1_000).await;
-    assert!(c.state("wss://h0.test/y").await.is_some());
-    assert_eq!(reads().await, [1]);
+    aliases.push("wss://h0.test/y".to_owned());
+    for url in &aliases {
+        assert_eq!(c.state(url).await.unwrap().0, "active", "{url}");
+    }
+    c.round_end().await;
+    c.round_end().await;
+    assert_eq!(seen(inserts, 1).await, [25]);
+
+    for (n, url) in aliases.iter().enumerate() {
+        let of_url = c.tests(url).await;
+        let verdicts: Vec<&str> = of_url.iter().map(|t| t.verdict.as_str()).collect();
+        assert_eq!(verdicts, ["separate"], "{url}");
+        assert_eq!(of_url[0].at, T0 + if n == HOSTS { 1_000 } else { 0 });
+        let logged: SystemTime =
+            c.db.postgres()
+                .query_one(
+                    "SELECT max(l.at) FROM relay_state_log l JOIN relay r ON r.id = l.relay WHERE r.url = $1",
+                    &[url],
+                )
+                .await
+                .unwrap()
+                .get(0);
+        assert_eq!(logged, at(of_url[0].at), "{url}");
+    }
+    for n in 0..HOSTS {
+        let of_root = c.tests(&format!("wss://h{n}.test/bb-")).await;
+        assert_eq!(of_root.len(), 1);
+    }
+    c.retest(&tester, T0 + 2_000).await;
+    assert_eq!(seen(reads, 1).await, [0]);
+    assert_eq!(seen(inserts, 1).await.len(), 1);
+}
+
+// Property: a census that is stopped before its round ends keeps what its tests said: the next run knows that a test of the
+// host said separate, before any row of it is in ClickHouse, so a candidate there, whose document would say alias
+// alone, gets its full test; and the round of the next run sends the rows of both. Source of truth:
+// docs/spec/census.md#one-document ("no test of this host ever said separate") and #alias-journal; the rows read with SQL.
+#[tokio::test]
+async fn a_verdict_before_the_round_ends_counts_after_a_stop() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let one = Some([1; 32]);
+    let root = c.put(active("wss://stop.test")).await;
+    c.put(alias_of("wss://stop.test/x", root)).await;
+    c.catch_all("wss://stop.test", true, T0 - DAY).await;
+    c.sql("UPDATE endpoint SET random_doc_norm = decode(repeat('01', 32), 'hex')")
+        .await;
+    c.retest(&Tester::new(&asks), T0).await;
+    assert_eq!(c.state("wss://stop.test/x").await.unwrap().0, "active");
+    let stored = async || -> u64 {
+        let rows = c.db.clickhouse().query("SELECT count() FROM alias_tests");
+        rows.fetch_one().await.unwrap()
+    };
+    assert_eq!(stored().await, 0);
+
+    asks.documents.put("wss://stop.test/y", vec![one]);
+    asks.content.put("wss://stop.test/y", same());
+    c.candidates(&["wss://stop.test/y"]).await;
+    c.validate(&Tester::new(&asks), T0 + 1_000).await;
+    assert_eq!(stored().await, 0);
+    assert_eq!(c.tests("wss://stop.test/y").await[0].step, "content");
+    assert_eq!(c.tests("wss://stop.test/x").await[0].verdict, "separate");
 }
 
 // Property: a verdict separate of this pass counts for the next alias of its host, whose document would say alias alone:
@@ -2292,9 +2363,9 @@ async fn a_verdict_of_the_pass_counts_in_it() {
     assert_eq!(step("wss://part.test/a/y").await, content("alias"));
 }
 
-// Property: a verdict separate whose row is in ClickHouse and whose commit in PostgreSQL then fails counts for its host in
-// the same run: the next candidate there, with the document of the random path, is not an alias by that document alone.
-// Source of truth: docs/spec/census.md#one-document; `alias_tests` holds the row of the first one, `relay` no such URL.
+// Property: a verdict separate whose commit fails counts for its host in the same run, and leaves no row of its test: the
+// next candidate there, with the document of the random path, is not an alias by that document alone. Source of truth:
+// docs/spec/census.md#one-document and #alias-row; neither `alias_tests` nor `relay` holds a row of the first one.
 #[tokio::test]
 async fn a_verdict_with_no_commit_counts() {
     let c = Census::new().await;
@@ -2317,7 +2388,7 @@ async fn a_verdict_with_no_commit_counts() {
     c.clock.set(T0);
     let cut = validate::pass(&tester, &c.store, &c.lock, &c.clock).await;
     assert!(cut.is_err());
-    assert_eq!(c.tests("wss://cut.test/x").await[0].verdict, "separate");
+    assert_eq!(c.tests("wss://cut.test/x").await, []);
     assert_eq!(c.state("wss://cut.test/x").await, None);
 
     c.sql("DELETE FROM candidate WHERE url = 'wss://cut.test/x'")

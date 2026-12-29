@@ -68,13 +68,15 @@ impl Service {
 pub fn only_reads(command: &str) -> bool {
     command.split("&&").all(|one| {
         let words: Vec<&str> = one.split_whitespace().collect();
-        matches!(
-            words.as_slice(),
-            ["docker", "compose", "logs" | "ps", ..]
-                | ["bigbrotr", "status" | "doctor" | "health", ..]
-                | ["bigbrotr", "config", "check", ..]
-                | ["bigbrotr", "relay" | "backup" | "key", "list" | "show", ..]
-        )
+        let is_plan = words.first() == Some(&"bigbrotr") && words.contains(&"--dry-run");
+        is_plan
+            || matches!(
+                words.as_slice(),
+                ["docker", "compose", "logs" | "ps", ..]
+                    | ["bigbrotr", "status" | "doctor" | "health", ..]
+                    | ["bigbrotr", "config", "check", ..]
+                    | ["bigbrotr", "relay" | "backup" | "key", "list" | "show", ..]
+            )
     })
 }
 

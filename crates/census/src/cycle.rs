@@ -428,7 +428,7 @@ fn say(number: u32, (probe, broke): (&Probe, bool), proved: bool, unknown: Optio
 }
 
 /// The last reads and writes of a judged round before it is sent: the next daily check of each `dormant` relay that it
-/// checked, and the copies of the state log. Each can be made again.
+/// checked, the copies of the state log and the alias tests. Each can be made again.
 async fn close(
     store: &Store,
     lock: &CensusLock,
@@ -441,6 +441,7 @@ async fn close(
         lock.recheck(*relay, next).await.map_err(Error::Store)?;
     }
     round.copy_log(store, lock).await?;
+    round.alias_tests(lock).await?;
     Ok(())
 }
 
@@ -474,6 +475,11 @@ impl Held {
     /// start and after each stored epoch, with `bb_census_relays`. Empty until the first read of the run has ended.
     pub fn fields(&self) -> watch::Receiver<Map<String, Value>> {
         self.fields.subscribe()
+    }
+
+    /// What an earlier census left in doubt goes onto the disk with the call of `store` (`CensusLock::on_disk`).
+    pub async fn on_disk(&self, store: &Store) -> Result<(), bigbrotr_store::Error> {
+        self.lock.on_disk(store).await
     }
 
     /// Enters the seed list `urls` of `release` at `at_ms`, once per release (docs/spec/census.md#sources): each URL

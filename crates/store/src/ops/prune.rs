@@ -27,12 +27,14 @@ mod provenance;
 mod room;
 pub mod statistics;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::num::NonZeroU16;
+use std::sync::PoisonError;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
+use bigbrotr_core::service::Service;
 use bigbrotr_core::{EventId, Level, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -42,13 +44,15 @@ use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
+use crate::disk_sync::Since;
 use crate::locator::Incomplete;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
+use crate::pg::rows::{job, live_journal};
+use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
@@ -1583,9 +1587,13 @@ async fn finish_locked(
             );
             continue;
         };
-        if matches!(run.form, Form::Marked(_)) {
-            // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level).
-            run.step = run.step.max(1);
+        if matches!(run.form, Form::Marked(_)) && run.step == 0 {
+            // Its selection is not made again: the run ends with the keys that it has (docs/spec/data.md#marked-level), and
+            // the call of the log puts them onto the disk.
+            let keys = format!("{DOUBT} AND run = {}", run.id);
+            doubt::again(store.clickhouse(), "prune_keys", &keys).await?;
+            run.step = 1;
+            run.log(store, lock, "running").await?;
         }
         let pause = Pause::of(store, &run.form, hooks.bound).await?;
         tracing::info!(
@@ -1601,6 +1609,7 @@ async fn finish_locked(
             Ok(_) => finished.push(run.id),
             Err(Stop::NoRoom(reason)) => {
                 tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
+                run.keep_copied(store).await;
             }
             Err(Stop::IndexIncomplete(_)) => {
                 tracing::warn!(
@@ -1678,7 +1687,8 @@ impl Pause {
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writers_stopped(store, bound, held).await
+            writers_stopped(store, bound, held).await?;
+            no_epoch_comes_back(store).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1717,6 +1727,22 @@ async fn free(pause: Option<Pause>) {
     if let Some(pause) = pause {
         pause.free().await;
     }
+}
+
+/// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
+/// writes them again, also the events that this prune removes.
+async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
+    let held = live_journal::list(store.postgres()).await?;
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(Error::CollectNotStopped {
+        detail: format!(
+            "collect stopped in the middle of its work, and its next start writes its last {} epochs again",
+            held.len()
+        ),
+        fix: format!("{}, then run the prune again", Service::Collect.start()),
+    })
 }
 
 /// Waits until every writer of bodies has stopped: collect, then each import with a `running` job row
@@ -1967,6 +1993,42 @@ pub(super) struct Run {
     pub(super) step: u8,
     rows: u64,
     updated_ms: i64,
+    /// Before the first change of this process.
+    since: Since,
+    copied: Copied,
+}
+
+/// The partitions whose poorer copies count as there. A run that goes on after a stop writes those that can be missing on
+/// the disk again (docs/spec/flow.md#doubt), and one that stops for room each few seconds writes them again once.
+#[derive(Clone, Debug)]
+pub(super) enum Copied {
+    /// No other process wrote a copy of the run, or its step 2 is in the log, after its call.
+    All,
+    /// Those that this process wrote, or found whole.
+    Of(BTreeSet<u32>),
+}
+
+impl Copied {
+    pub(super) fn has(&self, partition: u32) -> bool {
+        match self {
+            Copied::All => true,
+            Copied::Of(partitions) => partitions.contains(&partition),
+        }
+    }
+
+    pub(super) fn add(&mut self, partition: u32) {
+        if let Copied::Of(partitions) = self {
+            partitions.insert(partition);
+        }
+    }
+}
+
+/// A run that stopped for room, and what a call covers of it while none fails after it.
+#[derive(Debug)]
+pub(crate) struct Covered {
+    run: u64,
+    since: Since,
+    partitions: BTreeSet<u32>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -1992,6 +2054,13 @@ impl Run {
             .fetch_all()
             .await
             .map_err(ch_error("read the running prune actions"))?;
+        let since = store.disk().since();
+        let stopped = store.copied.lock().unwrap_or_else(PoisonError::into_inner);
+        let copied = |id, step| match stopped.as_ref() {
+            _ if step >= 2 => Copied::All,
+            Some(s) if s.run == id && s.since == since => Copied::Of(s.partitions.clone()),
+            _ => Copied::Of(BTreeSet::new()),
+        };
         rows.into_iter()
             .map(|r| {
                 let form = Form::parse(&r.what, &r.arg).ok_or_else(|| unread(r.id, &r.what))?;
@@ -2003,6 +2072,8 @@ impl Run {
                     step: r.step,
                     rows: r.rows,
                     updated_ms: r.updated_ms,
+                    since,
+                    copied: copied(r.id, r.step),
                 })
             })
             .collect()
@@ -2026,14 +2097,17 @@ impl Run {
             step: 0,
             rows: 0,
             updated_ms: now - 1,
+            since: store.disk().since(),
+            copied: Copied::All,
         };
         run.log(store, lock, "running").await?;
         Ok(run)
     }
 
     /// A new version of the row, under a proof of the lock: `updated` is the version, so each write is later than the
-    /// one before.
+    /// one before. What the row says is on the disk before it.
     async fn log(&mut self, store: &Store, lock: &Lock, state: &str) -> Result<(), Error> {
+        store.disk().sync(self.since).await?;
         lock.prove().await?;
         self.updated_ms = now_ms().max(self.updated_ms + 1);
         store
@@ -2054,6 +2128,19 @@ impl Run {
             .execute()
             .await
             .map_err(ch_error("write the prune_log row"))
+    }
+
+    /// After a stop for room: what this process wrote is on the disk, unless the call says that it is not.
+    async fn keep_copied(&self, store: &Store) {
+        let Copied::Of(partitions) = &self.copied else {
+            return;
+        };
+        let covered = store.disk().sync(self.since).await.is_ok();
+        *store.copied.lock().unwrap_or_else(PoisonError::into_inner) = covered.then(|| Covered {
+            run: self.id,
+            since: self.since,
+            partitions: partitions.clone(),
+        });
     }
 
     /// `months 2024-11 → 2024-12, step 2 of 3`: the words of doctor's warning.
@@ -2169,7 +2256,7 @@ async fn remove(
 }
 
 /// Step `step` of `run`: the rows it removed.
-async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, Stop> {
+async fn work(store: &Store, lock: &Lock, run: &mut Run, step: u8) -> Result<u64, Stop> {
     Ok(match (&run.form, step) {
         (Form::Months(_) | Form::Keep(_), 1) => {
             present::write(store, lock, run.id, &run.form).await?;
@@ -2205,7 +2292,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
         (Form::Import(undo), 2) => import::pointers(store, lock, run.id, undo.import).await?,
         (Form::Level(rewrite), 2) => {
-            level::insert(store, lock, *rewrite).await?;
+            level::insert(store, lock, *rewrite, &mut run.copied).await?;
             0
         }
         (Form::Marked(to), 2) => {
@@ -2213,7 +2300,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
                 run: run.id,
                 to: *to,
             };
-            marked::lower(store, lock, lowering).await?;
+            marked::lower(store, lock, lowering, &mut run.copied).await?;
             0
         }
         // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop

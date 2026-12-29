@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Provenance;
@@ -2852,6 +2854,74 @@ async fn import_with_no_event() {
     doctor_clean(&db).await;
 }
 
+// Property: a prune that removes events removes nothing while the journal holds an epoch of a killed collect, which its
+// next start would write again with the removed events; after that start it runs. Source of truth: the ids of `events` by
+// SQL, and docs/spec/collect.md#prune-pause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    db.sync_with(|| Ok(()));
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&events[0], relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    testkit::commit(&mut writer, &mut epoch).await.unwrap();
+    drop(writer);
+    let before = ids_in(&db, "events", "1").await;
+    let action = || Action::Id(events[0].id);
+    let refused = prune::apply(db.store(), action(), Some(&action().name()), false).await;
+    let e = refused.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert!(
+        e.to_string().contains("writes its last 1 epochs again"),
+        "{e}"
+    );
+    assert_eq!(ids_in(&db, "events", "1").await, before);
+
+    db.writer().await.complete_journal().await.unwrap();
+    confirmed(db.store(), action()).await;
+    assert_eq!(ids_in(&db, "events", "1").await.len(), before.len() - 1);
+}
+
+// Property: a prune says that a step is done, in `prune_log`, only after a good call of the disk: with the disk refusing
+// one call of the action, first, second and so on, the action ends there and the newest row is that of the step before.
+// The next tick of `maintain` ends it. Source of truth: docs/spec/flow.md#one-sync ("Every other writer"), `prune_log` by
+// SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_says_no_step_before_its_call() {
+    let (mut db, events, _) = setup().await;
+    let good = Arc::new(AtomicU32::new(u32::MAX));
+    let left = Arc::clone(&good);
+    db.sync_with(move || match left.fetch_sub(1, Ordering::SeqCst) {
+        0 => Err("a test disk that fails".to_owned()),
+        _ => Ok(()),
+    });
+    let said = async |id| {
+        let mut rows = log(&db).await.into_iter().filter(|r| r.0 == id);
+        rows.next().map(|(_, _, _, state, step, _)| (state, step))
+    };
+    let running = |step| Some(("running".to_owned(), step));
+    let befores = [None, running(0), running(1), running(2), running(3)];
+    let mut id = 0;
+    for ((calls, before), event) in (0..).zip(befores).zip(&events) {
+        good.store(calls, Ordering::SeqCst);
+        let action = Action::Id(event.id);
+        let name = action.name();
+        let failed = prune::apply(db.store(), action, Some(&name), false).await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        good.store(u32::MAX, Ordering::SeqCst);
+        id += u64::from(before.is_some());
+        assert_eq!(said(id.max(1)).await, before, "after {calls} good calls");
+        let ended: &[u64] = if before.is_some() { &[id] } else { &[] };
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), ended);
+        if id > 0 {
+            assert_eq!(said(id).await, Some(("done".to_owned(), 3)));
+        }
+    }
+    let left = ids_in(&db, "events", "1").await;
+    assert_eq!(left.len(), events.len() - 4);
+}
+
 // Property (race): the events that collect wrote in an epoch that was cut before its sightings go with import 2, which
 // did not end and has such events too. The next start of collect writes no sighting of them, its `epoch_journal` row is
 // gone, and `doctor` exits 0. The epoch has no `batch` row, so collect asks for its range again. Source of truth: the
@@ -4895,8 +4965,9 @@ async fn merges(db: &TempDb, verb: &str) {
 // Property (the review of #2192): `--to lean` writes only the copies still missing. The lean copies of 2024-12, and of
 // one row of 2025-01, are there before it, as a run that stopped after that partition and in the middle of the next
 // leaves them; the run then loses its room before its first partition and exits 1 with nothing written, and the
-// start with room writes the 8 copies left: before its deletes each of the 12 rows of kind 4 has one lean copy, no
-// more, and after it the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
+// start with room writes the 8 copies left, and once more the 4 that a stopped run left, as no call is known to cover
+// them (docs/spec/flow.md#doubt): with the parts of before gone each of the 12 rows of kind 4 has one lean copy before the
+// deletes, and after them the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
 // counted, so a doubled copy cannot merge away. Source of truth: docs/spec/data.md#prune ("Order of `--to`"; a step
 // that runs again writes only what is missing), the fixture (3 rows of kind 4 per month), and the copies written here
 // with SQL.
@@ -4937,7 +5008,18 @@ async fn level_writes_only_missing_copies() {
     assert_eq!(fours_at(&db, "lean").await, 4);
 
     engine_refusal(&db, 0).await;
+    let lost: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT _part FROM events WHERE kind = 4 AND level = 'lean'")
+        .fetch_all()
+        .await
+        .unwrap();
     let copies = async {
+        assert_eq!(fours_at(&db, "lean").await, 16);
+        for part in lost {
+            let sql = format!("ALTER TABLE events DROP PART '{part}'");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
         assert_eq!(fours_at(&db, "lean").await, 12);
         merges(&db, "START").await;
     };

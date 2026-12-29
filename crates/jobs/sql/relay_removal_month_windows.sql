@@ -6,11 +6,12 @@ SELECT dictGetOrDefault('canon', 'canonical', toUInt64(address), address) AS rel
        toYYYYMM(toDateTime(least(t_from, 4294967295))) AS w_month, ins,
        sum(below), sum(ids)
 FROM (
-  SELECT relay AS address, at AS ended, ins, t_from, n AS below, 0 AS ids
+  -- a row can be there twice (docs/spec/data.md#equal-rows)
+  SELECT DISTINCT relay AS address, at AS ended, ins, t_from, n AS below, 0 AS ids, session, skipped
   FROM retention
   WHERE t_from BETWEEN {a:UInt64} AND {b:UInt64} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
   UNION ALL
-  SELECT relay, ended, ins, t_from, 0, compared
+  SELECT relay, ended, ins, t_from, 0, compared, id, []
   FROM sessions FINAL
   WHERE method = 'neg' AND status = 'ok' AND compared > 0 AND t_from BETWEEN {a:UInt64} AND {b:UInt64}
     AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}

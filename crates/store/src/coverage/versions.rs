@@ -31,7 +31,7 @@ fn sql(of: &str) -> String {
               SELECT kind AS k, pubkey AS author, created_at AS at, id AS event,
                      argMax(if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS address,
                      created_at > (toUInt64(min(ins)) + 2) * 86400 AS ahead
-              FROM events WHERE ({of}) AND created_at IN ? AND id IN (SELECT unhex(arrayJoin(?)))
+              FROM events WHERE ({of}) AND created_at IN ? AND id IN (SELECT toFixedString(unhex(arrayJoin(?)), 32))
               GROUP BY kind, pubkey, created_at, id)) AS asked,
            newest AS (
              SELECT kind, pubkey, address, max(version) AS winner FROM (

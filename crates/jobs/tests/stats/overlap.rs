@@ -7,8 +7,9 @@ use bigbrotr_jobs::stats::run::{Session, rows};
 use bigbrotr_jobs::stats::sql;
 
 use crate::authors::three_days;
+use crate::horizons::STATEMENT;
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
-use crate::run::sent;
+use crate::run::{limited, memory, sent};
 
 /// 2026-11, with the first second of it.
 pub(crate) const MONTH: u32 = 202_611;
@@ -30,12 +31,17 @@ pub(crate) async fn run(rig: &Rig, name: &str, month: u32, k: u64) -> Result<Run
 /// Writes `n` events of `kind` in November 2026 with the numbers from `first`, one per second, each seen on every relay
 /// of `relays` on the insert day `D`.
 async fn on(rig: &Rig, kind: u16, first: u64, n: u64, relays: &[u32]) {
+    by(rig, 'p', kind, first, n, relays).await;
+}
+
+/// `on`, by the author whose key is the letter `author`.
+async fn by(rig: &Rig, author: char, kind: u16, first: u64, n: u64, relays: &[u32]) {
     let event = format!(
         "{START} + number % 2000000 AS created_at, unhex(leftPad(hex(number), 64, '0')) AS id FROM numbers({first}, {n})"
     );
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
-         SELECT {kind}, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+         SELECT {kind}, toFixedString('{author}', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
     ))
     .await;
     rig.ch(&format!(
@@ -260,6 +266,136 @@ async fn monthly_slices_exact() {
     // One and at least five for 4,998 events, for each table.
     let slices = sent(&rig, "month_events", 12).await;
     assert!(slices.len() >= 12, "{}", slices.len());
+}
+
+// Property: the tables of a month with 8,192 events on 200 relays each are made at the memory of the smallest installation,
+// and none of their statements is refused: these events have 328 M pairs of relays, and no table holds a relay, or one that
+// the author declares, once for each other relay of its event. Source of truth: the three groups of 100 relays written
+// here, whose middle one has every event and each other one half of them, and `system.query_log`.
+#[tokio::test]
+async fn events_on_many_relays_fit() {
+    const HALF: u64 = 4_096;
+    let rig = Rig::new().await;
+    let relays: Vec<u32> = (100..400).collect();
+    by(&rig, 'p', 1, 0, HALF, &relays[..200]).await;
+    by(&rig, 'q', 1, 10_000, HALF, &relays[100..]).await;
+    let url = "concat('wss://m', toString(number), '.example')";
+    for sql in [
+        format!(
+            "INSERT INTO relays (id, url, network) SELECT 100 + number, {url}, 'clearnet' FROM numbers(300)"
+        ),
+        // The first author declares 220 relays, of which 21 lack its events; the second one vanished from 200 by name.
+        format!(
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+             SELECT toFixedString('p', 32), if(number = 0, '', {url}), '', {START} - 1, toFixedString('l', 32), \
+                    18446744073709551615, 1, {D} FROM numbers(221)"
+        ),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+             SELECT 'v', substring(toFixedString('q', 32), 1, 32), toFixedString('q', 32), \
+                    arrayStringConcat(groupArray({url}), ' '), {START} + 30 * {DAY}, \
+                    ({START} + 30 * {DAY}, toFixedString('v', 32)) FROM numbers(200)"
+        ),
+        // Two audits of each relay after the events, without which no relay is asked for one.
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) \
+             SELECT number + 1, 100 + number % 300, 'anon', 'neg', {START}, {START} + 30 * {DAY}, \
+                    toDateTime64({T} + 7200 + number, 3, 'UTC') AS at, at + 5, 'ok', 1000 FROM numbers(600)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    relay_day(&rig).await;
+    let store = limited(&rig, &memory(STATEMENT)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let tables = monthly::tables().unwrap();
+    let ran = monthly::run(rig.job_on(&store), &session, &tables, MONTH, 1_200_000).await;
+    let ran = ran.unwrap();
+    assert!(
+        ran.failed.is_empty() && ran.busy.is_empty(),
+        "{:?}",
+        ran.failed
+    );
+    let cells = "SELECT n, count() FROM overlap GROUP BY n ORDER BY n";
+    assert_eq!(rig.read(cells).await, ["4096 60000", "8192 10000"]);
+    // Each relay but those that the second author vanished from has the events of one half, and 21 of the second half lack
+    // the events of the first one.
+    let absent = "SELECT expected, refused_or_never, count() FROM selective_absence GROUP BY ALL ORDER BY ALL";
+    assert_eq!(rig.read(absent).await, ["4096 0 279", "8192 4096 21"]);
+    let peaks = "SELECT splitByChar('.', splitByChar(':', query_id)[3])[1] AS kind, countIf(type != 'QueryFinish'), \
+                        intDiv(max(memory_usage), 1048576) AS most \
+                 FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? AND startsWith(query_id, 'bulk:') \
+                 GROUP BY kind ORDER BY most DESC";
+    let peaks: Vec<(String, u64, u64)> = rig.db.query_log(peaks, 10).await;
+    assert!(
+        peaks.iter().all(|(_, refused, _)| *refused == 0),
+        "{peaks:?}"
+    );
+    let of = |name: &str| peaks.iter().find(|(kind, ..)| kind == name).unwrap().2;
+    assert!(of("overlap") < 128, "{peaks:?}");
+}
+
+// Property: 200 requests to vanish of one author, each of which names nearly the whole registry of 19,000 relays, 400 KB,
+// stop no month, and every reader of a request has its answer, at the memory of the smallest installation: no row holds
+// the text of a request, or its names, for each relay or for each name. Source of truth: the one note written here, on
+// two relays that had it, got the requests and dropped it.
+#[tokio::test]
+async fn a_request_that_names_the_registry_fits() {
+    const ASKED: u64 = START + 30 * DAY;
+    let rig = Rig::new().await;
+    on(&rig, 1, 0, 1, &[100, 101]).await;
+    let request = "toFixedString(concat('v', toString(number)), 32)";
+    for sql in [
+        "INSERT INTO relays (id, url, network) \
+         SELECT 100 + number, concat('wss://m', toString(number), '.example'), 'clearnet' FROM numbers(19000)"
+            .to_owned(),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+             SELECT 'v', substring(toFixedString('p', 32), 1, 32), toFixedString('p', 32), \
+                    arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
+                                               arrayFilter(i -> i != 10 + number, range(19000))), ' '), \
+                    {ASKED} + number, ({ASKED} + number, {request}) FROM numbers(200)"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {ASKED} + number, {request}, arrayJoin([100, 101]), 'live', 0, toDateTime64({T} + 60, 3), {D}, 62 \
+             FROM numbers(200)"
+        ),
+        format!(
+            "INSERT INTO transitions (relay, created_at, id, at, session, state, ins) \
+             SELECT 100 + number, {START}, unhex(repeat('0', 64)), toDateTime64({T} + 7200, 3), 1, 'gone', {D} \
+             FROM numbers(2)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    relay_day(&rig).await;
+    let store = limited(&rig, &memory(STATEMENT)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let tables = monthly::tables().unwrap();
+    let ran = monthly::run(rig.job_on(&store), &session, &tables, MONTH, ONE).await;
+    let ran = ran.unwrap();
+    assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    let cells = "SELECT r1, r2, n FROM overlap ORDER BY r1, r2";
+    let both = ["100 100 1", "100 101 1", "101 100 1", "101 101 1"];
+    assert_eq!(rig.read(cells).await, both);
+    let told = "SELECT relay, kind, told, still_served, still_announced, removed FROM deletion_compliance ORDER BY relay";
+    assert_eq!(rig.read(told).await, ["100 1 1 0 0 1", "101 1 1 0 0 1"]);
+    // The readers with one event, as the job of a day and a visitor ask them.
+    rig.locate().await;
+    let causes = "SELECT concat(toString(relay), ' ', toString(cause)) FROM gone_causes(a = 0, b = 18446744073709551615, \
+                  i = repeat('00', 32), j = repeat('ff', 32), d1 = 0, d2 = 65535) ORDER BY relay";
+    let presence = format!(
+        "SELECT concat(presence, ' ', ifNull(cause, '')) FROM bb_presence(relay = 'wss://m1.example', \
+         id = repeat('0', 64), at = toDateTime64({T} + 86400, 3))"
+    );
+    for (sql, answer) in [
+        (causes, &["100 deleted", "101 deleted"][..]),
+        (&presence, &["absent deleted"]),
+    ] {
+        let rows = store.clickhouse().query(sql).fetch_all::<String>().await;
+        assert_eq!(rows.unwrap(), answer);
+    }
 }
 
 // Property: `overlap` covers the 1,000 relays with the most events of the month, and a tie goes to the lower id: the
