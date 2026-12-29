@@ -2,8 +2,8 @@
 //! (docs/spec/code.md#roles, docs/spec/flow.md#path step 12). `Writer::commit_census` writes one epoch in an order that
 //! leaves no check without its relay and host copies or its document, and no derived row without its stored check
 //! (docs/spec/census.md#storage): (1) the `hosts` copies, then the `relays` copies, that do not exist yet; (2) `docs`;
-//! (3) `checks` and the `relay_state_log` copy at once; (4) `rounds`; (5) `relay_latest`. The PostgreSQL rows of the
-//! census are not here: the census writes each of them in the transaction of its change, before the copy.
+//! (3) `checks`, the `relay_state_log` copy and the alias tests at once; (4) `rounds`; (5) `relay_latest`. The PostgreSQL
+//! rows of the census are not here: the census writes each of them in the transaction of its change, before the copy.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -465,13 +465,12 @@ pub struct CensusEpoch {
     /// The PostgreSQL `relay_state_log` rows, by `(relay, at)`, that `CensusLock::copy_missing` read for this epoch:
     /// the last step marks them `copied`, those it sent and those that ClickHouse held before.
     marks: Vec<(i32, SystemTime)>,
-    /// The `alias_journal` rows that `CensusLock::take_tests` read for this epoch: the last step deletes them, those it
-    /// sent and those that ClickHouse held before.
+    /// The `alias_journal` rows that `CensusLock::take_tests` read for this epoch: the last step deletes them.
     journaled: Vec<i64>,
     /// Told `true` once the marks are written, for each `copy_missing` and `take_tests` whose rows this epoch holds.
     on_marked: Vec<Arc<watch::Sender<bool>>>,
     /// The steps whose insert is acknowledged. A retry of this epoch skips them: the plain `MergeTree` tables
-    /// (`checks`, `relay_state_log`, `alias_tests`, `rounds`) get each row once. The copies are skipped by the copied sets
+    /// (`checks`, `relay_state_log`, `rounds`) get each row once. The copies are skipped by the copied sets
     /// of the writer instead.
     done: Done,
 }

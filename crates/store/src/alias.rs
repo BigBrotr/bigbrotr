@@ -235,21 +235,7 @@ impl TestRow {
     fn separates(&self) -> bool {
         self.verdict == SEPARATE && self.step != NO_STEP
     }
-
-    /// The key of `alias_tests`.
-    pub(crate) fn at_reference(&self) -> (u32, i64) {
-        (self.reference, self.at)
-    }
-
-    pub(crate) fn key(&self) -> TestKey {
-        let url = self.url.clone();
-        (self.reference, self.at, url, self.step, self.catch_all)
-    }
 }
-
-/// What two tests never share: the pair test and the path test of one URL, made at one time, can have one reference, and
-/// differ in the step or in `catch_all`.
-pub(crate) type TestKey = (u32, i64, String, i8, Option<u8>);
 
 impl From<&AliasTest> for TestRow {
     fn from(t: &AliasTest) -> TestRow {

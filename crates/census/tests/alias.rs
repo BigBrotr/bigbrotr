@@ -307,7 +307,7 @@ impl Census {
     /// What the end of a round does with the rows of the tests (docs/spec/census.md#alias-journal): one insert of all.
     async fn round_end(&self) {
         let mut epoch = CensusEpoch::new();
-        self.lock.take_tests(&self.store, &mut epoch).await.unwrap();
+        self.lock.take_tests(&mut epoch).await.unwrap();
         if !epoch.is_empty() {
             let mut writer = self.db.census_writer().await;
             writer.commit_census(&mut epoch).await.unwrap();

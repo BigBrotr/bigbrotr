@@ -190,10 +190,8 @@ impl OpenRound<'_> {
 
     /// Puts the rows of the alias tests that no round has sent yet into the epoch (`CensusLock::take_tests`). A call that
     /// fails puts none: it can be made again.
-    pub async fn alias_tests(&mut self, store: &Store, lock: &CensusLock) -> Result<u64, Error> {
-        lock.take_tests(store, &mut self.epoch)
-            .await
-            .map_err(Error::Store)
+    pub async fn alias_tests(&mut self, lock: &CensusLock) -> Result<u64, Error> {
+        lock.take_tests(&mut self.epoch).await.map_err(Error::Store)
     }
 
     /// Sends the round to the chain: the `relay_latest` row of each check, with the health that `health` gives its

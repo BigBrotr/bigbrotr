@@ -441,7 +441,7 @@ async fn close(
         lock.recheck(*relay, next).await.map_err(Error::Store)?;
     }
     round.copy_log(store, lock).await?;
-    round.alias_tests(store, lock).await?;
+    round.alias_tests(lock).await?;
     Ok(())
 }
 

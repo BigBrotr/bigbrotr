@@ -862,7 +862,8 @@ async fn a_disk_with_no_room() {
 // Property: the PostgreSQL files are older than the ClickHouse pieces: a relay, a session and an import written into
 // ClickHouse after the PostgreSQL copy are in the backup with ids that its sequences never gave. After the restore the
 // next relay id, the next block of session ids and the next import id are above every id in ClickHouse, the next row of
-// each table whose ids come from a sequence (a host, a relay, a job) takes an id above those loaded, and `doctor`
+// each table whose ids come from a sequence (an alias test that waits, a host, a relay, a job) takes an id above those
+// loaded, and `doctor`
 // counts no cursor beyond acknowledged and no sequence behind the data. A sighting of a later import with no `imports`
 // row (the import was cut) makes `doctor` count the sequence, and `reconcile` moves it above that `src` once. Source of
 // truth: the ids planted here in the pause of the backup, the catalog of B for the tables with a sequence, and the ids
@@ -902,7 +903,13 @@ async fn rows_written_during_the_backup() {
     ] {
         a.clickhouse().query(&sql).execute().await.unwrap();
     }
+    let waits = "INSERT INTO alias_journal (test) VALUES ('{}') RETURNING id";
+    for id in [1i64, 2] {
+        let given: i64 = a.postgres().query_one(waits, &[]).await.unwrap().get(0);
+        assert_eq!(given, id);
+    }
     let plant = async {
+        a.postgres().query_one(waits, &[]).await.unwrap();
         for (e, ins) in [
             (&orphan, cut),
             (&later, cut + 1),
@@ -1054,6 +1061,7 @@ async fn rows_written_during_the_backup() {
 
     // The writers that start after the restore: the next row of each table whose ids come from a sequence.
     let next = [
+        ("alias_journal", waits),
         (
             "host",
             "INSERT INTO host (name, network) VALUES ('next.example.com', 'clearnet') RETURNING id::bigint",
@@ -2789,8 +2797,9 @@ async fn rank_publication_off() {
 
 // Property: a backup made while rows of the alias tests wait for their round gives each of them back once: one that
 // waits in PostgreSQL alone, and one that ClickHouse holds too, as a round leaves it that a stop cut before its last step.
-// The first round of the census on the new host sends the first and only deletes the second. Source of truth:
-// docs/spec/census.md#alias-journal; the rows of both engines of the new host, read with SQL.
+// The first round of the census on the new host sends both, and the second is one row. A verdict made there while that
+// round is open gets a number above those of the backup, so the round leaves its row, and the next one sends it. Source of
+// truth: docs/spec/census.md#alias-journal; the rows of both engines of the new host, read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn alias_tests_that_wait_come_back_once() {
     use bigbrotr_core::RelayId;
@@ -2814,7 +2823,7 @@ async fn alias_tests_that_wait_come_back_once() {
     let state = async |db: &TempDb| -> (Vec<String>, i64) {
         let rows = db
             .clickhouse()
-            .query("SELECT url FROM alias_tests ORDER BY url")
+            .query("SELECT url FROM alias_tests FINAL ORDER BY url")
             .fetch_all()
             .await
             .unwrap();
@@ -2836,7 +2845,7 @@ async fn alias_tests_that_wait_come_back_once() {
     let lock = census.census_lock().await.unwrap();
     lock.alias_tests(&[test("both")]).await.unwrap();
     let mut epoch = CensusEpoch::new();
-    lock.take_tests(&census, &mut epoch).await.unwrap();
+    lock.take_tests(&mut epoch).await.unwrap();
     epoch.push_round(
         Round::open(1, 1),
         RoundRow {
@@ -2865,9 +2874,14 @@ async fn alias_tests_that_wait_come_back_once() {
     let census = b.store_as("census").await;
     let lock = census.census_lock().await.unwrap();
     let mut epoch = CensusEpoch::new();
-    assert_eq!(lock.take_tests(&census, &mut epoch).await.unwrap(), 1);
+    assert_eq!(lock.take_tests(&mut epoch).await.unwrap(), 2);
+    lock.alias_tests(&[test("next")]).await.unwrap();
     let mut writer = b.census_writer().await;
     writer.commit_census(&mut epoch).await.unwrap();
-    assert_eq!(state(&b).await, (names(&["both", "waits"]), 0));
+    assert_eq!(state(&b).await, (names(&["both", "waits"]), 1));
+    let mut epoch = CensusEpoch::new();
+    assert_eq!(lock.take_tests(&mut epoch).await.unwrap(), 1);
+    writer.commit_census(&mut epoch).await.unwrap();
+    assert_eq!(state(&b).await, (names(&["both", "next", "waits"]), 0));
     clean(&target).await;
 }

@@ -616,7 +616,8 @@ CREATE TABLE IF NOT EXISTS alias_tests (
   access_relay   LowCardinality(String) COMMENT 'Access answer of the tested address: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
   access_ref     LowCardinality(String) COMMENT 'Access answer of the reference: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
   verdict        Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) COMMENT 'The verdict of this run.' CODEC(LZ4)
-) ENGINE = MergeTree ORDER BY (reference, at)
+) ENGINE = ReplacingMergeTree
+ORDER BY (reference, at, url, step, ifNull(catch_all, 2))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- Latest check per relay (or host) and type, with the health word of the relay
