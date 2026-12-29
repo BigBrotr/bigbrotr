@@ -112,7 +112,7 @@ impl Worst {
 /// view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and one of another,
 /// whose counts are written here.
 async fn harms_nothing(worst: &[Worst]) {
-    harms_nothing_and(worst, &[]).await;
+    Box::pin(harms_nothing_and(worst, &[])).await;
 }
 
 /// The same, and each statement of `also` has its answer until the prune.
@@ -279,7 +279,7 @@ async fn others(rig: &Rig, store: &Store) -> Vec<String> {
         }
     }
     let arrived = Arrived {
-        days: (D.try_into().unwrap(), D.try_into().unwrap()),
+        days: (D, D),
         epochs: None,
     };
     for source in [
@@ -434,7 +434,7 @@ async fn lists() {
             tags(REGISTRY.into(), "r", &url("((i + number * 190) % 38000)")),
         ),
     ];
-    harms_nothing_and(&worst, &[(rows, "1919101 101 19001")]).await;
+    Box::pin(harms_nothing_and(&worst, &[(rows, "1919101 101 19001")])).await;
 }
 
 #[tokio::test]
