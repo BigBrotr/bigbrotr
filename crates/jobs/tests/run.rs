@@ -759,11 +759,11 @@ async fn place_is_one_statement() {
     let next = place::settle(store, next).await.unwrap();
     place::exchange(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
-    let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'day_next'";
+    let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('day_next', 'day_whole')";
     let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
     assert_eq!(left, 0);
     assert_eq!(
-        changes(&db, "EXCHANGE TABLES day_next ", 1).await,
+        changes(&db, "EXCHANGE TABLES day_whole ", 1).await,
         ["AND day"]
     );
 }
@@ -779,9 +779,9 @@ async fn settings(db: &TempDb, table: &str) -> BTreeSet<String> {
 }
 
 // Property: no insert into a `<table>_next`, nor into the `<table>_slice` that is made as it, syncs a file; `settle` then
-// syncs every file of the one part that it leaves, and its directory, also when an earlier merge left one part. In place
-// the table has the settings that it had, so the next insert into it is synced. Source of truth: the counters
-// `FileSync` and `DirectorySync` of each statement in `system.query_log`, `system.parts` (the files of the part), and the
+// syncs every file of the one part that it leaves, also when an earlier merge left one part. In place the table has that
+// part alone, none that the merge replaced, and the settings that it had, so the next insert into it is synced. Source of
+// truth: the counters `FileSync` and `DirectorySync` of each statement in `system.query_log`, `system.parts`, and the
 // settings of the table before the step.
 #[tokio::test]
 async fn the_rows_of_a_step_are_synced_once() {
@@ -794,39 +794,48 @@ async fn the_rows_of_a_step_are_synced_once() {
     )
     .await;
     let before = settings(&db, "day").await;
+    // Not by `VALUES`, whose rows another query of the engine writes.
+    let insert = async |table: &str, k: u32| {
+        exec(
+            &db,
+            &format!("INSERT INTO {table} SELECT {k}, 1 FROM numbers(2)"),
+        )
+        .await;
+    };
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "CREATE TABLE day_slice AS day_next").await;
     for table in ["day_next", "day_slice"] {
         for k in 0..3 {
-            exec(&db, &format!("INSERT INTO {table} VALUES ({k}, 1), (7, 1)")).await;
+            insert(table, k).await;
         }
     }
     exec(&db, "OPTIMIZE TABLE day_next FINAL").await;
     let next = place::settle(store, next).await.unwrap();
-    let files = "SELECT sum(files), count() FROM system.parts \
-                 WHERE database = currentDatabase() AND table = 'day_next' AND active";
-    let (files, parts): (u64, u64) = db.clickhouse().query(files).fetch_one().await.unwrap();
-    assert_eq!(parts, 1);
     place::exchange(store, next, 0).await.unwrap();
+    let parts = "SELECT sum(files), count(), countIf(active) FROM system.parts \
+                 WHERE database = currentDatabase() AND table = 'day'";
+    let (files, parts, active): (u64, u64, u64) =
+        db.clickhouse().query(parts).fetch_one().await.unwrap();
+    assert_eq!((parts, active), (1, 1));
     assert_eq!(settings(&db, "day").await, before);
-    exec(&db, "INSERT INTO day VALUES (9, 1)").await;
+    insert("day", 9).await;
 
     let syncs: Vec<(String, u64, u64)> = db
         .query_log(
             "SELECT query, ProfileEvents['FileSync'], ProfileEvents['DirectorySync'] FROM system.query_log \
              WHERE type = 'QueryFinish' AND current_database = ? AND query_kind IN ('Insert', 'Optimize') \
-             ORDER BY event_time_microseconds",
+               AND match(query, '^(INSERT INTO|OPTIMIZE TABLE) day') ORDER BY event_time_microseconds",
             9,
         )
         .await;
-    let [fill @ .., first, settle, after] = &syncs[..] else {
+    let [fill @ .., _, settle, after] = &syncs[..] else {
         panic!("{syncs:?}");
     };
     assert_eq!(fill.len(), 6, "{syncs:?}");
-    for (query, files, directories) in fill.iter().chain([first]) {
+    for (query, files, directories) in fill {
         assert_eq!((*files, *directories), (0, 0), "{query}");
     }
-    assert!(settle.1 >= files && settle.2 > 0, "{settle:?} of {files}");
+    assert!(settle.1 >= files, "{settle:?} of {files}");
     assert!(after.1 > 0 && after.2 > 0, "{after:?}");
 }
 

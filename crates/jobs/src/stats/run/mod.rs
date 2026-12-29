@@ -4,8 +4,8 @@
 //! A step of a table: `place::next` makes `<table>_next`, then `statement` fills it (its SQL file names
 //! `<table>_next`), or `sliced` for each slice of a fill that one statement could not hold (its SQL file names
 //! `<table>_slice`), then `settled` puts its rows on the disk and `place::attach`, `replace_partition` or `exchange` puts
-//! it in place. The caller holds the job
-//! lock of the table meanwhile: two steps of one table would fill the same `<table>_next`.
+//! it in place. The caller holds the job lock of the table meanwhile: two steps of one table would fill the same
+//! `<table>_next`.
 
 pub mod place;
 mod session;

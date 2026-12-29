@@ -629,11 +629,21 @@ The two heavy reads used 26 to 28 of 28 cores: the cause is CPU, not memory or d
 | memory per statement | `max_memory_usage` = S / 3, at least 256 MiB | 5.33 GB |
 | spill of a `GROUP BY` and of a sort | `max_bytes_before_external_group_by` and `max_bytes_before_external_sort` = half of the memory per statement, so S / 6 | 2.67 GB |
 
+<a id="jobs-cap"></a>**The CPU share stays a quarter, also when nobody else works.** The order of the workloads gives the next place to a read before a job, but an insert of live is in none of them. Measured on ClickHouse 26.8.73 with 4 cores, the five statements that fill the working tables of a day (4 M events, 24 M pairs), median of four rounds in changing order, on a host with much other work, so the last figures of a time are rough; live is one insert into `events` and one into `sightings` every 2 s, the reader a count over 20% of the events every 0.5 s:
+
+| Places | alone | beside live and the reader | an insert of live, p50 and p95 | the read, p50 and p95 |
+|---|---|---|---|---|
+| 1 (a quarter) | 113 s | 117 s | 0.21 and 0.86 s | 0.34 and 0.55 s |
+| 2 | 80 s | 99 s | 0.26 and 1.67 s | 0.38 and 0.65 s |
+| 4 | 64 s | 83 s | 0.29 and 1.63 s | 0.36 and 0.69 s |
+
+A count is late by minutes and nobody waits for it, so it does not get the time of live.
+
 `migrate` writes them from the share and the cores at each start, as the reader limits; a start that gets no S leaves the values of the schema file, those of the third column with the cores of the ClickHouse host. `doctor` is no job but a read of the operator: its reads of the events and the sightings run in the workload `reads_operator`, with a memory limit of their own, min(8 GB, S / 2), because the size of its parts follows it ([data.md#write-chain](data.md#write-chain)). A statement over its limit fails alone (code 241) and its job tries again at its next run, a statistics job at once with half of the slice ([statistics.md#slice-cut](statistics.md#slice-cut)); the writer keeps its memory. The door is the one path from `crates/jobs` to ClickHouse: `Store::job_query`, which gives a statement its id and the profile of the workload; `crates/jobs` holds no client of its own (a layer test). The statements that put the rows of a statistics job in place (`ATTACH PARTITION … FROM`, `REPLACE PARTITION`, `EXCHANGE TABLES`, and the drop and the create of `<table>_next`, [statistics.md#in-place](statistics.md#in-place)) go through the door too, for their id; they move parts and read no rows, so the memory limit does not bind them. `BACKUP`, `RESTORE` and the `OPTIMIZE` of compaction are not in this rule: the engine runs them outside the query (the backup threads, a merge), where the settings of the query do not reach. Measured: an `OPTIMIZE FINAL` sent with `max_memory_usage` 2 MB merged at a peak of 18.9 MB (`system.part_log`), while a `SELECT … GROUP BY` with the same limit failed with 241. A merge is bounded by the server's limit for merges and mutations, and compaction runs one `OPTIMIZE` at a time ([data.md#compaction](data.md#compaction)). Why the rule: one block of a job can be a whole partition, and the go-ahead of the governor between two blocks is its only brake; at the server limit the engine stops any query, an INSERT of the writer too (#2025: 2.83 GiB reached in a load test at the small machine). Tests: `limits::limits_follow_the_share_and_the_cores`, `limits_follow_the_machine` (6 GB and 24 GB of memory, 1, 4 and 28 cores), `bulk::job_query_in_workload`, `bulk::limit_enforced`, `bulk::every_bulk_statement_has_an_id`, `run::statement_in_jobs_workload`, `run::statement_over_limit`, `layers::jobs_only_through_the_door`.
 
 Release: v0.3 (the `reader` user and its limits for `bigbrotr sql`; the workload `jobs`), v0.4 (the query core; the statements of the jobs crate in `jobs`).
 
-Open: the CPU share and the concurrency cap are measured before v0.3; reads of `by_time` and `by_author` under load are not measured yet.
+Open: the CPU share of the reads and their concurrency cap, and reads of `by_time` and `by_author` under load, are not measured yet.
 
 <a id="scenarios"></a>
 ## Stages per scenario

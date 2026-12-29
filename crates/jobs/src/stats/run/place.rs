@@ -69,8 +69,11 @@ impl Target {
     }
 }
 
-/// The settings of a `<table>_next` that is filled, and of the `<table>_slice` that is a copy of it.
-const LOOSE: &str = "SETTINGS fsync_after_insert = 0, fsync_part_directory = 0";
+/// The settings of a `<table>_next`, and of the `<table>_slice` that is a copy of it: no insert is synced, each merge is,
+/// and the merge of `settle` waits as long as an earlier one of the table takes: after the 120 s of the engine a step of
+/// hours would fail at its end.
+const LOOSE: &str = "SETTINGS fsync_after_insert = 0, fsync_part_directory = 0, \
+                     min_rows_to_fsync_after_merge = 1, lock_acquire_timeout_for_background_operations = 86400";
 
 /// Makes `<table>_next` new for a step of `table`: with the columns, the engine and the settings that `table` has now,
 /// but for the syncs, and no row of an earlier step. The name is one of the program, never an input: the engine takes no
@@ -80,16 +83,10 @@ pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
     Ok(Next { table })
 }
 
-/// Puts the rows of `next`, which are all there, on the disk: one merge of each partition, which is synced, also of a
-/// partition with one part. The merge ends every merge that began before it, and the engine keeps no other part.
+/// Puts the rows of `next`, which are all there, on the disk: one merge of each partition, also of one with one part.
 pub async fn settle(store: &Store, next: Next) -> Result<Settled, Error> {
     let Next { table } = next;
-    let sync = format!(
-        "ALTER TABLE {table}_next MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1, \
-         min_rows_to_fsync_after_merge = 1"
-    );
-    run(store, &sync, table, "sync").await?;
-    // An error of the engine that can merge nothing, and not an answer that all is well.
+    // An engine that can merge nothing says so, and the rows do not go in place.
     let merge = format!("OPTIMIZE TABLE {table}_next FINAL SETTINGS optimize_throw_if_noop = 1");
     run(store, &merge, table, "settle").await?;
     Ok(Settled { table })
@@ -159,21 +156,26 @@ pub async fn replace_partition(
     Ok(author::take_out(store, table, table, day).await?)
 }
 
-/// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped.
+/// The step of a whole table: a new copy of the table takes the parts of `<table>_next` and becomes the table, and the old
+/// one is dropped. Not `<table>_next` itself: its inserts are not synced, and beside the part that `settle` left it has
+/// those that the merge replaced, which a power loss can break and a start would take for lost rows.
 pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
     let table = next.table;
     author::take_out(store, table, &format!("{table}_next"), day).await?;
-    // From here on it is the table, whose merges are not synced: the engine keeps the parts that it merged for a while.
-    let plain = format!("ALTER TABLE {table}_next RESET SETTING min_rows_to_fsync_after_merge");
-    run(store, &plain, table, "plain").await?;
-    swap(store, table).await?;
+    empty_copy(store, table, table, "whole", "").await?;
+    let attach = format!("ALTER TABLE {table}_whole ATTACH PARTITION ALL FROM {table}_next");
+    run(store, &attach, table, "whole").await?;
+    swap(store, table, "whole").await?;
+    let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_next").await?;
     Ok(author::take_out(store, table, table, day).await?)
 }
 
-async fn swap(store: &Store, table: &str) -> Result<(), Error> {
-    let swap = format!("EXCHANGE TABLES {table}_next AND {table}");
+/// Puts `<table>_<name>` in the place of the table, and drops the old one.
+async fn swap(store: &Store, table: &str, name: &str) -> Result<(), Error> {
+    let swap = format!("EXCHANGE TABLES {table}_{name} AND {table}");
     run(store, &swap, table, "exchange").await?;
-    let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
+    let drop = format!("DROP TABLE {table}_{name} {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_old").await
 }
 
@@ -266,7 +268,7 @@ async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error>
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
     empty_copy(store, table, table, "next", "").await?;
-    swap(store, table).await
+    swap(store, table, "next").await
 }
 
 /// Makes `<table>_<name>` new: the columns, the engine and the settings of `like`, but for those that `settings` names,
