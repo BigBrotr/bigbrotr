@@ -369,7 +369,7 @@ impl Store {
         let rows: Vec<R> = self
             .clickhouse()
             .query(&format!(
-                "SELECT toString(type) AS check_type, host, relay, toUnixTimestamp64Milli(at) AS at_ms, round, method, \
+                "SELECT DISTINCT toString(type) AS check_type, host, relay, toUnixTimestamp64Milli(at) AS at_ms, round, method, \
                    toString(status) AS status_word, toString(reason) AS reason_word, http_status, \
                    retry_after IS NOT NULL AS has_retry_after, cf_mitigated IS NOT NULL AS has_cf_mitigated, \
                    host_sockets, auth_challenge, toUnixTimestamp64Milli(coalesce(last_at, at)) AS last_at_ms \
@@ -428,7 +428,8 @@ impl Store {
     }
 
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
-    /// reader of the evidence of the range applies (docs/spec/census.md#canary).
+    /// reader of the evidence of the range applies (docs/spec/census.md#canary). A row can be there twice
+    /// (docs/spec/data.md#insert-token).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
         Store::rounds_by(&self.reading(), from, to).await
     }
@@ -456,7 +457,7 @@ impl Store {
         let at = "read the rounds of a range";
         let rows: Vec<R> = ch
             .query(
-                "SELECT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
+                "SELECT DISTINCT round, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, toString(canary) AS canary_word, \
                    toString(status) AS status_word, subjects, toString(families) AS families_word, vantage, \
                    vantage_asn, clock_offset_s \
@@ -509,7 +510,7 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT relay, host, toString(status) AS status_word, toString(reason) AS reason_word, \
-                   auth_challenge, count() AS rows \
+                   auth_challenge, uniqExact(at) AS rows \
                  FROM checks \
                  WHERE type = 'read' AND method < ? AND at >= fromUnixTimestamp64Milli(?) \
                    AND at < fromUnixTimestamp64Milli(?) \

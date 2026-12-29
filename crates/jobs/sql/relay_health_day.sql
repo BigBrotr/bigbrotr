@@ -1,6 +1,7 @@
 -- What the UTC day {d} says of each relay, without the outcomes of its rounds, which `core::relay_state` gives
 -- (docs/spec/data.md#census-derived): the counts and the medians of nearest rank of the census checks, and the state, the
--- health and the NIP-11 document at the end of the day. No row of a round stored `unknown` counts. What the day does not
+-- health and the NIP-11 document at the end of the day. No row of a round stored `unknown` counts, and one that is there
+-- twice counts once (docs/spec/data.md#insert-token). What the day does not
 -- change stands in the row of the day before; {first}: the table has no such day, and the rows of all time are read.
 WITH toDateTime64(86400 * toUInt32({d:UInt16}), 3, 'UTC') AS t0, t0 + INTERVAL 1 DAY AS t1,
   if({first:Bool}, toDateTime64(0, 3, 'UTC'), t0) AS since,
@@ -17,9 +18,10 @@ FROM (
             quantileExactLowIf(0.5)(assumeNotNull(ms), type = 'open' AND status = 'ok' AND ms IS NOT NULL)) AS open_p50_ms,
          if(countIf(type = 'read' AND status = 'ok' AND ms IS NOT NULL) = 0, NULL,
             quantileExactLowIf(0.5)(assumeNotNull(ms), type = 'read' AND status = 'ok' AND ms IS NOT NULL)) AS read_p50_ms
-  FROM checks
-  WHERE method < 128 AND relay != 0 AND at >= t0 AND at < t1
-    AND round NOT IN (SELECT round FROM rounds WHERE status = 'unknown' AND started < t1 AND finished > t0)
+  FROM (
+    SELECT DISTINCT relay, type, at, status, ms FROM checks
+    WHERE method < 128 AND relay != 0 AND at >= t0 AND at < t1
+      AND round NOT IN (SELECT round FROM rounds WHERE status = 'unknown' AND started < t1 AND finished > t0))
   GROUP BY relay) AS c
 FULL JOIN (
   SELECT relay, argMax(to_state, at) AS state, argMax(health, at) AS health
