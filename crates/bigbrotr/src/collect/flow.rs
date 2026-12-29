@@ -378,6 +378,11 @@ pub(super) struct Acting {
 }
 
 impl Acting {
+    /// Its cold rows of history are at their part, so it is asked nothing new (`Steer::cold`).
+    pub(super) fn is_history_held(&self) -> bool {
+        self.held.of(Lane::Bulk).load(Ordering::Relaxed)
+    }
+
     fn new(handle: Handle, live: bool) -> Acting {
         Acting {
             handle,
