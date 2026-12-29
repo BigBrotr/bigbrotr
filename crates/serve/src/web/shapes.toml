@@ -400,10 +400,12 @@ document = "stats"
 [page.on]
 "provenance off, then on" = { missing = ["not_recorded"] }
 "census off" = { missing = ["not_measured"] }
-"imported" = { missing = ["not_collected", "not_measured"] }
+"imported" = { missing = ["not_collected", "not_measured"], says = ["of 3 known relays"] }
 "provenance off" = { missing = ["not_recorded"] }
-"monitor only" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"], says = ["of 3 known relays"] }
 "every kind meta" = { missing = ["not_measured"] }
+"seeds set" = { says = ["no ranking yet: no run has converged"] }
+"no seeds" = { says = ["no ranking: no seeds"] }
 
 [[page]]
 routes = ["/stats/summary", "/v1/stats/summary"]

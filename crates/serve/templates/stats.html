@@ -21,6 +21,9 @@
 {%- endif -%}
 <td class="w">{{ row.change }}</td></tr>
 {%- endfor -%}
+{%- if let Some((href, asks)) = group.more -%}
+<tr><td colspan="4" class="w">More pages: <a href="{{ href }}">{{ asks }}</a></td></tr>
+{%- endif -%}
 {%- endfor -%}
 </tbody></table></section>
 {% endblock %}

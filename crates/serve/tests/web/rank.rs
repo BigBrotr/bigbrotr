@@ -85,6 +85,18 @@ async fn document(addr: SocketAddr, page: &[Tag]) -> Value {
     asked(addr, json, OPS).await.ok()
 }
 
+/// The answer of the ranking in the catalogue of the statistics, for a visitor and for a token the same.
+async fn in_the_catalogue(addr: SocketAddr) -> String {
+    let of = |page: &[Tag]| {
+        let rows = rows(page, "questions");
+        let row = (rows.into_iter()).find(|row| row[0] == "Which keys do the seeds trust?");
+        row.unwrap()[1].clone()
+    };
+    let own = of(&page(addr, "/stats").await);
+    assert_eq!(of(&tags(get(addr, "/stats").await.text())), own);
+    own
+}
+
 /// The rows of the page are the items of `doc`: the key short, the name as text, the score with three figures.
 fn has_items(page: &[Tag], doc: &Value) {
     let shown = rows(page, "keys");
@@ -101,7 +113,7 @@ fn has_items(page: &[Tag], doc: &Value) {
         assert!(npub.starts_with(head) && npub.ends_with(tail), "{row:?}");
         let name = item["name"]
             .as_str()
-            .unwrap_or_default()
+            .unwrap_or("no name here")
             .replace('\u{202e}', "\\u{202e}");
         assert_eq!(row[3], name, "{item}");
         assert_eq!(
@@ -117,7 +129,7 @@ fn has_items(page: &[Tag], doc: &Value) {
 
 // Property (`web::rank_page`): for a visitor and for a token the run stands before the keys: its cut, its seeds with their
 // names, its graph, and the sentence that it is an opinion; then the keys of the document by position, each with the key and the
-// name that its holder gives it, as text that does nothing; a key with no profile has the key alone. Every link answers. Source
+// name that its holder gives it, as text that does nothing; a key with no stored name says so. Every link answers. Source
 // of truth: the document that the page names, over the same socket, and docs/spec/web.md#rank.
 #[tokio::test]
 async fn the_run_stands_over_its_keys() {
@@ -139,6 +151,13 @@ async fn the_run_stands_over_its_keys() {
     let visitor = get(addr, "/rank").await;
     let visitor = tags(visitor.text());
     assert_eq!(rows(&visitor, "keys"), rows(&own, "keys"));
+    // in the catalogue too the key stands first, and its name beside it as text
+    let first = format!(
+        "{} is the first of {} keys, and names itself <b>mara</b> \\u{{202e}}aram",
+        rows(&own, "keys")[0][2],
+        thousands(doc["nodes"].as_u64().unwrap())
+    );
+    assert_eq!(in_the_catalogue(addr).await, first);
 
     let text = main(&own);
     let n = |field: &str| thousands(doc[field].as_u64().unwrap());
@@ -326,7 +345,10 @@ async fn no_ranking_says_why() {
         ],
     )
     .await;
+    assert_eq!(in_the_catalogue(none).await, "no ranking: no seeds");
     says(addr, "/rank", &["No ranking can be given yet"]).await;
+    let waits = "no ranking yet: no run has converged";
+    assert_eq!(in_the_catalogue(addr).await, waits);
     let failed = Ranking {
         converged: false,
         ..ranking(3, 20)
@@ -338,6 +360,7 @@ async fn no_ranking_says_why() {
         "41 passes, not converged",
     ];
     says(addr, "/rank", &parts).await;
+    assert_eq!(in_the_catalogue(addr).await, waits);
 
     ranking(4, 20).write(&db).await;
     let small = serve(&db, 100, |_| {}).await;

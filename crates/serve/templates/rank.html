@@ -50,7 +50,7 @@
   {%- else %}
   <table class="tbl rows mid"><thead><tr><th class="num">Position</th><th class="num">Rank</th><th>Key</th><th>Name, as its holder wrote it</th><th class="num">Score</th>{% if estimate.is_none() %}<th class="num">Followers</th>{% endif %}</tr></thead><tbody>
   {%- for key in keys -%}
-  <tr><td class="num" data-k="position">{{ fmt::number(key.position) }}</td><td class="num" data-k="rank">{{ fmt::number(key.rank) }}</td><td class="lead">{% if let Some(person) = key.person %}<a class="d" href="{{ person.path() }}">{{ person.short() }}</a>{% endif %}</td><td class="w"><span class="say">{% if let Some(name) = key.name %}<span lang="">{{ name }}</span>{% endif %}</span></td><td class="num" data-k="score">{{ key.score }}</td>{% if let Some(n) = key.followers %}<td class="num" data-k="followers">{{ n }}</td>{% endif %}</tr>
+  <tr><td class="num" data-k="position">{{ fmt::number(key.position) }}</td><td class="num" data-k="rank">{{ fmt::number(key.rank) }}</td><td class="lead">{% if let Some(person) = key.person %}<a class="d" href="{{ person.path() }}">{{ person.short() }}</a>{% endif %}</td><td class="w"><span class="say">{% if let Some(name) = key.name %}<span lang="">{{ name }}</span>{% else %}<span class="words muted">no name here</span>{% endif %}</span></td><td class="num" data-k="score">{{ key.score }}</td>{% if let Some(n) = key.followers %}<td class="num" data-k="followers">{{ n }}</td>{% endif %}</tr>
   {%- endfor -%}
   </tbody></table>
   {%- endif %}

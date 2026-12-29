@@ -696,10 +696,10 @@ async fn the_catalogue_is_the_list() {
     let mut themes: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
     let mut theme = String::new();
     for row in rows(&index, "questions") {
-        if let [name] = row.as_slice() {
-            theme.clone_from(name);
-        } else {
-            themes.entry(theme.clone()).or_default().push(row);
+        match row.as_slice() {
+            [more] if more.starts_with("More pages:") => {}
+            [name] => theme.clone_from(name),
+            _ => themes.entry(theme.clone()).or_default().push(row),
         }
     }
     let name_of = |token: &str| {
@@ -736,8 +736,42 @@ async fn the_catalogue_is_the_list() {
         let command = format!("bigbrotr stats {question}");
         assert!(has_page || row[1].contains(&command), "{asks}: {row:?}");
     }
+    // the pages that are no question of the list have their answer from the page that they open
+    let of = |asks: &str| {
+        let row = themes.values().flatten().find(|row| row[0] == asks);
+        row.unwrap_or_else(|| panic!("{asks}"))[1].clone()
+    };
+    let kinds = rows(&page(addr, "/kinds").await, "list");
+    let first = format!(
+        "{} has the most: {} events, November 2026",
+        kinds[0][0], kinds[0][4]
+    );
+    assert_eq!(of("Which kinds are in use?"), first);
+    let relays = asked(addr, "/v1/relays/count?by=network", OPS).await.ok();
+    let most = relays["items"].as_array().unwrap();
+    let most = most.iter().max_by_key(|item| item["relays"].as_u64());
+    let most = most.unwrap();
+    let place = of("Where do the relays answer from?");
+    let network = format!(
+        "{} has the most: {} of ",
+        most["value"].as_str().unwrap(),
+        count(&most["relays"])
+    );
+    assert!(place.starts_with(&network), "{place}: {relays}");
+    assert_eq!(of("Which keys do the seeds trust?"), "no ranking: no seeds");
+    let moved = |is: fn(f64) -> bool| {
+        let now = items.iter().map(|item| &item["now"]);
+        let now = now.filter(|now| now["coverage_changed"] != true);
+        let changes = now.filter_map(|now| now["change"].as_f64());
+        changes.filter(|change| is(*change)).count()
+    };
+    let (rose, fell) = (moved(|change| change > 0.0), moved(|change| change < 0.0));
+    let change = of("How did the headline numbers change?");
+    let ends = format!(" that have a change, {rose} rose and {fell} fell");
+    assert!(change.ends_with(&ends), "{change}: {doc}");
     // the label of the field, as its schema has it
     let text = words(within(&index, "questions"));
+    assert!(text.contains("More pages: Which relays do authors declare?"));
     for wanted in [
         "52,000 events, November 2026",
         "42,000 authors, November 2026",
@@ -791,6 +825,7 @@ async fn the_catalogue_says_why_there_is_no_number() {
             }
         };
         for own in &shown {
+            assert!(own.get(1).is_none_or(|now| !now.is_empty()), "{own:?}");
             let reason = own.get(1).and_then(|now| now.split_once(": "));
             let of = |row: &&Vec<String>| row.get(1) == own.get(1);
             let many = shown.iter().filter(of).count();
