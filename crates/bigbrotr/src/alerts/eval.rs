@@ -148,7 +148,7 @@ impl Previous {
     }
 
     /// The `alert_state` row of each rule that exists here or fired here, in the order of `RULES`: what maintain
-    /// writes at each tick.
+    /// keeps there.
     pub(crate) fn rows(&self) -> Vec<&Alert> {
         RULES
             .iter()
