@@ -2,6 +2,7 @@
 //! bottleneck rule that reads it (docs/spec/flow.md#status). `status` owns this shape; collect fills it (#1416).
 
 use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft, every_key_required};
+use bigbrotr_core::path::Opens;
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,9 @@ pub struct Collect {
     /// The offset of the clock of the host that keeps collect from answering an AUTH, seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_clock_off_s: Option<i64>,
+    /// The counts of its dials, which the census reads (docs/spec/collect.md#learned-pace).
+    #[serde(default)]
+    pub opens: Opens,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub lag: Lag,
@@ -321,6 +325,14 @@ impl Collect {
                 r.history_done, r.history
             ));
             r.history_done = r.history;
+        }
+        let left = r.history - r.history_done;
+        if r.history_begun > left {
+            wrong.push(format!(
+                "relays.history_begun {} is above the {left} relays with history left",
+                r.history_begun
+            ));
+            r.history_begun = left;
         }
         let (ingest, lag, stages) = (&mut self.ingest, &mut self.lag, &mut self.stages);
         let shares = [
@@ -1018,6 +1030,7 @@ mod tests {
             credit: 0,
             own_fault: 1,
             own_fault_clock: 0,
+            own_fault_path: 0,
         };
         let of = |change: fn(&mut HistoryWaits)| {
             let mut i = Inputs { waits, ..calm() };

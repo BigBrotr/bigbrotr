@@ -20,7 +20,7 @@ cat README
 5. `config check`: what it collects, and what that costs.
 
 Ask the person before you for three things that no command can show: where `notify_url` and `heartbeat_url` point, who has
-the copies of `identity_key` and, when the write probe is on, of `probe_key`, and the account of the backup target. If
+the copies of `identity_key` and of the other keys that `key show` lists, and the account of the backup target. If
 nobody knows, [set them up](setup.md) new.
 
 ## With another user of the host

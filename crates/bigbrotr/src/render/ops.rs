@@ -619,7 +619,10 @@ pub(crate) fn reconcile(doc: &ReconcileDoc, style: &Style) -> String {
             }
         },
     );
-    repaired(&mut s, doc, style);
+    // the sentence says all that the rows would, each of them 0
+    if !(nothing && style.tty && !style.detail) {
+        repaired(&mut s, doc, style);
+    }
     s.end()
 }
 

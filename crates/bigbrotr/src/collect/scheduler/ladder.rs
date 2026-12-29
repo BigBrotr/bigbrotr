@@ -189,6 +189,16 @@ impl Ladder {
         runs.until_ms = runs.until_ms.max(until_ms);
     }
 
+    /// `passed` was no time of the relays of `held`: a fault of this installation stood between, so their runs of failures
+    /// go on where they were (docs/spec/collect.md#own-fault).
+    pub(crate) fn lost(&mut self, passed: Duration, held: impl Fn(RelayId) -> bool) {
+        for (relay, runs) in &mut self.relays {
+            if runs.failures > 0 && held(*relay) {
+                runs.first_failure_ms = after(runs.first_failure_ms, passed);
+            }
+        }
+    }
+
     /// Whether a wait of `relay` runs at `now_ms`: then the role leaves it out of the plan's relays. A wait that
     /// ends at `now_ms` runs no more.
     pub(crate) fn waits(&self, relay: RelayId, now_ms: u64) -> bool {
@@ -528,6 +538,27 @@ mod tests {
         }
         let without = run(&five_relays(), 1, None, failing, || 0);
         assert_eq!(without.sessions, HashMap::from([(RelayId(1), STEPS)]));
+    }
+
+    // Property: the time in which a fault of this installation held a relay is none of its run of failures: after 2 h of it
+    // the second failure waits 4 s, and that of a relay that nothing held an hour. A run that starts later is not moved.
+    // Source of truth: the ladder of docs/spec/collect.md#backoff, and #own-fault ("It moves no wait of the relay").
+    #[test]
+    fn the_time_of_a_fault_is_not_that_of_the_relay() {
+        const BREAK_MS: u64 = 7_200_000;
+        let [held, free, new] = [1, 2, 3].map(RelayId);
+        let mut ladder = Ladder::default();
+        ladder.end(held, fail(1_000, 0));
+        ladder.end(free, fail(1_000, 0));
+        ladder.lost(Duration::from_millis(BREAK_MS), |r| r != free);
+        let at = 1_000 + BREAK_MS;
+        for relay in [held, free, new] {
+            ladder.end(relay, fail(at, 0));
+        }
+        for (relay, wait_ms) in [(held, 4_000), (free, 3_600_000), (new, 2_000)] {
+            assert!(ladder.waits(relay, at + wait_ms - 1), "{relay:?}");
+            assert!(!ladder.waits(relay, at + wait_ms), "{relay:?}");
+        }
     }
 
     // Property: four relays that fail at once at every history session wait by the failure ladder, so their place is

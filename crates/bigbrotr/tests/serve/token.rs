@@ -95,6 +95,22 @@ fn new_list_remove() {
     assert_eq!(inode().unwrap(), before);
 }
 
+/// Property: with `-q` a script takes the new secret as it is: stdout has the secret of the file and one line end, stderr
+/// nothing. Source of truth: `-q` in docs/spec/cli.md#output, and the line of the file.
+#[test]
+fn quiet_new_prints_the_secret_alone() {
+    let folder = Folder::new("token_quiet");
+    folder.write(FILE, &format!("ops {} unlimited ops\n", ops()));
+    let (code, stdout, stderr) = folder.run(&["token", "new", "script", "-q"], &[]);
+    assert_eq!((code, stderr.as_str()), (Some(0), ""));
+    let file = text(&folder);
+    let line = file.lines().last().unwrap();
+    let secret = line.strip_prefix("script ").unwrap();
+    let secret = secret.strip_suffix(" unlimited read").unwrap();
+    assert!(secret.starts_with("bbt_") && secret.len() == 52);
+    assert_eq!(stdout, format!("{secret}\n"));
+}
+
 /// Property: what cannot be done changes no byte of the file and says why: a name that exists or is not 1 to 32
 /// characters of the set, a quota of another form, the last `ops` token, the last of all, a removal without its name, a
 /// line that does not parse, a file that would be over the size of a secret file exit 2, and a name that is not there

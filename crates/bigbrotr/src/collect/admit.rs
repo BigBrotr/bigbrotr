@@ -746,7 +746,7 @@ pub(super) struct Admission {
     /// The copies that wait for a known read, that in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
     pub(super) map: SharedMap,
-    /// The seen-on-no-other share of each relay: the live state `no_other_closed` closes the relays above its value.
+    /// The seen-on-no-other share of each relay (docs/spec/flow.md#seen-on-no-other).
     pub(super) shares: Shares,
     /// The history runner, when one runs.
     pub(super) hub: Option<Hub>,

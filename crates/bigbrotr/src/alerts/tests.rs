@@ -175,7 +175,7 @@ const PROBES: [(&str, usize, Set); 11] = [
         i.clock_offset_s = Some(v.ceil() as i64)
     }),
     ("SeenOnNoOtherHigh", 0, |i, v| {
-        i.shares = BTreeMap::from([(7, Some(v))])
+        i.shares = among_others([(7, Some(v))])
     }),
     ("RoleDown", 0, |i, v| {
         i.roles = vec![role("collect", (v * 1000.0) as i64)]
@@ -663,8 +663,8 @@ fn conditions_at_start_values() {
         ),
         (
             "SeenOnNoOtherHigh",
-            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.2501)), (913, None)]),
-            |i| i.shares = BTreeMap::from([(7, Some(0.2)), (912, Some(0.25)), (913, None)]),
+            |i| i.shares = among_others([(7, Some(0.2)), (912, Some(0.2501)), (913, None)]),
+            |i| i.shares = among_others([(7, Some(0.2)), (912, Some(0.25)), (913, None)]),
             "relay 912: seen on no other 25.0%",
         ),
         (
@@ -689,7 +689,7 @@ fn conditions_at_start_values() {
             "CommitSlow",
             |i| i.commit_limit_ms = Some(5_001),
             |i| i.commit_limit_ms = Some(5_000),
-            "epoch transaction limit 5001 ms",
+            "a commit gets up to 5.1 s, 5 s is usual",
         ),
     ];
     let base = calm();
@@ -795,6 +795,38 @@ pub(super) fn asked(relays: &[Listed]) -> Beside {
             .collect(),
         ..Beside::default()
     }
+}
+
+/// The ids of ten relays more that collect asks: with them `SeenOnNoOtherHigh` exists whatever the test names.
+const OTHERS: std::ops::Range<i32> = 10_000..10_010;
+
+/// `beside` with the ten of `OTHERS`.
+pub(super) fn with_others(mut beside: Beside) -> Beside {
+    beside.collected.extend(OTHERS);
+    beside
+}
+
+/// `shares` among those of `OTHERS`, which are alone on nothing.
+pub(super) fn among_others<const N: usize>(
+    shares: [(i32, Option<f64>); N],
+) -> BTreeMap<i32, Option<f64>> {
+    let others = OTHERS.map(|relay| (relay, Some(0.0)));
+    others.chain(shares).collect()
+}
+
+// Property: `SeenOnNoOtherHigh` holds from ten relays that collect asks on, also when the shares of some are not known:
+// of nine, one with more than 25% is no news. Source of truth: docs/spec/flow.md#alerts, the counts written here.
+#[test]
+fn few_relays_share_no_alert() {
+    let holds = |others: i32| {
+        let mut i = calm();
+        i.shares = (1..=others).map(|relay| (relay, None)).collect();
+        i.shares.insert(912, Some(1.0));
+        holding(&i)
+    };
+    assert_eq!(holds(0), Vec::<&str>::new());
+    assert_eq!(holds(8), Vec::<&str>::new());
+    assert_eq!(holds(9), ["SeenOnNoOtherHigh"]);
 }
 
 /// A relay of the registry with `share` as its seen-on-no-other share.
@@ -1017,7 +1049,7 @@ async fn inputs_hostile_and_race() {
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
         );
-        let i = inputs(&rows, &relays, &d, &asked(&relays), NOW).unwrap();
+        let i = inputs(&rows, &relays, &d, &with_others(asked(&relays)), NOW).unwrap();
         let value = (rule("SeenOnNoOtherHigh").condition)(&i);
         if stale {
             // The share is one that nobody renews.
@@ -1135,10 +1167,10 @@ fn rules_of_collect_end_with_it() {
         reading: None,
     });
     let rows = rows(governor(NOW, Some(part(NOW - 3_600_000))));
-    let beside = Beside {
+    let beside = with_others(Beside {
         collected: BTreeSet::from([7]),
         ..Beside::default()
-    };
+    });
     let after = |file: &FromKeys| {
         let i = inputs(&rows, &[], file, &beside, NOW).unwrap();
         let e = evaluate(&i, &Previous::restore(stored.to_vec()), NOW);
@@ -1193,7 +1225,8 @@ async fn seen_on_no_other_fires() {
         );
         assert_eq!(of(alone).row.tick.socket, relay_status::Socket::Backoff);
         let rows = read(&mut c, at(NOW)).await.unwrap();
-        let i = inputs(&rows, &relays, &derived(), &asked(&relays), now).unwrap();
+        let beside = with_others(asked(&relays));
+        let i = inputs(&rows, &relays, &derived(), &beside, now).unwrap();
         let e = evaluate(&i, &prev, now);
         let changes: Vec<_> = e
             .changes
@@ -1289,7 +1322,7 @@ async fn commit_slow_reads_the_governor_row() {
     .unwrap();
     assert_eq!(
         (r.condition)(&i).as_deref(),
-        Some(format!("epoch transaction limit {} ms", u64::MAX).as_str())
+        Some("a commit gets up to 18446744073709551.7 s, 5 s is usual")
     );
 
     // 10 min of rows, each read at its own instant; 210 s from the row at +190 s to the next.

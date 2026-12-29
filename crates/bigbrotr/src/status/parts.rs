@@ -1,8 +1,11 @@
 //! The documents of `bigbrotr status collect`, `status history` and `status disk` (docs/spec/cli.md#status, "Parts";
 //! docs/spec/flow.md#status), each from the same `View` as the first screen. A value that the rows do not hold is null.
 
-use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
+use bigbrotr_core::doc::{
+    Alert, Broken, CollectStatus, Lag, Memory, NetworkPace, StatusDoc, Verdict, every_key_required,
+};
 use bigbrotr_query::ReadError;
+use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
 use bigbrotr_query::status::stages::{
     CHAIN_HOT, MERGES_HOT, PARTS_HOT, Sizes, Stages, above, wanted_full,
 };
@@ -14,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::backup::BackupDoc;
 use super::instant;
+use crate::alerts::{self, Part};
 use crate::config::{DiskFreeMin, size};
 use crate::render::form::whole;
 
@@ -26,6 +30,9 @@ pub(crate) struct CollectDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
+    /// The alerts that fire for this part and that its numbers do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
     /// The tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// `collects` of `bigbrotr.status/1`.
@@ -47,10 +54,49 @@ pub(crate) struct CollectDoc {
     /// The insert days whose locators maintain rebuilds.
     pub(crate) marked_days: u64,
     pub(crate) limits: StageLimits,
+    /// `network` of `bigbrotr.status/1`.
+    pub(crate) network: Option<NetworkPace>,
     /// Null before the first tick of collect.
     pub(crate) sizes: Option<Sizes>,
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
+
+/// An alert of `alerts` or `warnings` of `bigbrotr.status/1` that a part tells.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct Fires {
+    /// The name of the alert.
+    pub(crate) name: String,
+    /// What was measured, for people.
+    pub(crate) value: String,
+    /// The ways forward.
+    pub(crate) fix: Vec<String>,
+}
+
+impl Fires {
+    /// Those of `doc` that `part` tells, in the order of the verdict; `None` where `doc` has none evaluated.
+    pub(crate) fn of(doc: &StatusDoc, part: Part) -> Option<Vec<Fires>> {
+        let firing = doc
+            .alerts
+            .as_ref()?
+            .iter()
+            .chain(doc.warnings.iter().flatten());
+        // Two rules judge every role, and their value names those that it is of.
+        let of_roles = [(CLICKHOUSE_BUSY, " waits "), (ROLE_DOWN, RESTARTED)];
+        let is_of_collect = |a: &Alert| {
+            let word = of_roles.iter().find(|(rule, _)| *rule == a.name);
+            word.is_none_or(|(_, word)| a.value.contains(&format!("{COLLECT}{word}")))
+        };
+        let tells = |a: &&Alert| {
+            alerts::rule(&a.name).is_some_and(|r| r.tells.contains(&part)) && is_of_collect(a)
+        };
+        let fires = |a: &Alert| Fires {
+            name: a.name.clone(),
+            value: a.value.clone(),
+            fix: a.fix.clone(),
+        };
+        Some(firing.filter(tells).map(fires).collect())
+    }
+}
 
 /// The limits that the stages are compared with: those of the configuration, and what the memory of history held at the
 /// tick of the governor.
@@ -101,6 +147,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) credit_zero_since_ms: Option<i64>,
     /// The most bytes that history receives in a second; null with no limit.
     pub(crate) bandwidth_bytes_per_s: Option<u64>,
+    /// `network.broken` of `bigbrotr.status/1`: over which addresses no new connection goes out now.
+    pub(crate) network_broken: Option<Broken>,
     /// The governor's reason of its last change.
     pub(crate) reason: String,
     /// The inputs past their threshold.
@@ -192,6 +240,9 @@ pub(crate) struct DiskDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
+    /// The alerts that fire for this part and that its numbers do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
     /// The time of the sizes: the tick of the governor that wrote the row, of collect or of a job.
     pub(crate) governor_tick_ms: i64,
     /// The time of the free space: that of this read, or of that tick where the data folder is not mounted.
@@ -225,8 +276,20 @@ pub(crate) struct DiskDoc {
     pub(crate) guard: String,
     /// The whole months that `prune --before` drops at once; null when the row does not hold them.
     pub(crate) months: Option<Months>,
+    /// The tables of `used_bytes`, the largest first; null when the row does not hold them.
+    pub(crate) tables: Option<Vec<TableUse>>,
 }
 format_word!(DiskFormat, "bigbrotr.status.disk/1");
+
+/// What one table of ClickHouse holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct TableUse {
+    pub(crate) table: String,
+    /// The rows on the disk: a copy that a merge will take away still counts.
+    pub(crate) rows: u64,
+    /// The size of the table on the disk, in bytes.
+    pub(crate) bytes: u64,
+}
 
 /// `disk_free_min` of the configuration, and what the governor makes of it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -289,6 +352,7 @@ impl Parts for View {
             ok: true,
             as_of_ms: self.doc.as_of_ms,
             verdict: self.doc.verdict.clone(),
+            alerts: Fires::of(&self.doc, Part::Collect),
             governor_tick_ms: g.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
@@ -302,10 +366,10 @@ impl Parts for View {
             marked_days: self.marked_days,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
-                new_connections_per_s: u64::try_from(self.limits.new_connections_per_second)
-                    .unwrap_or(u64::MAX),
+                new_connections_per_s: self.limits.new_connections_per_second.into(),
                 wanted_max: g.wanted_max,
             },
+            network: self.doc.network,
             sizes: self.collect.as_ref().map(|c| c.sizes),
         })
     }
@@ -359,6 +423,7 @@ impl Parts for View {
             credit_cap_bytes: g.cap,
             credit_zero_since_ms: g.credit_zero_since_ms,
             bandwidth_bytes_per_s: self.limits.bandwidth,
+            network_broken: self.doc.network.and_then(|n| n.broken),
             reason: g.reason.clone(),
             held_by: past
                 .into_iter()
@@ -393,6 +458,7 @@ impl Parts for View {
             bigbrotr: self.doc.bigbrotr.clone(),
             as_of_ms: self.doc.as_of_ms,
             verdict: self.doc.verdict.clone(),
+            alerts: Fires::of(&self.doc, Part::Disk),
             governor_tick_ms: g.at_ms,
             free_ms: g.disk_ms,
             collects: self.doc.collects,
@@ -421,6 +487,15 @@ impl Parts for View {
             refuse_bytes: guards.refuse,
             guard: g.guard.clone(),
             months: g.months.as_ref().map(Months::of),
+            tables: g.tables.as_ref().map(|tables| {
+                let tables = tables.iter();
+                let of = |(table, rows, bytes): &(String, u64, u64)| TableUse {
+                    table: table.clone(),
+                    rows: *rows,
+                    bytes: *bytes,
+                };
+                tables.map(of).collect()
+            }),
         })
     }
 

@@ -64,7 +64,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Limitation, RelayState};
+use bigbrotr_core::doc::{HistoryState, Limitation, RelayState};
 use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
@@ -73,7 +73,7 @@ use bigbrotr_core::{Access, Class, EventId, Kind, Method, RelayId, SessionId, Wi
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{
-    self, HistoryAsks, Ids, LocalSet, Report, Retry, SessionEnd, Stop, Stored,
+    self, HistoryAsks, Ids, LocalSet, OwnFault, Report, Retry, SessionEnd, Stop, Stored,
 };
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::dial::DialError;
@@ -569,7 +569,7 @@ impl Runner {
                 _ = tick.tick(), if stop.is_empty() => self.step().await,
                 Ok(()) = self.parts.wake.changed(), if history && stop.is_empty() => self.step().await,
                 () = sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
-                    self.now = (self.setup.clock)();
+                    self.time_goes_on();
                     self.plan_again().await;
                 }
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
@@ -614,8 +614,8 @@ impl Runner {
         while let Ok(acked) = self.parts.acked.try_recv() {
             self.acknowledged(acked);
         }
-        let now = (self.setup.clock)();
-        self.now = now;
+        self.time_goes_on();
+        let now = self.now;
         let at = now_ms();
         if let Err(e) = self.registry(at).await {
             tracing::warn!(error = %e, "registry not read; the actors stay until the next read");
@@ -632,6 +632,17 @@ impl Runner {
         self.refetch().await;
     }
 
+    /// It is now. What passed is no time of the failures of a relay that a fault of this installation holds.
+    fn time_goes_on(&mut self) {
+        let now = (self.setup.clock)();
+        let passed = now.duration_since(self.now).unwrap_or_default();
+        self.now = now;
+        let actors = read_actors(&self.parts.actors);
+        let held = |r| actors.get(&r).is_some_and(|a| a.own_fault().is_some());
+        self.ladder.lost(passed, held);
+        self.unreached.lost(passed, held);
+    }
+
     /// One plan at `now`, on the probe fields of the last step: a relay whose session ended goes on with no wait for the
     /// next step (docs/spec/flow.md#history-start).
     async fn plan_again(&mut self) {
@@ -643,6 +654,11 @@ impl Runner {
         self.judge(&mut probes).await;
         self.expire(&probes);
         self.unserved_syncs(&probes).await;
+        if self.setup.since.is_none() {
+            let actors = read_actors(&self.parts.actors);
+            let states = actors.keys().map(|r| (*r, HistoryState::NotAsked));
+            self.parts.board.history(states.collect());
+        }
         let since = self.bottom().await;
         if (since.is_some() || !self.syncs.is_empty())
             && let Err(e) = self.plan(self.now, since, &probes).await
@@ -1272,8 +1288,11 @@ impl Runner {
 
     /// Whether a fault of this installation is between it and `relay` now.
     fn own_fault(&self, relay: RelayId) -> bool {
-        let actors = read_actors(&self.parts.actors);
-        actors.get(&relay).is_some_and(|a| a.own_fault().is_some())
+        self.fault(relay).is_some()
+    }
+
+    fn fault(&self, relay: RelayId) -> Option<OwnFault> {
+        read_actors(&self.parts.actors).get(&relay)?.own_fault()
     }
 
     /// The state of the live socket of `relay`, when its last new connection failed.
@@ -1661,7 +1680,10 @@ impl Runner {
         self.planned.1 = !left.is_empty() || !syncs.is_empty();
         let (mut progress, mut of_revisits) = (None, HashSet::new());
         if since.is_some() {
-            progress = Some(self.progress(&inputs, holding, now_ms));
+            let states = (inputs.relays.iter().chain(&live))
+                .map(|r| (r.id, plan::state(r, &inputs, left.contains_key(&r.id))));
+            self.parts.board.history(states.collect());
+            progress = Some(self.progress(&inputs, &left, holding, now_ms));
             of_revisits = self.revisit(&mut inputs, &live, &left, &mut asked);
         }
         let mut relays = std::mem::take(&mut inputs.relays);

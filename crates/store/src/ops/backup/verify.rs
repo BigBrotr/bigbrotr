@@ -1491,6 +1491,7 @@ mod tests {
             table: "events".to_owned(),
             partition: "202701".to_owned(),
             parts: 10,
+            rows: 1,
             bytes: 85 * gb,
             record: true,
         }];

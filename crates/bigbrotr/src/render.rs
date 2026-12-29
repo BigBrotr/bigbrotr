@@ -84,10 +84,15 @@ pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
     if let Some(wait) = p.retry_after_s {
         let _ = writeln!(s, "retry in {}", form::span(u64::from(wait) * 1_000));
     }
-    if !p.fix.is_empty() {
+    // the reason of a refused field says its right form: `fix` has no more to say
+    let ways = match p.errors.is_empty() {
+        true => p.fix.as_slice(),
+        false => &[],
+    };
+    if !ways.is_empty() {
         s.push_str("ways forward:\n");
     }
-    for fix in &p.fix {
+    for fix in ways {
         let way = format!("    {}", inert(fix));
         let _ = match shows(fix) {
             None => writeln!(s, "{way}"),

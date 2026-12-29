@@ -75,21 +75,34 @@ pub(super) fn summary(role: &Role) -> (u32, u32, u32) {
     )
 }
 
+/// The relays of `relays` with a session of history and with something left to ask, by SQL, and those that the runner
+/// counts at its last step (`relays.history_begun`).
+async fn begun(db: &TempDb, role: &Role, relays: &[RelayId]) -> (BTreeSet<RelayId>, u32) {
+    let sql = "SELECT DISTINCT relay FROM sessions FINAL \
+               WHERE method IN ('req', 'neg') AND NOT JSONExtractBool(filter, 'revisit')";
+    let asked = db.clickhouse().query(sql).fetch_all::<u32>().await.unwrap();
+    let done = done_by_sql(db, relays).await;
+    let begun = asked.into_iter().map(RelayId).filter(|r| !done.contains(r));
+    let reading = crate::collect::stages::Reading::default();
+    let c = role.tally.collect(now_ms(), &reading);
+    (begun.collect(), c.relays.history_begun)
+}
+
 // stages::history_done_by_sql. Property: at each step of the plan the runner counts in `relays.history` the relays of
-// the history classes and in `relays.history_done` those with no second left to ask, and in `stages.hosts.holding` the
-// hosts whose pause holds a relay with work left. A (paged, `Hostile::RefuseOld`) is done once the windows above its
-// refused one are covered; B (NIP-77) with 2023-10 and 2023-11 `ok` is not done while a month down to its depth limit
-// has no closed session, and is done once every month has one; C (paged) answers each upgrade with HTTP 429 and
-// `Retry-After: 600`: its host pause holds its history, which has work left. Source of truth:
-// docs/spec/collect.md#history-asks (`history_done`: no window by the plan's function; the range goes down to `since`,
-// the depth limit and the refused tops; a relay with no closed history session is not done), docs/spec/flow.md#status
-// (`holding`); `sessions FINAL` and the depth limits read by the SQL of this file, with the rule worked by hand
-// (`done_by_sql`). The bodies of 2023-10 are stored before the start, so B's month of 2023-10 asks no body; the tap holds
-// every report of B from its first body of 2023-09 on, so B stays inside that month until the test releases it. B's
-// depth limit, 2023-07-01, keeps its walk within the new connections of one relay (`CONNECTIONS_PER_RELAY` of the host
-// table, on the wall clock without `plan_net`; down to 0 it would need 50). Hostile: A refuses every `REQ` below
-// 2023-11-01, C refuses every connection. Race: the plan steps on while B's reports wait in the tap. Restricted: C's host
-// pause, and B's depth limit as the spot checks write it.
+// the history classes, in `relays.history_done` those with no second left to ask and in `relays.history_begun` the
+// others that had a session, and in `stages.hosts.holding` the hosts whose pause holds a relay with work left. A
+// (paged, `Hostile::RefuseOld`) is done once the windows above its refused one are covered; B (NIP-77) with 2023-10 and
+// 2023-11 `ok` is not done while a month down to its depth limit has no closed session, and is done once every month
+// has one; C (paged) answers each upgrade with HTTP 429 and `Retry-After: 600`: its host pause holds its history, which
+// has work left. Source of truth: docs/spec/collect.md#history-asks (`history_done`: no window by the plan's function;
+// the range goes down to `since`, the depth limit and the refused tops; a relay with no closed history session is not
+// done), docs/spec/flow.md#status (`holding`); `sessions FINAL` and the depth limits read by the SQL of this file, with
+// the rule worked by hand (`done_by_sql`). The bodies of 2023-10 are stored before the start, so B's month of 2023-10
+// asks no body; the tap holds every report of B from its first body of 2023-09 on, so B stays inside that month until
+// the test releases it. B's depth limit, 2023-07-01, keeps its walk within the new connections of one relay
+// (`CONNECTIONS_PER_RELAY` of the host table, on the wall clock without `plan_net`; down to 0 it would need 50).
+// Hostile: A refuses every `REQ` below 2023-11-01, C refuses every connection. Race: the plan steps on while B's
+// reports wait in the tap. Restricted: C's host pause, and B's depth limit as the spot checks write it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_done_by_sql() {
     const SEP_15: u64 = OCT_15 - 30 * 86_400;
@@ -170,6 +183,9 @@ async fn history_done_by_sql() {
     let done = done_by_sql(&db, &[a, b, c]).await;
     assert_eq!(done, BTreeSet::from([a]), "{:?}", written(&db).await);
     assert_eq!(summary(&role), (3, 1, 1));
+    let (by_sql, counted) = begun(&db, &role, &[a, b, c]).await;
+    assert!(by_sql.contains(&b) && !by_sql.contains(&a), "{by_sql:?}");
+    assert_eq!(counted, u32::try_from(by_sql.len()).unwrap());
 
     role.release(b);
     role.until("every month of B has a closed session", || async {
@@ -184,6 +200,9 @@ async fn history_done_by_sql() {
         (3, 2, 1),
         "C's pause still holds its history"
     );
+    let (by_sql, counted) = begun(&db, &role, &[a, b, c]).await;
+    assert!(!by_sql.contains(&b), "{by_sql:?}");
+    assert_eq!(counted, u32::try_from(by_sql.len()).unwrap());
     role.stop().await;
 }
 
