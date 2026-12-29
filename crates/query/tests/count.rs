@@ -533,8 +533,10 @@ async fn days_and_what_arrived_since() {
 
 // Property: where the arrivals since the last insert day are no proof of the events that came, the number of `kind_day` is
 // never called the one of now: after an event that came again, one that both lanes counted beside it, an arrival that the
-// locator lacks, a prune, and a lane that came three days further, the record answers inside its part of the budget, and
-// else the table with its last day. Source of truth: docs/spec/api.md#counts, and a direct query over `events`.
+// locator lacks, and a lane that came three days further, the record answers inside its part of the budget, and else the
+// table with its last day. The arrivals of an import are not read. After a prune the table still counts the events that are
+// gone: the record answers, and over the budget nothing. Source of truth: docs/spec/api.md#counts, a direct query over
+// `events`, and `system.query_log` for the rows that a count reads.
 #[tokio::test]
 async fn days_that_are_not_of_now() {
     let db = day_and_since().await;
@@ -572,24 +574,49 @@ async fn days_that_are_not_of_now() {
     db.postgres().batch_execute(fewer).await.unwrap();
     is_of_now("the count is right again", true).await;
 
-    run(
-        &db,
-        "INSERT INTO prune_log VALUES (1, now64(3), 'months', '[202001]', ['events'], 'done', 3, 1, now64(3))",
-    )
-    .await;
-    is_of_now("a prune has removed events", false).await;
-    run(
-        &db,
-        "ALTER TABLE prune_log DELETE WHERE id = 1 SETTINGS mutations_sync = 2",
-    )
-    .await;
-    is_of_now("no prune", true).await;
+    // an import has an arrival for each event that it brought
+    let import = epoch(INS + 1) + 70;
+    let brought = format!(
+        "INSERT INTO by_arrival SELECT {import}, substring(SHA256(concat('i', toString(number))), 1, 8), 1, {NOV}, 'aaaa' \
+         FROM numbers(90000)"
+    );
+    run(&db, &brought).await;
+    common::acknowledge(&db, &[import]).await;
+    let reads = Reads::from_now(&db).await;
+    is_of_now("an import came", false).await;
+    let of_arrivals = |r: &Read| r.reads("by_arrival") && !r.sql.starts_with("EXPLAIN");
+    let read = reads.so_far(&db).await;
+    assert!(!read.iter().any(of_arrivals), "{read:?}");
+    let remove =
+        format!("ALTER TABLE by_arrival DELETE WHERE epoch = {import} SETTINGS mutations_sync = 2");
+    run(&db, &remove).await;
+    is_of_now("no import", true).await;
     seen(&db, Lane::Bulk, INS + 3, 0).await;
     is_of_now(
         "the row of a lane tells two days, and three have passed",
         false,
     )
     .await;
+
+    // a prune took 1,000 events: they are in the table still
+    for (table, id, n) in [("events", "id", 32), ("by_time", "id8", 8)] {
+        let gone = format!(
+            "ALTER TABLE {table} DELETE WHERE {id} IN \
+             (SELECT toFixedString(substring(SHA256(concat('a', toString(number))), 1, {n}), {n}) FROM numbers(1000)) \
+             SETTINGS mutations_sync = 2"
+        );
+        run(&db, &gone).await;
+    }
+    run(
+        &db,
+        "INSERT INTO prune_log VALUES (1, now64(3), 'months', '[202001]', ['events'], 'done', 3, 1, now64(3))",
+    )
+    .await;
+    let doc = q.count(&f, None, ANSWER).await.unwrap();
+    assert_eq!((doc.count, doc.plan.as_str()), (Some(4_200), "by_time"));
+    assert_eq!(q.count_days(&f, ANSWER).await.unwrap(), None);
+    let refused = q.count(&f, None, budget(3_000)).await.unwrap_err();
+    assert_eq!(refused.problem().kind, "/docs/problems#query-too-broad");
 }
 
 mod problem {

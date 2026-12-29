@@ -30,6 +30,8 @@ const PACE: u64 = 4_000_000;
 /// The most rows that the exact count of whole days of kinds reads where `kind_day` has the number of its last insert day
 /// alone (start value).
 const EXACT: u64 = 1_000_000;
+/// The rows of the granules of `by_arrival` at the ends of a range of epochs, of all parts (start value: 64 granules).
+const ENDS: u64 = 65_536;
 /// The fewest rows of a statement whose time says how fast the next ones read: a shorter one is mostly its way to the
 /// engine and back.
 const TIMED: u64 = HELD / 4;
@@ -384,11 +386,14 @@ impl Reads<'_> {
 
     /// The same from `kind_day`, for whole days of kinds and nothing else, with the events that arrived after its last
     /// insert day. Where these cannot be added it is the number of that day, and has its cut. `None` when the table cannot
-    /// say it.
+    /// say it, as after a prune: it still counts the events that are gone.
     async fn of_days(&self, f: &Filter, by: Option<GroupBy>) -> Result<Option<Counted>, ReadError> {
         let Some(whole) = Whole::of(f) else {
             return Ok(None);
         };
+        if self.q.has_pruned(self.remaining(f)?).await? {
+            return Ok(None);
+        }
         let mut groups = Groups::new(by);
         let column = match by {
             None => "toUInt64(0)",
@@ -427,8 +432,8 @@ impl Reads<'_> {
     }
 
     /// The events of `whole` that arrived after the insert day `day`, by group. `None` where the arrivals of that time are
-    /// no proof of it: an event that a prune removed is in the count of a day, and one that came again, as a richer body,
-    /// has a second arrival. Collect counts the new events of each day in the transaction of their epoch, and each has an
+    /// no proof of it: an event that came again, as a richer body, has a second arrival, and so has each one that an import
+    /// brought. Collect counts the new events of each day in the transaction of their epoch, and each has an
     /// arrival: with as many arrivals and as many ids as these, each arrival is one new event. The arrivals of every kind are compared, those of the kinds that this
     /// caller does not get too, and only the groups that it asks for are given.
     async fn arrived_after(
@@ -438,9 +443,6 @@ impl Reads<'_> {
         day: u16,
         groups: &Groups,
     ) -> Result<Option<Vec<(u64, u64)>>, ReadError> {
-        if self.q.has_pruned(self.remaining(f)?).await? {
-            return Ok(None);
-        }
         let look = self.q.look(Locator::ByArrival).await?;
         let seen = self.q.acknowledged().await?;
         let Some(new) = seen.new_after(day).filter(|new| *new <= HELD) else {
@@ -468,6 +470,15 @@ impl Reads<'_> {
             ..self.budget
         };
         let reads = Reads::new(self.q.whole(), Plan::KindDay, budget, None);
+        // more arrivals than new events: they prove nothing, and an import can bring any number of them
+        let most = new.saturating_add(ENDS);
+        if reads
+            .estimated(&sql, f)
+            .await?
+            .is_none_or(|rows| rows > most)
+        {
+            return Ok(None);
+        }
         let rows: Vec<(u64, bool, u64, u64, u64)> = match reads.fetch(&sql, f).await {
             Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
             rows => rows?,
