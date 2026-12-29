@@ -19,6 +19,9 @@ use super::{
     sockets_of_need,
 };
 
+/// From so much memory that goes to no service a note says so.
+const UNUSED: u64 = GB / 100;
+
 /// A warning: its key, its rule and its text.
 type Warning = (&'static str, &'static str, String);
 
@@ -59,15 +62,12 @@ pub(crate) fn connections_short(config: &Config, derived: &Derived) -> Option<Wa
     let need = derived::need(sockets, &derived.layout);
     if let Some(need) = need {
         memory(need);
-    } else {
-        // The file sets the part, so no `memory` makes it larger: a larger one, in a `memory` that holds it and the others.
-        let part = derived::whole_gb(derived::part_for(sockets));
-        let mut layout = derived.layout;
-        layout.parts[Part::Collect.at()] = Some(part);
-        memory(layout.least());
-        let part = part / GB;
+    } else if let Some((part, least)) = derived::by_hand(sockets, &derived.layout) {
+        // No `memory` makes the part as large: the file sets it, or it is above the most of collect.
+        memory(least);
         write.push(format!(
-            "collect = \"{part}GB\" in [resources.memory_parts]"
+            "collect = \"{}\" in [resources.memory_parts]",
+            size::text(part)
         ));
     }
     let write = write.join(" and ");
@@ -217,6 +217,14 @@ impl File {
         if !self.errors.is_empty() {
             return;
         }
+        let unused = derived.split.unused;
+        if unused >= UNUSED && self.reads(&["resources.memory"]) {
+            self.notes.push(format!(
+                "{} GB of memory go to no service: clickhouse is set by hand, and no other service takes more. Write \
+                 clickhouse = \"auto\" or a larger one in [resources.memory_parts], or a lower memory",
+                gb(unused)
+            ));
+        }
         if collects && self.reads(&["collect.default", "collect.kinds"]) {
             self.levels(config);
         }
@@ -303,9 +311,17 @@ impl File {
             return;
         }
         let mut writes = format!("connections <= {room}, \"auto\"");
-        // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes.
-        if let Some(gb) = derived::memory_for(n, &config.layout()) {
+        let layout = config.layout();
+        if let Some(gb) = derived::memory_for(n, &layout) {
             writes.push_str(&format!(", or memory >= \"{gb}GB\""));
+        } else if let Some((part, memory)) = derived::by_hand(n, &layout) {
+            writes.push_str(&format!(
+                ", or collect = \"{}\" in [resources.memory_parts]",
+                size::text(part)
+            ));
+            if memory > derived.memory {
+                writes.push_str(&format!(" with memory >= \"{}\"", size::text(memory)));
+            }
         }
         let reserve = u128::from(n) * u128::from(SOCKET);
         let message = format!(

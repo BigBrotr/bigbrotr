@@ -265,7 +265,7 @@ fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
 /// What a relay with history left waits for at the end of a step of the plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wait {
-    /// A session or a probe of it runs; the tick knows whether its request waits for the host.
+    /// A session or a probe of it runs; the tick knows whether its request waits for the host or for its cold rows.
     Asked,
     /// The refusal pause of its host.
     Host,
@@ -306,9 +306,12 @@ impl Progress {
     fn waits(&self, seen: &Seen) -> HistoryWaits {
         let mut waits = HistoryWaits::default();
         for (relay, wait) in &self.left {
-            let dial = seen.dial_waits.contains(relay);
-            let host = *wait == Wait::Host || seen.host_waits.contains_key(relay) && !dial;
+            let cold = *wait == Wait::Asked && seen.cold_full.contains(relay);
+            let dial = !cold && seen.dial_waits.contains(relay);
+            let of_host = !cold && !dial && seen.host_waits.contains_key(relay);
+            let host = *wait == Wait::Host || of_host;
             let n = match wait {
+                _ if cold => &mut waits.memory,
                 _ if host => &mut waits.host_pace,
                 _ if dial => &mut waits.hourly_connections,
                 Wait::Asked | Wait::Host => &mut waits.asked,
@@ -1075,7 +1078,7 @@ mod tests {
 
     // Property: each relay with history left counts once, by what the step of the plan found; a request that waits for the
     // host at the tick counts for the pace of the host, also of a relay that is asked, but one whose dial waits counts for
-    // the connections, and `host_pace_at_key` is those of
+    // the connections, one that is asked and has its most cold rows for the memory, and `host_pace_at_key` is those of
     // them whose host has all of the pace of the key: a pause is the word of the host. A relay with nothing left counts
     // nowhere. Source of truth: docs/spec/flow.md#history-limit, the relays written here.
     #[test]
@@ -1096,17 +1099,20 @@ mod tests {
             Wait::Credit,
             Wait::Fault(OwnFault::Proxy),
             Wait::Fault(OwnFault::Path),
+            Wait::Asked,
+            Wait::Relay,
         ];
         t.history(Progress {
-            relays: (1..=15).map(RelayId).collect(),
+            relays: (1..=17).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 15].map(host));
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 15, 17].map(host));
         reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
-        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
+        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11, 15].map(RelayId));
+        reading.seen.cold_full = BTreeSet::from([15, 16].map(RelayId));
         let c = t.collect(1, &reading);
         assert_eq!(
             c.history.waits,
@@ -1115,8 +1121,8 @@ mod tests {
                 host_pace: 3,
                 host_pace_at_key: 1,
                 hourly_connections: 2,
-                relay_wait: 1,
-                memory: 1,
+                relay_wait: 2,
+                memory: 2,
                 sockets: 2,
                 credit: 1,
                 own_fault: 3,
@@ -1124,7 +1130,7 @@ mod tests {
                 own_fault_path: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (15, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (17, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,

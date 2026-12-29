@@ -173,8 +173,8 @@ fn why_late(doc: &CollectDoc, c: &CollectStatus) -> (String, Next) {
             Next::Nothing,
         ),
         "permits" => (
-            "The memory for the events on their way is full. If it lasts: a higher memory under [resources] in \
-             bigbrotr.toml, once the file is applied.",
+            "The memory for the events on their way is full. If it lasts: a higher memory under [resources] or \
+             collect under [resources.memory_parts] in bigbrotr.toml, once the file is applied.",
             raise(),
         ),
         "admission" => (

@@ -323,7 +323,7 @@ pub struct HistoryWaits {
     pub hourly_connections: u32,
     /// Its last session or connection failed, and it is asked again later.
     pub relay_wait: u32,
-    /// The memory of history has no room for its session.
+    /// The memory of history has no room for its session, or for more of its cold rows.
     pub memory: u32,
     /// No connection of history is free for it.
     pub sockets: u32,

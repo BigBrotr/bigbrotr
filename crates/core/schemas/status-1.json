@@ -1214,7 +1214,7 @@
         },
         "memory": {
           "title": "Memory",
-          "description": "The memory of history has no room for its session.",
+          "description": "The memory of history has no room for its session, or for more of its cold rows.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0

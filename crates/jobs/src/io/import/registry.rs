@@ -173,6 +173,10 @@ impl Entered {
             None => Err("unlisted_url"),
         }
     }
+
+    pub(super) fn relays(&self) -> impl Iterator<Item = RelayId> {
+        self.ids.values().copied()
+    }
 }
 
 /// Writes the new addresses of `found`, `active` when `open` holds the URL as the folder writes it, else `dormant`, in

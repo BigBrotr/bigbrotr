@@ -20,9 +20,15 @@ pub(crate) const POOL_FLOOR: u64 = GB / 5;
 pub(crate) const HISTORY_FLOOR: u64 = 20;
 /// History sockets per MB/s of `bandwidth`.
 const HISTORY_PER_MBS: u64 = 80;
+/// The relays that collect takes memory for with `relays = "discovered"`: the file does not say how many the registry
+/// has, and one that grows gets its live sockets (start value; staging had 1,767 active ones on 28 December 2026).
+pub(crate) const DISCOVERED: u64 = 4_000;
+/// Relays count in such steps for the most of collect: one more in a list gives no engine another limit.
+const RELAYS_STEP: u64 = 1_000;
 const MB: u64 = 1_000_000;
-/// The most cold bytes of one relay in a lane (`Collect::cold_per_relay`).
+/// The most cold bytes of one relay in a lane (`Collect::cold_per_relay`), and its part of the pools.
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
+const COLD_PARTS: u64 = 128;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.
 const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
@@ -360,7 +366,8 @@ impl Part {
         }
     }
 
-    /// Its hundredths of the memory that no service needs: ClickHouse and collect turn it into speed.
+    /// Its hundredths of the memory that no service needs: ClickHouse and collect turn it into speed, collect up to
+    /// `Layout::most`.
     fn weight(self) -> u64 {
         match self {
             Part::ClickHouse => 69,
@@ -398,6 +405,8 @@ pub(crate) struct Layout {
     /// The census has a place database.
     pub(crate) places: bool,
     pub(crate) collects: bool,
+    /// The most that collect takes by itself (`most`).
+    pub(crate) most: u64,
     pub(crate) parts: Parts,
 }
 
@@ -409,6 +418,7 @@ impl Default for Layout {
             relay: true,
             places: false,
             collects: true,
+            most: most(DISCOVERED),
             parts: Parts::default(),
         }
     }
@@ -456,6 +466,28 @@ impl Layout {
         (part.weight() * 100).checked_div(all).unwrap_or(0)
     }
 
+    /// What collect can take beyond its need.
+    fn room(&self) -> u64 {
+        match self.weight(Part::Collect) {
+            0 => 0,
+            _ => self.most.saturating_sub(self.first(Part::Collect)),
+        }
+    }
+
+    /// The least memory beyond the needs of which `part` gets `more` bytes; `None` where it never does.
+    fn left_for(&self, part: Part, more: u128) -> Option<u128> {
+        let weight = u128::from(self.weight(part));
+        if weight == 0 {
+            return None;
+        }
+        let by_weight = (more * 100).div_ceil(weight);
+        let room = u128::from(self.room());
+        match part {
+            Part::Collect => (more <= room).then_some(by_weight),
+            _ => Some(by_weight.min(more + room)),
+        }
+    }
+
     /// The parts whose ranking is not in a number of the file.
     fn ranking_roles(&self) -> u64 {
         let auto = |p: &Part| p.ranks() && self.set(*p).is_none();
@@ -474,17 +506,13 @@ impl Layout {
     }
 
     /// The least `memory` that gives ClickHouse and collect these bytes; `None` where no memory does, because the file
-    /// sets the part below them.
+    /// sets the part below them, or they are above the most of collect.
     pub(crate) fn holding(&self, clickhouse: u64, collect: u64) -> Option<u64> {
         let mut left = 0_u128;
         for (part, bytes) in [(Part::ClickHouse, clickhouse), (Part::Collect, collect)] {
             let more = u128::from(bytes.saturating_sub(self.first(part)));
-            if more == 0 {
-                continue;
-            }
-            match u128::from(self.weight(part)) {
-                0 => return None,
-                weight => left = left.max((more * 100).div_ceil(weight)),
+            if more > 0 {
+                left = left.max(self.left_for(part, more)?);
             }
         }
         let first: u128 = Part::ALL.map(|p| u128::from(self.first(p))).iter().sum();
@@ -512,11 +540,15 @@ pub(crate) struct Split {
     pub(crate) serve: u64,
     pub(crate) census: u64,
     pub(crate) maintain: u64,
+    /// What goes to no service: the file sets the part of ClickHouse, and collect has its most or a part by hand too. Else
+    /// at most the byte that rounding down the two parts leaves.
+    pub(crate) unused: u64,
 }
 
 impl Split {
-    /// Each service gets what it needs, or what the file gives it; the rest goes to ClickHouse and collect. A `memory`
-    /// below `Layout::least` gives parts whose sum is above it, which the check of the file refuses.
+    /// Each service gets what it needs, or what the file gives it; the rest goes to ClickHouse and collect, and to
+    /// ClickHouse alone once collect has its most. A `memory` below `Layout::least` gives parts whose sum is above it,
+    /// which the check of the file refuses.
     pub(crate) fn of(memory: u64, layout: &Layout) -> Split {
         let tor = if layout.tor { TOR } else { 0 };
         let bound = if layout.rank { memory / RANK_PART } else { 0 };
@@ -539,17 +571,24 @@ impl Split {
             .iter()
             .fold(tor, |a, b| a.saturating_add(*b));
         let left = memory.saturating_sub(taken);
-        let of = |part: Part| first(part) + mul_div(left, layout.weight(part), 100);
+        let room = layout.room();
+        let to_collect = mul_div(left, layout.weight(Part::Collect), 100).min(room);
+        let to_clickhouse = match layout.weight(Part::ClickHouse) {
+            0 => 0,
+            _ if to_collect == room => left - to_collect,
+            weight => mul_div(left, weight, 100),
+        };
         Split {
             tor,
             rank,
             graph,
-            clickhouse: of(Part::ClickHouse),
-            collect: of(Part::Collect),
-            postgres: of(Part::Postgres),
-            serve: of(Part::Serve),
-            census: of(Part::Census),
-            maintain: of(Part::Maintain),
+            clickhouse: first(Part::ClickHouse) + to_clickhouse,
+            collect: first(Part::Collect) + to_collect,
+            postgres: first(Part::Postgres),
+            serve: first(Part::Serve),
+            census: first(Part::Census),
+            maintain: first(Part::Maintain),
+            unused: left - to_collect - to_clickhouse,
         }
     }
 
@@ -686,8 +725,27 @@ pub(crate) fn room(share: u64) -> u64 {
     share.saturating_sub(FIXED_PARTS) / SOCKET
 }
 
+/// The most memory that collect turns into something with `relays` (docs/spec/config.md#collect-most): its fixed parts, for
+/// each relay a live and a history socket, and the pools up to where a relay has its most cold bytes. No key but `relays`
+/// moves it, so a new `bandwidth` or `connections` changes the part of no service.
+pub(crate) fn most(relays: u64) -> u64 {
+    let steps = relays.div_ceil(RELAYS_STEP).max(1);
+    let sockets = steps.saturating_mul(RELAYS_STEP * 2 * SOCKET);
+    (MESSAGE_POOL + WORKING_MEMORY + COLD_PARTS * COLD_PER_RELAY).saturating_add(sockets)
+}
+
+/// The part of collect by hand that holds `sockets`, for where no `memory` does by itself, and the `memory` for it, in
+/// whole GB; `None` when they are above `u64::MAX` bytes.
+pub(crate) fn by_hand(sockets: u64, layout: &Layout) -> Option<(u64, u64)> {
+    let gb = |bytes: u64| bytes.div_ceil(GB).checked_mul(GB);
+    let part = gb(sockets.checked_mul(SOCKET)?.checked_add(FIXED_PARTS)?)?;
+    let mut layout = *layout;
+    layout.parts[Part::Collect.at()] = Some(part);
+    Some((part, gb(layout.holding(0, 0)?)?))
+}
+
 /// The memory whose collect part holds `sockets` beside the fixed parts (docs/spec/config.md#shares, "computed need");
-/// `None` where no `memory` does: the file sets the part of collect below it.
+/// `None` where no `memory` does: the file sets the part of collect below it, or it is above the most of collect.
 pub(crate) fn need(sockets: u64, layout: &Layout) -> Option<u64> {
     layout.holding(0, part_for(sockets))
 }
@@ -721,8 +779,12 @@ pub(crate) fn best_list(
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let sockets = sockets_of_need(Demand::of(len(n)), bandwidth);
-        let of_index = index_need(seeds.rate(n), text_per_event, layout);
-        let need = need(sockets, layout)?.max(of_index);
+        let layout = Layout {
+            most: most(len(n)),
+            ..*layout
+        };
+        let of_index = index_need(seeds.rate(n), text_per_event, &layout);
+        let need = need(sockets, &layout)?.max(of_index);
         (need <= memory).then_some((n, need))
     })
 }
@@ -755,13 +817,14 @@ mod tests {
                 Some(GB),
             ],
         ];
-        (0..32_u8).flat_map(move |bits| {
+        (0..64_u8).flat_map(move |bits| {
             parts.map(|parts| Layout {
                 tor: bits & 1 > 0,
                 rank: bits & 2 > 0,
                 collects: bits & 4 > 0,
                 relay: bits & 8 > 0,
                 places: bits & 16 > 0,
+                most: most(if bits & 32 > 0 { DISCOVERED } else { 20 }),
                 parts,
             })
         })
@@ -814,14 +877,14 @@ mod tests {
     }
 
     // Property (#2774): from the least memory of a layout up, each service that runs has what it needs, a part that the
-    // file sets is kept to the byte, a service that does not run has none, and together the parts are at most the memory;
-    // they are all of it where ClickHouse or collect takes the rest. Below the least memory they are more than it, which
-    // the check of the file refuses. Source of truth: the rules of docs/spec/config.md#shares.
+    // file sets is kept to the byte, a service that does not run has none, collect has no more than its most, and
+    // together the parts are all of the memory but a byte, except where the file sets that of ClickHouse. Below the least memory they
+    // are more than it, which the check of the file refuses. Source of truth: the rules of docs/spec/config.md#shares.
     #[test]
     fn each_service_gets_what_it_needs() {
         for layout in layouts() {
             let least = layout.least();
-            for memory in [least, least + 1, whole_gb(least), 16 * GB, 64 * GB] {
+            for memory in [least, least + 1, whole_gb(least), 16 * GB, 512 * GB] {
                 let split = Split::of(memory, &layout);
                 for part in Part::ALL {
                     let (bytes, case) = (split.part(part), format!("{part:?} {memory} {layout:?}"));
@@ -833,16 +896,16 @@ mod tests {
                         None if part.ranks() => {
                             assert_eq!(bytes, layout.need(part) + split.rank, "{case}");
                         }
-                        None => assert!(bytes >= layout.need(part), "{case}"),
+                        None => {
+                            assert!(bytes >= layout.need(part), "{case}");
+                            assert!(part != Part::Collect || bytes <= layout.most, "{case}");
+                        }
                     }
                 }
                 let all = split.tor + Part::ALL.map(|p| split.part(p)).iter().sum::<u64>();
-                assert!(all <= memory, "{all} of {memory}: {layout:?}");
-                let rest = [Part::ClickHouse, Part::Collect].map(|p| layout.weight(p));
-                assert!(
-                    rest == [0, 0] || memory - all < 4,
-                    "{all} of {memory}: {layout:?}"
-                );
+                assert_eq!(all + split.unused, memory, "{layout:?}");
+                let by_hand = layout.set(Part::ClickHouse).is_some();
+                assert!(by_hand || split.unused <= 1, "{memory}: {layout:?}");
             }
             let below = Split::of(least - 10, &layout);
             let all = below.tor + Part::ALL.map(|p| below.part(p)).iter().sum::<u64>();
@@ -969,22 +1032,67 @@ mod tests {
     }
 
     // Property (#2774): the memory of a computed need gives collect the sockets that it was computed for, and 1 MB less
-    // does not; where the file sets the part of collect below them, no memory does. Source of truth: `room`, which
-    // holds the sockets.
+    // does not; where the file sets the part of collect below them, or they are above its most, no memory does. Source of
+    // truth: `room`, which holds the sockets.
     #[test]
     fn need_holds_the_sockets() {
         for layout in layouts().filter(|l| l.collects) {
             for sockets in [2, 200, 1_400, 2_214] {
                 let room = |memory: u64| room(Split::of(memory, &layout).collect);
                 let Some(memory) = need(sockets, &layout) else {
-                    let set = layout.set(Part::Collect).unwrap();
-                    assert!(room(1_000 * GB) < sockets && set < sockets * SOCKET + FIXED_PARTS);
+                    let end = layout.set(Part::Collect).unwrap_or(layout.most);
+                    assert!(room(1_000 * GB) < sockets && end < sockets * SOCKET + FIXED_PARTS);
                     continue;
                 };
                 assert!(room(memory) >= sockets, "{sockets} {layout:?}");
                 assert!(
                     memory == layout.least() || room(memory - MB) < sockets,
                     "{sockets} {layout:?}"
+                );
+            }
+        }
+    }
+
+    // Property: at its most collect has pools that give a relay the most cold bytes that it ever gets, also with every
+    // socket of its relays open, and one GB less of pools gives fewer; a relay more in a list moves the most only at a
+    // whole thousand. Source of truth: `CollectShare::split`, which cuts the pools, and docs/spec/config.md#collect-most.
+    #[test]
+    fn the_most_is_where_the_pools_end() {
+        for relays in [1, 100, 1_000, 2_000, DISCOVERED] {
+            let cold = |bytes: u64| {
+                let share = CollectShare {
+                    bytes,
+                    bandwidth: None,
+                    connections: Connections::Auto,
+                };
+                share.split(Demand::of(relays)).cold_per_relay
+            };
+            assert_eq!(cold(most(relays)), COLD_PER_RELAY, "{relays}");
+            let of_no_relay = relays.div_ceil(1_000) * 1_000 - relays;
+            let all_open = most(relays) - of_no_relay * 2 * SOCKET;
+            assert_eq!(cold(all_open), COLD_PER_RELAY, "{relays}");
+            assert!(cold(all_open - GB) < COLD_PER_RELAY, "{relays}");
+        }
+        assert_eq!(most(1), most(1_000));
+        assert_eq!(most(1_001) - most(1_000), 1_000 * 2 * SOCKET);
+        assert_eq!(most(1_001), most(2_000));
+    }
+
+    // Property: the memory of the text index gives ClickHouse its part, and 1 MB less does not, on both sides of the most
+    // of collect. Source of truth: `Split::of`.
+    #[test]
+    fn a_part_of_clickhouse_has_its_memory() {
+        for layout in layouts() {
+            for part in [2 * GB, 5 * GB, 13 * GB, 40 * GB] {
+                let of = |memory: u64| Split::of(memory, &layout).clickhouse;
+                let Some(memory) = layout.holding(part, 0) else {
+                    assert!(layout.set(Part::ClickHouse).unwrap() < part);
+                    continue;
+                };
+                assert!(of(memory) >= part, "{part} {layout:?}");
+                assert!(
+                    memory == layout.least() || of(memory - MB) < part,
+                    "{part} {layout:?}"
                 );
             }
         }
