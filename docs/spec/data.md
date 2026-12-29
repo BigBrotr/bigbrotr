@@ -183,9 +183,21 @@ The column `search_text` (v0.9) is the content of the kinds of the search, and e
 | **256, 16 KiB** | 176,036 | 72 MB | 185 MB | 0.85 s | 48 MB | 45.1 s | 1,305 MB |
 | 128, 64 KiB | 100,868 | 124 MB | 245 MB | 0.77 s | 48 MB | 66.9 s | 1,308 MB |
 
-With 128 an insert takes twice the CPU of 1,024 for little less to read. What reads all pays little (CPU of 2.6 M events, 1,024 against 256 with 16 KiB): the bodies for the day job 1.66 and 1.71 s, the keys of all 68 and 86 ms, a month with `FINAL` 46 and 41 ms; an insert of 20,000 events 337 and 497 ms. The key in memory takes 38 bytes a granule (measured), so 25 MB at 167 M events, and 6 MB with 1,024 (estimate). A `bloom_filter` on `id` saves 4% of the rows with 6 parts a month and nothing with one, so there is none.
+With 128 an insert takes twice the CPU of 1,024 for little less to read. 256 has a price, measured on one month of 4.1 M events (1,024 rows with 64 KiB against 256 with 16 KiB, medians of the CPU):
 
-**The index of the times.** `created_at_mm` keeps the least and the greatest `created_at` of each granule. The key alone picks a granule for each author in each part, so a read of new events costs what is stored. The times leave the granules of the older parts out, but for those with an event that is dated in the future. Such a read is that of the live tail ([api.md#archive-relay](api.md#archive-relay)), that of the new events of a walk by arrival ([api.md#arrival](api.md#arrival)), and the chain's own read of the keys of the live copies. All rows of an id have one `created_at`, for it is in the key and in the id: a condition on it takes all of them or none, so the row that wins stays the same. It is no condition on `ins`, which counts days and can differ between two rows of an id before a merge. Measured (ClickHouse 26.8.73, 30 M rows in 10 parts, granules of 1,024 rows, 232 new events): 23 granules in place of 1,979, and 0.05 s in place of 5.8 s on a busy disk. It is in the file that `ins_mm` has already, so a part has no file more: the two take 42 bytes for 1,000 rows (measured, 2.6 M rows); an insert of 232 rows took 264 ms with it and 267 ms without (medians of 40 in turn).
+| What | 1,024 | 256 | More |
+|---|---|---|---|
+| Disk | 800.6 MiB | 830.7 MiB | 3.8% |
+| An insert of 20,000 events | 185 ms | 276 ms | 49% |
+| An insert of 2 M events in one statement | 15.5 s | 27.4 s | 76% |
+| The merge into one part (one run) | 14.6 s | 17.5 s | 20% |
+| Reads of all: the bodies for the day job, an export | 1,035 and 1,818 ms | 1,186 and 2,007 ms | 15% and 10% |
+| Reads of all: the keys, a month with `FINAL` | 190 and 31 ms | 235 and 48 ms | 24% and 55% |
+| The newest page of one relay, 20 requests at once | 5.0 to 5.6 s | 5.9 to 6.6 s | 18% |
+
+An insert costs about 8 µs of CPU more for each event, and in the newest page of a relay the bodies are neighbours, so the finer granule saves nothing there. The key in memory takes about 40 bytes a granule: 25 MB at 167 M events, 0.16 GB at 1 billion and 1.6 GB at 10 billion (estimate); it is read at the first use of a part and stays. A `bloom_filter` on `id` saves 4% of the rows with 6 parts a month and nothing with one, so there is none.
+
+**The index of the times.** `created_at_mm` keeps the least and the greatest `created_at` of each granule. The key alone picks a granule for each author in each part, so a read of new events costs what is stored. The times leave the granules of the older parts out, but for those with an event that is dated in the future. Such a read is that of the live tail ([api.md#archive-relay](api.md#archive-relay)), that of the new events of a walk by arrival ([api.md#arrival](api.md#arrival)), and the chain's own read of the keys of the live copies. All rows of an id have one `created_at`, for it is in the key and in the id: a condition on it takes all of them or none, so the row that wins stays the same. It is no condition on `ins`, which counts days and can differ between two rows of an id before a merge. Measured (ClickHouse 26.8.73, 30 M rows in 10 parts, granules of 1,024 rows, 232 new events): 23 granules in place of 1,979, and 0.05 s in place of 5.8 s on a busy disk. It is in the file that `ins_mm` has already, so a part has no file more: `created_at_mm` takes 35 bytes for 1,000 rows (8.5 with granules of 1,024, measured); an insert of 232 rows took 264 ms with it and 267 ms without (medians of 40 in turn).
 
 **Partition.** The month of `created_at` only ([#partitions](#partitions)). No kind list is part of any key or partition expression.
 
