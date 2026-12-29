@@ -12,9 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, DeclaredRelay, DeclaredRelayFields,
-    FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile,
-    Sought, Stored, share,
+    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, CHECKED_EVENTS, DeclaredRelay,
+    DeclaredRelayFields, FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents,
+    OutboxReason, Profile, Sought, Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -170,6 +170,21 @@ impl Query {
     }
 }
 
+/// The `created_at`, the kind and the first eight bytes of the id of an event, in hex.
+type Oldest = (u64, u16, String);
+
+/// The events of one kind of the author, as the daily job counted them.
+#[derive(Debug, Row, Deserialize)]
+struct KindRow {
+    kind: u16,
+    events: u64,
+    /// The first and the last `created_at`.
+    first: u64,
+    last: u64,
+    /// A key that has other kinds is counted without its events of the one-time kinds (docs/spec/README.md#vocabulary).
+    is_of_others: bool,
+}
+
 impl<'a> Author<'a> {
     fn of(q: &'a Query, pubkey: &PubKey, rest: Rest) -> Author<'a> {
         let hex = hex::encode(pubkey.0);
@@ -194,7 +209,16 @@ impl<'a> Author<'a> {
         let off = self.q.unrecorded_days(self.rest).await?;
         let mut missing = Vec::new();
 
-        let kinds = self.kinds(one_time_key, &stored).await?;
+        let by_kind = self.kinds(one_time_key).await?;
+        let kinds = by_kind.iter().filter(|k| !k.is_of_others).map(|k| {
+            let of = KindEvents {
+                kind: k.kind,
+                events: k.events,
+                level: stored.get(&k.kind).copied().flatten(),
+            };
+            (of, k.first, k.last)
+        });
+        let kinds: Vec<(KindEvents, u64, u64)> = kinds.collect();
         let events = kinds.iter().map(|(k, first, last)| AuthorEvents {
             total: k.events,
             first_created_at: *first,
@@ -230,13 +254,20 @@ impl<'a> Author<'a> {
             }
         };
         let follows = with_tags("follows", FOLLOWS).map(|w| w.follows);
+        let mut checked_from = None;
         let relay_list = match with_tags("relay_list", RELAY_LIST) {
             Some(list) => {
-                let checked = match day {
-                    Some(day) => self.outbox(day, &off).await?,
-                    None => Vec::new(),
+                let (checked, why) = match day {
+                    Some(day) => match self.outbox(day, &off, &by_kind).await? {
+                        Some((checked, from)) => {
+                            checked_from = from;
+                            (checked, OutboxReason::NotYet)
+                        }
+                        None => (Vec::new(), OutboxReason::OverBudget),
+                    },
+                    None => (Vec::new(), OutboxReason::NotYet),
                 };
-                Some(declared_relays(list.relays, checked)?)
+                Some(declared_relays(list.relays, checked, why)?)
             }
             None => None,
         };
@@ -269,6 +300,7 @@ impl<'a> Author<'a> {
             restricted_kinds: self.q.left_out(&[]),
             one_time_key,
             last: "90d".to_owned(),
+            checked_from,
             relay_list,
             found_on,
             relays_per_event: None,
@@ -363,32 +395,16 @@ impl<'a> Author<'a> {
         Ok(stored)
     }
 
-    /// The events per kind, the most first, with the first and the last `created_at` of each, and the level of its newest
-    /// event from `stored`. A key that has other kinds is counted without its events of those kinds
-    /// (docs/spec/README.md#vocabulary).
-    async fn kinds(
-        &self,
-        one_time_key: bool,
-        stored: &StoredKinds,
-    ) -> Result<Vec<(KindEvents, u64, u64)>, LookupError> {
+    /// The events per kind, the most first.
+    async fn kinds(&self, one_time_key: bool) -> Result<Vec<KindRow>, LookupError> {
         let sql = format!(
-            "SELECT kind, sum(n) AS events, min(first_ca), max(last_ca) FROM bigbrotr.author_kind \
-             WHERE pubkey = {} AND (kind NOT IN bigbrotr.one_time_kinds OR {one_time_key}) \
+            "SELECT kind, sum(n) AS events, min(first_ca) AS first, max(last_ca) AS last, \
+                    toBool(kind IN bigbrotr.one_time_kinds AND NOT {one_time_key}) AS is_of_others \
+             FROM bigbrotr.author_kind WHERE pubkey = {} \
              GROUP BY kind HAVING events > 0 ORDER BY events DESC, kind",
             self.key
         );
-        let rows: Vec<(u16, u64, u64, u64)> =
-            self.q.read(&sql, "kinds of the author", self.rest).await?;
-        let rows = rows.into_iter().map(|(kind, events, first, last)| {
-            let level = stored.get(&kind).copied().flatten();
-            let of = KindEvents {
-                kind,
-                events,
-                level,
-            };
-            (of, first, last)
-        });
-        Ok(rows.collect())
+        self.q.read(&sql, "kinds of the author", self.rest).await
     }
 
     /// The current version of each of `kinds`, replaceable ones, by the rule of docs/spec/data.md#current-state, with the
@@ -463,15 +479,95 @@ impl<'a> Author<'a> {
         Ok(found)
     }
 
-    /// The relays of the current list, each with its outbox check at the end of the insert day `day`; `off`: the days
-    /// without provenance.
-    async fn outbox(&self, day: u16, off: &[Days]) -> Result<Vec<DeclaredRelay>, LookupError> {
+    /// The relays of the current list, each with its outbox check at the end of the insert day `day`, and the `created_at`
+    /// of the oldest event of the check when it leaves out older ones of the 90 days; `off`: the days without provenance.
+    /// `None` when the check does not fit half of the time that is left, or another limit: the document stands without it.
+    async fn outbox(
+        &self,
+        day: u16,
+        off: &[Days],
+        kinds: &[KindRow],
+    ) -> Result<Option<(Vec<DeclaredRelay>, Option<u64>)>, LookupError> {
+        let check = async {
+            let oldest = self.oldest_checked(day, kinds).await?;
+            let checked = self.checked(day, off, oldest.as_ref()).await?;
+            Ok((checked, oldest.map(|(created_at, ..)| created_at)))
+        };
+        match self.rest.half().within(check).await {
+            Err(e) if e.limit().is_some() => Ok(None),
+            check => check.map(Some),
+        }
+    }
+
+    /// The oldest of the newest `CHECKED_EVENTS` events that the check of the insert day `day` counts, or `None` when there
+    /// are no more: of `events`, with those that arrived up to `day`, for `by_author` has the later ones too, and until
+    /// its rebuild those of a prune. `kinds`: the events of the author by kind (`author_kind`), which end most authors
+    /// here. A kind with more than the bound is read in the order of the key, and its limit ends that read, with room for a
+    /// second row of each event until a merge; with more of them the check takes every event. The other kinds are read
+    /// together. The restricted kinds are no part of it, so what a reader without a token gets says nothing of them.
+    async fn oldest_checked(
+        &self,
+        day: u16,
+        kinds: &[KindRow],
+    ) -> Result<Option<Oldest>, LookupError> {
+        let bound = u64::from(CHECKED_EVENTS);
+        let to = (u64::from(day) + 1) * 86_400;
+        let from = to.saturating_sub(90 * 86_400);
+        let counts = |k: &&KindRow| {
+            k.last >= from && k.kind != VANISH && !RESTRICTED.iter().any(|r| r.0 == k.kind)
+        };
+        let kinds = kinds.iter().filter(counts);
+        let (many, few): (Vec<&KindRow>, Vec<_>) = kinds.partition(|k| k.events > bound);
+        if many.is_empty() && few.iter().map(|k| k.events).sum::<u64>() <= bound {
+            return Ok(None);
+        }
+        let mut parts: Vec<String> = many.iter().map(|k| format!("= {}", k.kind)).collect();
+        if !few.is_empty() {
+            let few: Vec<String> = few.iter().map(|k| k.kind.to_string()).collect();
+            parts.push(format!("IN ({})", few.join(", ")));
+        }
+        // the order of the whole in each part, or a second with more events than its limit would lose the wrong ones
+        const ORDER: &str = "ORDER BY created_at DESC, kind DESC, id DESC";
+        let parts: Vec<String> = parts
+            .iter()
+            .map(|of| {
+                format!(
+                    "(SELECT created_at, kind, id FROM bigbrotr.events \
+                      WHERE kind {of} AND pubkey = {} AND created_at >= {from} AND created_at < {to} \
+                        AND ins <= {day} {ORDER} LIMIT {})",
+                    self.key,
+                    2 * (bound + 1)
+                )
+            })
+            .collect();
+        let sql = format!(
+            "SELECT created_at, kind, lower(hex(substring(id, 1, 8))) AS id8 FROM ({}) \
+             {ORDER} LIMIT 1 BY created_at, kind, id LIMIT 2 OFFSET {}",
+            parts.join(" UNION ALL "),
+            bound - 1
+        );
+        let rows: Vec<Oldest> = self
+            .q
+            .read(&sql, "newest events of the author", self.rest)
+            .await?;
+        Ok((rows.len() > 1).then(|| rows.into_iter().next()).flatten())
+    }
+
+    async fn checked(
+        &self,
+        day: u16,
+        off: &[Days],
+        oldest: Option<&Oldest>,
+    ) -> Result<Vec<DeclaredRelay>, LookupError> {
+        let (from, kind, id) = oldest.map_or((0, 0, ""), |(from, kind, id)| (*from, *kind, id));
         let off_to = off.last().map_or(0, |(_, last)| *last);
         let restricted: Vec<String> = RESTRICTED.iter().map(|k| k.0.to_string()).collect();
         let sql = include_str!("../sql/outbox.sql")
             .replace("{P}", &self.key)
             .replace("{T}", &day.to_string())
             .replace("{OFF_TO}", &off_to.to_string())
+            .replace("{FROM}", &from.to_string())
+            .replace("{OLDEST}", &format!("({from}, {kind}, unhex('{id}'))"))
             .replace("{RESTRICTED}", &format!("({})", restricted.join(", ")));
         let rows: Vec<Checked> = self
             .q
@@ -654,10 +750,12 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
 }
 
 /// The relays of the current list, `(url, marker)` of each `r` tag, by URL, with the outbox check that the last closed
-/// day has of each: `checked` is of the list of that day, which can be an older one.
+/// day has of each: `checked` is of the list of that day, which can be an older one. `why`: the reason of a write relay
+/// that it lacks.
 fn declared_relays(
     list: Vec<(String, String)>,
     checked: Vec<DeclaredRelay>,
+    why: OutboxReason,
 ) -> Result<Vec<DeclaredRelay>, LookupError> {
     // as `write_relay_span` has them (docs/spec/statistics.md#write-relay-span)
     let relays: BTreeSet<(String, &str)> = list
@@ -681,7 +779,7 @@ fn declared_relays(
         }
         let reason = match marker {
             Marker::Read => OutboxReason::NotDeclaredForWrites,
-            _ => OutboxReason::NotYet,
+            _ => why,
         };
         item(DeclaredRelayFields {
             relay,
