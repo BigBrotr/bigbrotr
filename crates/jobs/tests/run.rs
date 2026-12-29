@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, SystemTime};
 
@@ -672,7 +672,8 @@ async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
-// Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` of two parts, and an
+// Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` that two inserts filled and
+// that `settle` made one part, and an
 // attach from an empty one changes nothing; `replace_partition` leaves no row of the old month, drops the month with no
 // new row and leaves the other months; `exchange` puts the new table in place and drops the old one; a `<table>_next`
 // left with other columns than the table, or with rows, is dropped and made again, and the attach succeeds. Source of
@@ -697,12 +698,16 @@ async fn place_is_one_statement() {
     exec(&db, "INSERT INTO day_next VALUES (202601, 'a', 2, 2)").await;
     exec(&db, "INSERT INTO day_next VALUES (202602, 'b', 3, 2)").await;
     assert_eq!(parts(&db, "day_next").await, 2);
+    exec(&db, "SYSTEM START MERGES day_next").await;
+    let next = place::settle(store, next).await.unwrap();
+    assert_eq!(parts(&db, "day_next").await, 1);
     place::attach(store, next, 0).await.unwrap();
     let day = cells(&[(202_601, "a", 1), (202_601, "a", 2), (202_602, "b", 3)]);
     assert_eq!(months(&db, "day").await, day);
     // The next step begins with no row of the last one, and has none to attach.
     let next = place::next(store, "day").await.unwrap();
     assert_eq!(months(&db, "day_next").await, []);
+    let next = place::settle(store, next).await.unwrap();
     place::attach(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, day);
     let attach = "ATTACH PARTITION ALL FROM day_next";
@@ -721,6 +726,7 @@ async fn place_is_one_statement() {
     let next = place::next(store, "monthly").await.unwrap();
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'a', 5)").await;
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'b', 6)").await;
+    let next = place::settle(store, next).await.unwrap();
     place::replace_partition(store, next, 202_602, 0)
         .await
         .unwrap();
@@ -732,6 +738,7 @@ async fn place_is_one_statement() {
     // A run with no row for the month: the month goes, and once more with nothing left to drop.
     for _ in 0..2 {
         let next = place::next(store, "monthly").await.unwrap();
+        let next = place::settle(store, next).await.unwrap();
         place::replace_partition(store, next, 202_602, 0)
             .await
             .unwrap();
@@ -749,6 +756,7 @@ async fn place_is_one_statement() {
     // A whole table.
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202603, 'c', 9, 3)").await;
+    let next = place::settle(store, next).await.unwrap();
     place::exchange(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
     let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'day_next'";
@@ -758,6 +766,68 @@ async fn place_is_one_statement() {
         changes(&db, "EXCHANGE TABLES day_next ", 1).await,
         ["AND day"]
     );
+}
+
+/// The settings of `table`, in no order: a change of one can write them in another one.
+async fn settings(db: &TempDb, table: &str) -> BTreeSet<String> {
+    let sql =
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = ?";
+    let query = db.clickhouse().query(sql).bind(table);
+    let engine: String = query.fetch_one().await.unwrap();
+    let (_, settings) = engine.split_once(" SETTINGS ").unwrap();
+    settings.split(", ").map(str::to_owned).collect()
+}
+
+// Property: no insert into a `<table>_next`, nor into the `<table>_slice` that is made as it, syncs a file; `settle` then
+// syncs every file of the one part that it leaves, and its directory, also when an earlier merge left one part. In place
+// the table has the settings that it had, so the next insert into it is synced. Source of truth: the counters
+// `FileSync` and `DirectorySync` of each statement in `system.query_log`, `system.parts` (the files of the part), and the
+// settings of the table before the step.
+#[tokio::test]
+async fn the_rows_of_a_step_are_synced_once() {
+    let db = TempDb::new().await;
+    let store = db.store();
+    exec(
+        &db,
+        "CREATE TABLE day (k UInt32, n UInt64) ENGINE = SummingMergeTree ORDER BY k \
+         SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived'",
+    )
+    .await;
+    let before = settings(&db, "day").await;
+    let next = place::next(store, "day").await.unwrap();
+    exec(&db, "CREATE TABLE day_slice AS day_next").await;
+    for table in ["day_next", "day_slice"] {
+        for k in 0..3 {
+            exec(&db, &format!("INSERT INTO {table} VALUES ({k}, 1), (7, 1)")).await;
+        }
+    }
+    exec(&db, "OPTIMIZE TABLE day_next FINAL").await;
+    let next = place::settle(store, next).await.unwrap();
+    let files = "SELECT sum(files), count() FROM system.parts \
+                 WHERE database = currentDatabase() AND table = 'day_next' AND active";
+    let (files, parts): (u64, u64) = db.clickhouse().query(files).fetch_one().await.unwrap();
+    assert_eq!(parts, 1);
+    place::exchange(store, next, 0).await.unwrap();
+    assert_eq!(settings(&db, "day").await, before);
+    exec(&db, "INSERT INTO day VALUES (9, 1)").await;
+
+    let syncs: Vec<(String, u64, u64)> = db
+        .query_log(
+            "SELECT query, ProfileEvents['FileSync'], ProfileEvents['DirectorySync'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND query_kind IN ('Insert', 'Optimize') \
+             ORDER BY event_time_microseconds",
+            9,
+        )
+        .await;
+    let [fill @ .., first, settle, after] = &syncs[..] else {
+        panic!("{syncs:?}");
+    };
+    assert_eq!(fill.len(), 6, "{syncs:?}");
+    for (query, files, directories) in fill.iter().chain([first]) {
+        assert_eq!((*files, *directories), (0, 0), "{query}");
+    }
+    assert!(settle.1 >= files && settle.2 > 0, "{settle:?} of {files}");
+    assert!(after.1 > 0 && after.2 > 0, "{after:?}");
 }
 
 // Property (restricted): a user that may read and insert but not create, drop or alter cannot begin a step nor put one
@@ -783,6 +853,7 @@ async fn a_refused_step_changes_nothing() {
     for way in 0..3 {
         let next = place::next(store, "day").await.unwrap();
         exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
+        let next = place::settle(store, next).await.unwrap();
         let refused = match way {
             0 => place::attach(&limited, next, 0).await,
             1 => place::replace_partition(&limited, next, 202_601, 0).await,
@@ -793,6 +864,7 @@ async fn a_refused_step_changes_nothing() {
     }
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
+    let next = place::settle(store, next).await.unwrap();
     place::attach(store, next, 0).await.unwrap();
     assert_eq!(
         months(&db, "day").await,
@@ -830,11 +902,14 @@ async fn place_passes_the_drop_limits() {
         let plain = plain.query("DROP TABLE monthly_next").execute().await;
         let next = place::next(&store, "monthly").await?;
         exec(&db, "INSERT INTO monthly_next VALUES (202601, 'b', 2)").await;
+        let next = place::settle(&store, next).await?;
         place::replace_partition(&store, next, 202_601, 0).await?;
         let next = place::next(&store, "monthly").await?;
+        let next = place::settle(&store, next).await?;
         place::replace_partition(&store, next, 202_602, 0).await?;
         let replaced = months(&db, "monthly").await;
         let next = place::next(&store, "monthly").await?;
+        let next = place::settle(&store, next).await?;
         place::exchange(&store, next, 0).await?;
         Ok::<_, bigbrotr_jobs::Error>((plain, replaced))
     }

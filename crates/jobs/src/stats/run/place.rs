@@ -2,8 +2,12 @@
 //! statement puts it in place, so a reader sees the table before the step or after it, never between. A failure before
 //! that statement leaves the table as it was, and the step runs again from `next`.
 //!
-//! No statement here waits for the go-ahead: each moves parts and reads at most one row, and between the mark of a `sum`
-//! table and its checkpoint no pause may fall (docs/spec/statistics.md#sum-once).
+//! The rows of `<table>_next` are no result before that statement, so no insert into it is synced: `settle` puts them on
+//! the disk once, when all are there (docs/spec/statistics.md#settle).
+//!
+//! No statement here waits for the go-ahead, and all but the merge of `settle` move parts and read at most one row:
+//! between the mark of a `sum` table and its checkpoint no pause may fall (docs/spec/statistics.md#sum-once), so `settle`
+//! comes before the mark.
 //!
 //! A person can remove an author while a step has the rows of that author in `<table>_next`. So a step whose rows count
 //! the insert days up to `day` takes such an author out before it puts them in place, and again after it: a removal can
@@ -21,11 +25,18 @@ use crate::stats::sql;
 /// (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
-/// The `<table>_next` that `next` made for one step. Each way to put it in place takes it, so a step never begins on
-/// the rows of an earlier one, and its rows go in place once.
+/// The `<table>_next` that `next` made for one step. A step never begins on the rows of an earlier one. Its rows are not
+/// synced: `settle` takes it before they go in place.
 #[derive(Debug)]
 #[must_use = "the rows of a step are in the table only once `<table>_next` is put in place"]
 pub struct Next {
+    table: &'static str,
+}
+
+/// A `<table>_next` whose rows are on the disk. Each way to put it in place takes it, so its rows go in place once.
+#[derive(Debug)]
+#[must_use = "the rows of a step are in the table only once `<table>_next` is put in place"]
+pub struct Settled {
     table: &'static str,
 }
 
@@ -58,12 +69,30 @@ impl Target {
     }
 }
 
+/// The settings of a `<table>_next` that is filled, and of the `<table>_slice` that is a copy of it.
+const LOOSE: &str = "SETTINGS fsync_after_insert = 0, fsync_part_directory = 0";
+
 /// Makes `<table>_next` new for a step of `table`: with the columns, the engine and the settings that `table` has now,
-/// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter as the
-/// source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
+/// but for the syncs, and no row of an earlier step. The name is one of the program, never an input: the engine takes no
+/// parameter as the source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
 pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
-    empty_copy(store, table, table, "next").await?;
+    empty_copy(store, table, table, "next", LOOSE).await?;
     Ok(Next { table })
+}
+
+/// Puts the rows of `next`, which are all there, on the disk: one merge of each partition, which is synced, also of a
+/// partition with one part. The merge ends every merge that began before it, and the engine keeps no other part.
+pub async fn settle(store: &Store, next: Next) -> Result<Settled, Error> {
+    let Next { table } = next;
+    let sync = format!(
+        "ALTER TABLE {table}_next MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1, \
+         min_rows_to_fsync_after_merge = 1"
+    );
+    run(store, &sync, table, "sync").await?;
+    // An error of the engine that can merge nothing, and not an answer that all is well.
+    let merge = format!("OPTIMIZE TABLE {table}_next FINAL SETTINGS optimize_throw_if_noop = 1");
+    run(store, &merge, table, "settle").await?;
+    Ok(Settled { table })
 }
 
 /// Gives the next statement of a fill of `target` a `<table>_slice` with no row. The one of a statement of this session
@@ -76,7 +105,7 @@ pub(super) async fn slice(store: &Store, session: &Session, target: Target) -> R
         let empty = format!("TRUNCATE TABLE {table}_slice {NO_DROP_LIMIT}");
         return run(store, &empty, table, "empty_slice").await;
     }
-    empty_copy(store, &name, table, "slice").await
+    empty_copy(store, &name, table, "slice", "").await
 }
 
 /// Adds the rows of `<table>_slice`, whose statement ended well, to `target`, all at once.
@@ -94,7 +123,7 @@ pub(super) async fn add_slice(
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
 /// nothing.
-pub async fn attach(store: &Store, next: Next, day: Day) -> Result<(), Error> {
+pub async fn attach(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
     let table = next.table;
     author::take_out(store, table, &format!("{table}_next"), day).await?;
     let attach = format!("ALTER TABLE {table} ATTACH PARTITION ALL FROM {table}_next");
@@ -108,7 +137,7 @@ pub async fn attach(store: &Store, next: Next, day: Day) -> Result<(), Error> {
 /// (docs/spec/statistics.md#month-replace).
 pub async fn replace_partition(
     store: &Store,
-    next: Next,
+    next: Settled,
     partition: u32,
     day: Day,
 ) -> Result<(), Error> {
@@ -131,15 +160,17 @@ pub async fn replace_partition(
 }
 
 /// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped.
-pub async fn exchange(store: &Store, next: Next, day: Day) -> Result<(), Error> {
+pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
     let table = next.table;
     author::take_out(store, table, &format!("{table}_next"), day).await?;
-    swap(store, next).await?;
+    // From here on it is the table, whose merges are not synced: the engine keeps the parts that it merged for a while.
+    let plain = format!("ALTER TABLE {table}_next RESET SETTING min_rows_to_fsync_after_merge");
+    run(store, &plain, table, "plain").await?;
+    swap(store, table).await?;
     Ok(author::take_out(store, table, table, day).await?)
 }
 
-async fn swap(store: &Store, next: Next) -> Result<(), Error> {
-    let table = next.table;
+async fn swap(store: &Store, table: &str) -> Result<(), Error> {
     let swap = format!("EXCHANGE TABLES {table}_next AND {table}");
     run(store, &swap, table, "exchange").await?;
     let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
@@ -234,14 +265,22 @@ async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error>
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).
 pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
-    swap(store, next(store, table).await?).await
+    empty_copy(store, table, table, "next", "").await?;
+    swap(store, table).await
 }
 
-/// Makes `<table>_<name>` new: the columns, the engine and the settings of `like`, and no row.
-async fn empty_copy(store: &Store, like: &str, table: &str, name: &str) -> Result<(), Error> {
+/// Makes `<table>_<name>` new: the columns, the engine and the settings of `like`, but for those that `settings` names,
+/// and no row.
+async fn empty_copy(
+    store: &Store,
+    like: &str,
+    table: &str,
+    name: &str,
+    settings: &str,
+) -> Result<(), Error> {
     let drop = format!("DROP TABLE IF EXISTS {table}_{name} {NO_DROP_LIMIT}");
     run(store, &drop, table, &format!("drop_{name}")).await?;
-    let create = format!("CREATE TABLE {table}_{name} AS {like}");
+    let create = format!("CREATE TABLE {table}_{name} AS {like} {settings}");
     run(store, &create, table, &format!("create_{name}")).await
 }
 
