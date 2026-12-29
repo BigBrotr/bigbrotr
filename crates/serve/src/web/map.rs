@@ -83,7 +83,10 @@ pub(super) async fn map(
         by: CensusFact::Network,
         ..RelayCensusAsk::default()
     };
-    let is_checked = here.roles.contains(&CollectionRole::Census);
+    let census = Census {
+        runs: here.roles.contains(&CollectionRole::Census),
+        has_geo: app.installation.about.geo,
+    };
     let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
     let base = visit.page(TITLE);
     let page = MapPage::new(
@@ -92,11 +95,17 @@ pub(super) async fn map(
         &networks,
         countries.as_ref(),
         per_day,
-        app.installation.about.geo,
-        is_checked,
+        census,
         tables,
     );
     Ok(Html::of(&page))
+}
+
+/// What the census can say of a place here.
+#[derive(Clone, Copy)]
+struct Census {
+    runs: bool,
+    has_geo: bool,
 }
 
 /// The relays that answered on each of the last ended days.
@@ -219,8 +228,7 @@ impl<'a> MapPage<'a> {
         networks: &'a RelayCountsDoc,
         countries: Result<&'a RelayCountsDoc, &ReadError>,
         per_day: PerDay,
-        has_geo: bool,
-        is_checked: bool,
+        census: Census,
         tables: Tables,
     ) -> MapPage<'a> {
         let scope = match networks.scope {
@@ -243,7 +251,7 @@ impl<'a> MapPage<'a> {
         let items = countries.map_or(&[][..], |doc| &doc.items);
         let cdn = items.iter().find(|i| i.value.as_deref() == Some(CDN));
         let placed = placed(items);
-        let shown = has_geo && !placed.is_empty();
+        let shown = census.has_geo && !placed.is_empty();
         let chart = shown.then(|| ranked(&placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
         let cdn = countries.is_ok().then_some(cdn);
@@ -280,7 +288,7 @@ impl<'a> MapPage<'a> {
                 shown.then_some(&placed[..]),
                 cdn,
                 scope,
-                is_checked,
+                census.runs,
             ),
             choices: Choices {
                 groups: vec![(
@@ -298,7 +306,7 @@ impl<'a> MapPage<'a> {
             }),
             failed: countries.err().map(|e| failed("By country", e)),
             per_day: per_day.chart.figure,
-            has_geo,
+            has_geo: census.has_geo,
             networks,
         }
     }
@@ -466,9 +474,11 @@ mod tests {
         let networks = counts("network", &networks);
         let address = Address(Vec::new());
         let (base, tables) = (Page::default(), Tables::Closed);
+        let runs = true;
+        let census = Census { runs, has_geo };
         let per_day = PerDay::default();
         let page = MapPage::new(
-            base, &address, &networks, countries, per_day, has_geo, true, tables,
+            base, &address, &networks, countries, per_day, census, tables,
         );
         let html = Html::of(&page).to_string();
         words(html.split("<main").nth(1).unwrap())

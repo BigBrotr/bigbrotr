@@ -195,7 +195,7 @@ clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
 ]
 ranking = [
-  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, now64(3) AS ended) FROM rank_runs",
+  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, ended + INTERVAL 1 SECOND AS ended) FROM rank_runs",
 ]
 
 [[shape]]
@@ -212,7 +212,7 @@ clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
 ]
 ranking = [
-  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, now64(3) AS ended) FROM rank_runs",
+  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, ended + INTERVAL 1 SECOND AS ended) FROM rank_runs",
 ]
 
 [[page]]
