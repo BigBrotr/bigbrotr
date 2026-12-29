@@ -252,31 +252,43 @@ pub(super) async fn days(
         }
         if !wanted.is_empty() {
             let start = Instant::now();
-            let kept = pass::kept(job, session, &wanted, days, limits.k).await?;
-            let is_new = kept.is_none();
-            cells = match kept {
-                Some(kept) => kept,
-                None => {
-                    let ran = pass(job, session, &wanted, days, limits.k).await;
-                    tables.passed(session, first, ran).await?
+            let mut is_new = false;
+            let ran = async {
+                let cells = match pass::kept(job, session, &wanted, days, limits.k).await? {
+                    Some(kept) => kept,
+                    None => {
+                        is_new = true;
+                        pass(job, session, &wanted, days, limits.k).await?
+                    }
+                };
+                if checks {
+                    let found = pass::faults(job, days, &cells, limits.k).await?;
+                    // With a prune that began since the start of the run, also one that has ended: left to the next run.
+                    let holds = doctor::last_removal(job.store).await? == tables.removal;
+                    if holds {
+                        session.prove().await?;
+                        let took = start.elapsed();
+                        doctor::put_checks(job.store, first..=last, &found, now, took).await?;
+                    }
+                    tables.checks = tables.checks.map(|at| At {
+                        done: last,
+                        runs: holds,
+                        ..at
+                    });
+                }
+                Ok(cells)
+            }
+            .await;
+            cells = match ran {
+                Ok(cells) => cells,
+                // None of these tables gets its day.
+                Err(error) => {
+                    for table in tables.of_pass(first) {
+                        failed::note(session, table, Piece::Day, &error).await;
+                    }
+                    return Err(error);
                 }
             };
-            if checks {
-                let ran = pass::faults(job, days, &cells, limits.k).await;
-                let found = tables.passed(session, first, ran).await?;
-                // With a prune that began since the start of the run, also one that has ended: left to the next run.
-                let holds = doctor::last_removal(job.store).await? == tables.removal;
-                if holds {
-                    session.prove().await?;
-                    let took = start.elapsed();
-                    doctor::put_checks(job.store, first..=last, &found, now, took).await?;
-                }
-                tables.checks = tables.checks.map(|at| At {
-                    done: last,
-                    runs: holds,
-                    ..at
-                });
-            }
             done.pass = is_new.then(|| start.elapsed());
         }
         let mut left_out = false;
@@ -522,22 +534,6 @@ impl Tables {
             .filter(|(step, _)| !step.pass.is_empty())
             .map(|(step, _)| step.table)
             .collect()
-    }
-
-    /// What a read of the pass from the day `first` on gave. When it failed none of the tables of the pass gets its day, so
-    /// each one has the failure.
-    async fn passed<T>(
-        &self,
-        session: &Session,
-        first: Day,
-        ran: Result<T, Error>,
-    ) -> Result<T, Error> {
-        if let Err(error) = &ran {
-            for table in self.of_pass(first) {
-                failed::note(session, table, Piece::Day, error).await;
-            }
-        }
-        ran
     }
 
     /// Whether `step` runs now for the days `first` to `last`: each table that it reads holds them.

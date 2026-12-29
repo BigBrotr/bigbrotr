@@ -775,9 +775,10 @@ fn wrong(errors: &[ProblemField]) -> Html {
 /// What a table of the answer does not have yet: it is built again, or its last run failed.
 fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
-    let failed = complete.failed.as_ref();
     // the rebuild that failed is the one that the first notice tells of
-    let failed = failed.map(|of| failure(of, &complete.complete_to));
+    let failed = complete
+        .failed()
+        .map(|of| failure(of, &complete.complete_to));
     failed.or(rebuilt).into_iter()
 }
 

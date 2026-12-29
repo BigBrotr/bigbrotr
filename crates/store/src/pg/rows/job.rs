@@ -874,6 +874,15 @@ pub async fn end_backup(
     Ok(())
 }
 
+/// After a restore, which makes each statistics table again: a run that failed before it is over
+/// (docs/spec/statistics.md#failed).
+pub(crate) async fn without_failures(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute("DELETE FROM job WHERE starts_with(name, 'failed:')", &[])
+        .await
+        .map_err(pg_error("end the failures of the statistics of a restore"))?;
+    Ok(())
+}
+
 /// The SQL condition of a row that engines with no record hold too, so a restore takes them as empty: the `done` row of
 /// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused run, which wrote
 /// nothing. Never NULL.

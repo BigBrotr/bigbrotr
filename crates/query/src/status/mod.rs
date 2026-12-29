@@ -11,11 +11,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
-    CollectRelays, CollectStatus, Delivery, EndedAlert, FailedTable, Governor as GovernorDoc,
-    HistoryLeft, Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse,
-    MissingWord, NetworkPace, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap,
-    SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict,
-    VerdictState, VerifyCycle, failed_first,
+    CollectRelays, CollectStatus, Delivery, EndedAlert, FailedTable, FailedWhy,
+    Governor as GovernorDoc, HistoryLeft, Imported, IndexStep, Lag, Link, MaintainStatus, Memory,
+    MemoryLimit, MemoryUse, MissingWord, NetworkPace, RoleState, Roles, SchemaVersions, Seen,
+    ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop,
+    Traffic, Verdict, VerdictState, VerifyCycle, failed_first,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::path::Kept;
@@ -320,7 +320,7 @@ fn maintain(
         migration: field(row, MIGRATION),
         waiting: field(row, WAITING).unwrap_or_default(),
         waits_for_space: field(row, WAITS_FOR_SPACE),
-        failed: field(row, FAILED).unwrap_or_default(),
+        failed: field(row, FAILED),
         statistics_held_by: sessions
             .live
             .contains_key(REMOVAL)
@@ -864,13 +864,19 @@ pub struct Rule {
 
 impl Rule {
     /// The fix of its firing row: that of a rule of the roles names the role that its value names first, that of a rule on
-    /// relays the relay, and a `BackupLate` of a proof has its own one, since a new backup does not prove one.
+    /// relays the relay, a `BackupLate` of a proof has its own one, since a new backup does not prove one, and a
+    /// `StatisticFailed` names the disk only when it has no room.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
             Some(value) if self.name == ROLE_DOWN => down_fix(value),
             Some(value) if self.name == ROLE_LATE => late_fix(std::slice::from_ref(self), value),
             Some(value) if self.name == "BackupLate" && value.contains("proof") => {
                 vec!["bigbrotr status backup".to_owned()]
+            }
+            // more space helps a run that lacks space alone
+            Some(value) if self.name == "StatisticFailed" && !is_of_space(value) => {
+                let fix = self.fix.iter().filter(|c| !c.contains("status disk"));
+                fix.cloned().collect()
             }
             Some(value) => match relay_of(value) {
                 Some(relay) => {
@@ -882,6 +888,11 @@ impl Rule {
             None => self.fix.clone(),
         }
     }
+}
+
+/// Whether the failure that the value of a `StatisticFailed` gives is for want of space.
+fn is_of_space(value: &str) -> bool {
+    (FailedWhy::Space.reason()).is_some_and(|reason| value.contains(reason))
 }
 
 /// The number of the relay that the value of an alert names first, 45 of `relay.example.com (relay 45) down`; the

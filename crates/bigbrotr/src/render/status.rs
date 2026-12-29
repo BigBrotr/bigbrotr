@@ -691,7 +691,7 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
             _ => None,
         })
         .take(2);
-    let again = failed_first(&m.failed).and_then(|(_, first)| {
+    let again = failed_first(m.failed.as_deref().unwrap_or_default()).and_then(|(_, first)| {
         let again = format!("{} again", inert_line(&first.table));
         Some((again, first.next_ms?))
     });
@@ -760,7 +760,8 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
 /// among the next jobs.
 fn failures(m: &MaintainStatus) -> Vec<Vec<String>> {
     const NAMED: usize = 3;
-    let (waiting, own): (Vec<_>, Vec<_>) = m.failed.iter().partition(|f| f.waits_for.is_some());
+    let failed = m.failed.iter().flatten();
+    let (waiting, own): (Vec<_>, Vec<_>) = failed.partition(|f| f.waits_for.is_some());
     let mut lines: Vec<Vec<String>> = (own.iter().take(NAMED))
         .map(|failed| vec![inert_line(&failed.says()), failed.tried()])
         .collect();

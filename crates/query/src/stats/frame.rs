@@ -266,8 +266,8 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
-    /// The tables that failed, of any question.
-    failed: Vec<FailedTable>,
+    /// The tables that failed, of any question; `None`: not known (`Query::failed`).
+    failed: Option<Vec<FailedTable>>,
     /// `Tables::by_run`: why no month of the answer is counted.
     no_month: Option<NoMonth>,
     /// The role that gives the numbers is off and never gave one: there is no number at all.
@@ -317,7 +317,7 @@ impl<const N: usize> Frame<N> {
                 None => r.no_statistics(&lacking).await,
             });
         }
-        let failed = r.within(r.q.failed()).await?;
+        let failed = r.q.failed(r.rest).await;
         let newest = tables.newest(question, written, done);
         let range = |cut| filter.range.with_its_start(filter.period, cut);
 
@@ -423,7 +423,8 @@ impl<const N: usize> Frame<N> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
             None => {
-                let failed = failed::of(&self.failed, |name| name == table, None);
+                let failed = self.failed.as_deref().unwrap_or_default();
+                let failed = failed::of(failed, |name| name == table, None);
                 Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
             }
             Some(_) => None,
@@ -527,10 +528,11 @@ impl<const N: usize> Frame<N> {
     }
 
     /// The failed table that the answer lacks rows of: one whose days are of an earlier cut are not missing in it.
-    fn failed_table(&self) -> Option<&FailedTable> {
+    fn failed_table(&self) -> Option<Option<FailedTable>> {
         let is_newest = self.day == self.newest || !self.question.per_insert_day();
         let is_read = |table: &str| is_newest && self.states.contains_key(table);
-        failed::of(&self.failed, is_read, Some(self.months))
+        let failed = self.failed.as_deref()?;
+        Some(failed::of(failed, is_read, Some(self.months)).cloned())
     }
 
     pub(super) fn complete(&self) -> Complete {
@@ -543,7 +545,7 @@ impl<const N: usize> Frame<N> {
                 since_ms: s.updated_ms,
                 good_as_of: date(s.done_ins.into()),
             }),
-            failed: self.failed_table().cloned(),
+            failed: self.failed_table(),
         }
     }
 

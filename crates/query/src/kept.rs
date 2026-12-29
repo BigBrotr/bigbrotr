@@ -333,7 +333,7 @@ impl Query {
         // with PostgreSQL down no summary is read, and every other answer stays good
         let turns = turns.await.ok().map(|turns| (turns.day, turns.written));
         // an answer names the table that failed, and its next try
-        let failed = rest.within(self.failed()).await.ok();
+        let failed = self.failed(rest).await;
         let failed = failed.and_then(|failed| serde_json::to_string(&failed).ok());
         let mut hash = DefaultHasher::new();
         (tables, turns, failed).hash(&mut hash);

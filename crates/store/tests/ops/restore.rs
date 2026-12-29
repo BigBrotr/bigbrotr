@@ -2459,11 +2459,16 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
             .await
             .unwrap();
     }
+    let failed = "INSERT INTO job (name, state, checkpoint) VALUES ('failed:kind_day', 'done', '{\"day\": {}}')";
+    a.postgres().batch_execute(failed).await.unwrap();
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let b = TempDb::unmigrated().await;
     let doc = Box::pin(onto(&b, &target, &backup.id)).await.unwrap();
     clean(&target).await;
+    let left = "SELECT count(*) FROM job WHERE name LIKE 'failed:%'";
+    let left: i64 = b.postgres().query_one(left, &[]).await.unwrap().get(0);
+    assert_eq!(left, 0, "a failure of before the backup");
     let rows = b
         .postgres()
         .query(
@@ -2480,7 +2485,8 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 // a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
 // them again); `statistics_queued` names the same tables. Each of these is empty now, so its row says `rebuilding` and no
 // day in both engines, and the rows of the others stay as the backup has them. A name that the schema does not have as a
-// table queues nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
+// table queues nothing, and the document names it apart. A statistic that had failed when the backup was made is not failed
+// after it. Source of truth: the row "a restore" of the triggers in
 // docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {

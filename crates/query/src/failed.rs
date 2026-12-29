@@ -5,49 +5,60 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{FailedTable, FirstCount};
 use bigbrotr_core::unix_ms;
-use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::role_status::Role;
 
-use crate::Query;
 use crate::denominator::month_name;
 use crate::first_count::COUNTING_S;
 use crate::status::{FAILED, field};
+use crate::{Query, Rest};
 
 /// The name of the ranking among the failed tables.
 const RANK: &str = "rank";
 
 impl Query {
-    /// The tables that failed and those that wait behind them, as maintain last said it.
-    pub(crate) async fn failed(&self) -> Result<Vec<FailedTable>, LookupError> {
-        let roles = self.coordination.lock().await.role_statuses().await?;
-        let maintain = roles.iter().find(|r| r.role == Role::Maintain);
-        Ok(maintain
-            .and_then(|row| field(row, FAILED))
-            .unwrap_or_default())
+    /// The tables that failed and those that wait behind them, as maintain last said it. They are beside the numbers of an
+    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or a row of maintain that does not say
+    /// it, `None`, and the answer is given without them.
+    pub(crate) async fn failed(&self, rest: Rest) -> Option<Vec<FailedTable>> {
+        let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
+        let roles = rest.half().within(roles).await.ok()?;
+        match roles.iter().find(|r| r.role == Role::Maintain) {
+            Some(row) => field(row, FAILED),
+            // with no maintain no run could fail
+            None => Some(Vec::new()),
+        }
     }
 
-    /// The run of the ranking that failed, or that waits for a table that did.
-    pub(crate) async fn failed_rank(&self) -> Result<Option<FailedTable>, LookupError> {
-        let failed = self.failed().await?;
-        Ok(failed.into_iter().find(|failed| failed.table == RANK))
+    /// The run of the ranking that failed, or that waits for a table that did, by the rule of `failed`.
+    pub(crate) async fn failed_rank(&self, rest: Rest) -> Option<Option<Box<FailedTable>>> {
+        let failed = self.failed(rest).await?.into_iter();
+        Some(failed.filter(|of| of.table == RANK).map(Box::new).next())
     }
 
-    /// `first` of a count that waits for one of `tables`, with the failure of it; no table: for any one.
+    /// `first` of a count that waits for one of `tables`, with the failure of it; no table: for any one. `asked`: as in
+    /// `of`.
     pub(crate) async fn or_failed(
         &self,
         first: FirstCount,
         tables: &[&str],
-    ) -> Result<FirstCount, LookupError> {
-        let failed = self.failed().await?;
-        let failed = match tables {
-            // a run of the ranking holds back no count
-            [] => failed.into_iter().find(|failed| failed.table != RANK),
-            tables => of(&failed, |table| tables.contains(&table), None).cloned(),
+        asked: Option<(u32, u32)>,
+        rest: Rest,
+    ) -> FirstCount {
+        let Some(failed) = self.failed(rest).await else {
+            return first;
         };
-        Ok(match failed {
-            Some(failed) => with(first, failed, unix_ms(SystemTime::now())),
-            None => first,
-        })
+        // a run of the ranking holds back no count
+        let is_read = |table: &str| match tables {
+            [] => table != RANK,
+            tables => tables.contains(&table),
+        };
+        match of(&failed, is_read, asked) {
+            Some(failed) => with(first, failed.clone(), unix_ms(SystemTime::now())),
+            None => FirstCount {
+                failed: Some(None),
+                ..first
+            },
+        }
     }
 }
 
@@ -62,8 +73,8 @@ pub(crate) fn of(
         asked.is_none_or(|(from, to)| {
             // the names of the months have the order of the time, and those before 2020 are one
             let is_asked = |month: &String| match month.as_str() {
-                "before 2020" => from <= 202_001,
-                "from 2040" => to >= 203_912,
+                "before 2020" => from < 202_001,
+                "from 2040" => to > 203_912,
                 month => (month_name(from).as_str()..=month_name(to).as_str()).contains(&month),
             };
             failed.months.is_empty() || failed.months.iter().any(is_asked)
@@ -86,7 +97,7 @@ fn with(first: FirstCount, failed: FailedTable, now_ms: i64) -> FirstCount {
     FirstCount {
         at_ms: failed.next(now_ms),
         in_s: wait_s(&failed, now_ms),
-        failed: Some(Box::new(failed)),
+        failed: Some(Some(Box::new(failed))),
         ..first
     }
 }
@@ -166,8 +177,9 @@ mod tests {
             Some("overlap")
         );
         assert_eq!(named(&["overlap"], Some((202_612, 202_612))), None);
+        assert_eq!(named(&["overlap"], Some((202_001, 202_003))), None);
         assert_eq!(
-            named(&["overlap"], Some((202_001, 202_003))),
+            named(&["overlap"], Some((197_001, 202_003))),
             Some("overlap")
         );
         assert_eq!(

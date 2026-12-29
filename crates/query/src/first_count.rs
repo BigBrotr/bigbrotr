@@ -61,7 +61,7 @@ impl Query {
         let began: Vec<i64> = self.read(sql, "start of the record", rest).await?;
         let now_ms = unix_ms(SystemTime::now());
         let first = first_count(began.first().copied(), now_ms);
-        self.or_failed(first, tables).await
+        Ok(self.or_failed(first, tables, None, rest).await)
     }
 }
 

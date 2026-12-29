@@ -275,8 +275,7 @@ impl Query {
             let named = keys.iter().map(|key| key.pubkey);
             let names = self.names(named.chain(run.seeds.iter().copied()), rest);
             let names = names.await.map_err(|e| of_rank(e, budget))?;
-            let failed = rest.within(self.failed_rank()).await;
-            let failed = failed.map_err(|e| of_rank(e, budget))?;
+            let failed = self.failed_rank(rest).await;
             let missing = [
                 lists.err().map(|word| ("items.followers".to_owned(), word)),
                 names.missing("seed_names", run.seeds.iter()),
@@ -308,7 +307,7 @@ impl Query {
                     .map(|key| key.item(lists.is_ok(), &names))
                     .collect(),
                 missing: Missing(missing.into_iter().flatten().collect()),
-                failed: failed.map(Box::new),
+                failed,
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),
                     plan: "rank".to_owned(),
@@ -488,8 +487,7 @@ impl Query {
         let runs = runs.map_err(|e| of_rank(e, rest.budget))?;
         if runs.is_empty() {
             let (last, over) = self.last_run(rest).await?;
-            let failed = rest.within(self.failed_rank()).await;
-            let failed = failed.map_err(|e| of_rank(e, rest.budget))?;
+            let failed = self.failed_rank(rest).await.flatten();
             // a graph that was ranked is of days that were counted, also while their tables are built again
             let is_first = last.is_none() && over.is_none();
             let first = async {
@@ -504,7 +502,7 @@ impl Query {
                 last,
                 over,
                 first,
-                failed: failed.map(Box::new),
+                failed,
             });
         }
         Ok(runs)
@@ -529,8 +527,7 @@ impl Query {
 
     /// Why there is no rank with seeds and no run that has its keys.
     pub(crate) async fn unranked(&self, rest: Rest) -> Result<RankSurface, ReadError> {
-        let failed = rest.within(self.failed_rank()).await;
-        if failed.map_err(|e| of_rank(e, rest.budget))?.is_some() {
+        if self.failed_rank(rest).await.flatten().is_some() {
             return Ok(RankSurface::Failed);
         }
         Ok(match self.last_run(rest).await? {

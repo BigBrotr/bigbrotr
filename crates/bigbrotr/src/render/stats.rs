@@ -240,7 +240,7 @@ fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
             inert_line(&r.good_as_of)
         ));
     }
-    if let Some(failed) = &complete.failed {
+    if let Some(failed) = complete.failed() {
         to.push(inert_line(&failed.says()));
         to.push(failed.tried());
         to.push(failed.next_at());
@@ -1337,7 +1337,7 @@ fn piped_index(doc: &StatsIndexDoc, style: &Style) -> String {
 /// The first day of an installation: when its first numbers are there, and what answers until then.
 pub(crate) fn first_day(first: &FirstCount, style: &Style) -> String {
     let mut s = String::new();
-    let said = match first.failed {
+    let said = match first.failed() {
         // it begins with the name of a table, which keeps its letters
         Some(_) => inert_line(&format!("{}.", first.when())),
         None => sentence(&first.when()),

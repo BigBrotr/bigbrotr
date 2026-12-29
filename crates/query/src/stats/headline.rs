@@ -115,7 +115,7 @@ pub async fn summary(
             (None, day) => day.unwrap_or(newest),
         };
         let log = Log::read(r, day).await?;
-        let failed = r.within(q.failed()).await?;
+        let failed = q.failed(r.rest).await;
 
         let range = ask.range.with_its_start(Period::Month, day);
         let (from, to) = range.days(day);
@@ -180,7 +180,9 @@ pub async fn summary(
             complete: Complete {
                 complete_to: date(newest.into()),
                 rebuilding: None,
-                failed: failed::of(&failed, |table| states.contains_key(table), None).cloned(),
+                failed: failed.map(|failed| {
+                    failed::of(&failed, |table| states.contains_key(table), None).cloned()
+                }),
             },
             citation: cite(
                 cut,

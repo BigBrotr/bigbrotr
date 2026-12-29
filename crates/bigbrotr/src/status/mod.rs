@@ -406,7 +406,8 @@ pub(crate) async fn judged(
     });
     let doc = verdict.ok().map(|view| view.doc);
     let maintain = doc.as_ref().and_then(|doc| doc.roles.maintain.as_ref());
-    let failed = maintain.and_then(|maintain| failed_statistics(&maintain.failed, now_ms));
+    let failed =
+        maintain.and_then(|maintain| failed_statistics(maintain.failed.as_deref()?, now_ms));
     (doc.map(|doc| doc.verdict), census, stopped, failed)
 }
 

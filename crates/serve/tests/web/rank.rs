@@ -377,7 +377,8 @@ async fn no_ranking_says_why() {
 }
 
 // Property (`web::rank_page`): with no ranking and a run that failed the page says that the count failed, why, since when and
-// the next try, and never that no run has converged; about says the same in one line. With a ranking in force the keys stand
+// the next try, and never that no run has converged; about says the same in one line, and the row of the catalogue
+// with the reason. With a ranking in force the keys stand
 // under a notice with the same clause. Source of truth: docs/spec/statistics.md#failed, docs/spec/web.md#states, the row
 // of maintain written here.
 #[tokio::test]
@@ -405,6 +406,15 @@ async fn a_run_that_failed_is_said() {
     assert!(
         !text.contains("converged") && rows(&none, "main").is_empty(),
         "{text}"
+    );
+    let row = in_the_catalogue(addr).await;
+    assert!(
+        row.contains("no ranking: the count of it failed, and it is tried again"),
+        "{row}"
+    );
+    assert!(
+        row.contains(clause) && row.contains("3 tries since"),
+        "{row}"
     );
     let about = main(&page(addr, "/about").await);
     assert!(

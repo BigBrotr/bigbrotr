@@ -3,6 +3,7 @@
 use bigbrotr_core::doc::FailedWhy;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::failed;
+use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::coordination::Coordination;
 
@@ -39,7 +40,8 @@ async fn state(rig: &Rig, table: &str) -> String {
 // Property: a month that fails is in the list when its run ends, with its reason, and a second try keeps the time of the
 // first; another month that works does not take it away, and the table stays failed; a table that waits for its month
 // says so; two tables have two reasons; when the month is made nothing is in the list and the table is ok. Restricted: a
-// table of the month end that is not due does not wait. Source of truth: docs/spec/statistics.md#failed; the limit and
+// table of the month end that is not due does not wait. The failed month has the last turn among those that wait, and a
+// position that this version cannot read holds back nothing. Source of truth: docs/spec/statistics.md#failed; the limit and
 // the constraint that no row meets, set here.
 #[tokio::test]
 async fn a_failed_month_is_said() {
@@ -96,6 +98,17 @@ async fn a_failed_month_is_said() {
     let first = since().await;
     fails().await;
     assert_eq!(since().await, first);
+    // the failed month is the last one of the months that wait, and the newest one that never ran is before it
+    let months = async || -> Vec<u32> {
+        let waiting = monthly::waiting(rig.job(), &session).await.unwrap();
+        waiting.into_iter().map(|(month, _)| month).collect()
+    };
+    assert_eq!(months().await, [OCTOBER, MONTH]);
+    rig.pg("UPDATE job SET checkpoint = replace(checkpoint::text, '202611', '202610')::jsonb WHERE name = 'failed:overlap'")
+        .await;
+    assert_eq!(months().await, [MONTH, OCTOBER]);
+    rig.pg("UPDATE job SET checkpoint = replace(checkpoint::text, '202610', '202611')::jsonb WHERE name = 'failed:overlap'")
+        .await;
 
     overlap::run(&rig, "overlap", OCTOBER, 1_000).await.unwrap();
     assert_eq!(state(&rig, "overlap").await, "failed");
@@ -122,6 +135,13 @@ async fn a_failed_month_is_said() {
         assert_eq!(state(&rig, name).await, "ok", "{name}");
     }
     assert_eq!(standing(&rig).await, [""; 0]);
+
+    // A position of another form is no failure and stops no run.
+    rig.pg("UPDATE job SET checkpoint = '[1]' WHERE name = 'failed:overlap'")
+        .await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+    overlap::run(&rig, "overlap", MONTH, 1_000).await.unwrap();
+    assert_eq!(state(&rig, "overlap").await, "ok");
 }
 
 // Property: a table of the insert days whose step fails is in the list with its reason, and each table that reads it

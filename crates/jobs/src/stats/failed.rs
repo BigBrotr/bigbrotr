@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{FailedTable, FailedWhy};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::coordination::Coordination;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::Error;
 use crate::graph;
@@ -90,10 +91,13 @@ fn name_of(table: &str) -> String {
 }
 
 async fn pieces(session: &Session, table: &str) -> Result<Pieces, Error> {
-    match session.position(&name_of(table)).await? {
-        Some(pieces) => serde_json::from_value(pieces).map_err(Error::Json),
-        None => Ok(Pieces::new()),
-    }
+    // a position that another version wrote holds back no run: the next failure writes its own
+    let pieces = session.position(&name_of(table)).await?;
+    Ok(pieces.map(read).unwrap_or_default())
+}
+
+fn read(pieces: Value) -> Pieces {
+    serde_json::from_value(pieces).unwrap_or_default()
 }
 
 async fn put(session: &Session, table: &str, pieces: &Pieces) -> Result<(), Error> {
@@ -148,10 +152,15 @@ pub(super) async fn settle(session: &Session, table: &str, piece: Piece) -> Resu
 
 /// Every piece of `table` is made.
 pub(crate) async fn settle_all(session: &Session, table: &str) -> Result<(), Error> {
-    if !pieces(session, table).await?.is_empty() {
+    if is_failed(session, table).await? {
         put(session, table, &Pieces::new()).await?;
     }
     Ok(())
+}
+
+/// Whether the last run of a piece of `table` failed.
+pub(super) async fn is_failed(session: &Session, table: &str) -> Result<bool, Error> {
+    Ok(!pieces(session, table).await?.is_empty())
 }
 
 /// The failed months of `table`.
@@ -191,9 +200,8 @@ pub async fn standing(
     ]);
     let mut failed = Vec::new();
     for (table, pieces) in rows {
-        let pieces: Pieces = serde_json::from_value(pieces).map_err(Error::Json)?;
         if known.contains(&table.as_str()) {
-            failed.extend(of_pieces(table, &pieces));
+            failed.extend(of_pieces(table, &read(pieces)));
         }
     }
     let mut all = causes(&failed);

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{Cost, MissingWord, RankDoc, RankedKey};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
 use bigbrotr_core::{Kind, Level, PubKey, nip19};
-use bigbrotr_query::{Query, RankAsk, ReadError, walk};
+use bigbrotr_query::{By, CoverageFilter, Query, RankAsk, ReadError, walk};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
 use serde_json::{Value, json};
@@ -773,21 +773,44 @@ async fn estimate_document() {
     assert_eq!((e.problem().status, e.exit_code()), (404, 4));
 }
 
-/// The row of maintain with a run of the ranking that failed three times, or waits for the table `waits_for`.
-async fn maintain_says_failed(db: &TempDb, waits_for: Value) -> Value {
+/// The row of maintain with `state` of the ranking and the table `failed`, which failed three times or waits for the table
+/// `waits_for`; none: every statistic is made.
+async fn maintain_says_failed(db: &TempDb, state: &str, failed: Option<(&str, Value)>) -> Value {
     maintain_says(
         db,
-        &json!({"state": "failed", "in_force": null, "last": null, "over": null}),
+        &json!({"state": state, "in_force": null, "last": null, "over": null}),
     )
     .await;
-    let failed = json!([{ "table": "rank", "waits_for": waits_for, "why": "memory", "reason": "there was not enough memory for it",
-        "months": [], "since_ms": 1_796_785_200_000_i64, "tries": 3, "tried_ms": 1_796_792_820_000_i64,
-        "next_ms": 4_076_008_200_000_i64 }]);
+    let failed = failed.map(|(table, waits_for)| {
+        json!({ "table": table, "waits_for": waits_for, "why": "memory", "reason": "there was not enough memory for it",
+                "months": [], "since_ms": 1_796_785_200_000_i64, "tries": 3, "tried_ms": 1_796_792_820_000_i64,
+                "next_ms": 4_076_008_200_000_i64 })
+    });
+    let list = Value::from_iter(failed.clone());
     let sql = format!(
-        "UPDATE role_status SET fields = fields || jsonb_build_object('failed', '{failed}'::jsonb)"
+        "UPDATE role_status SET fields = fields || jsonb_build_object('failed', '{list}'::jsonb)"
     );
     db.postgres().batch_execute(&sql).await.unwrap();
-    failed[0].clone()
+    failed.unwrap_or_default()
+}
+
+// Property: the wait for the first count names a failed table only where the answer reads it: `kind_day` for the coverage
+// and for the first ranking, and never a table of another question. Source of truth: docs/spec/api.md#first-count, the
+// failures written here.
+#[tokio::test]
+async fn a_wait_names_what_it_waits_for() {
+    let db = database().await;
+    let q = query(&db).await.ranking(true);
+    for (table, is_read) in [("zap_month", false), ("kind_day", true)] {
+        let of = Some((table, Value::Null));
+        let failed = maintain_says_failed(&db, "no_converged_run", of).await;
+        let want = if is_read { &failed } else { &Value::Null };
+        let coverage = q.coverage(By::Relay, &CoverageFilter::default(), 5, None, ANSWER);
+        let coverage = serde_json::to_value(coverage.await.unwrap()).unwrap();
+        assert_eq!(&coverage["first_count"]["failed"], want, "{coverage}");
+        let (_, _, problem) = refusal(&q, &RankAsk::default(), None).await;
+        assert_eq!(&problem["first_count"]["failed"], want, "{problem}");
+    }
 }
 
 // Property: with no run that has its keys a run that failed is why there is no ranking, before a last run that did not
@@ -811,7 +834,7 @@ async fn a_run_that_failed() {
             "rank waits for author_kind, which failed: there was not enough memory for it",
         ),
     ] {
-        let failed = maintain_says_failed(&db, waits_for).await;
+        let failed = maintain_says_failed(&db, "failed", Some(("rank", waits_for))).await;
         let (status, exit, problem) = refusal(&q, &all, None).await;
         assert_eq!((status, exit), (503, 1));
         assert_eq!(
@@ -832,11 +855,10 @@ async fn a_run_that_failed() {
     }
     small(4).write(&db).await;
     let doc = page(&q, &all, 5, None).await;
-    assert_eq!((doc.run, doc.failed.unwrap().table.as_str()), (4, "rank"));
-    maintain_says(
-        &db,
-        &json!({"state": "ready", "in_force": 4, "last": null, "over": null}),
-    )
-    .await;
-    assert_eq!(page(&q, &all, 5, None).await.failed, None);
+    assert_eq!(
+        (doc.run, doc.failed.unwrap().unwrap().table.as_str()),
+        (4, "rank")
+    );
+    maintain_says_failed(&db, "ready", None).await;
+    assert_eq!(page(&q, &all, 5, None).await.failed, Some(None));
 }

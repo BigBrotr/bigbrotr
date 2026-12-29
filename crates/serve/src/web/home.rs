@@ -920,12 +920,13 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         ));
     }
     let first = known.first_count.as_ref();
-    let failed = first.is_some_and(|first| first.failed.is_some());
+    let failed = first.is_some_and(|first| first.failed().is_some());
     if let Some(first) = first.filter(|_| failed) {
         return Some(note(
-            "The first count failed",
+            "One of the first counts failed",
             vec![fmt::said(&format!(
-                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}.",
+                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}. \
+                 The others come here one after the other.",
                 first.when()
             ))],
         ));

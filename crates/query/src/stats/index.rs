@@ -117,7 +117,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let why = r.uncounted((table, by), asked, state).await?;
         uncounted.extend(why.map(|why| (built.question.word(), why.word())));
     }
-    let failed = r.within(q.failed()).await?;
+    let failed = q.failed(r.rest).await.unwrap_or_default();
     let log = Log::read(r, u16::MAX).await?;
     let lacking: BTreeMap<_, _> = log.missing(r).await?.into_iter().collect();
 

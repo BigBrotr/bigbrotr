@@ -176,7 +176,7 @@ async fn a_failed_statistic_is_said_everywhere() {
         "{err}"
     );
     let home = words(&surfaces.served("/"));
-    assert!(home.contains("The first count failed"), "{home}");
+    assert!(home.contains("One of the first counts failed"), "{home}");
 
     // every row of the table breaks the constraint, and the engine quotes the row in its error
     ch("ALTER TABLE kind_day DROP CONSTRAINT wide").await;

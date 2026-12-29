@@ -31,10 +31,11 @@ const DAY_MS: i64 = 86_400_000;
 /// stopped, and no round of that day is still to come.
 const STOPPED_MS: i64 = DAY_MS;
 
-/// Whether `run` has work at `now`: an ended day that the table lacks, or a queued rebuild.
+/// Whether `run` has work at `now`: an ended day that the table lacks, a queued rebuild, or a run that failed.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
-    if asked(&session).await? {
+    // a failed run that left no day to write is over: the next one says so
+    if asked(&session).await? || failed::is_failed(&session, TABLE).await? {
         return Ok(true);
     }
     let done = derived::get(&session.pg, TABLE).await?;
@@ -78,14 +79,15 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Da
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
         write(job, session, day, row.done_ins + 1 != day).await?;
         (row.done_ins, row.updated) = (day, SystemTime::now());
+        failed::settle_all(session, TABLE).await?;
         session.checkpoint(job, &row).await?;
         days.push(day);
     }
+    failed::settle_all(session, TABLE).await?;
     if row.state != State::Ok {
         row.state = State::Ok;
         session.checkpoint(job, &row).await?;
     }
-    failed::settle_all(session, TABLE).await?;
     Ok(days)
 }
 

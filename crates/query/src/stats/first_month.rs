@@ -9,7 +9,6 @@ use super::ask::{first_day, next_month};
 use super::frame::{ByRun, Reads, State};
 use crate::ReadError;
 use crate::denominator::month_of;
-use crate::failed;
 use crate::first_count::{COUNTED_MS, DAY_MS, wait};
 
 /// The job of the months, as maintain names it (docs/spec/code.md#maintain-jobs).
@@ -89,10 +88,8 @@ impl Reads<'_> {
             Ok(None) => return self.no_statistics(&[table, by.fed_by]).await,
             Err(e) => return e,
         };
-        match self.within(self.q.or_failed(first, &[table])).await {
-            Ok(first) => ReadError::NoStatistics(first),
-            Err(e) => e,
-        }
+        let first = self.q.or_failed(first, &[table], None, self.rest).await;
+        ReadError::NoStatistics(first)
     }
 
     /// Why `table` of `by`, in the state `state`, has no row of the months `asked`. `None`: they were counted and gave none,
@@ -117,15 +114,12 @@ impl Reads<'_> {
         let months = (asked.0.max(COUNTED.0), asked.1.min(COUNTED.1));
         if self.has_events(by, months, state.done_ins).await? {
             let first = self.first_month(by, months, state.is_rebuilding).await?;
-            let failed = self.within(self.q.failed()).await?;
-            let of_these = failed::of(&failed, |name| name == table, Some(months));
-            return Ok(match (first, of_these) {
-                (Some(first), Some(_)) => {
-                    let first = self.within(self.q.or_failed(first, &[table])).await?;
-                    Some(NoMonth::Until(first))
-                }
-                (first, _) => first.map(NoMonth::Until),
-            });
+            let Some(first) = first else {
+                return Ok(None);
+            };
+            let of = [table];
+            let first = self.q.or_failed(first, &of, Some(months), self.rest);
+            return Ok(Some(NoMonth::Until(first.await)));
         }
         let is_never = self.has_events(by, asked, state.done_ins).await?;
         Ok(is_never.then_some(NoMonth::Never))
