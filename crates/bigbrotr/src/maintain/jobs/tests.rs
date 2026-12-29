@@ -2414,12 +2414,22 @@ async fn a_failed_month_holds_back_no_other() {
     db.clickhouse().query(none).execute().await.unwrap();
     until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
     let hour = day(1) + 3 * HOUR_MS;
-    let (started, now) = until_idle(&mut m, hour).await;
-    assert!(now < hour + HOUR_MS, "{started:?}");
+    // until the next try is not one of the next ticks
+    let mut now = hour;
+    let failed = loop {
+        (_, now) = until_idle(&mut m, now).await;
+        let failed = status(&db).await.fields["failed"].clone();
+        let failed: Vec<FailedTable> = serde_json::from_value(failed).unwrap();
+        if failed
+            .iter()
+            .all(|f| f.next_ms.is_some_and(|next| next > now))
+        {
+            break failed;
+        }
+        assert!(now < hour + HOUR_MS / 2, "{failed:?}");
+    };
     let made = months_of(&db, "author_volume_month").await;
     assert_eq!(made, ["202702", "202703", "202705"]);
-    let failed = status(&db).await.fields["failed"].clone();
-    let failed: Vec<FailedTable> = serde_json::from_value(failed).unwrap();
     let [failed] = &failed[..] else {
         panic!("{failed:?}");
     };
@@ -2427,8 +2437,7 @@ async fn a_failed_month_holds_back_no_other() {
         (&*failed.table, &failed.months[..]),
         ("author_volume_month", &["2027-01".to_owned()][..])
     );
-    let next = failed.next_ms.unwrap();
-    assert!(next > now && next <= now + HOUR_MS, "{next} {now}");
+    assert!(failed.next_ms.unwrap() <= now + HOUR_MS, "{failed:?}");
 }
 
 // maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run

@@ -1348,8 +1348,9 @@ pub(crate) fn first_day(first: &FirstCount, style: &Style) -> String {
         Some(_) => inert_line(&format!("{}.", first.when())),
         None => sentence(&first.when()),
     };
-    for line in words(&said, WIDTH) {
-        let _ = writeln!(s, "{line}");
+    // a long reason goes on under its sentence, where no line of the answer begins
+    for (i, line) in words(&said, WIDTH - 2).iter().enumerate() {
+        let _ = writeln!(s, "{}{line}", if i == 0 { "" } else { "  " });
     }
     let mut screen = Screen::new(style, LABEL);
     screen.text(&format!("{:<LABEL$}", "now"), &inert_line(&first.meanwhile));
