@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The numbers of the post, from results.csv. usage: python3 count.py results.csv
+"""The main numbers of the post, from results.csv. usage: python3 count.py results.csv
 
 One row for each relay, in no order. Empty: not said, or not asked.
   found             when our installation found it: in its `first hour`, or `later`, in the 15 hours after
@@ -34,4 +34,5 @@ for key in ("restricted_writes", "payment_required"):
 asked = [r for r in rows if r["login_asked"]]
 print("login asked", len(asked), "taken", sum(r["login_taken"] == "yes" for r in asked), "then the note", sum(r["answer"] == "taken" for r in asked))
 print("read back", count(taken, "read_back"), "duplicate", sum(r["duplicate"] == "yes" for r in taken))
-print("deletion ok", count(taken, "deletion_ok"), "after it", count([r for r in taken if r["deletion_ok"] == "yes"], "after_deletion"))
+seen = [r for r in taken if r["read_back"] == "yes" and r["deletion_ok"] == "yes"]
+print("deletion ok", count(taken, "deletion_ok"), "after it, where the note had been read", count(seen, "after_deletion"))
