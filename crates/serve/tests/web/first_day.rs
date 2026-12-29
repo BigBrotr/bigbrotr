@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -20,6 +21,7 @@ use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::pg::rows::{governor, seen};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::Lane;
+use futures_util::FutureExt;
 use serde_json::Value;
 
 use crate::common::{
@@ -231,6 +233,8 @@ async fn kinds_so_far(addr: SocketAddr) {
     let text = words(&page);
     assert!(text.contains("The largest kinds so far"), "{text}");
     assert!(text.contains("not yet"), "{text}");
+    // so few are counted
+    assert!(!text.contains("so far, about"), "{text}");
     // the numbers are of a time, and of a view that a reader can ask
     assert!(
         text.contains("data as of") && text.contains("bb.event"),
@@ -302,6 +306,10 @@ async fn kinds_so_far_of_a_whole_network() {
 // `/v1/status/hours`, `/v1/status` and `/v1/stats` over the same socket, and the rows written here.
 #[tokio::test]
 async fn home_in_the_first_hour() {
+    in_one_hour(in_the_first_hour).await;
+}
+
+async fn in_the_first_hour() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     let text = words(&tags(get(addr, "/").await.text()));
@@ -375,6 +383,19 @@ async fn home_in_the_first_hour() {
     }
 }
 
+/// `test`, and once more when it is red and the UTC hour turned while it ran: its rows are of the hour in which it began,
+/// and a page read after the turn is of the next one.
+pub(crate) async fn in_one_hour(test: impl AsyncFn()) {
+    let hour = || unix_ms(SystemTime::now()).div_euclid(3_600_000);
+    let began = hour();
+    if let Err(red) = AssertUnwindSafe(test()).catch_unwind().await {
+        if hour() == began {
+            resume_unwind(red);
+        }
+        test().await;
+    }
+}
+
 /// The row of the hour `ago` hours before now, with the count of `events`.
 pub(crate) async fn hour(db: &TempDb, ago: u64, events: Option<u64>) {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -402,6 +423,10 @@ fn by_hour(page: &[Tag]) -> Vec<String> {
 // the counts here.
 #[tokio::test]
 async fn home_from_the_first_minute() {
+    in_one_hour(from_the_first_minute).await;
+}
+
+async fn from_the_first_minute() {
     let db = first_hour().await;
     let since = "UPDATE seen SET since = $1";
     let now = SystemTime::now();
