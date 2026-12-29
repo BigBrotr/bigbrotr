@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::unix_ms;
 use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
@@ -320,7 +321,7 @@ async fn steps(
     // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
     let jobs = job::take(&lock.0, &name, SystemTime::now()).await?;
     // The row of a run that stopped has the progress of that one.
-    lock.built(&jobs, 0).await?;
+    lock.built(&jobs, 0, None).await?;
     let mut doc = RebuildDoc {
         table: tbl.as_str().to_owned(),
         months: Vec::new(),
@@ -336,6 +337,8 @@ async fn steps(
         .execute()
         .await
         .map_err(ch_error(format!("empty {} for its rebuild", tbl.as_str())))?;
+    let emptied = Some(unix_ms(SystemTime::now()));
+    lock.built(&jobs, 0, emptied).await?;
     if hooks.halted(|s| *s == Step::Truncated).await {
         return Ok(Rebuild::Done(doc));
     }
@@ -389,7 +392,8 @@ async fn steps(
         };
         progress(&done);
         doc.months.push(done);
-        lock.built(&jobs, share(i + 1, months.len())).await?;
+        lock.built(&jobs, share(i + 1, months.len()), emptied)
+            .await?;
     }
     // Step 7.
     store.disk().sync(since).await?;
@@ -463,6 +467,21 @@ pub(crate) async fn progress(pg: &impl GenericClient, tbl: Locator) -> Result<u8
     let at = job::running_position(pg, &job_name(tbl)).await?;
     let built = at.as_ref().and_then(|at| at["progress"].as_u64());
     Ok(built.and_then(|p| u8::try_from(p).ok()).unwrap_or(0))
+}
+
+/// The time, Unix ms, up to which `by_arrival` lost rows of epochs that were not acknowledged then: the `TRUNCATE` of the
+/// rebuild that runs, and `i64::MAX` before it. With no rebuild that runs, the last change of its state: the end of one, a
+/// part that the engine set aside, a restore.
+pub(crate) async fn emptied(pg: &impl GenericClient) -> Result<i64, Error> {
+    let name = job_name(Locator::ByArrival);
+    let (row, run) = tokio::try_join!(
+        derived::get(pg, Locator::ByArrival.as_str()),
+        job::running_position(pg, &name)
+    )?;
+    Ok(match run {
+        Some(at) => at["emptied"].as_i64().unwrap_or(i64::MAX),
+        None => row.map_or(0, |row| unix_ms(row.updated)),
+    })
 }
 
 /// The job lock and the `job` rows of the rebuild of `tbl`.
@@ -695,9 +714,10 @@ impl Lock {
         Ok(())
     }
 
-    /// `progress` percent of the table is written, in the rows `jobs` of the run, for a reader that waits (`progress`).
-    async fn built(&self, jobs: &[i64], progress: u8) -> Result<(), Error> {
-        let checkpoint = serde_json::json!({ "progress": progress });
+    /// `progress` percent of the table is written, and it was empty at `emptied`, `None` before that: in the rows `jobs` of
+    /// the run, for a reader that waits (`progress`) and one that asks for what is being stored (`emptied`).
+    async fn built(&self, jobs: &[i64], progress: u8, emptied: Option<i64>) -> Result<(), Error> {
+        let checkpoint = serde_json::json!({ "progress": progress, "emptied": emptied });
         for id in jobs {
             job::save(&self.0, *id, &checkpoint).await?;
         }

@@ -33,7 +33,7 @@ use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
-    Checked, Facts, Hooks, OpsCmd, bulk, compact, prune, scrub, text_index, view_tables,
+    Checked, Facts, OpsCmd, bulk, compact, prune, scrub, text_index, view_tables,
 };
 use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};

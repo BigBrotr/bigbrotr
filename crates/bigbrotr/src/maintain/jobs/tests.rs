@@ -25,7 +25,7 @@ use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, PO
 use bigbrotr_store::ops::backup::read_by_backup;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::{self, Action, Poorer, PruneDoc};
-use bigbrotr_store::ops::restore;
+use bigbrotr_store::ops::{Hooks, restore};
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};

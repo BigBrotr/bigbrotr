@@ -5,7 +5,7 @@
 
 mod common;
 
-use bigbrotr_core::nip19::{Coordinate, Input};
+use bigbrotr_core::nip19::{Coordinate, Input, ShortId};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::{EventRelayFilter, Newest, Query, ReadError};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -308,7 +308,7 @@ async fn arrival_needs_no_rebuilt_locator() {
 // that the record has nothing of it is `503 index-incomplete` with a short wait: one event, a list of ids, a
 // short id, the page of an author with no other event. So it is when the epoch took its number after the look of the
 // request, and while a rebuild of `by_arrival` has taken the row that names the body. An id that nobody sent is not found
-// all the while, but in the first minute of that rebuild; a list says only what is acknowledged. Source of truth:
+// all the while, but beside that rebuild; a list says only what is acknowledged. Source of truth:
 // docs/spec/flow.md#epoch (the order of the steps), docs/spec/api.md#read-paths, the rows written here.
 #[tokio::test]
 async fn a_body_that_is_being_stored_is_not_absent() {
@@ -328,12 +328,17 @@ async fn a_body_that_is_being_stored_is_not_absent() {
     let late = stored(&db, &of_late).await.remove(0);
     let old = stored(&db, "kind = 0").await.remove(0);
     let ids = format!(r#"{{"ids": ["{old}", "{late}"]}}"#);
+    let short = ShortId {
+        head: late[..12].to_owned(),
+        tail: String::new(),
+    };
     // Each answer that names the late body: whether it says that the body is there.
     let asked = async || {
         [
             answer(q.event(&id(&late), None, ANSWER).await).map(|_| ()),
             page(&q, &ids).await.map(|_| ()),
-            answer(q.resolve(&late[..12], ANSWER).await).map(|_| ()),
+            answer(q.event_of(&short, ANSWER).await).map(|_| ()),
+            answer(q.resolve(&late, ANSWER).await).map(|_| ()),
             answer(q.author(&PubKey([0x22; 32]), ANSWER).await).map(|_| ()),
         ]
         .map(|got| got.map_err(|(kind, _)| kind))
@@ -343,7 +348,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
         |of: &str| Err((of.to_owned(), false)),
         Err(("/docs/problems#not-found".to_owned(), false)),
     );
-    let not_yet = ["id_index", "id_index", "id_index", "by_author"];
+    let not_yet = ["id_index", "id_index", "id_index", "id_index", "by_author"];
     let not_yet = not_yet.map(|of| Err(of.to_owned()));
     let no_list = format!(r#"{{"authors": ["{A2}"]}}"#);
 
@@ -363,19 +368,16 @@ async fn a_body_that_is_being_stored_is_not_absent() {
     ))
     .await;
     run(&db, "TRUNCATE TABLE by_arrival").await;
-    // the rebuild began after the seal of the epoch
-    let state = |at: &str| {
-        format!(
-            "INSERT INTO derived_state (tbl, state, updated) VALUES ('by_arrival', 'rebuilding', {at})"
-        )
-    };
-    run(
-        &db,
-        &state(&format!("fromUnixTimestamp64Milli({NUMBER} + 1000)")),
-    )
-    .await;
-    assert_eq!(asked().await, not_yet);
-    assert_eq!(missing().await, waits("id_index"));
+    // a rebuild that runs, before it has said when it emptied the table and after
+    pg("INSERT INTO job (name, state) VALUES ('rebuild:by_arrival', 'running')").await;
+    for emptied in ["null".to_owned(), (NUMBER + 1000).to_string()] {
+        pg(&format!(
+            "UPDATE job SET checkpoint = '{{\"progress\": 0, \"emptied\": {emptied}}}'"
+        ))
+        .await;
+        assert_eq!(asked().await, not_yet, "{emptied}");
+        assert_eq!(missing().await, waits("id_index"), "{emptied}");
+    }
 
     index(&db, &ALL).await;
     pg(&format!(
@@ -383,7 +385,7 @@ async fn a_body_that_is_being_stored_is_not_absent() {
          VALUES ({NUMBER} + 120000, 'live', now(), 20000, 1, 1)"
     ))
     .await;
-    assert_eq!(asked().await, [const { Ok(()) }; 4]);
+    assert_eq!(asked().await, [const { Ok(()) }; 5]);
     assert_eq!(missing().await, none);
 }
 

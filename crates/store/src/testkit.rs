@@ -28,7 +28,7 @@ use crate::chain::{self, Clock, Item, Rows};
 use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
-use crate::disk_sync::DiskSync;
+use crate::disk_sync::{DiskSync, set_form};
 use crate::locator::Locator;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
@@ -147,10 +147,14 @@ impl TempDb {
         db.migrate().await
     }
 
-    /// Applies every migration, then gives the pair its users.
+    /// Applies every migration, then gives the pair its users, as the command `migrate` does.
     async fn migrate(self) -> TempDb {
         // Boxed, as the users below: this future is part of the future of every test.
-        if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
+        let migrated = Box::pin(async {
+            migrate(&self.store, Mode::Apply).await?;
+            set_form(&self.store).await
+        });
+        if let Err(e) = migrated.await {
             panic!("migrate {}: {e}", self.name);
         }
         Box::pin(self.with_own_users()).await

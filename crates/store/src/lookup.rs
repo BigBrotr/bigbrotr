@@ -614,18 +614,14 @@ impl<'s> Reads<'s> {
     /// `IndexIncomplete` unless a miss of the id `hex` in `id_index` since the look `before` proves that the record lacks the
     /// event (docs/spec/cli.md#exit-codes).
     async fn missed(&self, before: &Look, hex: &str) -> Result<(), LookupError> {
-        let now = self.door.store.look(Locator::IdIndex).await?;
-        before.proves_miss(&now)?;
         let of = format!("id8 = substring(unhex('{hex}'), 1, 8)");
-        let arrives: bool = self
+        let found: bool = self
             .query(&before.unfinished(&of))
             .fetch_one()
             .await
             .map_err(ch_error("read the epochs that are not done"))?;
-        match arrives {
-            true => Err(before.arrives().into()),
-            false => Ok(()),
-        }
+        let later = self.door.store.look_again(Locator::IdIndex).await?;
+        Ok(before.proves_absence(&later, found)?)
     }
 
     /// The body of the id `hex` through `id_index`, after the look `before`.

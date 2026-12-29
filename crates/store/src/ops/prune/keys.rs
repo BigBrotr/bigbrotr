@@ -230,22 +230,19 @@ async fn is_hidden(
     let (Some(before), Select::Id(id)) = (before, select) else {
         return Ok(None);
     };
-    let now = store.look(before.locator).await?;
-    if let Err(lacks) = before.proves_miss(&now) {
-        return Ok(Some(lacks));
-    }
     let of = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
     let target = Target {
         database: store.database().await?.to_owned(),
         reads_threads: 1,
     };
-    let arrives: bool = store
+    let found: bool = store
         .clickhouse()
         .query(&target.statement(&before.unfinished(&of)))
         .fetch_one()
         .await
         .map_err(ch_error("read the epochs that are not done"))?;
-    Ok(arrives.then(|| before.arrives()))
+    let later = store.look_again(before.locator).await?;
+    Ok(before.proves_absence(&later, found).err())
 }
 
 /// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.

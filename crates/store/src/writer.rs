@@ -1183,13 +1183,12 @@ impl Writer {
         rows.ok_or(Error::CollectLocked)
     }
 
-    /// What `row`, journal rows of one epoch, still owes the record: the fallback read of its `events` keys, the `by_arrival`
+    /// What `row`, journal rows of one epoch, still owes the record: the fallback read of its `events` keys, the locator
     /// rows of the stored bodies, the missing relay copies, the sightings of the stored bodies with the journaled
     /// values, and the samples of the sessions whose final row `sessions` holds. A sighting whose body is not stored is
     /// not written: no sighting before its body. A sample whose session has no final row is not written: the close of
     /// the open sessions, after this step, ends that session `interrupted`, and such a session has no samples. `known`
-    /// gets each new id of these rows, `days` the insert day of each body that the epoch stored: a richer one keeps that
-    /// of the poorer. Returns the sightings written.
+    /// gets each new id of these rows. Returns the sightings written.
     async fn complete_rows(
         &mut self,
         row: &Journal,

@@ -30,7 +30,7 @@ engine    parts 87          —       —                 slow above 300 parts,
                                                       delayed inserts 0
 wanted    12,408 ids        6 min   2,400 ids/s       █▁▁▁▁▁▁▁▁▁ 1 %
                                                       of 2,308,752
-derived   id_index, tags    1.4 s   —                 marked days 0
+derived   id_index, tags    1.4 s   —                 —
 
 governor  credit 100 % · parts 87 · merges 31 % · wanted 12,408
 chain     live 0.31 s of its 2 s epoch (16 %)

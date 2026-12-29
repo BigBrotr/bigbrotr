@@ -2240,7 +2240,14 @@ mod crash_drill {
     #[test]
     fn pinned_rows_not_counted() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let _pg = pg_beside(&db);
@@ -2340,7 +2347,14 @@ mod crash_drill {
     #[tokio::test]
     async fn the_start_repair_loses_no_epoch() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let (ch, name) = (&db.ch, db.name.as_str());

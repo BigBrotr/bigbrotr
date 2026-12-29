@@ -35,8 +35,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
-use bigbrotr_store::locator::Locator;
-use bigbrotr_store::locator::Look;
+use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::Limit;
 use serde::Deserialize;
 
@@ -1710,13 +1709,11 @@ impl<'q> Reads<'q> {
     /// `503 index-incomplete` unless the record has no event of `ids`, the first 8 bytes of each in hex, which the reads
     /// since the look `before` missed.
     async fn lacks(&self, before: &Look, ids: &[String], f: &Filter) -> Result<(), ReadError> {
-        self.q.missed(before).await?;
         let ids: Vec<String> = ids.iter().map(|id| format!("unhex('{id}')")).collect();
         let sql = before.unfinished(&format!("id8 IN ({})", ids.join(", ")));
-        match self.fetch::<bool>(&sql, f).await?.contains(&true) {
-            true => Err(before.arrives().into()),
-            false => Ok(()),
-        }
+        let found = self.fetch::<bool>(&sql, f).await?.contains(&true);
+        let later = self.q.look_again(before.locator).await?;
+        Ok(before.proves_absence(&later, found)?)
     }
 
     /// Those that the part `f` of a relay's filter can give. The others are not found, as an id that no event has: no body

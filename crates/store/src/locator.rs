@@ -5,11 +5,12 @@
 //!
 //! One look proves nothing about a read beside it: a rebuild can end between a read and a later look, or empty the
 //! table between an earlier look and the read. So a reader looks before it reads, and again when a row is missing
-//! (`Look::proves_miss`). One that says of an id or an author that the record has nothing then asks `by_arrival` for the
-//! epochs that the first look could not count on (`Look::unfinished`).
+//! (`Look::proves_miss`). One that says of an id or an author that the record has nothing first asks `by_arrival` for the
+//! epochs that its first look could not count on (`Look::unfinished`, `Look::proves_absence`).
 
 use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use tokio_postgres::Client;
 
 use crate::coordination::Coordination;
@@ -45,6 +46,8 @@ pub struct Look {
     pub locator: Locator,
     /// The epochs whose rows the locator can lack.
     unfinished: Unfinished,
+    /// When it was taken, Unix ms.
+    at_ms: i64,
     /// What the last rebuild wrote, and when: at its start and at its end. `None` before the first one.
     rebuild: Option<(State, SystemTime)>,
     /// How much of the table that rebuild has written, in percent, while it has not ended.
@@ -65,6 +68,7 @@ pub struct Incomplete {
 impl Look {
     /// The signs of `locator` now, for a caller with a session of its own.
     pub async fn take(pg: &Client, locator: Locator) -> Result<Look, Error> {
+        let at_ms = unix_ms(SystemTime::now());
         // one trip for the two: `tokio-postgres` sends them in a pipeline
         let (unfinished, row) = tokio::try_join!(
             open_epoch::unfinished(pg),
@@ -77,6 +81,7 @@ impl Look {
         Ok(Look {
             locator,
             unfinished,
+            at_ms,
             rebuild: row.as_ref().map(|r| (r.state, r.updated)),
             progress,
             gone: row
@@ -119,27 +124,41 @@ impl Look {
     }
 
     /// The statement that finds whether an epoch whose rows a read since this look can have missed has a body of `of`, a
-    /// condition over the columns of `by_arrival`. That table names each body before it is stored, so what it does not
-    /// have there is not stored. A rebuild of it empties it first, and the rows of the epochs that were open then come back
-    /// at its end: for the first minute, and as long as one of them is open, every body can be there.
+    /// condition over the columns of `by_arrival`. That table names each body before it is stored.
     pub fn unfinished(&self, of: &str) -> String {
         let Unfinished { open, last } = &self.unfinished;
-        let first = open.first().unwrap_or(last);
         let open: String = open.iter().map(|n| format!("epoch = {n} OR ")).collect();
-        format!(
-            "SELECT count() > 0 OR assumeNotNull((SELECT argMax(state, updated) IN ('rebuilding', 'failed') \
-               AND max(updated) + INTERVAL 1 MINUTE >= fromUnixTimestamp64Milli(toInt64({first})) \
-               FROM bigbrotr.derived_state WHERE tbl = 'by_arrival')) \
-             FROM bigbrotr.by_arrival WHERE ({open}epoch > {last}) AND {of}"
-        )
+        format!("SELECT count() > 0 FROM bigbrotr.by_arrival WHERE ({open}epoch > {last}) AND {of}")
     }
 
-    /// The answer when `by_arrival` has what the read missed.
-    pub fn arrives(&self) -> Incomplete {
-        Incomplete {
-            locator: self.locator,
-            progress: None,
+    /// `proves_miss`, for an answer that says that the record has none of what was asked, not even in an epoch that is not
+    /// acknowledged. `found` is the answer of `unfinished`, read before `later`.
+    pub fn proves_absence(&self, later: &Later, found: bool) -> Result<(), Incomplete> {
+        self.proves_miss(&later.look)?;
+        // The number of an epoch is a time before its first row. One that no look has seen yet has a later one than this look.
+        let first = self.unfinished.open.first().unwrap_or(&self.at_ms);
+        if found || *first <= later.emptied {
+            return Err(Incomplete {
+                locator: self.locator,
+                progress: None,
+            });
         }
+        Ok(())
+    }
+}
+
+/// A look after the reads of an answer that says that the record has none of what was asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Later {
+    look: Look,
+    /// `rebuild::emptied`.
+    emptied: i64,
+}
+
+impl Later {
+    async fn take(pg: &Client, locator: Locator) -> Result<Later, Error> {
+        let (look, emptied) = tokio::try_join!(Look::take(pg, locator), rebuild::emptied(pg))?;
+        Ok(Later { look, emptied })
     }
 }
 
@@ -156,6 +175,11 @@ impl Store {
     /// The signs of `locator` now.
     pub(crate) async fn look(&self, locator: Locator) -> Result<Look, Error> {
         self.postgres_run(Again::Always, |pg| Look::take(pg, locator))
+            .await
+    }
+
+    pub(crate) async fn look_again(&self, locator: Locator) -> Result<Later, Error> {
+        self.postgres_run(Again::Always, |pg| Later::take(pg, locator))
             .await
     }
 }
@@ -178,13 +202,21 @@ impl Coordination {
         })
         .await
     }
+
+    pub async fn look_again(&self, locator: Locator) -> Result<Later, Error> {
+        self.run(Again::Always, |pg| async move {
+            let later = Later::take(&pg, locator).await;
+            (pg, later)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use super::{Incomplete, Locator, Look, State, Unfinished};
+    use super::{Incomplete, Later, Locator, Look, State, Unfinished};
 
     /// A look after a rebuild that wrote its state at the second `at`.
     fn look(rebuild: Option<(State, u64)>) -> Look {
@@ -194,6 +226,7 @@ mod tests {
                 open: vec![7, 9],
                 last: 12,
             },
+            at_ms: 13,
             rebuild: rebuild.map(|(state, at)| (state, UNIX_EPOCH + Duration::from_secs(at))),
             progress: 0,
             gone: None,
@@ -230,13 +263,44 @@ mod tests {
         }
     }
 
-    // Property: the epochs that a look does not count on are those that were open and each later one. Source of truth: by
-    // hand.
+    // Property: the epochs that a look does not count on are those that were open and each later one.
     #[test]
     fn unfinished_epochs_are_the_open_and_the_later_ones() {
         let sql = look(None).unfinished("id8 = 1");
         let end =
             "FROM bigbrotr.by_arrival WHERE (epoch = 7 OR epoch = 9 OR epoch > 12) AND id8 = 1";
         assert!(sql.ends_with(end), "{sql}");
+    }
+
+    // Property: `by_arrival` proves that nothing is being stored while it has the rows of each epoch that a look does not
+    // count on: it was last emptied before the oldest of them took its number, and before the look with none open. Source
+    // of truth: docs/spec/data.md#locators; by hand.
+    #[test]
+    fn an_emptied_arrival_table_proves_no_absence() {
+        let begun = Some((State::Rebuilding, 20));
+        let later = |emptied| Later {
+            look: look(None),
+            emptied,
+        };
+        let mut none_open = look(None);
+        none_open.unfinished.open.clear();
+        for (before, last_safe) in [(look(None), 6), (none_open, 12)] {
+            assert_eq!(before.proves_absence(&later(last_safe), false), Ok(()));
+            for (emptied, found) in [
+                (last_safe + 1, false),
+                (i64::MAX, false),
+                (last_safe, true),
+                (0, true),
+            ] {
+                let lacks = before.proves_absence(&later(emptied), found).unwrap_err();
+                assert_eq!(lacks.progress, None, "{emptied} {found}");
+            }
+        }
+        let rebuilt = Later {
+            look: look(begun),
+            emptied: 0,
+        };
+        let lacks = look(None).proves_absence(&rebuilt, true).unwrap_err();
+        assert_eq!(lacks.progress, Some(0));
     }
 }

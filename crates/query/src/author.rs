@@ -18,8 +18,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
-use bigbrotr_store::locator::Locator;
-use bigbrotr_store::locator::Look;
+use bigbrotr_store::locator::{Locator, Look};
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
 use clickhouse::Row;
 use serde::Deserialize;

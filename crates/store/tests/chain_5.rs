@@ -817,16 +817,17 @@ mod chain {
             both.ends(Lane::Live, &["events", refused]).await;
             both.kill().await;
             allow(&db, refused).await;
-            let cut = pg_count(&db, "SELECT max(epoch) FROM open_epoch").await;
+            // The epoch named its bodies before they landed. What is there from here on is of the completion.
+            let truncate = "TRUNCATE TABLE by_arrival";
+            db.clickhouse().query(truncate).execute().await.unwrap();
 
             let mut live = db.writers().await.live;
             assert_eq!(live.complete_journal().await.unwrap().len(), 1);
             let mut arrivals = Vec::new();
             for e in [same, richer, new] {
                 let id = hex::encode(e.id.0);
-                let of = format!(
-                    "SELECT count() FROM by_arrival WHERE id8 = unhex(left('{id}', 16)) AND epoch > {cut}"
-                );
+                let of =
+                    format!("SELECT count() FROM by_arrival WHERE id8 = unhex(left('{id}', 16))");
                 arrivals.push(ch_count(&db, &of).await);
             }
             let want = if landed { [0, 1, 1] } else { [0, 0, 0] };
