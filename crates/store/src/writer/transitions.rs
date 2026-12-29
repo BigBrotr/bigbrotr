@@ -13,7 +13,7 @@ pub struct Transition {
     pub created_at: u64,
     pub id: EventId,
     pub relay: RelayId,
-    /// The end of `session`, in milliseconds.
+    /// The start of `session`, or of the first one that it goes on for, in milliseconds.
     pub at_ms: i64,
     pub state: TransitionState,
     pub session: SessionId,
@@ -24,7 +24,7 @@ pub struct Transition {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Retention {
     pub relay: RelayId,
-    /// The end of `session`, in milliseconds.
+    /// The start of `session`, in milliseconds.
     pub at_ms: i64,
     pub session: SessionId,
     pub access: Access,

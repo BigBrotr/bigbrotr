@@ -2459,7 +2459,7 @@ impl Stage {
                     self.send(Item::Sample(sample)).await?;
                 }
                 if let Some(proved) = open.proved {
-                    let (rows, room) = proved.rows(&row);
+                    let (rows, room) = proved.rows(&row, open.started_ms);
                     for item in rows {
                         self.send(item).await?;
                     }

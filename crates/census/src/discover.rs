@@ -830,12 +830,11 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let facts = self.store.nip11_facts(&keys).await;
         let facts = facts.map_err(Error::Store)?.into_iter();
         let stated: HashMap<RelayId, u32> = facts.map(|(r, f)| (r, stored_limit(&f))).collect();
-        let limit = |r: &CensusRelay| stated.get(&r.id).copied().unwrap_or(STORED_LIMIT);
-        Ok(relays
-            .into_iter()
-            .map(|r| (limit(&r), r))
-            .map(|(n, r)| (r, n))
-            .collect())
+        let with_limit = |r: CensusRelay| {
+            let limit = stated.get(&r.id).copied().unwrap_or(STORED_LIMIT);
+            (r, limit)
+        };
+        Ok(relays.into_iter().map(with_limit).collect())
     }
 
     /// The subscription on `r`, from its newest `limit` stored events to its end; returns why it ended.
