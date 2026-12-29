@@ -184,7 +184,7 @@ jobs:
         uses: actions/deploy-pages@v5
 
   # Every red run of dev, a tag or a release (after a tag the build is a workflow_dispatch on dev, started by the job "tag").
-  # Not a try: with test_tag, or by hand from another branch, which can deploy nothing.
+  # Not a try: with test_tag, or by hand from a branch other than dev.
   report:
     if: failure() && !inputs.test_tag && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
     needs: [tag, build, deploy]
