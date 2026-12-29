@@ -951,7 +951,7 @@ async fn an_exchange_is_on_the_disk() {
     let changes: Vec<(String, bool)> = db
         .query_log(
             "SELECT query_kind, ProfileEvents['FileSync'] > 0 FROM system.query_log \
-             WHERE type = 'QueryFinish' AND current_database = ? AND match(query, '^(EXCHANGE TABLES|ALTER TABLE) .{0,1}day') \
+             WHERE type = 'QueryFinish' AND current_database = ? AND match(query, '^(EXCHANGE TABLES day|ALTER TABLE .{0,1}day.{0,1} MODIFY)') \
              ORDER BY event_time_microseconds",
             2,
         )
