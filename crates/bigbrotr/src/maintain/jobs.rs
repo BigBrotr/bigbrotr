@@ -458,6 +458,8 @@ pub(crate) struct Jobs {
     backed_up: bool,
     /// What the locators lacked at the last `start`.
     lacking: Lacking,
+    /// When the last damaged part went out of its table; `None`: none did since this process began.
+    part_out_ms: Option<i64>,
     /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
     rewrites: Option<rewrite::Open>,
     /// The refetches at the last `start` that read them.
@@ -515,6 +517,7 @@ impl Jobs {
             running: Vec::new(),
             backed_up: false,
             lacking: Lacking::default(),
+            part_out_ms: None,
             rewrites: None,
             refetch: None,
             stopped_prune: false,
@@ -611,6 +614,17 @@ impl Jobs {
     pub(crate) fn restore_ranking(&mut self, last: Option<RankStatus>) {
         self.rank_due_ms = last.as_ref().and_then(|rank| rank.due_ms);
         self.said_ranking = last;
+    }
+
+    /// A damaged part is out of its table, so a rebuild that failed on it waits for nothing: it is due now, and so is one
+    /// that began before `now_ms` and fails later. Without a part that goes, the next try would fail as the last one did.
+    pub(crate) fn part_is_out(&mut self, now_ms: i64) {
+        self.part_out_ms = Some(now_ms);
+        for job in self.table.iter().filter(|j| reads_the_record(j)) {
+            if let Some(last) = self.last.get_mut(job.name) {
+                last.again_at_ms = None;
+            }
+        }
     }
 
     /// The keys of a run of the ranking are gone: nothing that was said of it stands, and the next `start` reads where it
@@ -736,9 +750,12 @@ impl Jobs {
                 }
             }
         };
+        let is_free =
+            reads_the_record(r.job) && self.part_out_ms.is_some_and(|out| ran.started_ms < out);
         let last = Last {
             started_ms: ran.started_ms,
             again_at_ms: match ran.end {
+                End::Again(_) if is_free => None,
                 End::Again(wait) => Some(now_ms.saturating_add(wait)),
                 End::NoRoom(_) => Some(now_ms.saturating_add(AGAIN_MS)),
                 End::Done | End::Scrubbed(_) => None,
@@ -1068,6 +1085,11 @@ async fn once(job: &'static Job, with: &With, now: SystemTime, beside: bool) -> 
     locked(job, with, now, beside)
         .await
         .unwrap_or_else(|e| failed(job, now, &e))
+}
+
+/// Whether the job builds locators from `events`, so that a damaged part of it ends each run.
+fn reads_the_record(job: &Job) -> bool {
+    matches!(job.work, Work::Locators | Work::MarkedDays)
 }
 
 fn failed(job: &Job, now: SystemTime, e: &Error) -> Ran {

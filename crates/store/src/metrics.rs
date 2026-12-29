@@ -56,6 +56,7 @@ pub struct StoreMetrics {
     pub epoch_rows_total: Family<TableLabel, Counter>,
     pub governor_credit_ratio: Gauge<f64, AtomicU64>,
     pub epoch_commit_limit_seconds: Family<LaneLabel, Gauge<f64, AtomicU64>>,
+    pub unsynced_bytes: Gauge,
     pub parts_max: Family<TableLabel, Gauge>,
     pub merge_pool_ratio: Gauge<f64, AtomicU64>,
     pub inserts_delayed_total: Counter,
@@ -79,6 +80,7 @@ impl Default for StoreMetrics {
             epoch_rows_total: Family::default(),
             governor_credit_ratio: Gauge::default(),
             epoch_commit_limit_seconds: Family::default(),
+            unsynced_bytes: Gauge::default(),
             parts_max: Family::default(),
             merge_pool_ratio: Gauge::default(),
             inserts_delayed_total: Counter::default(),
@@ -119,6 +121,11 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         "epoch_commit_limit_seconds",
         "The time limit of the epoch transaction in PostgreSQL, by lane: 3 x the p99 of the last 100, 5 to 60 s",
         m.epoch_commit_limit_seconds.clone(),
+    );
+    r.register(
+        "unsynced_bytes",
+        "The bytes of the live epochs that PostgreSQL keeps until a sync of the disk of ClickHouse has covered them",
+        m.unsynced_bytes.clone(),
     );
     r.register(
         "parts_max",

@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use tracing::Instrument;
 
 use super::{RelayRow, Writer, network_value, send, timed};
+use crate::disk_sync::Since;
 use crate::metrics::TableLabel;
 use crate::pg::rows::relay_state;
 use crate::{Error, count};
@@ -469,6 +470,8 @@ pub struct CensusEpoch {
     /// (`checks`, `relay_state_log`, `rounds`) get each row once. The copies are skipped by the copied sets of the
     /// writer instead.
     done: Done,
+    /// Before the first row of the epoch, once an attempt has run.
+    since: Option<Since>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -676,6 +679,7 @@ impl Writer {
     async fn census_steps(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
+        let since = *epoch.since.get_or_insert_with(|| self.disk.since());
         // Clones: a borrowed filter of the epoch in the insert future would not be `Send`. Copies are few.
         let hosts: Vec<HostRecord> = epoch
             .hosts
@@ -733,6 +737,11 @@ impl Writer {
         docs?;
         certs?;
         ip_info?;
+        // A power cut can leave any part of what one call covers, so what a row cites, or says is whole, goes onto the
+        // disk before it (docs/spec/flow.md#one-sync): the documents before the checks, the checks before the round.
+        if !(epoch.docs.is_empty() && epoch.certs.is_empty() && epoch.ip_info.is_empty()) {
+            self.census_on_disk(epoch, since).await?;
+        }
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
@@ -751,6 +760,9 @@ impl Writer {
         epoch.done.state_log |= state_log.is_ok();
         checks?;
         state_log?;
+        if !epoch.rounds.is_empty() {
+            self.census_on_disk(epoch, since).await?;
+        }
         step(
             &m,
             done.rounds,
@@ -767,6 +779,7 @@ impl Writer {
         )
         .await?;
         epoch.done.latest = true;
+        self.census_on_disk(epoch, since).await?;
         if !done.marks && !epoch.marks.is_empty() {
             self.mark_copied(&epoch.marks).await?;
         }
@@ -804,6 +817,17 @@ impl Writer {
             "census epoch acknowledged"
         );
         Ok(ack)
+    }
+
+    /// A call for the rows of `epoch` since `since`. After an error not every row is on the disk: the next attempt writes each
+    /// again, also those of the plain tables.
+    async fn census_on_disk(&mut self, epoch: &mut CensusEpoch, since: Since) -> Result<(), Error> {
+        let call = timed(&self.metrics, CENSUS, "disk", self.disk.sync(since)).await;
+        call.inspect_err(|_| {
+            epoch.done = Done::default();
+            epoch.since = None;
+            self.forget_copies();
+        })
     }
 
     /// One INSERT of all `rows` into `table` with the census id of `table` (docs/spec/data.md#writer-stopped), so the
@@ -1010,7 +1034,7 @@ impl LatestRecord {
     }
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+#[derive(Clone, Debug, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct CheckRecord {
     #[serde(rename = "type")]
     kind: i8,

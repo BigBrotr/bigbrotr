@@ -328,7 +328,7 @@ pub(super) fn state_mark(state: RoleState) -> Mark {
 
 /// The process of the role lives.
 pub(super) fn runs(state: RoleState) -> bool {
-    !matches!(state, RoleState::Stopped | RoleState::Stale)
+    state.runs()
 }
 
 /// The answer of a part that is about collect, where the file runs none.

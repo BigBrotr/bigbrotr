@@ -1402,6 +1402,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/transfer/month_bytes",
     ),
     (
+        "bigbrotr.status.history/1",
+        "the line `merges` has it from the key of the screen itself",
+        "/collect/governor/merge_pool_share",
+    ),
+    (
         "bigbrotr.status.disk/1",
         "a part prints the state of its role, `status` and `status collect` its work",
         "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor /collect/history \

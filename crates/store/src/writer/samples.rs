@@ -3,7 +3,7 @@
 //! epoch holds them until the epoch is acknowledged.
 
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pg::rows::epoch_journal::Sample;
 
@@ -38,7 +38,7 @@ pub struct SampleRow {
     pub asked_at_ms: i64,
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+#[derive(Clone, Debug, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct SampleRecord {
     relay: u32,
     session: u64,

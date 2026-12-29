@@ -24,8 +24,8 @@ Why no id store in front: an event by id through `id_index` takes p95 20.5 ms co
 
 The tables form three families:
 
-- **Record.** What no other source can give back: arrival times, provenance, coverage, measurements, the relay map. Storage policy `record`, `fsync_after_insert = 1`. A lost record row is lost for ever.
-- **Derived.** Locators and statistics. Rebuilt from the record by SQL. Storage policy `derived`. The locators have no fsync, because the chain writes them with each epoch; the one exception is `by_arrival`, which every writer of a body writes in the step of the body, with fsync, and never skips ([#locators](#locators)). The statistics tables and `derived_state` have `fsync_after_insert = 1` and `fsync_part_directory = 1`: the first syncs the files of a part, the second syncs the rename of the part into place (without it a power loss can drop a part whose files were synced; engine source, `IMergeTreeDataPart::renameTo`). A step of the job fills a table with no sync and syncs its rows once, before it puts them in place ([statistics.md#settle](statistics.md#settle)); so a checkpoint is never newer than the rows it counts ([#unclean-stop](#unclean-stop)).
+- **Record.** What no other source can give back: arrival times, provenance, coverage, measurements, the relay map. Storage policy `record`. An acknowledged epoch of it is on the disk, or whole in the journal of live until it is ([flow.md#one-sync](flow.md#one-sync)). A lost record row is lost for ever.
+- **Derived.** Locators and statistics. Rebuilt from the record by SQL. Storage policy `derived`. An epoch writes the locators with the record, and the same sync covers them; where ClickHouse syncs each insert, only `by_arrival` has one. It alone is never skipped ([#locators](#locators)). The statistics tables and `derived_state` have `fsync_after_insert = 1` and `fsync_part_directory = 1`: the first syncs the files of a part, the second syncs the rename of the part into place (without it a power loss can drop a part whose files were synced; engine source, `IMergeTreeDataPart::renameTo`). A step of the job fills a table with no sync and syncs its rows once, before it puts them in place ([statistics.md#settle](statistics.md#settle)); so a checkpoint is never newer than the rows it counts ([#unclean-stop](#unclean-stop)).
 - **Coordination.** In PostgreSQL. After a restore, `bigbrotr reconcile` recomputes it from the record ([deploy.md#restore](deploy.md#restore)).
 
 ClickHouse has no foreign keys. In their place: the order of the write chain ([#write-chain](#write-chain)) and the invariant checks of `bigbrotr doctor` ([cli.md#doctor](cli.md#doctor)).
@@ -50,7 +50,7 @@ Release: v0.1
 | `day(created_at)` | `toDate(toDateTime(least(created_at, 4294967295)))`. |
 | Times of arrival | `DateTime64(3)`, UTC, milliseconds. |
 | Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A statistics table names one codec for all its columns, `relay_reach` one per column; another derived table may use the default. |
-| Storage policies | `record` (fsync, the redundant pool in production) and `derived` (rebuilt tables; fsync per table, [#engines](#engines)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
+| Storage policies | `record` (the redundant pool in production) and `derived` (rebuilt tables). The `CREATE TABLE` of the record tables of an epoch and of `by_arrival` says that each insert is synced; `migrate` turns that off where one call covers the epoch ([flow.md#one-sync](flow.md#one-sync)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
 
 Release: v0.1
 
@@ -92,6 +92,7 @@ Release: v0.1
 | `host`, `endpoint`, `relay`, `candidate`, `candidate_day` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | the open gap of one relay; one acknowledged epoch | — | — | v0.1 |
 | `refetch` | PostgreSQL | coordination | a stored id that a refetch asks again for a richer body ([collect.md#refetch](collect.md#refetch)) | transient | — | v0.5 |
+| `live_journal` | PostgreSQL | coordination | the epochs of live, whole, until a sync of the disk covers them ([flow.md#one-sync](flow.md#one-sync)) | transient; 1 row for each MB of an epoch of the last seconds, at most 512 MB | — | v1.0 |
 | `epoch_journal`, `chain_token` | PostgreSQL | coordination | the bodies with their sightings and, from v0.3, the samples of one epoch of collect that is not acknowledged ([flow.md#epoch](flow.md#epoch)); the token that ends every chain query id of collect ([#writer-stopped](#writer-stopped)) | transient; one row for each 5,000 entries of an open epoch, and 1 row | — | v0.2 |
 | `job`, `derived`, `marked_day`, `level_raise` | PostgreSQL | coordination | a job; a checkpoint of a derived table; an insert day to rebuild; a derived table to rebuild after a level raise ([statistics.md#level-raise](statistics.md#level-raise)) | — | — | v0.1, v0.3, v0.2, v0.3 |
 | `collect_fence` | PostgreSQL | coordination | the token that a writer of collect compares when it takes its lock again ([collect.md#collect-fence](collect.md#collect-fence)) | 1 row | — | v0.3 |
@@ -139,7 +140,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (kind, pubkey, created_at, id)
 SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by key opens a granule for each event
-         fsync_after_insert = 1, fsync_part_directory = 1,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -301,10 +302,10 @@ CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one
   family LowCardinality(String),
   marks  Array(LowCardinality(String))
 ) ENGINE = MergeTree ORDER BY kind
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 ```
 
-`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
+`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. ClickHouse syncs no rename of a table, so a change of a setting to the value that it has follows: ClickHouse writes the definition again and syncs that, and the journals of ext4 and XFS take the exchange along ([code.md#power-cut](code.md#power-cut), form `exchange`). Without it a power cut in the seconds after `migrate` brings the old list back, and nothing writes the new one before the next `migrate`. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
 
 Release: v0.4
 
@@ -332,7 +333,7 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
 ORDER BY (created_at, id, relay, method, src)
 PRIMARY KEY (created_at, id)
 SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
-         fsync_after_insert = 1, fsync_part_directory = 1,
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -428,7 +429,7 @@ CREATE TABLE bigbrotr.sessions (
   INDEX ins_mm ins TYPE minmax GRANULARITY 1
 ) ENGINE = ReplacingMergeTree(ended)
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 <a id="session-day"></a>**The day of a session is the insert day of its final row, `ins`,** not the UTC day of `ended`. A final row waits up to 300 s for the cold rows of its relay ([flow.md#cold-wait](flow.md#cold-wait)), so that of a session which ended just before midnight can come after its day is closed; and the start after a crash gives a session an `ended` of the past, with the insert day of the start. A closed insert day gets no row any more, so what is counted "of a day" or "up to a cut" takes `ins`, as for the events: the coverage, its denominators and [session_span](#session-span), the audits with their `transitions` and `retention` rows, and the monthly runs. A question about an instant takes `ended`: presence, and the sessions of a relay. Tests: `days_equal_a_rebuild`, `a_final_row_has_its_insert_day`.
@@ -494,7 +495,7 @@ CREATE TABLE bigbrotr.retention (
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) CODEC(ZSTD(3))   -- insert day, as sessions.ins
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
-         fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event: a hole inside the retained range (gone), or a return (back)
 CREATE TABLE bigbrotr.transitions (
@@ -509,7 +510,7 @@ CREATE TABLE bigbrotr.transitions (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, at)       -- same head as sightings: read together
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1, storage_policy = 'record';
 ```
@@ -553,7 +554,7 @@ CREATE TABLE bigbrotr.samples (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(asked_at)
 ORDER BY (relay, session, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 | `claim` | Why the id was asked | Spot checks ([collect.md#spot-checks](collect.md#spot-checks)) |
@@ -651,14 +652,14 @@ CREATE TABLE bigbrotr.relays (
   discovered_at     DateTime64(3) CODEC(LZ4), -- copies of the registry discovery columns
   discovered_source LowCardinality(String) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.hosts (
   id      UInt32 CODEC(LZ4),
   name    String CODEC(LZ4),               -- lower case, IDN in punycode
   network Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4) CODEC(LZ4)
 ) ENGINE = ReplacingMergeTree ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- Copy of the PostgreSQL relay_state_log: one row per change of state, health or round outcome
 CREATE TABLE bigbrotr.relay_state_log (
@@ -673,7 +674,7 @@ CREATE TABLE bigbrotr.relay_state_log (
   reason     LowCardinality(String) CODEC(LZ4), -- e.g. 'validated', 'alias-test', 'down-7d', 'refused-30d', 'relay-block', 'round'; with round 0 only the reasons listed below
   round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 A `relay_state_log` row that no census round wrote (`round` 0) has one of these reasons, and no other: `validated` (validation passed), `alias-test` and `alias-retest` (the census's alias decisions), `relay-block` and `relay-unblock` (the CLI), `operator` (`relay alias`), `listed` (a URL of a `[collect] relays` list, [census.md#scope](census.md#scope)), `import:<id>` (the starting state of an imported address, [#import](#import)). Why closed: the life-cycle check of the census ([EXIT v0.3](../EXIT.md#v0.3) row 11) computes the state again from the `checks` rows and cannot compute these rows, so it takes only them as given; a census rule must not hide behind round 0.
@@ -696,7 +697,7 @@ CREATE TABLE bigbrotr.relay_canon (
   at        DateTime64(3) CODEC(LZ4),
   reason    LowCardinality(String) CODEC(LZ4) -- e.g. 'alias-test', 'alias-retest', 'import:12', 'operator'
 ) ENGINE = MergeTree ORDER BY (relay, version)   -- every version stays
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The loaded map: an address without a row is its own canonical relay
 CREATE DICTIONARY bigbrotr.canon (relay UInt64, canonical UInt32, version UInt32)   -- a simple dictionary key is UInt64
@@ -741,14 +742,14 @@ CREATE TABLE bigbrotr.config_log (
   since       UInt64 DEFAULT 0 CODEC(LZ4), -- the oldest created_at that history asks for; 0: all, 2^64 - 1: none
   networks    Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4)  -- the networks of [collect], in the order of the file
 ) ENGINE = MergeTree ORDER BY at
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The kinds that a live subscription names, once per list: sessions.filter names the row (collect.md#sessions)
 CREATE TABLE bigbrotr.kind_lists (
   name  String CODEC(LZ4),                 -- the first 16 hex of the sha256 of the kinds, in decimal, ascending, joined by commas
   kinds Array(UInt16) CODEC(ZSTD(3))       -- ascending
 ) ENGINE = ReplacingMergeTree ORDER BY name
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per prune or keep action; a new version of the row after each step (#prune-restart)
 CREATE TABLE bigbrotr.prune_log (
@@ -763,7 +764,7 @@ CREATE TABLE bigbrotr.prune_log (
   rows       UInt64 CODEC(LZ4),            -- rows removed, counted as each step ends
   updated    DateTime64(3) CODEC(LZ4)      -- the version: the time this row was written
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One headline value as the installation showed it after one closed insert day (statistics.md#headline-log)
 CREATE TABLE bigbrotr.headline_log (
@@ -776,7 +777,7 @@ CREATE TABLE bigbrotr.headline_log (
   low_coverage     UInt8 CODEC(LZ4),
   at     DateTime64(3) CODEC(LZ4)          -- when the row was written
 ) ENGINE = ReplacingMergeTree(at) ORDER BY (name, start, insert_day)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- What the requests to delete and to vanish asked for after one closed insert day (statistics.md#deletion-log)
 CREATE TABLE bigbrotr.deletion_log (
@@ -790,7 +791,7 @@ CREATE TABLE bigbrotr.deletion_log (
   marked_by_vanish     UInt64 CODEC(LZ4),
   at            DateTime64(3) CODEC(LZ4)    -- when the row was written
 ) ENGINE = ReplacingMergeTree(at) ORDER BY insert_day
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The keys of the events that one prune action removes or lowers, written before any change (#prune-restart): the key
 -- of events, so that a statement on it reads only their granules. An import names an event by its sightings: its rows
@@ -802,7 +803,7 @@ CREATE TABLE bigbrotr.prune_keys (
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- One row per event that prune --import kept with no sighting, where its insert day and its month say that it has one
 -- (#prune-import-events)
@@ -814,7 +815,7 @@ CREATE TABLE bigbrotr.prune_kept (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (ins, created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The statistics rows of the months that a removal took from the record, copied before it (#prune-stats)
 CREATE TABLE bigbrotr.prune_stats (
@@ -828,7 +829,7 @@ CREATE TABLE bigbrotr.prune_stats (
 ) ENGINE = MergeTree
 PARTITION BY month
 PRIMARY KEY (tbl, at) ORDER BY (tbl, at, row)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per import run
 CREATE TABLE bigbrotr.imports (
@@ -846,7 +847,7 @@ CREATE TABLE bigbrotr.imports (
   rejected  UInt64 CODEC(LZ4),             -- rows that failed admission, written to rejects/
   meta_kinds Array(Nullable(UInt16)) DEFAULT [NULL] CODEC(LZ4) -- kinds of which the run stored an event at meta; NULL in it: not known
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY id
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 **The `config_log` row.** collect writes one row at each start, a resume after a pause too, and one with a new `since` when the bottom of history moves while it runs. The row of a start is written once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start, or of the move. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the bottom of history in Unix seconds, one rule for the plan of collect, for every coverage and for `config check`: the first second of the date that the key `since` gives ([config.md#time-window](config.md#time-window)), 0 for `all`, or the bottom that `keep` sets when that is later ([collect.md#history-asks](collect.md#history-asks)); 2^64 − 1 for `none`. It moves with the calendar and with what `keep` removes, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Tests: `collect::tests::config_log_row_is_normalized`; the bottom of `keep`, `collect::tests::a_finished_relay_under_keep_is_covered`; the rows of two starts: `admit::provenance_off`.
@@ -880,7 +881,7 @@ CREATE TABLE bigbrotr.rounds (
   vantage_asn Nullable(UInt32) CODEC(LZ4),      -- AS number of the egress address (asn_database); never the address
   clock_offset_s Nullable(Int64) CODEC(LZ4)     -- how far the clock of this host was ahead at the end; NULL = unknown
 ) ENGINE = MergeTree ORDER BY round
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.checks (
   type   Enum8('open' = 1, 'read' = 2, 'write' = 3, 'nip11' = 4, 'http' = 5,
@@ -947,7 +948,7 @@ CREATE TABLE bigbrotr.checks (
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, method, host, relay, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content
   sha256   FixedString(32) CODEC(LZ4),
@@ -957,7 +958,7 @@ CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by 
                                              -- software to retention (census.md#checks)
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)    -- the version of the conformance rules that made facts; the newest row wins
 ) ENGINE = ReplacingMergeTree(rule_version) ORDER BY sha256
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.certs (
   fingerprint FixedString(32) CODEC(LZ4),
@@ -971,7 +972,7 @@ CREATE TABLE bigbrotr.certs (
   key_type    LowCardinality(String) CODEC(LZ4)  -- rsa-2048, ecdsa-p256, ed25519; the object identifier of a type with
                                                  -- no word
 ) ENGINE = ReplacingMergeTree ORDER BY fingerprint
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.ip_info (
   ip          IPv6 CODEC(LZ4),
@@ -985,7 +986,7 @@ CREATE TABLE bigbrotr.ip_info (
   accuracy_km Nullable(UInt16) CODEC(LZ4),
   cdn         LowCardinality(String) CODEC(LZ4)  -- provider when the address is in config/cdn-ranges.txt; '' otherwise
 ) ENGINE = ReplacingMergeTree ORDER BY (ip, edition)
-SETTINGS storage_policy = 'record';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.alias_tests (
   relay       UInt32 CODEC(LZ4),                 -- the tested address: relay id, or 0 for a candidate
@@ -1004,7 +1005,7 @@ CREATE TABLE bigbrotr.alias_tests (
   access_ref   LowCardinality(String) CODEC(LZ4),
   verdict     Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY (reference, at)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 ```
 
 Rules that the columns carry:
@@ -1028,7 +1029,7 @@ Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the
 <a id="locators"></a>
 ## Locators: id_index, tags, by_time, by_author
 
-The locators do not hold events. They hold the coordinates to find an event in `events`: `kind`, a pubkey prefix and `created_at` give a narrow range of the `events` key, and the full id decides. They live on the `derived` policy without fsync and are rebuilt by `INSERT ... SELECT` from `events`.
+The locators do not hold events. They hold the coordinates to find an event in `events`: `kind`, a pubkey prefix and `created_at` give a narrow range of the `events` key, and the full id decides. They live on the `derived` policy and are rebuilt by `INSERT ... SELECT` from `events`.
 
 ```sql
 CREATE TABLE bigbrotr.id_index (
@@ -1041,7 +1042,7 @@ CREATE TABLE bigbrotr.id_index (
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
 SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
-         storage_policy = 'derived';
+         min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -1054,7 +1055,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (name, value, created_at, kind, pk4, id4)
-SETTINGS storage_policy = 'derived',
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;   -- else the index has no created_at
 
 CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
@@ -1064,7 +1065,7 @@ CREATE TABLE bigbrotr.by_time (                  -- feed of a kind, newest first
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (kind, created_at, id8, pk4)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.by_author (                -- everything of an author, newest first
   pk8        FixedString(8) CODEC(ZSTD(3)),
@@ -1075,7 +1076,7 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, min_compress_block_size = 16384, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
@@ -1088,7 +1089,7 @@ SETTINGS index_granularity = 1024, min_compress_block_size = 16384, storage_poli
 
 Rules:
 
-- **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`, and one of `tags` also the first insert day of each richer row of the epoch, which can bring the first tags of its id; `maintain` rebuilds that day from `events` with `ins = d`. A whole rebuild of the table reads every day, so it closes the open marks of that table in the transaction that writes the state `rebuilding`; a skip while it runs marks its day again, and that mark stays open after it (test `rebuild::whole_rebuild_closes_its_marks`). While a mark is open, or the `state` of the table in `derived` is not `ok` ([statistics.md#rebuild](statistics.md#rebuild)), an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
+- **Written in the chain.** The four locators above are written in the parallel step of the write chain, for every body row of the epoch, a richer row of a stored id (a level raise) included, with a 2 s deadline, and skipped when the table has more than 300 parts in a partition ([flow.md#epoch](flow.md#epoch)). `by_arrival` is never skipped (below). A skipped insert marks its insert day in `marked_day`, and one of `tags` also the first insert day of each richer row of the epoch, which can bring the first tags of its id; `maintain` rebuilds that day from `events` with `ins = d`. It takes the mark first (`taken`) and reads `events` after that: the bodies of every skip before are there, and a skip from then on writes a mark of its own, which the next run takes. No transaction is open while it writes or waits for the disk, so an epoch of live never waits for a rebuild. A whole rebuild of the table reads every day, so it closes the open marks of that table in the transaction that writes the state `rebuilding`; a skip while it runs marks its day again, and that mark stays open after it (test `rebuild::whole_rebuild_closes_its_marks`). While a mark is open, or the `state` of the table in `derived` is not `ok` ([statistics.md#rebuild](statistics.md#rebuild)), an id not found in `id_index` answers "index incomplete", never "not found". Why in the chain and not in the daily job: a feed must show the last minutes, and the direct feed read is the one that slows the writer under load.
 - **Levels.** `tags` holds the single-letter tags that the row keeps: of a `meta` event only the `d` of an addressable kind. The other three cover every level.
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - <a id="restricted-partition"></a>**The restricted kinds are a partition of `id_index`, `tags` and `by_author`**, and of `author_relay` and `author_kind` ([statistics.md#author-relay](statistics.md#author-relay), [statistics.md#author-kind](statistics.md#author-kind)). The rule: a table that a reader without a token reads by an id or a person, and that holds these kinds, is cut by `restricted`. The keys of the five start with an id or a person and hold the kind late or not at all, so in one partition the rows of a read would tell such a reader that an id is stored, or how many hidden events a person has ([api.md#restricted-cost](api.md#restricted-cost)). The engine computes `restricted` from `kind`, so no writer names it but in `author_relay`, which has no kind, and its row policy closes the partition 1. A statement of that reader has no `FINAL` on them: there the engine reads the partition 1 too, unless `restricted` is in the key, as in `author_relay` (measured on 26.8.73, a receiver in `tags`: 24,597 rows with it, 16,389 without). Nor does one name `_part_offset`: in a table with no cut it counts the hidden rows too (measured: 0 and 4 for two public rows with 3 hidden ones between them; 0 and 1 with the cut). Other tables need no cut, but for one: in one whose key starts with the kind (`events`, `by_time`, `current`, `list_span`) the policy closes a range of the key; `sightings` is read by an id only at the `created_at` of an event that the reader already has; the rest holds no row of these kinds, or that reader has no grant on it ([security.md#public-mode](security.md#public-mode)). The one is `by_arrival`, whose key is the epoch and then the id. A walk by arrival asks it only for ids that the reader may see, but a cursor written by hand is a position in that key, and the rows of the walk change where it passes a hidden row that starts a block of 1,024 or ends a part. What a visitor can learn from that is accepted ([api.md#arrival-cost](api.md#arrival-cost)), because of the price of a cut there: every live epoch writes this table, a synced insert of 1,338 rows took 140 ms without a cut and 280 ms with one (p50 of 200, 26.8.73, 4 cores, a busy disk, so rough), and the parts are twice as many. A read of the five by a user with no policy, as one with a token or the known read of collect, takes up to one granule more for a person and one in each part more for an id, and an insert with both sorts of kinds makes two parts; the limit of 300 parts and the thresholds of the governor are of a partition, as before. Measured on `id_index` with 107 M rows, 17% of them of these kinds, one table without and one with the cut (26.8.73, 4 cores, a loaded host): an insert of an epoch of 1,338 rows 9 and 15 ms at p50 (server time), 6.3 and 8.8 ms of CPU; an id with a token 5.3 and 8.2 ms, without one 9.1 and 9.0 ms; 1.73 GB both. A change of the set is a new table and a rebuild. Tests: `rebuild::locator_equals_events` (the rows of these kinds, and they alone, are the partition 1 after a rebuild), `chain::locator_parts_are_of_a_partition` (160 parts in each partition skip no insert), `public::a_key_of_an_id_or_a_person_is_cut` (a table that gets the grant is red until it has the partition), `public::hidden_rows_move_no_granule`.
@@ -1122,13 +1123,13 @@ CREATE TABLE bigbrotr.by_arrival (               -- body rows in acknowledged or
 ) ENGINE = ReplacingMergeTree
 PARTITION BY intDiv(epoch, 604800000)            -- a week of epoch numbers, which are milliseconds
 ORDER BY (epoch, id8, kind, created_at, pk4)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          storage_policy = 'derived';
 ```
 
 <a id="arrival-window"></a>**The window of `by_arrival`.** Its readers are the walk of the clients that follow the newest and the passes of discovery ([census.md#sources](census.md#sources)), so it keeps the arrivals of `[resources] arrivals`, 35 days by default (start value), and not all for ever: at 10 G events and 10 M a day 5.5 GB in place of 156 GB (computed). The record loses nothing: `events` and `sightings` keep every row and every time. A partition is a week of epoch numbers, and maintain drops, once a day, each week that ended before the window ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`); the newest week with rows stays at any age, so a client that waits at the end of the data of a stopped installation is not refused. Before the first drop maintain writes the last insert day that goes into `rolled` of the `derived` row of `by_arrival`. A walk reads it before its rows, and refuses a position before the day after it ([api.md#arrival](api.md#arrival)); when it moved while the walk read, the page is `503 index-incomplete`, and the client asks again; a rebuild reads only the rows with a later `ins`. A longer window takes back nothing that is gone: it grows from the day of the change (tests `rebuild::arrivals_keep_a_window`, `a_position_before_the_window_is_refused`).
 
-The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost". Open: the chain time that `by_arrival` adds with fsync, measured before v0.4.
+The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost".
 
 Release: `id_index`, `tags` v0.1; `by_time`, `by_author` v0.3; `by_arrival` v0.4. Locators are not frozen: a change is a drop and a rebuild.
 
@@ -1152,7 +1153,7 @@ CREATE TABLE bigbrotr.relay_latest (
   health Enum8('' = 0, 'up' = 1, 'down' = 2, 'unknown' = 3)
 ) ENGINE = ReplacingMergeTree(at)
 ORDER BY (relay, host, type, port)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 -- Health of a relay per day
 CREATE TABLE bigbrotr.relay_health_day (
@@ -1176,7 +1177,7 @@ CREATE TABLE bigbrotr.relay_health_day (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(day)                                                      -- a day reads the rows of the day before
 ORDER BY (relay, day)
-SETTINGS index_granularity = 1024, storage_policy = 'derived';
+SETTINGS index_granularity = 1024, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 ```
 
 The census writes `relay_latest` after each round, from its own rows (`method` below 128). A reader that needs the other values of a check (addresses, DNS answers, `verify`, `ip_edition`, probe columns), such as the NIP-66 builder, reads the `checks` row with the same `(type, host, relay, at)` (and `port`). `maintain` writes `relay_health_day` for each UTC day of `at` that has ended, from the census rows of `checks` (`method` below 128; collect's rows are evidence of the life cycle only, [#census-tables](#census-tables)); rounds with `status = unknown` are left out; `rounds` and its five outcomes (`answered`, `limited`, `failed`, `refused`, `unknown`) are the rounds of the day that judged the relay, each with the outcome `core::relay_state` gives it from `checks` and `rounds`, the function the census runs; they come from both writers (a round with only a collect row of the relay counts), and they add up to `rounds`. The other columns come from the census rows only. A relay is online on day D when `answered` is above 0 on D; the last day written is the `done_ins` of its `derived` row (a day number, as `ins`). Both are rebuilt from `checks`.
@@ -1200,7 +1201,7 @@ CREATE TABLE bigbrotr.collect_span (
   live     SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4), -- the newest live session; id 0: none
   history  SimpleAggregateFunction(max, Tuple(id UInt64, closed UInt8)) CODEC(LZ4)  -- the newest req or neg session
 ) ENGINE = AggregatingMergeTree ORDER BY relay
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.collect_span_of_sessions TO bigbrotr.collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
@@ -1217,7 +1218,7 @@ WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 - **A read** takes `min(first_at)`, and `max` of the others, by `relay`, because merges come late. A comparison with a time needs neither: one row of the address with `last_at` at or after T, or `first_at` at or before it, is enough. `first_at` has one reader: `bb.presence_of`, which lists for a question with a time only the relays that collect had read by then, and those with a sighting of the event. The address is that of `sessions.relay`; a reader maps it to its canonical relay ([#canonical](#canonical)).
 - **Who writes.** The two views alone. They write with the rights of no user (`SQL SECURITY NONE`), so the right to insert into `sessions` or `checks` is enough, and no writer has `INSERT` on this table.
 - **When a view fails,** the insert is refused as a whole to its writer, but the engine can have stored the rows of `sessions` or `checks` already (measured on 26.8.73). The chain sends the step again, as after a lost answer ([#writer-stopped](#writer-stopped)), and the address is here then; a row of `checks` can be there twice.
-- **Computed again.** It has no fsync, as the locators: with it an insert took 2 to 3 times as long (0.4 s to 1.0 s on a loaded disk), without it the difference was below the noise. So a power loss can drop the rows of its last seconds, and nothing else can: a stop of ClickHouse or a kill leaves them in the page cache of the host. After each start of ClickHouse or of the host `maintain` sends the `SELECT` of both views over all rows, at its first tick ([#unclean-stop](#unclean-stop)). Until then only an address that collect read in those last seconds, and at no other time of the question, is missing from an answer. Cost, measured on 26.8.73 with 3 cores: 2.4 M sessions and the 41.9 M `open` and `read` rows of a year take 0.4 s, and 1.6 s with nothing in the page cache, in 5 MB of memory; the `live` rows, the most of `checks`, are not read, because the key starts with `type`. `restore` does the same before it ends, because a backup does not hold the table and the parts that it brings back pass no view.
+- **Computed again.** A stop can come between a row and what the views write of it, in the epoch that it cuts. After each start of ClickHouse or of the host `maintain` sends the `SELECT` of both views over all rows, at its first tick ([#unclean-stop](#unclean-stop)). Until then only an address that collect read in that epoch, and at no other time of the question, is missing from an answer. Cost, measured on 26.8.73 with 3 cores: 2.4 M sessions and the 41.9 M `open` and `read` rows of a year take 0.4 s, and 1.6 s with nothing in the page cache, in 5 MB of memory; the `live` rows, the most of `checks`, are not read, because the key starts with `type`. `restore` does the same before it ends, because a backup does not hold the table and the parts that it brings back pass no view.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias of a relay leave `sessions` and `checks` as they are ([#prune](#prune)), so the two times are always those of stored rows, and "read since then" stays true when the events of that time are gone. An import brings no session and no check, so the relays of a folder have no row until collect asks them.
 
 Release: v0.6
@@ -1238,7 +1239,7 @@ CREATE TABLE bigbrotr.session_span (
   spans  SimpleAggregateFunction(groupUniqArrayArray,
            Array(Tuple(t_from UInt64, t_to UInt64, skipped Array(Tuple(UInt16, UInt16)), found UInt8))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree ORDER BY (day, relay, access, method)
-SETTINGS storage_policy = 'derived';
+SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.session_span_of_sessions TO bigbrotr.session_span SQL SECURITY NONE AS
 WITH if(JSONHas(filter, 'kept'),
@@ -1254,7 +1255,7 @@ GROUP BY day, relay, access, method;
 ```
 
 - **Kept at insert.** Its view `session_span_of_sessions` writes it at each insert into `sessions`: a session that covered nothing and found nothing has no window here, and neither has one that asked the present state of people alone ([collect.md#present-state](collect.md#present-state)): no count has its months. A window that comes twice is there once, so a row that is sent again, or unmerged rows, change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
-- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the sessions of one month: 34 months with 6.6 million sessions take 8 s and 38 MB of memory at most (measured), where one statement for all of them takes 851 MB and fails at a limit of 500 MB; the rows are there twice, 10 MB more, until a merge. A count does not wait for it and is right meanwhile: the table is never emptied, and windows that are there already add nothing. Only after a power loss the sessions that ended in its last seconds are missing until then. A restore that lost a month first takes the month out of the windows of `sessions` ([#lost-month](#lost-month)), so none is here.
+- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the sessions of one month: 34 months with 6.6 million sessions take 8 s and 38 MB of memory at most (measured), where one statement for all of them takes 851 MB and fails at a limit of 500 MB; the rows are there twice, 10 MB more, until a merge. A count does not wait for it and is right meanwhile: the table is never emptied, and windows that are there already add nothing. Only after an unclean stop the sessions of the epoch that it cut are missing until then. A restore that lost a month first takes the month out of the windows of `sessions` ([#lost-month](#lost-month)), so none is here.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias leave `sessions` as it is, and a horizon that a removal at the relay made is in `retention`, which the count reads beside this table.
 - **What a reader learns.** When a session of a relay ended, the time and the kinds that it asked, and whether it found an event: no number, no id and no kind of an event. A relay that gave only events of the restricted kinds has the same rows as any other.
 
@@ -1286,7 +1287,7 @@ CREATE TABLE bigbrotr.check_day (
           Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
                       waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
 ) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 
 CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
 SELECT toDate(at, 'UTC') AS day, relay,
@@ -1439,6 +1440,16 @@ CREATE TABLE epoch_journal (             -- v0.2: each epoch of collect with a b
   PRIMARY KEY (epoch, part)
 );
 
+CREATE TABLE live_journal (              -- each epoch of live from its seal until a sync has put it on the disk of ClickHouse, whole (flow.md#one-sync); empty where ClickHouse syncs each insert, and after a clean stop
+  epoch    bigint NOT NULL,              -- the number of the epoch
+  part     integer NOT NULL,             -- the place of the row among those of its epoch, from 0
+  parts    integer NOT NULL,             -- how many rows the epoch has
+  ins      integer NOT NULL,             -- its insert day, which stays open for the day job while the row is there
+  acked    boolean NOT NULL DEFAULT false,  -- the epoch has its batch row, and its cursors have moved
+  whole    bytea STORAGE EXTERNAL NOT NULL,  -- a cut of at most 1 MB of the epoch: its rows of each table and its cursor moves, as JSON in one zstd frame
+  PRIMARY KEY (epoch, part)
+);
+
 CREATE TABLE chain_token (               -- v0.2: one row, written once by migrate (id 1, ON CONFLICT DO NOTHING) and never changed: the end of every chain query id of collect (#writer-stopped)
   id       smallint PRIMARY KEY CHECK (id = 1),
   token    uuid NOT NULL DEFAULT gen_random_uuid()  -- 122 random bits of the engine; no ClickHouse user but collect can read it; never printed, logged or served
@@ -1559,7 +1570,8 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
   tbl   text,
   ins   integer,
   since timestamptz NOT NULL,
-  PRIMARY KEY (tbl, ins)
+  taken boolean DEFAULT false,           -- a rebuild has it: a skip from then on writes a row of its own
+  PRIMARY KEY (tbl, ins, taken)
 );
 
 CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind
@@ -1729,7 +1741,7 @@ Rules:
 - **One collect per database.** `collect` takes the advisory lock `pg_try_advisory_lock(0x6262636f6c6c6563)` on a session it keeps open, and exits if the lock is taken ([collect.md#role](collect.md#role)). The lock is not a table; it ends with the session.
 - **One census per database.** `census` holds `pg_try_advisory_lock(0x626263656e737573)` ("bbcensus") on a session it keeps open. The census is the only process that judges relay state and health; `collect` never writes them ([census.md#life-cycle](census.md#life-cycle)). Two other writes are not judgments: a user transition (`relay add`, `relay block`, `relay alias`, a listed URL, [cli.md#relay](cli.md#relay)), and the alias state that an import brings for an address new to the installation ([#import](#import)). Every later change of such a row is the census's.
 - **URL lock.** Each writer of the rows of one relay URL in `relay` or `candidate` (the census, `relay add`, `relay block`, `relay unblock`, the entry of a listed URL, a seed) takes `pg_advisory_xact_lock(0x62627572, hashtext(url))` ("bbur"; the two-key form is a key space apart from the bigint keys of the other locks) in a statement of its own, before its first read of the URL, and holds it to the end of its transaction: a statement that locks and reads would read with a snapshot from before the lock. A seed, a pass of discovery and a group of an import hold many URL locks at once ([#import](#import), "Addresses"): each takes them in one statement, in the order of the hashes, so no two wait for each other. So one URL has one row ([census.md#registry-writes](census.md#registry-writes)). Two URLs with one hash wait for each other, which costs time and no row.
-- **Log copies.** The writer marks a `relay_state_log` row `copied` in the last step of the census epoch that holds its ClickHouse copy, or that found the copy in ClickHouse, after the ClickHouse steps of that epoch. It marks the `(relay, at)` set that the census read, never `WHERE NOT copied`, so a row committed after the read waits for the next copy ([census.md#registry-writes](census.md#registry-writes)).
+- **Log copies.** The writer marks a `relay_state_log` row `copied` in the last step of the census epoch that holds its ClickHouse copy, or that found the copy on the disk of ClickHouse ([flow.md#doubt](flow.md#doubt)), after the ClickHouse steps of that epoch. It marks the `(relay, at)` set that the census read, never `WHERE NOT copied`, so a row committed after the read waits for the next copy ([census.md#registry-writes](census.md#registry-writes)).
 - **Job lock.** A running job (an import, a rebuild, the day job of one table) holds `pg_try_advisory_lock(hashtext(name))` on a session it keeps open; a second runner of the same name exits. A job row in state `running` whose lock nobody holds belongs to a dead process: the next runner takes it over from its `checkpoint`. A row `sync:…` has no lock of its own: only collect runs it, so its lock is the collect lock ([collect.md#relay-sync](collect.md#relay-sync)).
 - **One queued row per name.** The index `job_queued` holds it, so two writers that queue a job at once leave one row, and a queued job runs once. A job that runs, or ended in any state, can be queued again: a row that is `queued` has not started, so its run reads the record as it is then.
 - **The `keep` announcement.** From v0.4 a `keep` round that picks a month writes the one job row `keep` in state `queued`, with `args` `{"month": "YYYY-MM", "at_ms": <the time the round was due + 24 h>, "keep": <the value of the key>}`, so the round of the next day removes it. A later round at or after `at_ms` removes that month as a `prune_log` action ([#prune-restart](#prune-restart)) and sets the row `done`; the same round announces the next month, when there is one. A round whose `keep` no longer removes that month (longer, larger or `"off"`) deletes the row, or writes the month that it now removes with 24 h of its own, and removes nothing; a changed `keep` that still removes the month keeps `at_ms`. A round that finds `at_ms` more than 24 h ahead (the clock was set back) or more than 7 days past (maintain was stopped, or the clock jumped) announces the month again. maintain copies the `queued` row into `maintain.keep` of its status row ([api.md#res-status](api.md#res-status)), so the announcement and its 24 h survive a restart of maintain ([config.md#keep](config.md#keep)).
@@ -1754,7 +1766,7 @@ Rules:
 - **Backup runs.** maintain and `backup run` write one `job` row `backup` per backup run, with `args.by` `backup run`, and `args.daily` true in a run of maintain, which the busy message of another command then names ([cli.md#backup](cli.md#backup)): `state` `done`, `failed` or `refused`, with `started` and `ended`. While a backup run goes on, its checkpoint is `{"moved_ms"}`, the time of its last sign of life ([flow.md#alerts](flow.md#alerts), `BackupLate`). `backup verify` holds the same job lock and writes its own row `backup` with `args.by` `backup verify`, and `args.daily` in the step of maintain; its end is no backup. Each writes at its end the checkpoint `{"cycle": {"cycle", "done", "total", "unproven", "oldest_ms", "late"}, "waits", "room": {"used_bytes", "free_bytes", "in_30_days_bytes"}, "error", "fix"}`: the verify cycle on the newest complete backup, its partitions with no passed proof, the time of its oldest proof and how many are late (`cycle` is `null` when the run did not know that backup; [deploy.md#backup-verify](deploy.md#backup-verify), "How far it is"), what a verify waits for with a partition of its turn left, the room of the target after a backup run ([deploy.md#target-room](deploy.md#target-room)), and why it failed or was refused, at most 2,000 characters, with the ways on; each is `null` when there is nothing to say. So `status` shows the proofs and the last error while the target does not answer. A run that a check ends before its first write is `refused`, not `failed` ([deploy.md#backup](deploy.md#backup), "A refused run"); before it has the lock it writes one row with no `args.id`. A refused row is no sign of a record, so `restore` takes engines that hold no more than it and the rows of `migrate` as empty ([deploy.md#restore](deploy.md#restore)). When maintain sees a backup target while no backup run is `done` and no row `backup` is `queued`, it writes one in state `queued` with `started` = that time: once, also with two maintain processes, and also when the first backups failed. A backup run that ended later than the clock says, made while the clock of the host was ahead, counts as none here, and a `queued` row from such a time gets the time of the read, so the alert is not silent until that date. `BackupLate` and `status` read these rows ([flow.md#alerts](flow.md#alerts)).
 - **`installation`.** The id of this record, a random UUID: `migrate` writes it once, `restore` replaces it, and nothing else reads or writes it but the commands that write to the backup target ([deploy.md#target-owner](deploy.md#target-owner)).
 - **`restore`.** `restore` writes one `job` row `restore`, `done`, with `args.id` = the backup: `migrate` reads it ([deploy.md#upgrade](deploy.md#upgrade)). <a id="recount"></a>At its end it counts the events of the record, each once. `seen` and the counts of the imports came with the backup: they have the events of a month that it lost and those that `prune` or `keep` removed before it, and none that arrived while it ran. The difference goes into a `job` row `recount`, `done`, with `args.events` (negative when events are missing), and `stored` ([api.md#res-status](api.md#res-status)) adds it. With no difference there is no row. `prune --import` writes such a row too: `stored` falls by the events that went with the import, not by those that the import had counted as new, because a restore can have lost some of them, and one that collect saw too stays. Each delete of a month takes off the events that it removes, before collect writes again, and when the prune goes on after a stop also those that a folder import, stopped before its sightings, had brought back. `args.going` names the month, the events, the keys that are absent and the highest data version of the parts, before the delete: a prune that stopped in it or just before it sees by them whether the delete ran, also when events are back or were seen again. A backup copies these rows with the others, and the next restore takes the difference to the sum with them, so nothing is added twice. An event of the lost month that comes again is a new one of `seen`. Tests: `damaged::one_bad_partition`, `damaged::each_restore_counts_once`, `damaged::an_undone_import_counts_what_went`, `damaged::an_undone_import_that_stops_counts_once`, `prune::an_undone_import_beside_another_one_counts_once`, `restored::damaged_month_is_asked_again`.
-- **`status_hour`.** maintain writes one row at its first tick of each UTC hour that ClickHouse answered, and removes those more than 400 days older: the source of the charts of the status page ([flow.md#hours](flow.md#hours)) and of the growth of the last 7 days ([flow.md#growth](flow.md#growth)).
+- **`status_hour`.** maintain writes one row at its first tick of each UTC hour that ClickHouse answered, gives it at a later tick the samples that it does not have (`disk_free`, `memory`, `delay_ms`: NULL until collect has run for ten minutes), and removes those more than 400 days older: the source of the charts of the status page ([flow.md#hours](flow.md#hours)) and of the growth of the last 7 days ([flow.md#growth](flow.md#growth)).
 - **`backup_proof`.** The verify step of maintain and `bigbrotr backup verify` write one row per proven partition. A partition with no row is proven first, then the one whose `proven_at` is oldest. `ok_backup` keeps the newest backup on which a proof of the partition passed, also after a failed proof of a newer piece: expiry keeps that backup until a newer piece is proven ([deploy.md#backup](deploy.md#backup)), and `status` and `doctor` show the oldest of them as the last proven one. A failed proof of the piece that passed, whose copy at the target went bad since, makes it NULL. A failed proof sets `chain_bad`; the next backup starts a new base for each such partition and ends every mark, also that of a PostgreSQL file and of a partition that left the record, and the fix text of the alert says that `bigbrotr backup run` does this now. When the same partition of the record is damaged on the data disk too, the row gets `record_bad` in its place, which ends with a proof that finds the record whole, or with a backup that does not name the partition ([deploy.md#record-bad](deploy.md#record-bad)). `restored` and `restored_at` say which files the last restore that passed brought back, by which engine, and when: with the same files and the same engine the next proof reads them alone ([deploy.md#proof-ways](deploy.md#proof-ways)). `status` reads the rows of the current `cycle` ("verified 41 of 112 partitions this cycle") ([deploy.md#backup-verify](deploy.md#backup-verify)).
 
 The end-of-epoch transaction of history, as PostgreSQL logs it (one of live moves `pos` and `pinned` of the live cursors):
@@ -1769,14 +1781,14 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: a live cursor stays behind, a session of history covers nothing, and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `status_hour`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`, `refetch`); v0.6 (`path_pace`); v1.0 (`statement_wait`)
+Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `status_hour`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`candidate_day`, `own_events`, `own_event_send`, `refetch`); v0.6 (`path_pace`); v1.0 (`statement_wait`, `live_journal`)
 
 `host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.1.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
 <a id="write-chain"></a>
 ## The write chain and the invariants
 
-collect writes in epochs, those of live and those of history each in a chain of its own ([flow.md#lanes](flow.md#lanes)), and each epoch in a fixed order: from v0.4 the number of the epoch, from v0.2 its `epoch_journal` rows, those of live in one transaction with the number; `relays` and `hosts` copies that do not exist yet; `events` and, from v0.4, `by_arrival`, in parallel; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `transitions` and `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal rows. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
+collect writes in epochs, those of live and those of history each in a chain of its own ([flow.md#lanes](flow.md#lanes)), and each epoch in a fixed order: from v0.4 the number of the epoch, from v0.2 its journal rows, those of live in one transaction with the number ([flow.md#one-sync](flow.md#one-sync) says which journal); `relays` and `hosts` copies that do not exist yet; `events`, from v0.4 `by_arrival` and from v0.5 `transitions`, in parallel; then `sightings`, the locators (`id_index`, `tags`, `by_time`, `by_author`) and, from v0.5, `retention`, in parallel; then `sessions`; then, from v0.3, `samples`; then one PostgreSQL transaction, which also deletes the journal rows. The timing, the permits and the cold partitions are in [flow.md#epoch](flow.md#epoch). The data invariants:
 
 | Invariant | Who keeps it | Who checks it |
 |---|---|---|
@@ -1788,7 +1800,7 @@ collect writes in epochs, those of live and those of history each in a chain of 
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
 | A relay, session or import id and the number of a ranking run are never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse (`import_id` above `imports.id`, `sightings.src` and the runs that `prune_log` names: an import that was cut can have sightings and no `imports` row, and one that `prune --import` removed has neither; `rank_run` above `rank_runs.run`) | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |
-| No record part was set aside by the engine | fsync on the record tables | `doctor`: no row of `system.detached_parts` for a record table |
+| No record part with acknowledged rows was set aside by the engine | the sync that covers each acknowledged epoch, and the journal of live before it ([flow.md#one-sync](flow.md#one-sync)) | `doctor`: no loss in `system.detached_parts` for a record table ([#unclean-stop](#unclean-stop)) |
 
 <a id="writer-stopped"></a>**The writer of collect has stopped.** A free collect lock does not prove that nothing more of collect lands. A killed collect leaves its last insert running on the server: ClickHouse cancels an HTTP query when its client closes only if the query is read-only (`cancel_http_readonly_queries_on_client_close`). Measured (#1454, ClickHouse 26.8.59.11, a 400,000-row `events` INSERT of corpus bodies, the client killed 1 s after the server took it): rows kept landing for 6.7 s, 19 s and 47.5 s after the kill. So, from v0.2:
 
@@ -1809,7 +1821,7 @@ collect writes in epochs, those of live and those of history each in a chain of 
 
 Readers of this rule: [collect.md#start-stop-crash](collect.md#start-stop-crash) step 3.0, the epoch in flight below, [collect.md#prune-pause](collect.md#prune-pause). The day closure does not read it: a live collect without its lock session can pass it ([statistics.md#clean-stop](statistics.md#clean-stop)). Tests: `chain::earlier_insert_cancelled_at_start`, `chain::skipped_locator_runs_beside_next_epoch`, `chain::foreign_query_holds_no_chain_id`, `chain::replace_refused_names_the_table`, `chain::epochs_of_many_months_acknowledged_at_once`, `chain::answered_id_waits_for_its_listed_query`, `chain::lost_lock_in_the_wait_sends_nothing`, `start::replace_refused_stops_the_start`, `doctor::waits_for_a_running_chain_insert`, `doctor::foreign_query_is_no_chain_insert`, `doctor::no_processes_read_is_an_error`.
 
-**The epoch in flight.** The two checks that read the record must not count an epoch that is between its steps: its bodies are on disk and its sightings are not yet. So `doctor` reads the keys that break each check, and counts a key only when a second read finds it too. Before the second read of `events_without_sighting` it waits until each epoch of collect that was in flight is over: the open number of each lane that it saw is gone from `open_epoch`, or the writer of collect has stopped ([#writer-stopped](#writer-stopped)), because then nothing of it can still land and what it left is a fault that the count shows. One exception, from v0.2: a body whose key an `epoch_journal` row holds is the cut epoch that the next start of collect completes ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0), so the second read does not count it ([cli.md#doctor](cli.md#doctor), `epoch-cut`). `doctor` reads the journal keys first and makes the second read after it: a start of collect that completes the row between the two has written the sightings before it deleted the row, so in this order no cut body counts; in the other order `doctor` would exit 3 once. Collect seals an epoch at each epoch length, also one with no row, so beside a healthy collect the wait is seconds. A chain has no deadline ([flow.md#epoch](flow.md#epoch)): on the staging host one chain took 29 s and one epoch stayed unacknowledged for 169 s while collect was ready. So the wait has a bound of 300 s (start value: above both measured times, and the wait of `migrate` for the schema lock, [deploy.md#upgrade](deploy.md#upgrade)). When the bound ends the wait, with the lock held and one of those numbers still open, or with the lock free and an insert with a chain id still running, `doctor` prints no document and exits 1 with the problem `epoch-in-flight`, which names the oldest epoch in flight ([cli.md#doctor](cli.md#doctor)). It never prints 0 for a check it did not do: a real fault would pass every reader of the invariants. A collect that is frozen with its session open holds the lock, so it gives the same exit. A sighting is never written before its body, so the second read of `sightings_without_event` needs no wait. The keys stay inside `doctor`; it prints counts only. Tests: `doctor::epoch_between_its_steps_is_no_fault`, `doctor::collect_killed_mid_epoch_leaves_a_fault` (from v0.2 a body with no journal row), `doctor::journaled_cut_epoch_is_no_fault`, `doctor::journal_row_hides_only_its_cut_bodies`, `doctor::start_between_the_reads_is_no_fault`, `doctor::epoch_in_flight_past_the_wait_is_exit_1`.
+**The epoch in flight.** The two checks that read the record must not count an epoch that is between its steps: its bodies are on disk and its sightings are not yet. So `doctor` reads the keys that break each check, and counts a key only when a second read finds it too. Before the second read of `events_without_sighting` it waits until each epoch of collect that was in flight is over: the open number of each lane that it saw is gone from `open_epoch`, or the writer of collect has stopped ([#writer-stopped](#writer-stopped)), because then nothing of it can still land and what it left is a fault that the count shows. One exception, from v0.2: a body whose key a row of `epoch_journal` or `live_journal` holds is of an epoch that the next start of collect completes ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0), so the second read does not count it ([cli.md#doctor](cli.md#doctor), `epoch-cut`), nor does the check of the sightings count one of `live_journal`, whose body a power cut can have taken. `doctor` reads the journal keys first and makes the second read after it: a start of collect that completes the row between the two has written the sightings before it deleted the row, so in this order no cut body counts; in the other order `doctor` would exit 3 once. Collect seals an epoch at each epoch length, also one with no row, so beside a healthy collect the wait is seconds. A chain has no deadline ([flow.md#epoch](flow.md#epoch)): on the staging host one chain took 29 s and one epoch stayed unacknowledged for 169 s while collect was ready. So the wait has a bound of 300 s (start value: above both measured times, and the wait of `migrate` for the schema lock, [deploy.md#upgrade](deploy.md#upgrade)). When the bound ends the wait, with the lock held and one of those numbers still open, or with the lock free and an insert with a chain id still running, `doctor` prints no document and exits 1 with the problem `epoch-in-flight`, which names the oldest epoch in flight ([cli.md#doctor](cli.md#doctor)). It never prints 0 for a check it did not do: a real fault would pass every reader of the invariants. A collect that is frozen with its session open holds the lock, so it gives the same exit. A sighting is never written before its body, so the second read of `sightings_without_event` needs no wait. The keys stay inside `doctor`; it prints counts only. Tests: `doctor::epoch_between_its_steps_is_no_fault`, `doctor::collect_killed_mid_epoch_leaves_a_fault` (from v0.2 a body with no journal row), `doctor::journaled_cut_epoch_is_no_fault`, `doctor::what_live_sends_again_is_no_fault`, `doctor::journal_row_hides_only_its_cut_bodies`, `doctor::start_between_the_reads_is_no_fault`, `doctor::epoch_in_flight_past_the_wait_is_exit_1`.
 
 **What each check costs.** A check over the whole record is an anti-join of billions of keys: hours of reads, and more memory than the limit of the reader. So the two checks that read the record run once per closed insert day, on the rows of that day only, and keep their result; `doctor` reads the results.
 
@@ -1866,15 +1878,26 @@ Release: v0.1 (the invariants); v0.3 (`invariant_day`, `doctor` from stored resu
 <a id="unclean-stop"></a>
 ## After an unclean stop
 
-The locators other than `by_arrival` are not synced, but the epoch that wrote them is acknowledged. A power loss can drop locator parts from the page cache while the acknowledgement survives: `id_index` then has no row for a stored event, and `bb.event_by_id` would answer "not found". The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The two `sum` tables (`author_kind`, `current`) are written once: a day whose step did not reach its checkpoint leaves the table marked, and the table is rebuilt, never written again ([statistics.md#sum-once](statistics.md#sum-once)).
+An acknowledged epoch comes to no harm: it is on the disk with its locator rows, or `collect` sends it again from the journal of live ([flow.md#one-sync](flow.md#one-sync)). So an unclean stop leaves one thing to repair: the epoch that it cut, which nobody acknowledged.
 
-`maintain` keeps the ClickHouse start time and the host boot id (`/proc/sys/kernel/random/boot_id`, one value per kernel boot) in the checkpoint of its job row `repair` ([#postgresql](#postgresql)). On every start of ClickHouse (a start time newer than the stored one) and after a host restart (a new boot id), `maintain`:
+**A stop of ClickHouse alone loses nothing that it wrote,** also a kill: the kernel keeps the pages, and only a new boot of it empties them (40 kills of the server in the middle of inserts with no sync: each acknowledged row was there, and no part was broken). So such a stop marks no day, and every read answers from the first moment.
 
-1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
-2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day (not that of a table that a step fills, as the next step makes it new ([statistics.md#settle](statistics.md#settle)), nor that of `derived_state`: no job rebuilds it, and its inserts are synced, so only the part of a merge breaks there, whose sources the engine still has): until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a run of the ranking with a broken part in `rank` or `rank_edges` is dropped whole from both, with one line in the log that names it, and the next run follows ([statistics.md#rank](statistics.md#rank)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. fills `collect_span`, `session_span` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#check-day](#check-day)).
+**The cut epoch** is ended by `collect` at its start ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0). One of history has its keys in `epoch_journal`. In the transaction that ends it `collect` marks the insert day of each body that the epoch stored for `id_index`, `tags`, `by_time` and `by_author`: the stop can have come before their rows, and a known body writes none later. The marked days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators)). A stop of an import does the same for the days of its blocks ([#import](#import)).
 
-The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
+**The tables and the parts** are looked at by `maintain`. In the checkpoint of its job row `repair` ([#postgresql](#postgresql)) it keeps the start time of ClickHouse, the boot of the kernel, the form of the sync and, for each table, the highest block number that is on the disk: at each tick it reads the numbers, then makes the sync. It keeps the numbers of before the last boot too, for as long as the ClickHouse of that boot runs. The boot is two values: the boot id of its own host (`/proc/sys/kernel/random/boot_id`, one value for each boot, the same in every container), and the second at which the kernel under ClickHouse started, from the uptime that ClickHouse tells of it (`OSUptime` in `system.asynchronous_metrics`). The second one stands for the boot id of a ClickHouse on another host. A new boot is another id, or a start more than 5 s away: a clock that was set can make one boot look like two, which only marks too much. On every start of ClickHouse and after a new boot, `maintain` does the three steps below, and the third one at every other tick too:
+
+1. fills `collect_span`, `session_span` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#check-day](#check-day));
+2. after a new boot, and only where ClickHouse syncs each insert: marks each insert day of the last 24 h for the four locators, as an acknowledged epoch had no sync of their rows then;
+3. reads the parts that ClickHouse set aside because it could not read them (`system.detached_parts`). A broken part is **no loss** when the kernel started again and every block of it is newer than the blocks that were on the disk, as nobody acknowledged it, or `collect` has it in the journal of live. `maintain` removes it, with a line in the log. ClickHouse reads the parts that a merge had replaced behind its start, and sets a torn one of them aside up to some seconds later: so each part that the first ClickHouse after a boot sets aside is judged by the blocks of before that boot, at any tick. Every other broken part is a loss, also each one that is found after a later start on the same boot, because then the page cache lost nothing:
+   - one of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day (not that of a table that a step fills, as the next step makes it new ([statistics.md#settle](statistics.md#settle)), nor that of `derived_state`: no job rebuilds it, and its inserts are synced, so only the part of a merge breaks there, whose sources the engine still has): until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows));
+   - a run of the ranking with a broken part in `rank` or `rank_edges`, also one that the cut tore, is dropped whole from both, with one line in the log that names it, and the next run follows ([statistics.md#rank](statistics.md#rank));
+   - one of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts)).
+
+**A part that ClickHouse can no longer read, while it runs.** On a disk that refused a write, an insert that no good call covered is there as long as the page cache keeps it. After that each read and each merge that meets it fails, for ever, and ClickHouse sets nothing aside. At each tick `maintain` reads the new errors of ClickHouse. One that says that a file cannot be read, or that names a part in doubt ([flow.md#doubt](flow.md#doubt)), starts a look: `CHECK TABLE` reads every part in doubt of the record, the locators and the tables of the views that an insert made (level 0 or 1, so it is small), and `maintain` takes each one that it cannot read out of its table into the folder `detached` and names it in the log. The look needs no name of a file: ClickHouse keeps an error as it was at first, and adds the file later, so for a wrong size or a file cut short `system.errors` names none (measured on 26.8.74), and a disk that refused one write refused more. Not looked at are the statistics tables, whose inserts ClickHouse syncs, and the tables of a step, also of a prune: a part that went out of one would be missing in the table that takes its rows. Nobody can say what such a part held, so it counts as a loss, as above. `CHECK TABLE` also calls a part bad that it cannot open at that moment, and an acknowledged one can be among them: its rows stay in `detached`, and ``ALTER TABLE `<table>` ATTACH PART '<part>'``, with the two names from the log, brings them back. The start that follows goes on, and history asks for its bodies again: a body that no good call covered has no sighting and no session that speaks for it ([flow.md#one-sync](flow.md#one-sync); tests `chain_5::one_sync::a_damaged_part_holds_no_start_for_ever`, `chain_5::one_sync::bodies_of_a_damaged_part_are_asked_again`). Any other damaged part was on the disk: that is a fault of the disk, and the part stays where it is for a person.
+
+The steps are idempotent, and they cost seconds. ClickHouse refuses a table with more than 100 broken parts at its start, and a cut epoch of history has one for each of its months, 160 in the test: so the generated configuration lifts the limit (`max_suspicious_broken_parts`, `max_suspicious_broken_parts_bytes`), and the rule above tells a loss.
+
+The statistics tables sync their files and the rename of each part ([#engines](#engines)), so their checkpoint is never newer than their rows. The two `sum` tables (`author_kind`, `current`) are written once: a day whose step did not reach its checkpoint leaves the table marked, and the next run of the day job finds the mark and rebuilds the table, never writes the day again ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). ClickHouse syncs each merged part itself, in every table whose rows have to be there after a power cut ([flow.md#one-sync](flow.md#one-sync)).
 
 **The crash drill** ([code.md#crash-drill](code.md#crash-drill)) checks after each cycle:
 
@@ -1882,7 +1905,7 @@ The steps are idempotent, and they cost seconds. No statistics table is rebuilt 
 - from v0.3: also, after `maintain` has run the steps above, `id_index` covers every acknowledged event;
 - from v0.4: also, every statistics table equals its rebuild, and `by_arrival` has a row for every acknowledged body row.
 
-Release: v0.2 (the marks and the drill without repair); v0.3 (steps 1 and 2); v0.6 (step 3)
+Release: v0.2 (the marks and the drill without repair); v0.3 (steps 2 and 3); v0.6 (step 1)
 
 <a id="partitions"></a>
 ## Partitions
@@ -2278,7 +2301,7 @@ Tests: `prune::import_removes_one_run`, `prune::import_confirm`, `prune::import_
 
 <a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month passes the limit too (85 GB for 300 M events, about 114 GiB at full density, estimates). `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the roll-up swap, the `follows` swap, the drop of an old working table ([statistics.md#working-new](statistics.md#working-new)), the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
 
-<a id="prune-restart"></a>**Restart after a crash.** `prune` and `keep` are restartable: a crash in the middle never leaves the record in a state that the next start does not finish. One action runs at a time, under the PostgreSQL advisory lock `prune` (`pg_try_advisory_lock(hashtext('prune'))`, named as a job lock), which its session holds; a crash frees it. Every form takes the same steps, in this order:
+<a id="prune-restart"></a>**Restart after a crash.** `prune` and `keep` are restartable: a crash in the middle never leaves the record in a state that the next start does not finish. One action runs at a time, under the PostgreSQL advisory lock `prune` (`pg_try_advisory_lock(hashtext('prune'))`, named as a job lock), which its session holds; a crash frees it. An action that goes on first writes its keys and its poorer rows again that can be missing on the disk ([flow.md#doubt](flow.md#doubt)). Every form takes the same steps, in this order:
 
 | Step | What it does | `prune_log` after it |
 |---|---|---|
@@ -2426,9 +2449,9 @@ Before a number is taken, the folder is proven: each path is a path below the fo
 
 **Local and imported evidence.** An imported row never takes the key of a local row (`src` is in the key), so it never replaces a local `first_seen`. Imported sightings count as evidence that a relay had an event; their times never count as an arrival time on a relay here, nor as coverage ([#sightings](#sightings)). The body that an import brings is an arrival of the walk by arrival, at the time of its block ([api.md#arrival](api.md#arrival)). Test: an export of installation B, imported into A, changes no local `first_seen` of A, adds nothing to `delay_first` and `relay_lag`, and is removed again with one `src = N` delete.
 
-An import writes its rows synced, as every writer does, and ends with a count check against the source. `fsync_after_insert` and `fsync_part_directory` are settings of a table: ClickHouse 26.8 refuses them on a query (code 115, measured), and a change on the table would take the sync from the rows that collect writes beside the import. So an acknowledged block is on disk, and the checkpoint of a run is never ahead of its rows. The cost: one stream reached about 30,000 events per second (measured; one 1 M-row block makes about 270 synced parts), so blocks run beside each other, each under its own number (four synced streams are not measured; with no sync, four streams loaded the test corpus in 32.0 min, measured). The import writes its batches to `batch` with `writer = 'import:<id>'`, so the statistics job knows when an insert day is closed ([statistics.md#day-job](statistics.md#day-job)).
+An import waits for the disk twice in each block, after its bodies and at its end ([flow.md#one-sync](flow.md#one-sync)), and ends with a count check against the source. So an acknowledged block is on disk, and the checkpoint of a run is never ahead of its rows. Blocks run beside each other, each under its own number: with no sync, four streams loaded the test corpus in 32.0 min (measured). Where ClickHouse syncs each insert, one stream reached about 30,000 events per second (measured; one 1 M-row block makes about 270 parts). The import writes its batches to `batch` with `writer = 'import:<id>'`, so the statistics job knows when an insert day is closed ([statistics.md#day-job](statistics.md#day-job)).
 
-**A block is an epoch.** A block of an import takes its number as every writer does ([flow.md#epoch-number](flow.md#epoch-number)). It writes the `by_arrival` rows of its body rows first, then the bodies, the sightings and the rows of the four other locators; one PostgreSQL transaction then writes its `batch` row and deletes its open number. The locator inserts of a block have no deadline and no skip: a block already waits for the go-ahead of the governor ([flow.md#governor](flow.md#governor)). The `by_arrival` insert is synced as the others: one part a block, about 11 MB at 1,000,000 rows (estimate, 11 B a row), where the bodies of such a block make about 270 parts. So an import writes beside a running collect, each acknowledges in its own time, and the walk by arrival gives the bodies of both in the order of their numbers ([api.md#arrival](api.md#arrival)). An id that is new to an open block and to an epoch of collect at the same time has a `by_arrival` row under both numbers, so the walk gives it twice. An event that the record already holds gets its sighting and no `by_arrival` row: it is no arrival. An import waits for nothing of collect: its `running` job row is committed before its first block, and from then on collect asks `events` too for each copy that the record does not know by its sightings ([collect.md#loose-months](collect.md#loose-months)). A block that was cut is read again from the source under a new number. Its first number is freed only after the run has stopped: by the run that goes on, after its wait ([#writer-stopped](#writer-stopped)), or by `maintain` under the job lock of the run. A body that the cut block stored has its `by_arrival` row under that first number. It can lack its rows in the four other locators, and the run that goes on writes none for a body that it finds stored. So the open number holds the insert days of the bodies of its block, the stored day for a richer body, and the release marks these days in `marked_day` for the four locators, in the statement that frees the number. From then on a lookup that misses answers "index incomplete" until `maintain` has rebuilt the days (tests `import_writer::cut_block_marks_its_days`, `import::second_ctrl_c_keeps_the_locators`).
+**A block is an epoch.** A block of an import takes its number as every writer does ([flow.md#epoch-number](flow.md#epoch-number)). It writes the `by_arrival` rows of its body rows first, then the bodies, then, once these are on the disk, the sightings and the rows of the four other locators; one PostgreSQL transaction then writes its `batch` row and deletes its open number. The locator inserts of a block have no deadline and no skip: a block already waits for the go-ahead of the governor ([flow.md#governor](flow.md#governor)). The `by_arrival` insert is one part a block, about 11 MB at 1,000,000 rows (estimate, 11 B a row), where the bodies of such a block make about 270 parts. So an import writes beside a running collect, each acknowledges in its own time, and the walk by arrival gives the bodies of both in the order of their numbers ([api.md#arrival](api.md#arrival)). An id that is new to an open block and to an epoch of collect at the same time has a `by_arrival` row under both numbers, so the walk gives it twice. An event that the record already holds gets its sighting and no `by_arrival` row: it is no arrival. An import waits for nothing of collect: its `running` job row is committed before its first block, and from then on collect asks `events` too for each copy that the record does not know by its sightings ([collect.md#loose-months](collect.md#loose-months)). A block that was cut is read again from the source under a new number. Its first number is freed only after the run has stopped and its bodies are on the disk ([flow.md#doubt](flow.md#doubt)): by the run that goes on, after its wait ([#writer-stopped](#writer-stopped)), or by `maintain` under the job lock of the run. A body that the cut block stored has its `by_arrival` row under that first number. It can lack its rows in the four other locators, and the run that goes on writes none for a body that it finds stored. So the open number holds the insert days of the bodies of its block, the stored day for a richer body, and the release marks these days in `marked_day` for the four locators, in the statement that frees the number. From then on a lookup that misses answers "index incomplete" until `maintain` has rebuilt the days (tests `import_writer::cut_block_marks_its_days`, `import::second_ctrl_c_keeps_the_locators`).
 
 **The run.** A file of a folder is one block: every `events` file, then every `requests` file, then every `sightings` file, then the events that no sighting names. A block of a JSONL file is at most 250,000 lines or 64 MiB. The checkpoint of a block, in the `job` row, holds the source, the place after the block and the counts so far, so a run that goes on reads no whole block again. A run that a prune of another import set back reads its source from the start, with new counts ([#prune-import](#prune-import)). The counts of a run that goes on from its checkpoint are those of a run with no stop, but for a block that was cut off after its bodies were stored (a second Ctrl-C, an error, a kill): the run that goes on counts these bodies as known. The `imports` row is there from the start, with `ended` 1970-01-01 and no counts, so a sighting always names its source; the row of the end takes its place.
 
@@ -2549,7 +2572,7 @@ CREATE TABLE bigbrotr.schema_migrations (    -- one row per applied file of migr
   sha256  FixedString(64) CODEC(LZ4),        -- SHA-256 of the file bytes, lower-case hex: the fingerprint
   applied DateTime64(3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY version
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1;
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1;
 
 -- PostgreSQL
 CREATE TABLE schema_migrations (            -- one row per applied file of migrations/postgres/
@@ -2637,7 +2660,7 @@ Each item has a fast check: the gate, a load test on replay, the crash drill, th
 | Meaning and statuses of sessions (with `inconsistent` and `remote_ids`); the presence rule; the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)) | the oracle's history part: every `ok` session holds every id that an independent paged `REQ` of the same window returns; NIP-77 against real strfry relays; no session claims absence of a `restricted` kind, anonymous or authenticated | the 72 h and 7-day runs | every coverage and absence answer; after the freeze the set changes only under the rules of [#migrations](#migrations), never with the `encrypted` group |
 | Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | URL rules on the 19,286 URLs of the test corpus with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
 | Partition granularity of `events` and `sightings` (month, with no half-month form) | the gate test pins the partition expression | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
-| Fsync policy (record, statistics, `derived_state` and `by_arrival` synced with the part directory; the other locators not) | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
+| Fsync policy (`syncfs` for the rows of an epoch where the role sees the disk of ClickHouse, else a sync of each insert into the record and `by_arrival`; the statistics and `derived_state` always synced) | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
 | `samples`: columns, key, partition, codecs ([#samples](#samples)) | `schema::tables_match_data_md`; the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
@@ -2734,7 +2757,6 @@ Release: v0.3
 - Reads of `by_time` and `by_author` under write load.
 - Reads at 10 × the months of the test corpus. The full-density month (one month at 10 G sightings, synthetic copies with rewritten ids) is measured (#523); the pass row at size is row 6 of [../EXIT.md#v1.0](../EXIT.md#v1.0). Not measured on it: real arrival times and `method` mix, reads while the chain writes, and the chain during an `OPTIMIZE` (the multi-month test reports it, [../EXIT.md#v1.0](../EXIT.md#v1.0) row 7).
 - Many months at full density: compaction backlog, peak free disk and `bb.*` read times while a history sync writes into every month. Open: the multi-month test (6 months at full density), a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
-- What the engine does with unsynced derived parts after a real power loss (read from the settings and the engine source, not tested), and whether the crash drill on LazyFS drops an unsynced part rename.
 - The chain time that the synced `by_arrival` adds (measured before v0.4).
 - The bytes of `retention` and the rows of `transitions` per sighting (no live audit data yet).
 

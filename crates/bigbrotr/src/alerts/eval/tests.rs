@@ -1113,6 +1113,12 @@ const INPUTS: [(&str, Edit, Edit, Edit); 19] = [
         |i| i.growth_per_day = Some(1),
     ),
     (
+        "DiskSyncLate",
+        |i| i.unsynced = Some((20 * MIN, 1)),
+        |i| i.unsynced = None,
+        |i| i.unsynced = Some((0, 0)),
+    ),
+    (
         "ClockOffset",
         |i| i.clock_offset_s = Some(500),
         |i| i.clock_offset_s = None,

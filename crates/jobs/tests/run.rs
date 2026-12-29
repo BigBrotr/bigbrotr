@@ -789,7 +789,8 @@ async fn the_rows_of_a_step_are_synced_once() {
     exec(
         &db,
         "CREATE TABLE day (k UInt32, n UInt64) ENGINE = SummingMergeTree ORDER BY k \
-         SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived'",
+         SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, \
+         min_rows_to_fsync_after_merge = 1, storage_policy = 'derived'",
     )
     .await;
     let before = settings(&db, "day").await;
@@ -925,6 +926,39 @@ async fn a_refused_step_changes_nothing() {
     assert_eq!(
         months(&db, "day").await,
         cells(&[(202_601, "a", 1), (202_601, "b", 2)])
+    );
+}
+
+// Property: an exchange is on the disk before the state of the table is: after it ClickHouse writes the definition of the
+// table again and syncs that, which takes the exchange along (docs/spec/code.md#power-cut, form `exchange`, with a disk);
+// the exchange itself syncs nothing. The table keeps its settings. Source of truth: the statements that changed the table,
+// in the order of the engine, each with its counter `FileSync`, and the rows and settings of the table.
+#[tokio::test]
+async fn an_exchange_is_on_the_disk() {
+    let db = TempDb::new().await;
+    let made = "MergeTree ORDER BY (month, k) SETTINGS min_rows_to_fsync_after_merge = 1, index_granularity = 8192";
+    let create = format!("CREATE TABLE day (month UInt32, k String, n UInt64) ENGINE = {made}");
+    exec(&db, &create).await;
+    let next = place::next(db.store(), "day").await.unwrap();
+    exec(&db, "INSERT INTO day_next VALUES (202601, 'a', 1)").await;
+    let next = place::settle(db.store(), next).await.unwrap();
+    place::exchange(db.store(), next, 0).await.unwrap();
+    assert_eq!(months(&db, "day").await, cells(&[(202_601, "a", 1)]));
+    let engine =
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = 'day'";
+    let engine: String = db.clickhouse().query(engine).fetch_one().await.unwrap();
+    assert_eq!(engine, made);
+    let changes: Vec<(String, bool)> = db
+        .query_log(
+            "SELECT query_kind, ProfileEvents['FileSync'] > 0 FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND match(query, '^(EXCHANGE TABLES day|ALTER TABLE .{0,1}day.{0,1} MODIFY)') \
+             ORDER BY event_time_microseconds",
+            2,
+        )
+        .await;
+    assert_eq!(
+        changes,
+        [("Rename".to_owned(), false), ("Alter".to_owned(), true)]
     );
 }
 

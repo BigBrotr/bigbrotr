@@ -1,8 +1,8 @@
 //! The copy of `relay_state_log` to ClickHouse (docs/spec/census.md#registry-writes): the census alone sends it, each
 //! row once, from the rows that PostgreSQL marks as not yet copied, so a user transition needs no ClickHouse user that
 //! may insert. The ClickHouse table is a plain `MergeTree` and the writer sends no dedup token, so a row sent twice
-//! stays twice: a row that ClickHouse holds already is not sent, and a row of an epoch that is not acknowledged yet
-//! waits for it.
+//! stays twice: a row that the disk of ClickHouse surely holds is not sent, and a row of an epoch that is not
+//! acknowledged yet waits for it. One that a stopped census left in doubt goes again (docs/spec/flow.md#doubt).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ use tokio_postgres::GenericClient;
 use super::CensusLock;
 use crate::pg::rows::registry::{self as rows, HostRow, RelayRow};
 use crate::pg::rows::relay_state::{self, Logged};
+use crate::writer::doubt::DOUBT;
 use crate::writer::{CensusEpoch, HostCopy, Refused, RelayCopy, StateLogRecord, StateLogRow};
 use crate::{Error, Store, ch_error};
 
@@ -68,7 +69,7 @@ impl CensusLock {
     /// The drop compares whole rows, `at` cut to ms as in ClickHouse, by count: of the rows of one value it drops as
     /// many as ClickHouse holds more than PostgreSQL marks `copied`, counted over the parts of the call, so two equal
     /// rows of one relay in one ms each go once, and a row that a stopped epoch sent but did not mark goes no second
-    /// time. A row of an earlier call whose
+    /// time once it is surely on the disk. A row of an earlier call whose
     /// epoch is not acknowledged yet, and each row of its value, waits for that epoch: the call sends and marks none of
     /// them, and a later call takes them once that epoch is marked or dropped. The rows of a relay that has no host (an
     /// import pseudo relay) have no copy in a census epoch: they stay unmarked, with a warning. Returns the rows put
@@ -233,9 +234,17 @@ fn values(rows: impl IntoIterator<Item = StateLogRecord>) -> HashMap<StateLogRec
     count
 }
 
-/// The ClickHouse copies of the log rows of each `(relay, ms)` of `ms`, in their stored form.
+/// The ClickHouse copies of the log rows of each `(relay, ms)` of `ms`, in their stored form, but those in doubt: a row
+/// that a cut epoch sent goes again then, and can be there twice.
 async fn in_clickhouse(store: &Store, ms: &[(i32, i64)]) -> Result<Vec<StateLogRecord>, Error> {
     let mut held = Vec::new();
+    let sql = format!(
+        "SELECT l.relay AS relay, toUnixTimestamp64Milli(l.at) AS at, \
+           CAST(l.from_state, 'Int8') AS from_state, CAST(l.to_state, 'Int8') AS to_state, \
+           CAST(l.health, 'Int8') AS health, CAST(l.round_outcome, 'Int8') AS round_outcome, \
+           l.alias_of AS alias_of, l.reason AS reason, l.round AS round \
+         FROM relay_state_log AS l WHERE (l.relay, toUnixTimestamp64Milli(l.at)) IN ? AND NOT {DOUBT}"
+    );
     for part in ms.chunks(PART) {
         let keys: Vec<(u32, i64)> = part
             .iter()
@@ -245,13 +254,7 @@ async fn in_clickhouse(store: &Store, ms: &[(i32, i64)]) -> Result<Vec<StateLogR
         held.extend(
             store
                 .clickhouse()
-                .query(
-                    "SELECT l.relay AS relay, toUnixTimestamp64Milli(l.at) AS at, \
-                       CAST(l.from_state, 'Int8') AS from_state, CAST(l.to_state, 'Int8') AS to_state, \
-                       CAST(l.health, 'Int8') AS health, CAST(l.round_outcome, 'Int8') AS round_outcome, \
-                       l.alias_of AS alias_of, l.reason AS reason, l.round AS round \
-                     FROM relay_state_log AS l WHERE (l.relay, toUnixTimestamp64Milli(l.at)) IN ?",
-                )
+                .query(&sql)
                 .bind(keys)
                 .fetch_all::<StateLogRecord>()
                 .await

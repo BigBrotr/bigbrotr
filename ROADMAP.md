@@ -99,7 +99,6 @@ None is built: each waits for its trigger.
 |---|---|---|
 | Id store in front of `events` (never RocksDB beside the engines) | event by id p95 above 200 ms cold on the target disk class | none needed: built from `events` |
 | NVMe for open months | the full-density run below 300,000 sightings/s, or above 300 parts | the storage policy `record` |
-| Group fsync | ClickHouse 26.11 or later, and the chain p95 above 1 s | none needed |
 | permessage-deflate on relay sockets | inbound bytes above the bandwidth share | none needed |
 | Second observer with its own tables | a user runs two vantage points | none needed |
 | Old months on a slow volume (age tiering) | record bytes above half the disk, and a second disk class | `record` can take a second volume; whole months move by age |

@@ -24,6 +24,7 @@ instant-xml.workspace = true
 postgres-protocol.workspace = true
 prometheus-client.workspace = true
 rustls.workspace = true
+rustix.workspace = true
 rusty-s3.workspace = true
 schemars.workspace = true
 serde.workspace = true

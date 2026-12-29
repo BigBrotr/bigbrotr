@@ -25,11 +25,13 @@ use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::backup::verify;
-use bigbrotr_store::ops::{doctor, repair};
+use bigbrotr_store::ops::doctor;
+use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
 use bigbrotr_store::{Error, Store};
+use tokio::task::JoinHandle;
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
@@ -68,6 +70,11 @@ pub(crate) struct Maintain<'a> {
     pub(crate) guards: Option<Guards>,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
+    /// The sync that runs beside the ticks.
+    pub(crate) sync: Option<JoinHandle<Result<Blocks, Error>>>,
+    /// Why this maintain ends after the tick: `migrate` turned the synced inserts off beside it and it makes no call, so
+    /// the rows of its jobs would not be safe. Its next start proves the disk again.
+    pub(crate) ends: Option<Error>,
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
@@ -79,10 +86,13 @@ pub(crate) struct Maintain<'a> {
     /// `previous` holds what `alert_state` held at the start. Before a tick read it no rule is evaluated, so no blank
     /// state is ever written over it.
     pub(crate) loaded: bool,
+    /// The rows of `alert_state` as this process last read or wrote them.
+    pub(crate) stored: Vec<Alert>,
     /// The changes of an earlier process that no post delivered: they go out with the first evaluation.
     pub(crate) undelivered: Vec<Change>,
-    /// The UTC hour, in hours since 1970, whose row is written (docs/spec/flow.md#hours).
-    pub(crate) hour: Option<i32>,
+    /// The UTC hour, in hours since 1970, whose row is written, and the samples that this process gave it
+    /// (docs/spec/flow.md#hours).
+    pub(crate) hour: Option<(i32, [bool; 3])>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
     /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
@@ -96,6 +106,8 @@ pub(crate) struct Maintain<'a> {
     /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
     /// over ticks, so the time that maintain itself was held is no silence of the engine.
     pub(crate) silent_ms: Option<i64>,
+    /// The aliases whose chain has no end, by the last look at them.
+    pub(crate) chains: canon::Chains,
     /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
     pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
@@ -210,6 +222,26 @@ impl Maintain<'_> {
         self.courier.metrics.verdict.set(verdict);
     }
 
+    /// What the last sync put on the disk (`repair::synced`), at the first tick after its end, which starts the next one.
+    /// On a slow disk one goes on over many ticks, and none waits for it.
+    async fn synced(&mut self) -> Option<Blocks> {
+        if self.sync.as_ref().is_some_and(|runs| !runs.is_finished()) {
+            return None;
+        }
+        let next = tokio::spawn(repair::synced(self.store));
+        match self.sync.replace(next)?.await.ok()? {
+            Ok(blocks) => Some(blocks),
+            Err(e @ Error::NotSynced { .. }) => {
+                self.ends = Some(e);
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the disk did not take what ClickHouse merged; the next sync runs now");
+                None
+            }
+        }
+    }
+
     fn proven(&self) -> Result<(), String> {
         self.unproven.clone().map_or(Ok(()), Err)
     }
@@ -254,11 +286,31 @@ impl Maintain<'_> {
         if self.unproven.is_some() {
             self.ledgers(engine).await;
         }
+        let on_disk = match engine.held {
+            None => self.synced().await,
+            Some(_) => None,
+        };
         if let Some(boot_id) = &self.boot_id {
-            match engine.of(repair::run(self.store, boot_id, now)).await {
+            match engine
+                .of(repair::run(self.store, boot_id, on_disk, now))
+                .await
+            {
                 Some(Ok(c)) => {
-                    if c.marked > 0 || !c.queued.is_empty() {
-                        tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                    if c.marked > 0 {
+                        tracing::warn!(
+                            marked = c.marked,
+                            "the host started again and no sync covers the locators: their last 24 h are built again"
+                        );
+                    }
+                    if !c.cut.is_empty() {
+                        tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
+                    }
+                    if !c.took.is_empty() {
+                        tracing::warn!(parts = ?c.took, "ClickHouse can no longer read these parts, which no sync is known to cover: they are out of their tables, in the folder `detached`, and rows can be missing; a rebuild that failed on one goes on now");
+                        self.jobs.part_is_out(now_ms);
+                    }
+                    if !c.queued.is_empty() {
+                        tracing::warn!(queued = ?c.queued, "ClickHouse set aside a damaged part of these tables: they are built again");
                     }
                     if !c.runs.is_empty() {
                         tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");
@@ -465,9 +517,9 @@ impl Maintain<'_> {
         }
     }
 
-    /// Writes the state of the rules and the last heartbeat request into `alert_state`. A write that fails is written
-    /// whole at the next tick.
-    async fn write_alerts(&self) {
+    /// Writes what changed of the state of the rules and of the last heartbeat request into `alert_state`. A write that
+    /// fails is made at the next tick. That the rules were evaluated is in the status row (`evaluated_ms`), not here.
+    async fn write_alerts(&mut self) {
         if !self.loaded {
             return;
         }
@@ -477,9 +529,20 @@ impl Maintain<'_> {
             .into_iter()
             .cloned()
             .chain(self.courier.heartbeat_row())
+            .filter(|row| !self.stored.contains(row))
             .collect();
-        if let Err(e) = self.coordination.put_alerts(&rows).await {
-            tracing::warn!(error = %e, "the alert state was not written; the next tick writes it");
+        if rows.is_empty() {
+            return;
+        }
+        match self.coordination.put_alerts(&rows).await {
+            Ok(()) => {
+                self.stored
+                    .retain(|old| rows.iter().all(|row| row.alert != old.alert));
+                self.stored.extend(rows);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the alert state was not written; the next tick writes it")
+            }
         }
     }
 
@@ -488,6 +551,7 @@ impl Maintain<'_> {
         if !self.loaded {
             let stored = self.coordination.alerts().await?;
             self.courier.restore(&stored);
+            self.stored.clone_from(&stored);
             self.previous = Previous::restore(stored);
             // The first evaluation can wait: until then the series say what `status` reads.
             self.courier.metrics.firing.set(&self.previous.firing());
@@ -531,7 +595,8 @@ impl Maintain<'_> {
         }))
     }
 
-    /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row.
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row, or a later one gave it a
+    /// sample that it did not have.
     async fn growth(
         &mut self,
         now: SystemTime,
@@ -539,20 +604,31 @@ impl Maintain<'_> {
         rows: &status::Rows,
     ) -> Result<Option<u64>, Error> {
         let hour = hour_of(now);
-        if self.hour != Some(hour) {
-            let written = match engine.of(disk::partitions(self.store)).await {
+        let given = self.hour.filter(|(of, _)| *of == hour);
+        let written = if let Some((_, given)) = given {
+            let row = of_hour(now, rows, 0);
+            let both = [0, 1, 2].map(|k| given[k] || row.samples()[k]);
+            if both == given {
+                Ok(both)
+            } else {
+                self.coordination.fill_hour(&row).await.map(|()| both)
+            }
+        } else {
+            match engine.of(disk::partitions(self.store)).await {
                 None => return self.coordination.growth_per_day(now).await,
                 Some(Ok(parts)) => {
                     let row = of_hour(now, rows, disk::table_bytes(&parts));
-                    self.coordination.put_hour(&row).await
+                    let put = self.coordination.put_hour(&row).await;
+                    // a row from before a restart: which samples it has is not known
+                    put.map(|is_new| row.samples().map(|has| has && is_new))
                 }
                 Some(Err(e)) => Err(e),
-            };
-            match written {
-                Ok(_) => self.hour = Some(hour),
-                Err(e) => {
-                    tracing::warn!(error = %e, "the row of the hour was not written; the next tick writes it")
-                }
+            }
+        };
+        match written {
+            Ok(samples) => self.hour = Some((hour, samples)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the row of the hour was not written; the next tick writes it")
             }
         }
         self.coordination.growth_per_day(now).await
@@ -581,6 +657,8 @@ impl Maintain<'_> {
         let rows = status::read(&mut self.coordination, now)
             .await
             .map_err(|e| e.to_string())?;
+        // A row that is gone or that another hand changed is written again.
+        self.stored.clone_from(&rows.alerts);
         let relays = self
             .coordination
             .relay_statuses_of_rules(now)
@@ -636,13 +714,14 @@ impl Maintain<'_> {
         // An engine that does not give its start is no error of the tick: the rules of the others go on.
         let postgres_started_ms = self.coordination.postgres_started_ms().await;
         let clickhouse_started_ms = engine.of(self.store.clickhouse_started_ms()).await;
-        let broken = canon::check_chains(self.store).await;
+        let broken = self.chains.broken(self.store).await;
         let broken = broken.map_err(|e| e.to_string())?;
         hosts.extend(
             broken
                 .iter()
                 .filter_map(|(relay, url)| Some((*relay, host(url)?))),
         );
+        let map_broken = broken.iter().map(|(relay, _)| *relay).collect();
         let beside = Beside {
             engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             postgres_started_ms: postgres_started_ms.ok().flatten(),
@@ -651,7 +730,7 @@ impl Maintain<'_> {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
-            map_broken: broken.into_iter().map(|(relay, _)| relay).collect(),
+            map_broken,
             hosts,
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match engine.of(doctor::broken_parts(self.store)).await {
@@ -661,6 +740,12 @@ impl Maintain<'_> {
                     None
                 }
                 None => None,
+            },
+            unsynced: {
+                let unsynced = self.coordination.unsynced().await;
+                let unsynced = unsynced.map_err(|e| e.to_string())?;
+                let age = unsynced.oldest.map_or(0, |ms| now_ms.saturating_sub(ms));
+                (age, unsynced.bytes)
             },
             scrub_failed: self.jobs.scrub_failed(),
             behind: self.behind.clone(),
@@ -777,15 +862,20 @@ fn tried_at(failed: Standing, next: &[NextJob]) -> FailedTable {
     }
 }
 
+/// From this age on, a collect speaks for its hour (start value): before, its memory is that of a program that has not
+/// begun to work, and a minute with no live event says nothing.
+const SPEAKS_MS: i64 = 600_000;
+
 /// The row of the hour of `now`: what the status rows say, and the size of the tables. An old row of the governor or an
-/// old tick of collect says nothing of now.
+/// old tick of collect says nothing of now, and a young collect nothing of the hour.
 fn of_hour(now: SystemTime, rows: &status::Rows, tables: u64) -> Hour {
     let is_new = |at_ms: i64| unix_ms(now) - at_ms < STALE_MS;
     let governor = rows.governor.as_ref().filter(|g| is_new(unix_ms(g.at)));
     // a part that this build cannot read is the business of the rules, which say it
     let collect = governor
         .and_then(|g| status::collect_part(g).ok().flatten())
-        .filter(|part| is_new(part.at_ms));
+        .filter(|part| is_new(part.at_ms))
+        .filter(|part| part.at_ms - part.since_ms >= SPEAKS_MS);
     let delay_s = collect.as_ref().and_then(|part| part.measured().live_p95_s);
     Hour {
         at: now,

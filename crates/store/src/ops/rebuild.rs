@@ -107,17 +107,6 @@ impl Rows {
             tbl.as_str()
         )
     }
-
-    /// `insert` for the rows in some parts of `events` alone, which `filter` names. The row that wins can be in another
-    /// part, so `tags` reads every row of their keys.
-    pub(super) fn insert_of_parts(&self, filter: &str) -> String {
-        match self.tbl {
-            Locator::Tags => self.insert(&format!(
-                "(kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM events WHERE {filter})"
-            )),
-            _ => self.insert(filter),
-        }
-    }
 }
 
 /// The blocks of a statement that reads the tags of whole events: one granule of them can be 25 MB and more, and with the
@@ -301,6 +290,7 @@ async fn steps(
     // Step 1: while `state` is `rebuilding`, a miss in the table answers "index incomplete" (docs/spec/data.md#locators).
     lock.state(store, tbl, State::Rebuilding, &[]).await?;
     lock.prove().await?;
+    let since = store.disk().since();
     let ch = store.clickhouse();
     let limited = bulk::limited(ch);
     let ids = Ids::of(ch).await?;
@@ -364,6 +354,7 @@ async fn steps(
         lock.built(&jobs, share(i + 1, months.len())).await?;
     }
     // Step 7.
+    store.disk().sync(since).await?;
     lock.state(store, tbl, State::Ok, &jobs).await?;
     lock.release(&name).await?;
     Ok(Rebuild::Done(doc))

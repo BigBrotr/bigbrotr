@@ -3,6 +3,7 @@
 //! own: the word of its mark, the group, the check and its value.
 
 use bigbrotr_core::service::way;
+use bigbrotr_store::disk_sync::EpochSync;
 use bigbrotr_store::ops::doctor::{
     CensusRounds, ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked,
     ROLES_STOPPED, Severity,
@@ -647,6 +648,16 @@ fn disk(doc: &DoctorDoc) -> Group {
     if !guards.is_empty() {
         lines.push(guards);
     }
+    lines.extend(d.epoch_sync.map(|form| {
+        let text = match form {
+            EpochSync::Once => "one sync for all inserts",
+            EpochSync::EachInsert => {
+                "a sync of each insert; one for all needs the data folder on ext4 or XFS"
+            }
+        };
+        let value = form.as_str().to_owned();
+        vec![Item::fact("insert_sync", text.to_owned(), value)]
+    }));
     Group {
         name: "disk",
         keys: &["disk"],

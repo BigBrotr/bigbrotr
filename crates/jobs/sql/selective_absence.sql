@@ -12,18 +12,24 @@ WITH
     GROUP BY r),
   limits AS (
     SELECT relay AS r, JSONExtract(facts, 'limitation', 'max_content_length', 'Nullable(UInt64)') AS most FROM nip11_facts),
+  -- a relay that holds the event, or that its author declares: one array of them, joined in blocks. An expression that
+  -- looks into the copies once for each relay would hold them k times for an event on k relays
   pairs AS (
-    SELECT created_at, id, kind, pubkey AS author, size, vanished, first, write_relays AS declared_on, copies.relay AS holders,
-           arrayCount(x -> x.given, copies) AS givers,
-           arrayJoin(arrayDistinct(arrayConcat(declared_on, arrayFilter((x, y) -> y, copies.relay, copies.served)))) AS r,
-           indexOf(holders, r) AS place, place > 0 AS reached,
-           reached AND copies.given[place] AS given, reached AND copies.served[place] AS served,
-           if(reached, toString(copies.removed[place]), '') AS cause
-    FROM month_events
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-      -- an event with no body has no author
-      AND pubkey != toFixedString('', 32)
-      AND NOT restricted AND NOT superseded AND NOT deleted AND (expires = 0 OR expires >= toUnixTimestamp(cut)))
+    SELECT created_at, id, kind, author, size, vanished, first, declared_on, givers,
+           pair.1 AS r, pair.2 AS given, pair.3 AS served, pair.4 AS cause, pair.5 AS reached
+    FROM (
+      SELECT created_at, id, kind, pubkey AS author, size, vanished, first, write_relays AS declared_on,
+             arrayCount(copies.given) AS givers,
+             arrayConcat(arrayMap((r, given, served, removed) -> (r, given, served, toString(removed), 1),
+                                  copies.relay, copies.given, copies.served, copies.removed),
+                         arrayMap(r -> (r, 0, 0, '', 0), arrayExcept(arrayDistinct(write_relays), copies.relay))) AS all_pairs
+      FROM month_events
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+        -- an event with no body has no author
+        AND pubkey != toFixedString('', 32)
+        AND NOT restricted AND NOT superseded AND NOT deleted AND (expires = 0 OR expires >= toUnixTimestamp(cut)))
+    ARRAY JOIN all_pairs AS pair
+    WHERE served OR has(declared_on, r))
 SELECT p.r, p.author, p.kind, p.created_at, p.id,
        multiIf(p.givers - p.given < 3, 'out', NOT p.reached, 'refused_or_never',
                p.cause = 'unexplained' AND p.given AND audited, 'removed', 'present') AS class,
@@ -40,3 +46,4 @@ WHERE notEmpty(arrayFilter(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w
   AND NOT hasAny(p.vanished, [0, p.r]) AND ifNull(limits.most >= p.size, 1)
   -- below a horizon in force: any one, for a relay that never gave the event
   AND p.cause != 'retention' AND (p.reached OR s.last = toDateTime64(0, 3, 'UTC'))
+SETTINGS max_block_size = 8192

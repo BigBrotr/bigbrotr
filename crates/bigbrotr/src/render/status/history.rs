@@ -20,7 +20,7 @@ use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, shared_limit,
+    CHAIN_CALM, CHAIN_HOT, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, shared_limit,
 };
 
 /// The command of the screen.
@@ -305,16 +305,13 @@ pub(super) fn why_no_faster(
 /// limit (docs/spec/flow.md#governor). `None`: it rises.
 fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<String> {
     let g = &c.governor;
-    let (Some(parts), Some(merges), Some(chain)) = (g.parts_max, g.merge_pool_share, chain) else {
+    let (Some(parts), Some(chain)) = (g.parts_max, chain) else {
         return Some("it did not answer the last tick".to_owned());
     };
     let share = percent_whole;
     if f64::from(parts) >= PARTS_CALM {
         let parts = count(style, parts.into());
         Some(format!("{parts} parts, not under {PARTS_CALM:.0}"))
-    } else if merges >= MERGES_CALM {
-        let (now, calm) = (share(merges), share(MERGES_CALM));
-        Some(format!("{now} of its merge threads work, not under {calm}"))
     } else if chain >= CHAIN_CALM {
         let (now, calm) = (share(chain), share(CHAIN_CALM));
         Some(format!(
@@ -415,7 +412,10 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             "merges",
             doc.merge_pool_share
                 .map(|m| format!("{} of their threads busy", share(m))),
-            format!("half speed above {}", share(MERGES_HOT)),
+            format!(
+                "half speed above {} at {PARTS_CALM:.0} parts",
+                share(MERGES_HOT)
+            ),
         ),
         (
             Input::Chain,
@@ -626,9 +626,7 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         {
             let _ = write!(
                 more,
-                " Full speed comes back below {PARTS_CALM:.0} parts, {:.0} % of the merge threads and {:.0} % of \
-                 the time of a write.",
-                MERGES_CALM * 100.0,
+                " Full speed comes back below {PARTS_CALM:.0} parts and {:.0} % of the time of a write.",
                 CHAIN_CALM * 100.0
             );
         }
