@@ -7,12 +7,22 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The record tables whose rows repeat until a merge, each with the key that makes a row unique.
-const KEYS: [(&str, &[&str]); 4] = [
+const KEYS: [(&str, &[&str]); 5] = [
     ("events", &["kind", "pubkey", "created_at", "id"]),
     ("sightings", &["created_at", "id", "relay", "method", "src"]),
     ("transitions", &["created_at", "id", "relay", "at"]),
     ("sessions", &["relay", "method", "id"]),
+    (
+        "retention",
+        &[
+            "relay", "at", "ended", "session", "access", "t_from", "t_min", "n", "skipped",
+        ],
+    ),
 ];
+
+/// The read whose count and sum say only that a horizon came or merged, so that something is computed again: no answer
+/// gives them. The count alone does not say it, as two equal rows can merge while one comes.
+const SIGN: (&str, &str) = ("crates/query/src/complete.rs", "retention");
 
 /// The aggregates that count a repeated row again.
 const PLAIN: [&str; 6] = ["count", "countif", "sum", "sumif", "uniq", "uniqif"];
@@ -137,15 +147,6 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
-/// Whether the read whose table stands before `after` has a `final`, with an alias before it or none.
-fn is_final(after: &str) -> bool {
-    let next: Vec<&str> = after.split_whitespace().take(3).collect();
-    let word = |i: usize| next.get(i).map(|w| w.trim_end_matches(')'));
-    word(0) == Some("final")
-        || word(1) == Some("final")
-        || (word(0) == Some("as") && word(2) == Some("final"))
-}
-
 /// The finding of each read of a record table in `text` (lower case) that counts with a plain aggregate: its select
 /// list, from the nearest `select` before the `from` or `join`, holds `count(`, `sum(` or `uniq(`, and the read has
 /// no `final` and no `group by` of the whole key before the end of its statement (a `"` in Rust, a `;` in SQL). With
@@ -168,7 +169,11 @@ fn plain_counts(text: &str, end: char, of_cost: bool) -> Vec<(usize, String)> {
                     continue;
                 }
                 let statement = after.split(end).next().unwrap_or("");
-                if is_final(statement) {
+                let next: Vec<&str> = statement.split_whitespace().take(3).collect();
+                let finals = next.first() == Some(&"final")
+                    || (next.first() == Some(&"as") && next.get(2) == Some(&"final"))
+                    || next.get(1) == Some(&"final");
+                if finals {
                     continue;
                 }
                 let grouped = statement.split("group by").skip(1).any(|g| {
@@ -208,6 +213,9 @@ fn findings(root: &Path) -> Vec<String> {
         };
         let name = path.strip_prefix(root).unwrap();
         for (at, what) in plain_counts(&code, end, ESTIMATES.iter().any(|m| name == Path::new(m))) {
+            if name == Path::new(SIGN.0) && what.ends_with(SIGN.1) {
+                continue;
+            }
             let line = code[..at].matches('\n').count() + 1;
             out.push(format!("{}:{line}: {what}", name.display()));
         }
@@ -224,8 +232,9 @@ fn workspace() -> PathBuf {
 // crates/store/src is found by its file and line, also after an early test item; a file or a folder that only a
 // `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. The two
 // modules of the estimates may count rows with count(), and with no other aggregate; a file beside one, one with its name
-// elsewhere and one of a published document may not. Source of truth: the rule and the exact forms of
-// docs/spec/data.md#exact-counts, and the files planted here, whose findings are known by construction.
+// elsewhere and one of a published document may not. The sign of `complete.rs` is a count of `retention` alone. Source of
+// truth: the rule and the exact forms of docs/spec/data.md#exact-counts, and the files planted here, whose findings are
+// known by construction.
 #[test]
 fn plain_counts_are_refused() {
     assert_eq!(findings(&workspace()), Vec::<String>::new());
@@ -280,6 +289,9 @@ fn plain_counts_are_refused() {
     for module in ESTIMATES {
         file(module, &format!("{}{sum}", count("Q")));
     }
+    let horizons = "const W: &str = \"SELECT count(), sum(n) FROM retention\";\n";
+    file(SIGN.0, &format!("{horizons}{}", count("X")));
+    file("crates/query/src/horizons.rs", horizons);
     file("crates/query/src/walk/ranked.rs", &count("S"));
     file("crates/query/src/walk/estimate/more.rs", &count("T"));
     file("crates/store/src/walk/estimate.rs", &count("U"));
@@ -299,6 +311,8 @@ fn plain_counts_are_refused() {
             "crates/net/src/limit.rs:21: a plain count of events",
             "crates/net/src/limit.rs:32: a plain count of events",
             "crates/net/src/tests.rs:1: a plain count of events",
+            "crates/query/src/complete.rs:2: a plain count of events",
+            "crates/query/src/horizons.rs:1: a plain count of retention",
             "crates/query/src/walk/estimate/more.rs:1: a plain count of events",
             "crates/query/src/walk/estimate.rs:2: a plain count of events",
             "crates/query/src/walk/ranked.rs:1: a plain count of events",
@@ -312,8 +326,8 @@ fn plain_counts_are_refused() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// The tables that keep an equal row for good, and `retention`, which keeps it until a merge.
-const KEPT: [&str; 4] = ["checks", "rounds", "relay_state_log", "retention"];
+/// The tables that keep an equal row for good.
+const KEPT: [&str; 3] = ["checks", "rounds", "relay_state_log"];
 
 /// The aggregates that a second equal row does not change, by the start of their name.
 const SAME: [&str; 7] = [
@@ -342,7 +356,7 @@ type Read = (&'static str, &'static str, usize);
 
 /// The reads that the form of their select does not clear, by the reason why a second equal row changes nothing. A
 /// new one is judged, then written here.
-const JUDGED: [(&str, &[Read]); 7] = [
+const JUDGED: [(&str, &[Read]); 6] = [
     (
         "the select around it takes the newest one, a set, or each once",
         &[
@@ -365,35 +379,12 @@ const JUDGED: [(&str, &[Read]); 7] = [
         ],
     ),
     (
-        "windows, of which a union, a greatest end or one that holds the event is taken",
-        &[
-            ("crates/query/sql/outbox.sql", "retention", 1),
-            ("crates/store/sql/covered_window.sql", "retention", 1),
-            ("crates/store/sql/denominators.sql", "retention", 1),
-            ("crates/store/src/coverage/deletion.rs", "retention", 1),
-            ("migrations/clickhouse/0001_record.sql", "retention", 3),
-        ],
+        "the rows of a page, each once after the read, and the newest of each type",
+        &[("crates/store/src/lookup/check.rs", "checks", 1)],
     ),
     (
-        "a number of stored rows: the size of a read, or a sign that something came",
-        &[
-            ("crates/jobs/sql/month_audited.sql", "retention", 1),
-            ("crates/jobs/sql/moved_touches.sql", "retention", 1),
-            ("crates/query/src/complete.rs", "retention", 1),
-            ("crates/store/src/census.rs", "checks", 1),
-        ],
-    ),
-    (
-        "the rows as they are stored, as the specification says",
-        &[
-            ("crates/jobs/src/io/export/sql/checks.sql", "checks", 1),
-            (
-                "crates/jobs/src/io/export/sql/retention.sql",
-                "retention",
-                1,
-            ),
-            ("crates/store/src/lookup/check.rs", "checks", 1),
-        ],
+        "the rows as they are stored, as the specification says of an export",
+        &[("crates/jobs/src/io/export/sql/checks.sql", "checks", 1)],
     ),
     (
         "the table of PostgreSQL with this name, which has a key",
@@ -443,8 +434,8 @@ fn calls(text: &str, names: &[&str]) -> bool {
     })
 }
 
-/// Each read of a table of `KEPT` in `text` (lower case) that a second equal row can change: it has no `FINAL`, its select
-/// is no `DISTINCT`, has an aggregate of `CHANGED` or none of `SAME`, takes more than one row, and makes no set (`IN`,
+/// Each read of a table of `KEPT` in `text` (lower case) that a second equal row can change: its select is no
+/// `DISTINCT`, has an aggregate of `CHANGED` or none of `SAME`, takes more than one row, and makes no set (`IN`,
 /// `EXISTS`).
 fn repeated(text: &str, end: char) -> Vec<(usize, &'static str)> {
     let bytes = text.as_bytes();
@@ -497,7 +488,7 @@ fn repeated(text: &str, end: char) -> Vec<(usize, &'static str)> {
                     .is_some_and(|(_, t)| t.trim_start().is_empty() || t.starts_with(" by"));
                 let set = [" in", "exists"].iter().any(|w| around.ends_with(w));
                 let same = !calls(list, &CHANGED) && calls(list, &SAME);
-                if !(is_final(after) || distinct || newest || set || same) {
+                if !(distinct || newest || set || same) {
                     out.push((at, table));
                 }
             }
@@ -532,8 +523,8 @@ fn repeats(root: &Path) -> BTreeMap<(String, &'static str), Vec<usize>> {
     out
 }
 
-// Property: every statement of the product, of the job SQL and of the views that reads `checks`, `rounds`,
-// `relay_state_log` or `retention` takes equal rows as one: by `DISTINCT`, by `FINAL`, by aggregates that a second row
+// Property: every statement of the product, of the job SQL and of the views that reads `checks`, `rounds` or
+// `relay_state_log` takes equal rows as one: by `DISTINCT`, by aggregates that a second row
 // does not change, by `LIMIT 1` or as a set; each other one is judged, by hand, and has its reason in `JUDGED`. A new read
 // that counts, sums, lists or takes the newest few is found, and so is a reason that no read needs any more. Source of truth:
 // docs/spec/data.md#equal-rows, and the statements planted here, whose findings are known by construction.
@@ -570,9 +561,8 @@ fn equal_rows_are_read_as_one() {
         "SELECT relay, max(at), argMax(status, at), uniqExact(at) FROM bigbrotr.checks GROUP BY relay",
         "SELECT status FROM rounds ORDER BY round DESC LIMIT 1",
         "SELECT * FROM checks ORDER BY at DESC LIMIT 1 BY type",
-        "SELECT count() FROM events FINAL WHERE relay IN (SELECT relay FROM retention WHERE n > 0)",
+        "SELECT count() FROM events FINAL WHERE relay IN (SELECT relay FROM relay_state_log WHERE at > 0)",
         "SELECT count() FROM relay_checks -- FROM checks",
-        "SELECT sum(n) FROM (SELECT n FROM retention AS r FINAL WHERE n > 0)",
         "SELECT (SELECT max(at) FROM checks) AS last, count() FROM events FINAL",
     ] {
         assert_eq!(found(clear), [""; 0], "{clear}");
@@ -587,10 +577,7 @@ fn equal_rows_are_read_as_one() {
             "SELECT quantileExact(0.5)(ms) FROM checks GROUP BY relay",
             "checks",
         ),
-        (
-            "SELECT groupArray(t_min) FROM bigbrotr.retention",
-            "retention",
-        ),
+        ("SELECT groupArray(started) FROM bigbrotr.rounds", "rounds"),
         (
             "SELECT at, ms FROM checks ORDER BY at DESC LIMIT 10",
             "checks",
