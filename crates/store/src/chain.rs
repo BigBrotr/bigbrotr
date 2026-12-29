@@ -32,7 +32,7 @@ use crate::writer::{
 /// The cold quota of a writer without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
-const RETRY_FIRST: Duration = Duration::from_millis(100);
+pub(crate) const RETRY_FIRST: Duration = Duration::from_millis(100);
 const RETRY_MAX: Duration = Duration::from_secs(5);
 
 /// One row for the open epoch, or the watermark of the producer.
@@ -193,7 +193,8 @@ pub async fn run(
 /// to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is acknowledged, before
 /// its `Ack`: with no reader of it history would not see its own sessions, so every chain says where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
 /// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
-/// #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
+/// #collect-fence). So does `Err(NotSynced)`, when `migrate` turned the synced inserts off beside a collect with no
+/// call: its next start proves the disk again (docs/spec/flow.md#one-sync). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
 /// `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
 /// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart. A
 /// transition or a horizon of another relay than its session's ends the run at the commit of its epoch, with
@@ -250,10 +251,16 @@ pub async fn lane(
         }
         if done
             && chain.is_none()
-            && let Some(w) = idle
+            && let Some(mut w) = idle
         {
             // Every epoch is acknowledged and no row is left: nothing of this lane can still come
-            // (docs/spec/statistics.md#clean-stop).
+            // (docs/spec/statistics.md#clean-stop). A reader of the acks sees it by their end: a stop that waits for the
+            // disk from here on leaves no row behind.
+            drop(acks);
+            let mut wait = RETRY_FIRST;
+            while let Err(e) = w.settle_all().await {
+                again(e, 0, &mut wait).await?;
+            }
             return Ok(w);
         }
         tokio::select! {
@@ -318,27 +325,32 @@ pub async fn lane(
     }
 }
 
-/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `ProvenanceOffRow` or `NoOkFinalRow`: the errors that a
-/// retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `NotSynced`, `ProvenanceOffRow` or `NoOkFinalRow`: the
+/// errors that a retry cannot clear.
 /// Its number is taken once, from its seal time: each retry of the commit sends the epoch under the same number.
 async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
     loop {
         match numbered_commit(w, epoch).await {
             Ok(ack) => return Ok(ack),
-            Err(
-                e @ (Error::CollectLocked
-                | Error::CollectFenced
-                | Error::ProvenanceOffRow { .. }
-                | Error::NoOkFinalRow { .. }),
-            ) => {
-                return Err(e);
-            }
-            Err(e) => {
-                tracing::warn!(epoch = epoch.number(), error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(RETRY_MAX);
-            }
+            Err(e) => again(e, epoch.number(), &mut wait).await?,
+        }
+    }
+}
+
+/// The wait before the next try of what failed with `e`; an error that a retry cannot clear comes back at once.
+pub(crate) async fn again(e: Error, epoch: u64, wait: &mut Duration) -> Result<(), Error> {
+    match e {
+        Error::CollectLocked
+        | Error::CollectFenced
+        | Error::NotSynced { .. }
+        | Error::ProvenanceOffRow { .. }
+        | Error::NoOkFinalRow { .. } => Err(e),
+        e => {
+            tracing::warn!(epoch, error = %e, wait_ms = wait.as_millis(), "epoch not acknowledged; sent again after the wait");
+            tokio::time::sleep(*wait).await;
+            *wait = (*wait * 2).min(RETRY_MAX);
+            Ok(())
         }
     }
 }

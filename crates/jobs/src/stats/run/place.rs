@@ -14,6 +14,7 @@
 //! begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
+use bigbrotr_store::disk_sync::after_exchange;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::author;
 
@@ -175,7 +176,8 @@ pub async fn replace_partition(
 
 /// The step of a whole table: a new copy of the table takes the parts of `<table>_next` and becomes the table, and the old
 /// one is dropped. Not `<table>_next` itself: its inserts are not synced, and beside the part that `settle` left it has
-/// those that the merge replaced, which a power loss can break and a start would take for lost rows.
+/// those that the merge replaced, which a power loss can break and a start would take for lost rows. The exchange is on the
+/// disk when it returns, as the caller then writes the state of the table.
 pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
     let table = next.table;
     without_removed(store, table, day).await?;
@@ -183,6 +185,7 @@ pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Erro
     let attach = format!("ALTER TABLE {table}_whole ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "whole").await?;
     swap(store, table, "whole").await?;
+    run(store, &after_exchange(table), table, "exchanged").await?;
     let drop = format!("DROP TABLE {table}_next {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_next").await?;
     author::take_out(store, table, table, day).await?;

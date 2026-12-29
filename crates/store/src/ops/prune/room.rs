@@ -16,7 +16,7 @@
 //! that the steps rewrite. With none, the prune exits 1 (not enough disk: a retry with room goes on,
 //! docs/spec/cli.md#exit-codes), and a start leaves the row `running` and takes no pause for it.
 
-use super::{Form, Run, Stop, import, keys, level, marked, partition_name};
+use super::{Copied, Form, Run, Stop, import, keys, level, marked, partition_name};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::gigabytes;
@@ -157,21 +157,22 @@ pub(super) async fn check(
 }
 
 /// Why a rewrite at `step` may not go on now: the room of the next partition that its steps rewrite, with the keys of
-/// the run `id`. `None` for a drop and for a run with no partition left.
+/// the run `id` and the copies `copied` that it has. `None` for a drop and for a run with no partition left.
 async fn next_refusal(
     store: &Store,
     form: &Form,
     id: u64,
     step: u8,
+    copied: &Copied,
 ) -> Result<Option<String>, Error> {
     let next = match form {
         Form::Keys(select) => keys::next(store, id, *select, step).await?,
         Form::Import(undo) => import::next(store, id, undo, step).await?,
-        Form::Level(rewrite) => level::next(store, *rewrite, step)
+        Form::Level(rewrite) => level::next(store, *rewrite, step, copied)
             .await?
             .map(|p| ("events", p)),
         Form::Marked(to) => {
-            let next = marked::next(store, Lowering { run: id, to: *to }, step).await?;
+            let next = marked::next(store, Lowering { run: id, to: *to }, step, copied).await?;
             return match next {
                 Some((p, rows)) => refusal(store, "events", p, Some(rows)).await,
                 None => Ok(None),
@@ -191,7 +192,7 @@ pub(super) async fn refuses(store: &Store, form: &Form) -> Result<Option<String>
     if let Form::Marked(_) = form {
         return Ok(Room::read(store, "events").await?.refuses(0));
     }
-    next_refusal(store, form, 0, 0).await
+    next_refusal(store, form, 0, 0, &Copied::All).await
 }
 
 /// The detail of a rewrite refused for `why` before its step 0.
@@ -205,7 +206,7 @@ pub(super) fn refused(why: &str) -> String {
 /// Before a start finishes a row that stopped: why it waits, by the room of its next partition. The start then leaves
 /// the row `running` and takes no pause for it.
 pub(super) async fn waits(store: &Store, run: &Run) -> Result<Option<String>, Error> {
-    next_refusal(store, &run.form, run.id, run.step).await
+    next_refusal(store, &run.form, run.id, run.step, &run.copied).await
 }
 
 /// The detail of a run that stopped between two partitions for `why`: its row stays `running` at its last step.

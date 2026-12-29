@@ -100,6 +100,19 @@ async fn in_clickhouse(db: &TempDb) -> Vec<Row> {
 }
 
 /// The rows of PostgreSQL not `copied`.
+/// `in_clickhouse` with equal rows as one: for a test in which no two rows of PostgreSQL are equal.
+async fn distinct(db: &TempDb) -> Vec<Row> {
+    let mut rows = in_clickhouse(db).await;
+    rows.dedup();
+    rows
+}
+
+/// A merged part is on the disk, and its rows go no second time: no merge comes at a moment of its own.
+async fn stop_merges(db: &TempDb) {
+    let stop = format!("SYSTEM STOP MERGES {}.relay_state_log", db.name());
+    db.clickhouse().query(&stop).execute().await.unwrap();
+}
+
 async fn unmarked(pg: &Client) -> i64 {
     pg.query_one("SELECT count(*) FROM relay_state_log WHERE NOT copied", &[])
         .await
@@ -285,7 +298,7 @@ async fn each_row_once() {
 // input, each larger than or equal to one read: 10,000 rows of a relay with no host and the lowest id, which have no
 // census copy and stay unmarked; 10,000 rows of round 0 and 10,001 rows of round 6 of a relay with a lower id; one
 // row of round 7 of a relay with a higher id. The last two rows of round 6 are equal in one ms and fall in two reads;
-// ClickHouse holds one of them already, as a stopped epoch leaves it, so one of the two goes. Source of truth: the
+// ClickHouse holds one of them already, on the disk as it is in a merged part, so one of the two goes. Source of truth: the
 // ClickHouse rows of each round counted with SQL after the commit of the epoch with the rounds row of round 7, and
 // both engines read with SQL.
 #[tokio::test]
@@ -335,16 +348,44 @@ async fn backlog_keeps_the_round_first() {
         Some(6),
     )
     .await;
+    // The row that it was merged with: of round 5, copied and marked long ago.
+    log(
+        &pg,
+        low,
+        t(day),
+        None,
+        "active",
+        Some("up"),
+        None,
+        "round",
+        Some(5),
+    )
+    .await;
+    pg.execute(
+        "UPDATE relay_state_log SET copied = true WHERE round = 5",
+        &[],
+    )
+    .await
+    .unwrap();
+    for (at, round) in [(day, 5), (day + 10_000, 6)] {
+        db.clickhouse()
+            .query(
+                "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, \
+                   reason, round) VALUES (?, fromUnixTimestamp64Milli(?), '', 'active', 'up', '', 0, 'round', ?)",
+            )
+            .bind(u32::try_from(low).unwrap())
+            .bind(T0_MS + at * 1_000)
+            .bind(round)
+            .execute()
+            .await
+            .unwrap();
+    }
     db.clickhouse()
-        .query(
-            "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, alias_of, reason, \
-               round) VALUES (?, fromUnixTimestamp64Milli(?), '', 'active', 'up', '', 0, 'round', 6)",
-        )
-        .bind(u32::try_from(low).unwrap())
-        .bind(T0_MS + (day + 10_000) * 1_000)
+        .query("OPTIMIZE TABLE relay_state_log FINAL")
         .execute()
         .await
         .unwrap();
+    assert!(db.in_doubt("relay_state_log").await.is_empty());
     log(
         &pg,
         high,
@@ -514,15 +555,17 @@ async fn host_of(pg: &Client, relay: i32) -> i32 {
         .get(0)
 }
 
-// Property: no row goes twice and every row is marked after the next acknowledged call, through each stop
+// Property: every row is marked after the next acknowledged call, through each stop, and none that is marked goes again
 // (docs/spec/census.md#registry-writes): a stop before any commit; a stop after the log rows reached ClickHouse and
-// before the acknowledgement (the insert of rounds refused); a call while an epoch of an earlier call waits, which
+// before the acknowledgement (the insert of rounds refused), whose row can be missing on the disk, so it goes again and
+// is there twice; a call while an epoch of an earlier call waits, which
 // puts none of that epoch's rows and the new row; a row committed between the read and the mark stays unmarked and
 // goes with the next call. A stop is the drop of the epoch and of the lock, as an end of the process. Source of truth:
 // both engines read with SQL here.
 #[tokio::test]
 async fn stop_and_wait() {
     let db = TempDb::new().await;
+    stop_merges(&db).await;
     let pg = session(&db).await;
     let r = relay(&pg, "wss://stop.example.com", "active", "up").await;
     let census = db.store_as("census").await;
@@ -552,8 +595,10 @@ async fn stop_and_wait() {
     let mut writer = db.census_writer().await;
     let lock = census.census_lock().await.unwrap();
     assert_eq!(unmarked(&pg).await, 1);
-    assert_eq!(copy(&lock, &census, &mut writer).await, 0);
-    assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
+    assert_eq!(copy(&lock, &census, &mut writer).await, 1);
+    let twice = in_clickhouse(&db).await;
+    assert_eq!((twice.len(), twice[2] == twice[3]), (4, true));
+    assert_eq!(distinct(&db).await, in_postgres(&pg).await);
     assert_eq!(unmarked(&pg).await, 0);
 
     // A call while an epoch waits: it puts the new row only; then a row committed between a read and its mark.
@@ -577,19 +622,21 @@ async fn stop_and_wait() {
     assert!(!late);
     assert_eq!(unmarked(&pg).await, 1);
     assert_eq!(copy(&lock, &census, &mut writer).await, 1);
-    assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
+    assert_eq!(distinct(&db).await, in_postgres(&pg).await);
     assert_eq!(unmarked(&pg).await, 0);
     assert_eq!(copy(&lock, &census, &mut writer).await, 0);
+    assert_eq!(in_clickhouse(&db).await.len(), 7);
 }
 
-// Property: a backend killed during the mark leaves its rows unmarked, and the next call sends none of them again
+// Property: a backend killed during the mark leaves its rows unmarked, and no row is lost or goes unmarked
 // (docs/spec/data.md#postgresql, "Log copies"): the mark waits on a table lock that the test holds and its backend is
 // ended there; while that epoch can still be sent, the next call puts nothing and marks nothing; the epoch sent again
-// marks them. Killed again with the epoch dropped, the next call puts none of them and marks them. Source of truth:
+// marks them. Killed again with the epoch dropped, the next call sends its row once more and marks it. Source of truth:
 // both engines read with SQL here, pg_stat_activity for the waiting backend.
 #[tokio::test]
 async fn mark_killed() {
     let db = TempDb::new().await;
+    stop_merges(&db).await;
     let pg = session(&db).await;
     let r = relay(&pg, "wss://killed.example.com", "active", "up").await;
     let census = db.store_as("census").await;
@@ -648,9 +695,10 @@ async fn mark_killed() {
             .await;
         } else {
             drop(epoch);
-            assert_eq!(copy(&lock, &census, &mut writer).await, 0);
+            assert_eq!(copy(&lock, &census, &mut writer).await, 1);
             assert_eq!(unmarked(&pg).await, 0);
-            assert_eq!(in_clickhouse(&db).await, in_postgres(&pg).await);
+            assert_eq!(in_clickhouse(&db).await.len(), 5);
+            assert_eq!(distinct(&db).await, in_postgres(&pg).await);
         }
     }
 }

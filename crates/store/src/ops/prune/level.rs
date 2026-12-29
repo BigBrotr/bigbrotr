@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
+use super::{Copied, Lock, Month, Plan, Poorer, Stop, delete_marked, freed, room, window};
 use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::Table;
 use crate::writer::Rewrite;
@@ -119,17 +119,17 @@ async fn any(store: &Store, filter: &str) -> Result<bool, Error> {
         .map_err(ch_error("read the rows to rewrite"))
 }
 
-/// The partitions of the richer rows where `rows` (`Rewrite::uncopied` or `Rewrite::copied` of a window) finds a row,
-/// smallest first: what a step has left. A partition with nothing left needs no room.
+/// The partitions of the richer rows where `rows` (`Rewrite::uncopied` or `Rewrite::copied` of it) finds a row, smallest
+/// first: what a step has left. A partition with nothing left needs no room.
 async fn left(
     store: &Store,
     rewrite: Rewrite,
-    rows: fn(Rewrite, &str) -> String,
+    rows: impl Fn(u32) -> String,
 ) -> Result<Vec<u32>, Error> {
     let richer = partitions(store, &rewrite.rows(rewrite.richer())).await?;
     let mut left = Vec::new();
     for p in room::smallest_first(store, "events", richer).await? {
-        if any(store, &rows(rewrite, &window(p))).await? {
+        if any(store, &rows(p)).await? {
             left.push(p);
         }
     }
@@ -137,13 +137,19 @@ async fn left(
 }
 
 /// The next partition that the steps after `step` rewrite: of the copies (step 2), then of the deletes (step 3).
-pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Option<u32>, Error> {
+pub(super) async fn next(
+    store: &Store,
+    rewrite: Rewrite,
+    step: u8,
+    copied: &Copied,
+) -> Result<Option<u32>, Error> {
+    let uncopied = |p| rewrite.uncopied(&window(p), copied.has(p));
     if step < 2
-        && let Some(&p) = left(store, rewrite, Rewrite::uncopied).await?.first()
+        && let Some(&p) = left(store, rewrite, uncopied).await?.first()
     {
         return Ok(Some(p));
     }
-    Ok(left(store, rewrite, Rewrite::copied)
+    Ok(left(store, rewrite, |p| rewrite.copied(&window(p)))
         .await?
         .first()
         .copied())
@@ -151,13 +157,23 @@ pub(super) async fn next(store: &Store, rewrite: Rewrite, step: u8) -> Result<Op
 
 /// Step 2: the poorer copy of each row above the target that has none yet, with its `ins`, one partition at a time,
 /// smallest first, each under a check of its room and a proof of the lock: one `INSERT` writes into one partition,
-/// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing,
-/// so a run that stopped for room takes no room twice.
-pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<(), Stop> {
-    for p in left(store, rewrite, Rewrite::uncopied).await? {
+/// below the engine's limit of partitions per insert. A step that runs again writes only the copies still missing, by
+/// `copied`, so a run that stopped for room takes no room twice.
+pub(super) async fn insert(
+    store: &Store,
+    lock: &Lock,
+    rewrite: Rewrite,
+    copied: &mut Copied,
+) -> Result<(), Stop> {
+    for p in left(store, rewrite, |p| {
+        rewrite.uncopied(&window(p), copied.has(p))
+    })
+    .await?
+    {
         room::check(store, "events", p, None).await?;
         lock.prove().await?;
-        rewrite.copy(store, p).await?;
+        rewrite.copy(store, p, copied.has(p)).await?;
+        copied.add(p);
     }
     Ok(())
 }
@@ -167,7 +183,7 @@ pub(super) async fn insert(store: &Store, lock: &Lock, rewrite: Rewrite) -> Resu
 /// deleted, each id once.
 pub(super) async fn delete(store: &Store, lock: &Lock, rewrite: Rewrite) -> Result<u64, Stop> {
     let mut deleted = 0;
-    for p in left(store, rewrite, Rewrite::copied).await? {
+    for p in left(store, rewrite, |p| rewrite.copied(&window(p))).await? {
         room::check(store, "events", p, None).await?;
         deleted += delete_marked(
             store,

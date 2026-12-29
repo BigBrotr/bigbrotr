@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::ReadError;
 use bigbrotr_query::status::roles::{CLICKHOUSE_BUSY, COLLECT, RESTARTED, ROLE_DOWN};
 use bigbrotr_query::status::stages::{
-    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Sizes, Stages, above, wanted_full,
+    CHAIN_HOT, PARTS_HOT, Sizes, Stages, above, merges_behind, wanted_full,
 };
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
@@ -402,7 +402,7 @@ impl Parts for View {
             });
         let past = [
             (Input::Parts, above(g.parts, PARTS_HOT)),
-            (Input::Merges, above(g.merges, MERGES_HOT)),
+            (Input::Merges, merges_behind(g.parts, g.merges)),
             (Input::Chain, above(g.chain, CHAIN_HOT)),
             (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
             (Input::Wanted, wanted_full(g.wanted, g.wanted_max)),

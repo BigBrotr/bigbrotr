@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU16;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
@@ -17,12 +17,13 @@ use tokio_postgres::{Client, GenericClient};
 
 use super::{
     COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
-    by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
+    by_author_rows, by_time_rows, content_len, copied_ids, doubt, id_index_rows, insert_client,
     level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::calendar::day;
-use crate::chain::{Clock, Wall};
+use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
+use crate::disk_sync::{DiskSync, Since};
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -118,6 +119,7 @@ pub struct ImportWriter {
     job: i64,
     checkpoint: Checkpoint,
     ch: crate::client::Client,
+    disk: DiskSync,
     clock: Arc<dyn Clock>,
     ids: ImportIds,
     /// The session of the job lock: every PostgreSQL request of the run goes on it. `None` once the run has ended.
@@ -127,6 +129,8 @@ pub struct ImportWriter {
     /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
     /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
+    /// Since when a block waits for the disk; its first call counts, also when it failed and the block went out again.
+    waits_for_disk: std::sync::Mutex<Option<SystemTime>>,
     /// The kinds that this process knows to be in `imports.meta_kinds` (`name_meta_kinds`). A block holds it while it
     /// adds some, so a block beside it writes a body at `meta` only once its kind is there.
     meta_kinds: Mutex<HashSet<u16>>,
@@ -170,7 +174,12 @@ impl Store {
             }
             tokio::time::sleep(POLL).await;
         }
-        let freed = open_epoch::release(&lock.pg, BodyWriter::Import(run)).await?;
+        let since = self.disk.since();
+        let writer = BodyWriter::Import(run);
+        if !doubt::blocks(&ch, &lock.pg, writer).await?.is_empty() {
+            self.disk.sync(since).await?;
+        }
+        let freed = open_epoch::release(&lock.pg, writer).await?;
         if freed > 0 {
             tracing::info!(
                 run,
@@ -188,8 +197,10 @@ impl Store {
                 hosts,
                 of_source: HashSet::new(),
             }),
+            waits_for_disk: std::sync::Mutex::default(),
             meta_kinds: Mutex::new(HashSet::new()),
             ch,
+            disk: self.disk.clone(),
             clock: Arc::new(Wall),
             ids,
             session: Mutex::new(Some(lock)),
@@ -329,6 +340,15 @@ impl Turn<'_> {
 }
 
 impl ImportWriter {
+    /// Since when a block waits for the disk; `None`: none does. A disk that hangs or refuses has no bound here, so the
+    /// caller tells the person.
+    pub fn waits_for_disk(&self) -> Option<SystemTime> {
+        *self
+            .waits_for_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The writer with `clock` for the seal time of its blocks; without it the wall clock.
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> ImportWriter {
         self.clock = clock;
@@ -399,8 +419,7 @@ impl ImportWriter {
         .await
     }
 
-    /// Sets the job row `done` and frees the job lock. Every block is on disk by then: the tables of the record sync each
-    /// insert.
+    /// Sets the job row `done` and frees the job lock. Every block is on the disk by then: each one waited for that.
     pub async fn finish(self) -> Result<(), Error> {
         let (job, key) = (self.job, lock::Key::import(self.run));
         self.on_session("end the job row", async |pg| {
@@ -419,6 +438,7 @@ impl ImportWriter {
         mut epoch: Epoch,
         checkpoint: impl FnOnce(&BlockAck) -> Checkpoint,
     ) -> Result<BlockAck, Error> {
+        let mut since = self.disk.since();
         // Before the number is taken: while it is open, the walk by arrival ends below it.
         self.copy_registry(&epoch).await?;
         let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
@@ -443,22 +463,25 @@ impl ImportWriter {
             s.src = self.run.get();
         }
         let epoch = &epoch;
+        let mut wait = RETRY_FIRST;
+        // ClickHouse still shows the rows that a failed call lost, so a next run would find these bodies stored: the block
+        // goes out again here, whole and under its number, until a call ends well.
+        while let Err(e) = self.send(epoch, since).await {
+            match e {
+                Error::DiskSync { .. } => again(e, epoch.number, &mut wait).await?,
+                e => return Err(e),
+            }
+            since = self.disk.since();
+            {
+                // Not `of_source`: a block beside this one can count on a relay that this one copied and does not cite.
+                let mut copied = self.copied.lock().await;
+                copied.relays.clear();
+                copied.hosts.clear();
+            }
+            self.copy_registry(epoch).await?;
+        }
         // No body of it came `Unsure`: the import read its keys.
         let found = &Found::new();
-        self.insert("by_arrival", &by_arrival_rows(epoch, found))
-            .await?;
-        let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
-        self.insert_refs("events", &bodies).await?;
-        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
-        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
-        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
-        tokio::try_join!(
-            self.insert_refs("sightings", &sightings),
-            self.insert("id_index", &id_index),
-            self.insert("tags", &tags),
-            self.insert("by_time", &by_time),
-            self.insert("by_author", &by_author),
-        )?;
         let rows = epoch.rows(found);
         let ack = BlockAck {
             epoch: epoch.number,
@@ -467,7 +490,7 @@ impl ImportWriter {
             new_meta: epoch.new_at(Level::Meta),
             richer,
             known: count(keys.len()) - new - richer,
-            sightings: count(sightings.len()),
+            sightings: count(epoch.sightings.len()),
         };
         // An object of JSON values always serializes.
         let checkpoint = serde_json::to_string(&checkpoint(&ack)).unwrap_or_default();
@@ -484,6 +507,42 @@ impl ImportWriter {
             "import block acknowledged"
         );
         Ok(ack)
+    }
+
+    /// The rows of `epoch` in the order of the chain. The bodies, and what was written since `since`, go onto the disk before
+    /// a sighting speaks for them, as in an epoch of history: else a cut leaves an id that is known and has no body.
+    async fn send(&self, epoch: &Epoch, since: Since) -> Result<(), Error> {
+        let found = &Found::new();
+        self.insert("by_arrival", &by_arrival_rows(epoch, found))
+            .await?;
+        let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
+        self.insert_refs("events", &bodies).await?;
+        self.wait_for_disk(since).await?;
+        let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
+        let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
+        let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
+        tokio::try_join!(
+            self.insert_refs("sightings", &sightings),
+            self.insert("id_index", &id_index),
+            self.insert("tags", &tags),
+            self.insert("by_time", &by_time),
+            self.insert("by_author", &by_author),
+        )?;
+        self.wait_for_disk(since).await
+    }
+
+    /// A call for the rows since `since`; blocks beside each other that wait together share one. `waits_for_disk` says since
+    /// when no call has ended well.
+    async fn wait_for_disk(&self, since: Since) -> Result<(), Error> {
+        let waits = || {
+            self.waits_for_disk
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        waits().get_or_insert_with(SystemTime::now);
+        self.disk.sync(since).await?;
+        *waits() = None;
+        Ok(())
     }
 
     /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.

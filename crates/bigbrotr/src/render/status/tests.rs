@@ -1127,6 +1127,7 @@ fn a_part_tells_its_alerts() {
         "ClickHouseRestarts",
         "ClockOffset",
         "CommitSlow",
+        "DiskSyncLate",
         "EngineDown",
         "InsertRejected",
         "PostgresRestarts",
@@ -1154,7 +1155,8 @@ fn a_part_tells_its_alerts() {
             &PIPE,
         )
     });
-    check(Part::Disk, &["DiskLow", "InsertRejected"], &|alerts| {
+    let of_disk = ["DiskLow", "DiskSyncLate", "InsertRejected"];
+    check(Part::Disk, &of_disk, &|alerts| {
         let verdict = other.clone();
         disk(
             &DiskDoc {
@@ -2905,7 +2907,7 @@ fn a_credit_that_stands_gets_no_faster() {
         }
     };
     says(
-        (Some(149.0), Some(0.69), Some(0.24)),
+        (Some(149.0), Some(1.0), Some(0.24)),
         "History goes on at 30 % of its full speed and gets faster.",
     );
     let stays = "History is held at 30 % of its full speed until the database is calmer: ";
@@ -2915,11 +2917,7 @@ fn a_credit_that_stands_gets_no_faster() {
             "150 parts, not under 150.",
         ),
         (
-            (Some(149.0), Some(0.71), Some(0.5)),
-            "71 % of its merge threads work, not under 70 %.",
-        ),
-        (
-            (Some(149.0), Some(0.69), Some(0.25)),
+            (Some(149.0), Some(1.0), Some(0.25)),
             "its writes take 25 % of the time, not under 25 %.",
         ),
         ((None, None, Some(0.1)), "it did not answer the last tick."),

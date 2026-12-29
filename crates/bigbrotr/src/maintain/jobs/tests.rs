@@ -1726,6 +1726,46 @@ async fn a_failing_locator_stops_no_other() {
     assert_eq!(marked(&db).await, []);
 }
 
+// Property: a rebuild that failed waits an hour, but not once a damaged part has left its table: then it goes at the next
+// tick, also when it had begun before the part left and failed after it. With no other part gone, the one after it waits
+// its hour again. Source of truth: the starts of the job, and the events with no row in `id_index`.
+#[tokio::test]
+async fn a_rebuild_goes_on_once_a_damaged_part_is_out() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    Box::pin(import(&db, [block(&synthetic_at(5, JANUARY))])).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    let (_, mut now) = with_go_ahead(&db, until_idle(&mut m, NOW)).await;
+
+    // Without the table each run fails, as on a part that no read can take.
+    lose_id_index(&db).await;
+    let rename = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    rename("RENAME TABLE id_index TO id_index_away").await;
+    queue(&db, Locator::IdIndex).await;
+    for part_leaves in ["after the end", "in the run", "never"] {
+        ended(&mut m).await;
+        with_go_ahead(&db, m.tick(at(now))).await;
+        assert_eq!(running(&m), ["locators"], "{part_leaves}");
+        now += TICK_MS;
+        if part_leaves == "in the run" {
+            m.jobs.part_is_out(now);
+        }
+        ended(&mut m).await;
+        if part_leaves == "after the end" {
+            m.jobs.reap(now).await;
+            m.jobs.part_is_out(now);
+        }
+    }
+    let early = with_go_ahead(&db, step(&mut m, now)).await;
+    assert_ne!(early, Some("locators"));
+    m.jobs.part_is_out(now);
+    rename("RENAME TABLE id_index_away TO id_index").await;
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now + TICK_MS)).await;
+    assert!(started.contains(&"locators"), "{started:?}");
+    assert_eq!(unfound(&db).await, 0);
+}
+
 // maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
 // gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
 // the chain marks the day again and again, the compaction and the scrub of a week later still run. A live that is late

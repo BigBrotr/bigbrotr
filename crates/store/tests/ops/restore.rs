@@ -517,7 +517,8 @@ async fn backup_verify_restores_counts() {
     }
     assert!(m.tables.iter().all(|e| e.rows > 0), "{m:?}");
 
-    let b = TempDb::unmigrated().await;
+    let mut b = TempDb::unmigrated().await;
+    b.sync_with(|| Ok(()));
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -529,6 +530,10 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // The restore merged the tables of which a start writes each row in doubt again (docs/spec/flow.md#doubt).
+    for table in ["sessions", "transitions", "docs", "certs", "ip_info"] {
+        assert_eq!(b.in_doubt(table).await, [""; 0], "{table}");
+    }
     // No piece holds a table of the views: it is computed from the rows that came back.
     let there = read_times(&a, OF_ROWS).await;
     assert!(!there.is_empty() && !named.contains(&"collect_span"));
@@ -2293,8 +2298,9 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
-// its body, in either lane. An epoch of three journal rows comes back whole. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
-// SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
+// its body, in either lane. An epoch of three journal rows comes back whole, and an epoch that waited for a sync of the
+// first host does not. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
+// docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;
@@ -2343,8 +2349,40 @@ async fn open_numbers_of_both_lanes() {
     };
     let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
     let written = written.unwrap().unwrap();
+    let unsynced = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (1, 0, 1, 20796, true, '')";
+    a.postgres().batch_execute(unsynced).await.unwrap();
     let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    // These rows can be the only ones after a stop of the host, and only collect writes them again.
+    let refused = run(a.store(), &target, plan(start())).await.unwrap_err();
+    let Error::BackupRefused { fix, .. } = &refused else {
+        panic!("{refused}");
+    };
+    assert_eq!(fix, "docker compose up -d --no-recreate collect");
+    // Collect holds its lock before it has written them again, so a backup waits until they have left the journal.
+    let collect = a.store().collect_lock().await.unwrap();
+    a.postgres().batch_execute("SELECT 1").await.unwrap();
+    let session = super::doctor::pg_session(&a).await;
+    let asks = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
+                AND query LIKE 'SELECT min(epoch), coalesce(sum(octet_length(whole))%')";
+    let asked = async {
+        while !session
+            .query_one(asks, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut waits = std::pin::pin!(run(a.store(), &target, plan(start())));
+    tokio::select! {
+        r = &mut waits => panic!("a backup with an epoch in the journal: {r:?}"),
+        () = asked => {}
+    }
+    let written_again = "DELETE FROM live_journal";
+    session.batch_execute(written_again).await.unwrap();
+    let backup = waits.await.unwrap();
+    drop(collect);
 
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &backup.id).await.unwrap();
@@ -2360,6 +2398,7 @@ async fn open_numbers_of_both_lanes() {
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
     assert_eq!(count(journals).await, 3);
+    assert_eq!(count("SELECT count(*) FROM live_journal").await, 0);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
