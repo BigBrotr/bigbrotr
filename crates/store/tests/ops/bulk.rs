@@ -16,7 +16,7 @@ use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
 use bigbrotr_store::ops::{bulk, rebuild, scrub};
-use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::testkit::TempDb;
 use clickhouse::insert_formatted::InsertFormatted;
 
 use super::backup::{
@@ -437,11 +437,7 @@ fn kind_of(query: &str) -> Option<&'static str> {
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
     } else if query.starts_with("INSERT INTO") && query.contains("FROM events") {
-        Some(if query.contains("_partition_id = ") {
-            "rebuild"
-        } else {
-            "repair"
-        })
+        Some("rebuild")
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
     } else {
@@ -449,8 +445,7 @@ fn kind_of(query: &str) -> Option<&'static str> {
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the locator rows of the bodies of a cut write and a scrub
-// sample
+// Property: each bulk statement of a backup, a verify step, a rebuild, and a scrub sample
 // carries a bulk id `bulk:<database>:<kind>.<16 hex digits>` of the record database, so `bulk::cancel` finds it; no such
 // statement runs without one. Each one that reads rows runs in the workload `jobs`, and a `BACKUP` and a `RESTORE` keep
 // the settings of `admin` (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log` as the admin user, each
@@ -474,7 +469,6 @@ async fn every_bulk_statement_has_an_id() {
             .unwrap();
     })
     .await;
-    testkit::locate(db.store(), &[Locator::IdIndex], "1").await;
     let doc = scrub::sample(db.store(), std::num::NonZeroU64::new(5).unwrap())
         .await
         .unwrap();
@@ -520,7 +514,7 @@ async fn every_bulk_statement_has_an_id() {
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        ["backup", "rebuild", "repair", "scrub", "verify"]
+        ["backup", "rebuild", "scrub", "verify"]
     );
 }
 

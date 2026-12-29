@@ -890,7 +890,7 @@ mod chain {
     }
 
     // Property: a locator insert is a step of its epoch as `events` is: one that the engine refuses keeps the epoch open,
-    // and the retry sends it, and it alone, again; one into a partition of more than 300 parts, which the engine delays, is
+    // and a retry sends it again; one into a partition of more than 300 parts, which the engine delays, is
     // waited for. The acknowledged epoch has a row in each locator for each of its bodies. The writer runs as the user
     // `collect`, with its grants. Source of truth: the parts the test made (one per insert block while merges stop), the
     // table settings that delay an insert, and the rows read by SQL.
@@ -929,8 +929,11 @@ mod chain {
             }
             rows
         };
-        for table in ["id_index", "by_time", "by_author"] {
+        let refused = ["id_index", "by_time", "by_author"];
+        for table in refused {
             db.revoke_insert(table).await;
+        }
+        for table in refused {
             assert!(w.commit(&epoch).await.is_err());
             assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
             db.grant_insert(table).await;

@@ -378,6 +378,37 @@ async fn locator_equals_events() {
     }
 }
 
+// Property: a month of `tags` whose insert does not fit the memory of a job is cut by id, and the locator gets the same
+// rows. Source of truth: the rows of the rebuild with no such limit, and the codes in `system.query_log`.
+#[tokio::test]
+async fn a_month_of_tags_that_does_not_fit_is_cut() {
+    let db = TempDb::new().await;
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 1, toFixedString(unhex(hex(sipHash128(number, 1))), 32), {} + number, \
+                toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 'full', 20797 \
+         FROM numbers(40000)",
+        month_start("2024-12")
+    );
+    db.clickhouse().query(&events).execute().await.unwrap();
+    let rows = async || -> (u64, u64) {
+        let sql = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    rebuild_on(db.store(), Locator::Tags, Hooks::default()).await;
+    let whole = rows().await;
+    assert_eq!(whole.0, 800_000);
+
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+    let store = db.store_limited(small).await;
+    rebuild_on(&store, Locator::Tags, Hooks::default()).await;
+    assert_eq!(rows().await, whole);
+    let refused = "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+                   AND exception_code IN (241, 734) AND match(query_id, '^bulk:[^:]+:rebuild[.]')";
+    assert!(!db.query_log::<i32>(refused, 1).await.is_empty());
+}
+
 // rebuild::tags_reads_winner. Property: after `--marked --to meta` a rebuild of `tags` leaves of a lowered event the
 // row of its
 // `d` alone, and none of an event of a kind that is not addressable, although the old rows are still in `events`; the

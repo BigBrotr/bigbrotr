@@ -1,5 +1,5 @@
 //! The census epoch: the rows that the census writes, through its own 10 s epochs of the same writer
-//! (docs/spec/code.md#roles, docs/spec/flow.md#path step 12). `Writer::commit_census` writes one epoch in an order that
+//! (docs/spec/code.md#roles, docs/spec/flow.md#path step 11). `Writer::commit_census` writes one epoch in an order that
 //! leaves no check without its relay and host copies or its document, and no derived row without its stored check
 //! (docs/spec/census.md#storage): (1) the `hosts` copies, then the `relays` copies, that do not exist yet; (2) `docs`;
 //! (3) `checks` and the `relay_state_log` copy at once; (4) `rounds`; (5) `relay_latest`. The PostgreSQL rows of the

@@ -2013,7 +2013,8 @@ mod crash_drill {
         for &(n, ms) in events {
             let id = hex(n);
             bodies.push(format!(
-                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [], '', 0, 'full', {ins})",
+                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [['t', 'x'], ['t'], ['client', 'y']], \
+                 '', 0, 'full', {ins})",
                 pk = hex(0xaa),
                 sig = "00".repeat(64)
             ));
@@ -2039,6 +2040,24 @@ mod crash_drill {
             index.join(", ")
         ))
         .unwrap();
+        for (table, row) in [
+            ("by_time", "(1, 1700000000, unhex('ID'), unhex('aaaaaaaa'))"),
+            (
+                "by_author",
+                "(unhex('aaaaaaaaaaaaaaaa'), 1700000000, 1, unhex('ID'))",
+            ),
+            (
+                "tags",
+                "('t', 'x', 1700000000, 1, unhex('aaaaaaaa'), substring(unhex('ID'), 1, 4))",
+            ),
+        ] {
+            let rows = events
+                .iter()
+                .map(|(n, _)| row.replace("ID", &hex(*n)[..16]));
+            let rows = rows.collect::<Vec<_>>().join(", ");
+            ch.query(&format!("INSERT INTO {name}.{table} VALUES {rows}"))
+                .unwrap();
+        }
         ch.query(&format!(
             "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
             sightings.join(", ")
@@ -2064,14 +2083,21 @@ mod crash_drill {
     // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
     // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
     // after it: the cycle reports `1 lost`. Two `id_index` rows deleted, one of an event with a second body row:
-    // `2 locator gaps`. Rows that no window holds do not count: a live row
+    // `2 locator gaps`; a row of each other locator is found missing too, and an event that lacks two is one gap. Rows that no window holds do not count: a live row
     // received after the last W (a copy of the next collect), and a `req` row in the window of epoch 1 (its
     // recovery). Source of truth: the rows planted and removed by hand in the tables of the migration; the part names
     // come from ClickHouse's own `_part`.
     #[test]
     fn detects_a_lost_epoch() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let (ch, name) = (&db.ch, db.name.as_str());
@@ -2129,6 +2155,18 @@ mod crash_drill {
         let gaps = crash::gaps(ch, name, w(3)).unwrap();
         // Event 3 and 4 lost their sightings with the part, so they are no acknowledged event any more.
         assert_eq!(gaps, 2);
+        for (table, key, n, want) in [
+            ("by_time", "id8", 5, 3),
+            ("by_author", "id8", 5, 3),
+            ("tags", "id4", 2, 4),
+        ] {
+            let of = &hex(n)[..if key == "id4" { 8 } else { 16 }];
+            ch.query(&format!(
+                "DELETE FROM {name}.{table} WHERE {key} = unhex('{of}') SETTINGS mutations_sync = 2"
+            ))
+            .unwrap();
+            assert_eq!(crash::gaps(ch, name, w(3)).unwrap(), want, "{table}");
+        }
         let cycle = Cycle {
             cycle: 1,
             load_s: 180,

@@ -1190,6 +1190,7 @@ async fn cut_block_gets_its_locators() {
     for (n, refused) in cuts.enumerate() {
         let tick_before = n % 2 == 1;
         let (db, role, relay) = start().await;
+        canon_loader(&db).await;
         let run = import(&db, &role).await;
         for locator in refused {
             refuse(&db, locator.as_str()).await;

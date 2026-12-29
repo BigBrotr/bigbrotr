@@ -658,6 +658,16 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
+/// The user of the dictionary `canon` (docs/spec/security.md#secrets), which an installation has from its files, for the
+/// answers that read sightings.
+pub(crate) async fn canon_loader(db: &TempDb) {
+    let user = "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'";
+    let grant = format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name());
+    for sql in [user, &grant] {
+        db.clickhouse().query_raw(sql).execute().await.unwrap();
+    }
+}
+
 /// Every row of the four locators, as TSV.
 pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
     let mut out = LOCATORS.map(|_| Vec::new());

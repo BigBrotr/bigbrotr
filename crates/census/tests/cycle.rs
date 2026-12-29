@@ -827,7 +827,7 @@ async fn a_late_wake_leaves_a_gap() {
 // Property: a stop ends the loop at once also while the chain has not acknowledged the round before: that round is the
 // last one sent, and the round that waits for it is not. A chain that ended is `ChainEnded` at the first closed round,
 // never a loop that runs on with no writer. Source of truth: docs/spec/census.md#canary ("Gaps": a round that is not
-// stored judges nothing); docs/spec/flow.md#path step 12 (a held chain holds the round). The runtime of the test has
+// stored judges nothing); docs/spec/flow.md#path step 11 (a held chain holds the round). The runtime of the test has
 // one thread, so the loop, woken by the clock with the checks of its round ended, runs into the wait for the chain
 // before the test sends the stop.
 #[tokio::test]

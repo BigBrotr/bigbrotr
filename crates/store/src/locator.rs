@@ -120,11 +120,18 @@ impl Look {
 
     /// The statement that finds whether an epoch whose rows a read since this look can have missed has a body of `of`, a
     /// condition over the columns of `by_arrival`. That table names each body before it is stored, so what it does not
-    /// have there is not stored.
+    /// have there is not stored. A rebuild of it empties it first, and the rows of the epochs that were open then come back
+    /// at its end: for the first minute, and as long as one of them is open, every body can be there.
     pub fn unfinished(&self, of: &str) -> String {
         let Unfinished { open, last } = &self.unfinished;
+        let first = open.first().unwrap_or(last);
         let open: String = open.iter().map(|n| format!("epoch = {n} OR ")).collect();
-        format!("SELECT count() > 0 FROM bigbrotr.by_arrival WHERE ({open}epoch > {last}) AND {of}")
+        format!(
+            "SELECT count() > 0 OR assumeNotNull((SELECT argMax(state, updated) IN ('rebuilding', 'failed') \
+               AND max(updated) + INTERVAL 1 MINUTE >= fromUnixTimestamp64Milli(toInt64({first})) \
+               FROM bigbrotr.derived_state WHERE tbl = 'by_arrival')) \
+             FROM bigbrotr.by_arrival WHERE ({open}epoch > {last}) AND {of}"
+        )
     }
 
     /// The answer when `by_arrival` has what the read missed.
@@ -227,9 +234,9 @@ mod tests {
     // hand.
     #[test]
     fn unfinished_epochs_are_the_open_and_the_later_ones() {
-        assert_eq!(
-            look(None).unfinished("id8 = 1"),
-            "SELECT count() > 0 FROM bigbrotr.by_arrival WHERE (epoch = 7 OR epoch = 9 OR epoch > 12) AND id8 = 1"
-        );
+        let sql = look(None).unfinished("id8 = 1");
+        let end =
+            "FROM bigbrotr.by_arrival WHERE (epoch = 7 OR epoch = 9 OR epoch > 12) AND id8 = 1";
+        assert!(sql.ends_with(end), "{sql}");
     }
 }

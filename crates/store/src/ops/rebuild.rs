@@ -705,7 +705,8 @@ impl Lock {
     }
 
     /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
-    /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`.
+    /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`. A table whose next
+    /// rebuild is queued by now stays `rebuilding`: the engine lost a part of it beside this one.
     async fn state(
         &mut self,
         store: &Store,
@@ -713,13 +714,25 @@ impl Lock {
         state: State,
         done: &[i64],
     ) -> Result<(), Error> {
-        let row = with_state(&self.0, tbl, state).await?;
+        let mut row = with_state(&self.0, tbl, state).await?;
         self.prove().await?;
         copy_state(store, &row).await?;
         let at = || pg_error(format!("write the state of {}", tbl.as_str()));
         let tx = self.0.transaction().await.map_err(at())?;
+        // The repair after a start queues a rebuild and writes the state in one transaction: from here it waits for this one.
+        let lock = "SELECT FROM derived WHERE tbl = $1 FOR UPDATE";
+        tx.query_opt(lock, &[&tbl.as_str()]).await.map_err(at())?;
+        let newest = job::states(&tx, &[job_name(tbl)]).await?;
+        let is_asked = matches!(newest[..], [(_, job::State::Queued)]);
+        if is_asked {
+            row = with_state(&tx, tbl, State::Rebuilding).await?;
+        }
         derived::put_with(&tx, &row, done).await?;
-        tx.commit().await.map_err(at())
+        tx.commit().await.map_err(at())?;
+        if is_asked {
+            copy_state(store, &row).await?;
+        }
+        Ok(())
     }
 
     /// Frees the lock before the session ends, so the next run of this process takes it at once. An error when this

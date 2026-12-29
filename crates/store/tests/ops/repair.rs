@@ -355,7 +355,7 @@ async fn repair_as_the_sql_users() {
 }
 
 // Property: the engine loses a part of `id_index` while a whole rebuild of it runs, and the check after that start
-// finds it. The rebuild still writes `ok` at its end, though its table lacks the rows of the part; until the rebuild
+// finds it. Its table lacks the rows of the part at its end, so it stays `rebuilding`; until the rebuild
 // that the check queued has ended, the lost event answers "index incomplete", never "not found". Source of truth:
 // docs/spec/data.md#unclean-stop (steps 1 and 2), docs/spec/code.md#maintain-jobs, the part cut here, and the event
 // written here.
@@ -392,7 +392,7 @@ async fn a_miss_waits_for_the_queued_rebuild() {
     let hooks = Hooks::awaiting(whole::Step::Month(1), breaks);
     let run = whole::run_with(db.store(), Locator::IdIndex, ROOM, &mut progress, hooks);
     Box::pin(with_go_ahead(&db, &collect, run)).await.unwrap();
-    assert_eq!(states(&db, Locator::IdIndex).await, ok("ok"));
+    assert_eq!(states(&db, Locator::IdIndex).await, ok("rebuilding"));
     assert_eq!(missing(&db, Locator::IdIndex, D).await, 5);
     let lacking = whole::lacking(db.store()).await.unwrap();
     assert_eq!(lacking, [Locator::IdIndex]);
@@ -400,6 +400,7 @@ async fn a_miss_waits_for_the_queued_rebuild() {
 
     let run = whole::run(db.store(), Locator::IdIndex, ROOM, &mut progress);
     with_go_ahead(&db, &collect, run).await.unwrap();
+    assert_eq!(states(&db, Locator::IdIndex).await, ok("ok"));
     assert_eq!(answer().await, "found");
 }
 

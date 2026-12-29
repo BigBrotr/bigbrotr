@@ -21,6 +21,8 @@ use common::{
 
 /// Two months before `T0`: a rebuild reads this month first.
 const OLD: u64 = T0 - 5_000_000;
+/// An author with no body but the one that is being stored.
+const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 /// An id that no body has.
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 const RELAY: &str = "wss://r1.example.com";
@@ -300,6 +302,89 @@ async fn arrival_needs_no_rebuilt_locator() {
     let gone = format!(r#"{{"ids": ["{new}", "{MISSING}"], "sort": "arrived_ms"}}"#);
     let gap = (Locator::IdIndex.as_str().to_owned(), true);
     assert_eq!(page(&q, &gone).await, Err(gap));
+}
+
+// Property: a body of an epoch that is not acknowledged is in `events` and in no locator yet: each answer that would say
+// that the record has nothing of it is `503 index-incomplete` with a short wait: one event, a list of ids, a
+// short id, the page of an author with no other event. So it is when the epoch took its number after the look of the
+// request, and while a rebuild of `by_arrival` has taken the row that names the body. An id that nobody sent is not found
+// all the while, but in the first minute of that rebuild; a list says only what is acknowledged. Source of truth:
+// docs/spec/flow.md#epoch (the order of the steps), docs/spec/api.md#read-paths, the rows written here.
+#[tokio::test]
+async fn a_body_that_is_being_stored_is_not_absent() {
+    const NUMBER: u64 = (T0 + 100) * 1000;
+    let db = record().await;
+    let q = query(&db).await;
+    let pg = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    let author = format!("unhex('{A2}')");
+    let (of_late, at) = (format!("pubkey = {author}"), T0.to_string());
+    bodies(&db, "late", 1, ["1", &author, &at, "[]"]).await;
+    let named = "SELECT substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) FROM events";
+    let named = named.replace(
+        "SELECT",
+        &format!("INSERT INTO by_arrival SELECT {NUMBER},"),
+    );
+    run(&db, &format!("{named} WHERE {of_late}")).await;
+    let late = stored(&db, &of_late).await.remove(0);
+    let old = stored(&db, "kind = 0").await.remove(0);
+    let ids = format!(r#"{{"ids": ["{old}", "{late}"]}}"#);
+    // Each answer that names the late body: whether it says that the body is there.
+    let asked = async || {
+        [
+            answer(q.event(&id(&late), None, ANSWER).await).map(|_| ()),
+            page(&q, &ids).await.map(|_| ()),
+            answer(q.resolve(&late[..12], ANSWER).await).map(|_| ()),
+            answer(q.author(&PubKey([0x22; 32]), ANSWER).await).map(|_| ()),
+        ]
+        .map(|got| got.map_err(|(kind, _)| kind))
+    };
+    let missing = async || answer(q.event(&id(MISSING), None, ANSWER).await).map(|_| ());
+    let (waits, none) = (
+        |of: &str| Err((of.to_owned(), false)),
+        Err(("/docs/problems#not-found".to_owned(), false)),
+    );
+    let not_yet = ["id_index", "id_index", "id_index", "by_author"];
+    let not_yet = not_yet.map(|of| Err(of.to_owned()));
+    let no_list = format!(r#"{{"authors": ["{A2}"]}}"#);
+
+    pg(&format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    for state in ["open", "taken after the look"] {
+        assert_eq!(asked().await, not_yet, "{state}");
+        assert_eq!(missing().await, none, "{state}");
+        assert_eq!(page(&q, &no_list).await, Ok(Vec::new()), "{state}");
+        pg("DELETE FROM open_epoch").await;
+    }
+
+    pg(&format!(
+        "INSERT INTO open_epoch (epoch, writer) VALUES ({NUMBER}, 'live')"
+    ))
+    .await;
+    run(&db, "TRUNCATE TABLE by_arrival").await;
+    // the rebuild began after the seal of the epoch
+    let state = |at: &str| {
+        format!(
+            "INSERT INTO derived_state (tbl, state, updated) VALUES ('by_arrival', 'rebuilding', {at})"
+        )
+    };
+    run(
+        &db,
+        &state(&format!("fromUnixTimestamp64Milli({NUMBER} + 1000)")),
+    )
+    .await;
+    assert_eq!(asked().await, not_yet);
+    assert_eq!(missing().await, waits("id_index"));
+
+    index(&db, &ALL).await;
+    pg(&format!(
+        "DELETE FROM open_epoch; INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ({NUMBER} + 120000, 'live', now(), 20000, 1, 1)"
+    ))
+    .await;
+    assert_eq!(asked().await, [const { Ok(()) }; 4]);
+    assert_eq!(missing().await, none);
 }
 
 // Property (#2011): while `by_arrival` lacks rows after a rebuild that stopped behind its first month, each page by

@@ -421,10 +421,8 @@ mod chain {
     async fn a_cut_epoch_gets_its_locators() {
         const EACH: usize = 4;
         const DAY_MS: i64 = 86_400_000;
-        let (db, uncut) = (
-            TempDb::without_fsync().await,
-            TempDb::without_fsync().await,
-        );
+        let (db, uncut) = (TempDb::without_fsync().await, TempDb::without_fsync().await);
+        canon_loader(&db).await;
         let mut relay = Vec::new();
         for db in [&db, &uncut] {
             relay.push(relays(db, 1).await[0]);
@@ -438,7 +436,11 @@ mod chain {
         let cuts = Lane::ALL
             .into_iter()
             .flat_map(|lane| LOCATORS.map(|table| (lane, table)));
-        let events = synthetic(8 * EACH);
+        // each with a tag, so that each cut epoch has rows for each table
+        let mut events = synthetic(400);
+        events.retain(|e| e.tags.iter().any(|t| t.len() > 1 && t[0].len() == 1));
+        events.truncate(8 * EACH);
+        assert_eq!(events.len(), 8 * EACH);
         for ((lane, table), bodies) in cuts.zip(events.chunks(EACH)) {
             let case = format!("{lane:?} {table:?}");
             let [raised, stored, new @ ..] = bodies else {
@@ -446,7 +448,11 @@ mod chain {
             };
             for (db, relay, cut) in [(&db, relay[0], true), (&uncut, relay[1], false)] {
                 let mut w = db.writers().await;
-                let w = if lane == Lane::Live { &mut w.live } else { &mut w.bulk };
+                let w = if lane == Lane::Live {
+                    &mut w.live
+                } else {
+                    &mut w.bulk
+                };
                 let mut first = testkit::epoch(0);
                 first.push(known_copy_at(raised, relay, 1, Level::Meta), Seen::New);
                 first.push(known_copy_at(stored, relay, 1, Level::Full), Seen::New);
@@ -477,7 +483,11 @@ mod chain {
             assert!(matches!(got, Err(LookupError::NotFound)), "{case}: {got:?}");
 
             let mut start = db.writers().await;
-            let w = if lane == Lane::Live { &mut start.live } else { &mut start.bulk };
+            let w = if lane == Lane::Live {
+                &mut start.live
+            } else {
+                &mut start.bulk
+            };
             assert_eq!(w.complete_journal().await.unwrap().len(), 1, "{case}");
             assert_eq!(locators(&db).await, locators(&uncut).await, "{case}");
             for e in bodies {

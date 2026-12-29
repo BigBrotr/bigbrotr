@@ -281,16 +281,23 @@ pub fn windows_hold_epochs(acked: &[Acked], before: &BTreeMap<i64, Print>) -> io
 }
 
 /// The locator gaps: each acknowledged event (a body with a live sighting of this installation received up to
-/// `w_ms`, the W of the last acknowledged epoch) with no `id_index` row.
+/// `w_ms`, the W of the last acknowledged epoch) that lacks its row in `id_index`, `by_time` or `by_author`, or the one
+/// of a single-letter tag in `tags`.
 pub fn gaps(ch: &Ch, db: &str, w_ms: i64) -> io::Result<u64> {
     let text = ch.query(&format!(
-        "SELECT count() FROM \
-         (SELECT id, created_at, kind, pubkey FROM {db}.events \
-          WHERE id IN (SELECT id FROM {db}.sightings WHERE src = 0 AND method = 'live' \
-                       AND first_seen <= fromUnixTimestamp64Milli({w_ms})) \
-          GROUP BY id, created_at, kind, pubkey) AS e \
-         LEFT ANTI JOIN {db}.id_index AS x ON x.id8 = toFixedString(substring(e.id, 1, 8), 8) \
-           AND x.created_at = e.created_at AND x.kind = e.kind AND x.pk4 = toFixedString(substring(e.pubkey, 1, 4), 4)"
+        "WITH e AS (SELECT DISTINCT id, created_at, kind, tags, toFixedString(substring(id, 1, 8), 8) AS id8, \
+                      toFixedString(substring(id, 1, 4), 4) AS id4, toFixedString(substring(pubkey, 1, 8), 8) AS pk8, \
+                      toFixedString(substring(pubkey, 1, 4), 4) AS pk4 \
+                    FROM {db}.events WHERE id IN (SELECT id FROM {db}.sightings WHERE src = 0 AND method = 'live' \
+                                                  AND first_seen <= fromUnixTimestamp64Milli({w_ms}))) \
+         SELECT uniqExact(id) FROM \
+         (SELECT id FROM e WHERE (id8, created_at, kind, pk4) NOT IN (SELECT id8, created_at, kind, pk4 FROM {db}.id_index) \
+            OR (kind, created_at, id8, pk4) NOT IN (SELECT kind, created_at, id8, pk4 FROM {db}.by_time) \
+            OR (pk8, created_at, kind, id8) NOT IN (SELECT pk8, created_at, kind, id8 FROM {db}.by_author) \
+          UNION ALL SELECT id FROM e ARRAY JOIN tags AS tag \
+            WHERE length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') \
+              AND (toFixedString(substring(tag[1], 1, 1), 1), tag[2], created_at, kind, pk4, id4) \
+                NOT IN (SELECT name, value, created_at, kind, pk4, id4 FROM {db}.tags))"
     ))?;
     text.trim().parse().map_err(|_| bad(&text))
 }
@@ -401,11 +408,11 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
     let _ = writeln!(
         md,
         "cycle  load        acked epochs  lost unsynced  cold held  pinned  present after restart  \
-         id_index    invariants"
+         locators    invariants"
     );
     let mark = |ok: bool| if ok { "✓" } else { "✗" };
     for c in cycles {
-        let id_index = format!(
+        let locators = format!(
             "{} gaps {}",
             thousands(c.locator_gaps),
             mark(c.locator_gaps == 0)
@@ -442,7 +449,7 @@ pub fn render(build: &str, cycles_asked: u32, cycles: &[Cycle]) -> String {
                 thousands(c.acked_epochs),
                 mark(c.present_epochs == c.acked_epochs)
             ),
-            id_index,
+            locators,
         );
     }
     let passed = cycles.iter().filter(|c| c.passes()).count();
@@ -905,7 +912,7 @@ mod tests {
         assert_eq!(invariants(""), None);
     }
 
-    // Property: report.md has the table of docs/spec/code.md#crash-drill with the v0.2 id_index column, the cold
+    // Property: report.md has the table of docs/spec/code.md#crash-drill with the column of the locators, the cold
     // bytes held and the pinned relays, and the summary line; a cycle with no dropped byte, no cold byte held (or no
     // reading), a lost epoch, a locator gap, or no doctor document fails, and the
     // summary counts it; a drill with no pinned relay at any kill fails though each cycle passes. Source of truth:
