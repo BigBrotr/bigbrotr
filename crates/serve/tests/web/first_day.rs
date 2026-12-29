@@ -223,6 +223,41 @@ fn tiles(page: &[Tag]) -> Vec<(String, String)> {
     of("fig-label").into_iter().zip(of("fig-num")).collect()
 }
 
+/// `/kinds` before the first counted month has the kinds that the home names, in their order and with the same numbers, then
+/// the smaller ones, with what each kind is, and when the months come; a family leaves the others out.
+async fn kinds_so_far(addr: SocketAddr) {
+    let home = words(&tags(get(addr, "/").await.text()));
+    let page = tags(get(addr, "/kinds").await.text());
+    let text = words(&page);
+    assert!(text.contains("The largest kinds so far"), "{text}");
+    assert!(text.contains("not yet"), "{text}");
+    let seen = crate::questions::rows(&page, "list");
+    let row = |row: &Vec<String>| {
+        let kind: Vec<&str> = row[0].split_whitespace().take(2).collect();
+        assert_eq!(row[3], "full", "{row:?}");
+        (kind.join(" "), row[4].clone())
+    };
+    let all: Vec<(String, String)> = seen.iter().map(row).collect();
+    let (_, named) = home.split_once("The largest kinds so far").unwrap();
+    let mut from = 0;
+    for (kind, events) in &all[..2] {
+        let at = named[from..].find(&format!("{kind} "));
+        from += at.unwrap_or_else(|| panic!("{kind}: {named}"));
+        let own: String = named[from..].chars().take(80).collect();
+        assert!(own.contains(events), "{kind} {events}: {own}");
+    }
+    let notes = tags(get(addr, "/kinds?family=note").await.text());
+    let notes = crate::questions::rows(&notes, "list");
+    assert!(notes.iter().all(|row| row[2] == "note"), "{notes:?}");
+    assert_eq!(
+        notes.len(),
+        seen.iter().filter(|row| row[2] == "note").count()
+    );
+    // no event of it is stored
+    let machine = words(&tags(get(addr, "/kinds?family=machine").await.text()));
+    assert!(!machine.contains("The largest kinds so far"), "{machine}");
+}
+
 // Property (`web::home_in_the_first_hour`): with no closed day the home has the new events by hour, those of the document of
 // the hours with the hour of now, and says since when; the largest kinds with the same time, the relays that are up now, and
 // the hour of the first statistics. Before the first row of an hour there is no empty chart. Source of truth:
@@ -265,6 +300,7 @@ async fn home_in_the_first_hour() {
         .map(bigbrotr_core::doc::thousands)
         .collect();
     assert_eq!(events[..2], ["2", "2"], "{hours}");
+    kinds_so_far(addr).await;
     for is_operator in [false, true] {
         let home = match is_operator {
             true => asked(addr, "/", OPS).await,

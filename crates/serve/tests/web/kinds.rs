@@ -339,8 +339,10 @@ async fn kind_states() {
         "Events seen, November 2026 77",
         "no key seen",
         "no live arrival",
+        // one month of the year has events: a number, and no drawing
+        "77 events November 2026 · the rest: no event seen",
     ] {
-        assert!(text.contains(wanted) && has_chart, "{wanted}: {text}");
+        assert!(text.contains(wanted) && !has_chart, "{wanted}: {text}");
     }
     assert!(!text.contains("family"), "{text}");
 

@@ -264,6 +264,14 @@ pub struct CollectStatus {
     pub auth_clock_off_s: Option<i64>,
 }
 
+impl CollectStatus {
+    /// Whether the last minute is one that this collect worked in, at `as_of_ms`: then a time of the last minute that is null
+    /// says that no event came, and before that only that nothing is measured yet.
+    pub fn is_measured(&self, as_of_ms: i64) -> bool {
+        as_of_ms.saturating_sub(self.since_ms) >= 60_000
+    }
+}
+
 // docs/spec/flow.md#history-progress.
 /// What history received, what holds it now, and when it ends.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

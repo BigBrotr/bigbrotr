@@ -1265,7 +1265,7 @@ fn labels(tags: &[Tag], form: &str) -> Vec<(f64, f64)> {
 #[test]
 fn counts_start_at_zero() {
     let cases: [&[f64]; 8] = [
-        &[1.0],
+        &[1.0, 0.0],
         &[0.0, 0.0],
         &[7.0, 7.0, 7.0],
         &[999.0, 1000.0],
@@ -1876,7 +1876,13 @@ fn odd_values_are_named() {
     assert!(empty.iter().any(|t| t.text == "No period to draw."));
     assert!(empty.iter().all(|t| t.name != "path" && t.name != "table"));
 
-    let one = marks(&line(whole(&[7.0])), "chart-w", 720.0);
+    // one value alone is no chart; two lines of one value each are
+    let two = ["all", "new"].map(|name| Series {
+        name,
+        values: whole(&[7.0]),
+    });
+    let one = tags(series(&frame("s"), &days(20_785), &two).as_str());
+    let one = marks(&one, "chart-w", 720.0);
     let dot = one
         .iter()
         .find(|m| m.class.starts_with("mk") || m.class == "mk")
@@ -3728,4 +3734,70 @@ fn names_are_text() {
             .all(|t| t.text.starts_with("ws://b4voat") && t.text.ends_with('…'))
     );
     assert_eq!(table(&found)[0][0], ONION);
+}
+
+// Property (docs/spec/web.md#one-point): a chart over time with one value is the value with its unit and its period, and says
+// what the other periods lack; with one period and no value it is the reason; its numbers stay the table that they are. With
+// two values, and on buckets, it is drawn. Source of truth: the values here.
+#[test]
+fn a_chart_begins_with_its_second_point() {
+    // 2026-12-08 05:00 UTC
+    let of = |x: Axis, unit| Plot {
+        x,
+        period: "Hour",
+        unit,
+    };
+    let hours = || Axis::Time {
+        from_ms: 1_796_706_000_000,
+        step_ms: 3_600_000,
+    };
+    let said = |chart: &Chart| {
+        let text: Vec<String> = (tags(chart.figure.as_str()).into_iter())
+            .map(|tag| tag.text)
+            .collect();
+        text.concat().replace('\u{a0}', " ")
+    };
+    let line = |values: Vec<Value>| {
+        let line = Series {
+            name: "memory",
+            values,
+        };
+        chart::series(&frame("one"), &of(hours(), "MB"), &[line])
+    };
+    let is_drawn = |chart: &Chart| chart.figure.as_str().contains("<figure");
+    let one = [
+        (
+            chart::columns(
+                &frame("one"),
+                &of(hours(), "events"),
+                &[Value::so_far(3_300.0)],
+            ),
+            "Events per insert day: 3,300 events 2026-12-08 05:00 UTC · so far",
+        ),
+        (
+            chart::columns(&frame("one"), &of(hours(), "events"), &[Value::Whole(1.0)]),
+            "Events per insert day: 1 event 2026-12-08 05:00 UTC",
+        ),
+        (
+            line(vec![Value::None("not measured yet"), Value::Whole(620.0)]),
+            "Events per insert day: 620 MB 2026-12-08 06:00 UTC · the rest: not measured yet",
+        ),
+        (
+            line(vec![Value::None("not measured yet")]),
+            "Events per insert day: not measured yet 2026-12-08 05:00 UTC",
+        ),
+    ];
+    for (chart, words) in &one {
+        assert_eq!(said(chart), *words);
+        assert!(!is_drawn(chart));
+        assert!(chart.numbers.as_str().contains("05:00"));
+    }
+    assert!(is_drawn(&line(vec![Value::Whole(1.0), Value::Whole(2.0)])));
+    let buckets = Axis::Buckets {
+        names: vec!["1".to_owned()],
+        log: false,
+        marks: Vec::new(),
+    };
+    let chart = chart::columns(&frame("one"), &of(buckets, "events"), &[Value::Whole(4.0)]);
+    assert!(is_drawn(&chart));
 }

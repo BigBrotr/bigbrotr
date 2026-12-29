@@ -24,7 +24,8 @@ const GROWTH_HOURS: i32 = 14 * 24;
 /// A newest reading older than this is no reading of the last 7 days: maintain does not tick.
 const FRESH: Duration = Duration::from_secs(2 * 86_400);
 
-/// What maintain saw at one tick. `None`: collect gave no value, for it does not run or measured none.
+/// What maintain saw at the first tick of an hour. A sample (`disk_free`, `memory`, `delay_ms`) that this tick has not is of
+/// the first later one that has it (`fill`); `None`: no tick of the hour had it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hour {
     pub at: SystemTime,
@@ -45,6 +46,17 @@ pub struct Hour {
 pub struct Reading {
     pub at: SystemTime,
     pub bytes: u64,
+}
+
+impl Hour {
+    /// Which samples it has: the free space, the memory and the delay.
+    pub fn samples(&self) -> [bool; 3] {
+        [
+            self.disk_free.is_some(),
+            self.memory.is_some(),
+            self.delay_ms.is_some(),
+        ]
+    }
 }
 
 /// The UTC hour of a time, hours since 1970-01-01.
@@ -80,6 +92,24 @@ pub async fn put(c: &impl GenericClient, h: &Hour) -> Result<bool, Error> {
         .await
         .map_err(pg_error(at))?;
     get(&row, 0, at)
+}
+
+/// Gives the row of the hour of `h.at` the samples that it does not have. Its size of the tables and its count of events
+/// stay those of the first tick: an hour is counted from there.
+pub async fn fill(c: &impl GenericClient, h: &Hour) -> Result<(), Error> {
+    c.execute(
+        "UPDATE status_hour SET disk_free = coalesce(disk_free, $2), memory = coalesce(memory, $3), \
+         delay_ms = coalesce(delay_ms, $4) WHERE hour = $1",
+        &[
+            &hour_of(h.at),
+            &h.disk_free.map(bigint),
+            &h.memory.map(bigint),
+            &h.delay_ms.map(bigint),
+        ],
+    )
+    .await
+    .map_err(pg_error("add the samples of an hour"))?;
+    Ok(())
 }
 
 /// The rows from the hour `from` on, the oldest first.
@@ -165,6 +195,15 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let written = put(&c, hour).await;
             (c, written)
+        })
+        .await
+    }
+
+    /// A later tick of the hour adds the samples that its row does not have (`fill`).
+    pub async fn fill_hour(&self, hour: &Hour) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let filled = fill(&c, hour).await;
+            (c, filled)
         })
         .await
     }
