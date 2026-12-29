@@ -10,6 +10,8 @@ use tokio_postgres::GenericClient;
 use crate::client::{Client, Query};
 use crate::dedupe::fallback::{self, Key};
 use crate::disk_sync::DiskSync;
+use crate::locator::LOCATORS;
+use crate::ops::rebuild;
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::{Error, Store, ch_error};
 
@@ -100,9 +102,10 @@ pub(crate) async fn whole(ch: &Client, disk: &DiskSync, tables: &[&str]) -> Resu
     }
 }
 
-/// The bodies and the `by_arrival` rows of each block that a stopped import left open, before its numbers are freed: from
-/// then on nothing tells that nobody acknowledged them. The `by_arrival` rows of a block go first, so they name each body
-/// of it, also one that made a stored row richer. Returns the numbers. The caller makes the call.
+/// The bodies, the `by_arrival` rows and the locator rows of each block that a stopped import left open, before its numbers
+/// are freed: from then on nothing tells that nobody acknowledged them. The `by_arrival` rows of a block go first, so they
+/// name each body of it, also one that made a stored row richer. Its locator rows can be missing: no later run writes them,
+/// as it finds the bodies stored. Returns the numbers. The caller makes the call.
 pub(crate) async fn blocks(
     ch: &Client,
     pg: &impl GenericClient,
@@ -116,13 +119,14 @@ pub(crate) async fn blocks(
         if days.is_empty() {
             continue;
         }
-        let filter = format!(
-            "{DOUBT} AND ins IN ({}) AND \
+        let of_block = format!(
+            "ins IN ({}) AND \
              (kind, created_at, toFixedString(substring(id, 1, 8), 8), toFixedString(substring(pubkey, 1, 4), 4)) IN \
              (SELECT kind, created_at, id8, pk4 FROM by_arrival WHERE epoch = {number})",
             days.join(", ")
         );
-        again(ch, "events", &filter).await?;
+        again(ch, "events", &format!("{DOUBT} AND {of_block}")).await?;
+        rebuild::of_rows(ch, &LOCATORS, &of_block, &[]).await?;
     }
     Ok(open.into_iter().map(|(number, _)| number).collect())
 }

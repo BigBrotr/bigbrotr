@@ -467,7 +467,7 @@ fn restored() -> Value {
                     { "table": "sightings", "partitions": 88, "rows": 8_301_557_004_u64 },
                     { "table": "sessions", "partitions": 1, "rows": 88_120_411 } ],
         "damaged": [],
-        "reconcile": reconciled(), "scrub": sample(100_000, &[], 0), "orphans_removed": 1_204, "days_marked": 2,
+        "reconcile": reconciled(), "scrub": sample(100_000, &[], 0), "orphans_removed": 1_204,
         "statistics_queued": ["kind_day", "relay_day", "author_day", "tag_day"], "statistics_unknown": [],
         "config": "bigbrotr.toml.restored",
         "publication_off": [ { "name": "NIP-66", "table": "[census.publish]" },
@@ -524,7 +524,7 @@ fn largest_restore() -> Value {
             "damaged": [ { "table": TABLE, "partition": "p".repeat(64), "name": "p".repeat(64),
                            "detail": "e".repeat(200), "instead": "b".repeat(64) } ],
             "reconcile": largest_reconcile(), "scrub": sample(MOST, &[], MOST), "orphans_removed": MOST,
-            "days_marked": MOST, "statistics_queued": [TABLE, TABLE, TABLE, TABLE],
+            "statistics_queued": [TABLE, TABLE, TABLE, TABLE],
             "statistics_unknown": [TABLE, TABLE, TABLE, TABLE], "config": "c".repeat(120)
         }),
     )

@@ -38,7 +38,7 @@ use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::view_tables;
 use super::{
-    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
+    Begin, Facts, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
     gigabytes_up, sighted, thousands,
 };
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
@@ -48,7 +48,7 @@ use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
 use crate::pg::rows::role_status;
-use crate::pg::rows::{installation, job, marked_day, seen};
+use crate::pg::rows::{installation, job, seen};
 use crate::writer::doubt;
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
@@ -322,8 +322,6 @@ pub struct RestoreDoc {
     // docs/spec/data.md#write-chain.
     /// The rows of `events` removed for want of a restored sighting.
     pub orphans_removed: u64,
-    /// The insert days at and after the cut marked for the locators.
-    pub days_marked: u64,
     /// The statistics tables of the backup, whose rebuild from the restored record waits for maintain.
     pub statistics_queued: Vec<String>,
     /// The statistics tables that the backup names and its schema does not have: nothing rebuilds them.
@@ -666,9 +664,9 @@ async fn restore(
         None::<super::progress::Bar<std::io::Sink>>,
     )
     .await?;
-    let (orphans_removed, days_marked) = match m.epoch.insert_day {
+    let orphans_removed = match m.epoch.insert_day {
         Some(cut) => orphans(store, cut).await?,
-        None => (0, 0),
+        None => 0,
     };
     doubt::merge_restored(store).await?;
     store.disk().sync(since).await?;
@@ -687,7 +685,6 @@ async fn restore(
         reconcile,
         scrub,
         orphans_removed,
-        days_marked,
         statistics_queued: loaded.statistics.queued,
         statistics_unknown: loaded.statistics.unknown,
         config,
@@ -1231,9 +1228,8 @@ async fn unmark(pg: &tokio_postgres::Client) -> Result<(), Error> {
 
 /// docs/spec/data.md#write-chain, "After a restore": for each insert day at and after the cut whose provenance was
 /// `all` (`config_log`, `OFF_DAYS`), the events with no restored sighting at or after the cut are removed, but for those
-/// that a prune left with none (`sighted`, `prune::kept`); each such day that holds events is marked for the locators.
-/// Returns the rows removed and the days marked.
-async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
+/// that a prune left with none (`sighted`, `prune::kept`). Returns the rows removed.
+async fn orphans(store: &Store, cut: i32) -> Result<u64, Error> {
     let ch = store.clickhouse();
     let at = || ch_error("remove the events without a restored sighting");
     let days: Vec<u16> = ch
@@ -1245,8 +1241,6 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
         .await
         .map_err(at())?;
     let mut removed = 0;
-    let mut marked = 0;
-    let now = SystemTime::now();
     for day in days {
         let of_day = format!("ins = {day}");
         let filter = format!(
@@ -1275,12 +1269,8 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
             }
             removed += n;
         }
-        for locator in LOCATORS {
-            marked_day::mark(store.postgres(), locator, i32::from(day), now).await?;
-        }
-        marked += 1;
     }
-    Ok((removed, marked))
+    Ok(removed)
 }
 
 impl PlanDoc {

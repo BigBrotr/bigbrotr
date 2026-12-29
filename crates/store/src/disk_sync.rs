@@ -19,12 +19,12 @@ use tokio::sync::oneshot;
 use crate::client::Client;
 use crate::{Error, Store, ch_error};
 
-/// The tables that an epoch of collect or of the census and a block of an import write and that the schema file syncs at
-/// each insert. `set_form` turns that off where one call covers the epoch. After a failed call each row is sent again: it
+/// The tables that an epoch of collect or of the census and a block of an import write: ClickHouse syncs each insert into
+/// them, but where one call covers the epoch (`set_form`). After a failed call each row is sent again: it
 /// merges with the first one, or is there twice in `checks`, `relay_state_log` and `rounds`. `retention` keeps its
 /// synced insert, which is rare: ClickHouse skips the second insert of a token that it took, also with the rows of the
 /// first gone from the disk.
-pub const SYNCED: [&str; 11] = [
+pub const SYNCED: [&str; 15] = [
     "events",
     "sightings",
     "sessions",
@@ -36,6 +36,10 @@ pub const SYNCED: [&str; 11] = [
     "relay_state_log",
     "rounds",
     "by_arrival",
+    "id_index",
+    "tags",
+    "by_time",
+    "by_author",
 ];
 
 /// The file systems on which the power-cut test passes (docs/spec/code.md#power-cut), by the number of statfs(2). On

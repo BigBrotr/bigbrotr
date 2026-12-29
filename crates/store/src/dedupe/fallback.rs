@@ -155,6 +155,37 @@ where
 
 /// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
 pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(&packed(keys));
+    // The offsets are those of `KEY_BYTES`, from 1.
+    let rows = format!(
+        "FROM events \
+         PREWHERE id IN ({bytes} \
+         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
+         WHERE {}",
+        is_one_of(&bytes)
+    );
+    (rows, fields)
+}
+
+/// The filter of `keys`, at most `BATCH`, for the rows of `events`, and the parameters that it reads.
+pub(crate) fn of_these(keys: &[Key]) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(&packed(keys));
+    (is_one_of(&bytes), fields)
+}
+
+/// Whether a row of `events` has one of the keys that `bytes` joins.
+fn is_one_of(bytes: &str) -> String {
+    format!(
+        "(kind, pubkey, created_at, id) IN ({bytes} \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
+         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
+         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
+         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
+    )
+}
+
+fn packed(keys: &[Key]) -> Vec<u8> {
     let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
     for k in keys {
         data.extend_from_slice(&k.kind.0.to_le_bytes());
@@ -162,20 +193,7 @@ pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
         data.extend_from_slice(&k.created_at.to_le_bytes());
         data.extend_from_slice(&k.id.0);
     }
-    let (bytes, fields) = bytes_of(&data);
-    // The offsets are those of `KEY_BYTES`, from 1.
-    let rows = format!(
-        "FROM events \
-         PREWHERE id IN ({bytes} \
-         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
-         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-         WHERE (kind, pubkey, created_at, id) IN ({bytes} \
-         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
-         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
-         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
-         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
-    );
-    (rows, fields)
+    data
 }
 
 /// The first 8 bytes of ids as a subquery, and the parameters that it reads.

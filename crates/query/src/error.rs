@@ -12,7 +12,6 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::calendar::dates;
 use bigbrotr_store::locator::Incomplete;
 
 use crate::status::roles::FIRST_TICK_MS;
@@ -355,28 +354,27 @@ impl ReadError {
                     )
                 }
             }
-            ReadError::IndexIncomplete(lacks) => {
-                let days = dates(&lacks.days);
-                // a marked day takes seconds, a whole table grows with the record
-                let (of, fix) = if days.is_empty() {
-                    let fix = format!(
-                        "ask again later: {} % is there now, and the whole index of a large record takes hours",
-                        lacks.progress
-                    );
-                    (String::new(), fix)
-                } else {
-                    let of = format!(" for what was stored here on {}", days.join(", "));
-                    (of, "ask again in a minute: these days are being written again".to_owned())
-                };
+            ReadError::IndexIncomplete(Incomplete {
+                progress: None, ..
+            }) => ProblemDoc::index_incomplete(
+                "No answer yet: it is being stored".to_owned(),
+                "what you ask for is being stored now, and is found in a moment".to_owned(),
+                vec!["ask again in a few seconds".to_owned()],
+                None,
+            ),
+            ReadError::IndexIncomplete(Incomplete { locator, progress }) => {
                 ProblemDoc::index_incomplete(
                     "No whole answer yet: an index is being rebuilt".to_owned(),
                     format!(
-                        "the index {} is being rebuilt{of}: an answer now could miss events that the record holds",
-                        lacks.locator.as_str()
+                        "the index {} is being rebuilt: an answer now could miss events that the record holds",
+                        locator.as_str()
                     ),
-                    vec![fix],
-                    days,
-                    lacks.progress,
+                    // it grows with the record
+                    vec![format!(
+                        "ask again later: {} % is there now, and the whole index of a large record takes hours",
+                        progress.unwrap_or(0)
+                    )],
+                    *progress,
                 )
             }
             ReadError::NoStatistics(first) => ProblemDoc {
@@ -685,7 +683,7 @@ pub(crate) fn first_of_month(day: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use bigbrotr_store::locator::Locator;
     use serde_json::Value;
 
     use super::*;
@@ -701,29 +699,28 @@ mod tests {
         answer.split("```").next().unwrap()
     }
 
-    // Property: the wait for an index is that of its size: a minute for marked days, and for a whole table how much of it is
-    // there and no short time. Source of truth: docs/spec/web.md#states, "Lookup table rebuilt"; the days by hand.
+    // Property: a wait for an index says how much of it is there and no short time, and one for an event that is being stored
+    // is some seconds and names no rebuild. Source of truth: docs/spec/web.md#states, "Lookup table rebuilt"; by hand.
     #[test]
     fn an_index_says_how_long() {
-        let fix = |days: Vec<i32>, progress| {
+        let answer = |progress| {
             let locator = Locator::IdIndex;
-            let e = ReadError::from(Incomplete {
-                locator,
-                days,
-                progress,
-            });
-            let problem = e.problem();
-            (problem.detail, problem.fix.concat())
+            let problem = ReadError::from(Incomplete { locator, progress }).problem();
+            let wait = problem.retry_after_s.unwrap();
+            (problem.detail, problem.fix.concat(), wait)
         };
-        let (detail, wait) = fix(vec![20_795], 0);
-        assert!(detail.contains("stored here on 2026-12-08"), "{detail}");
-        assert!(wait.starts_with("ask again in a minute"), "{wait}");
-        let (detail, wait) = fix(Vec::new(), 42);
-        assert!(!detail.contains("stored here on"), "{detail}");
+        let (_, fix, wait) = answer(Some(42));
         assert!(
-            wait.contains("later: 42 % is there now") && wait.contains("hours"),
-            "{wait}"
+            fix.contains("later: 42 % is there now") && fix.contains("hours"),
+            "{fix}"
         );
+        assert_eq!(wait, 60);
+        let (detail, _, wait) = answer(None);
+        assert!(
+            detail.contains("being stored") && !detail.contains("rebuilt"),
+            "{detail}"
+        );
+        assert_eq!(wait, 5);
     }
 
     // Property: the problem of a refused filter is the document of the specification, each refused field in `errors`

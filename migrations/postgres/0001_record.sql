@@ -60,7 +60,7 @@ CREATE INDEX batch_ins ON batch (writer, ins);  -- for the last insert day of a 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
   writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
-  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
+  days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: only they are read for its locator rows when its writer stopped
 );
 
 CREATE TABLE job (                      -- jobs and positions, e.g. 'discover:event', 'rebuild:relay_day', 'import:<id>'
@@ -83,14 +83,6 @@ CREATE TABLE refetch (                   -- the stored ids that a refetch asks a
   id     bytea,
   relays integer[] NOT NULL,             -- relay.id of those that can hold it, the last that gave it first
   PRIMARY KEY (job, id)
-);
-
-CREATE TABLE marked_day (                -- an insert day whose locator rows were skipped or may be lost
-  tbl   text,
-  ins   integer,
-  since timestamptz NOT NULL,
-  taken boolean DEFAULT false,           -- a rebuild has it: a skip from then on writes a row of its own
-  PRIMARY KEY (tbl, ins, taken)
 );
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect

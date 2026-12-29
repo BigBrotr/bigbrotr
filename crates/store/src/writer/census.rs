@@ -844,7 +844,7 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        send(&self.ch, table, &rows, Some(self.census.id(table)))
+        send(&self.ch, table, &rows, self.census.id(table))
             .await
             .map_err(|e| self.census.error(table, &format!("insert {table}"), e))?;
         Ok(count(rows.len()))

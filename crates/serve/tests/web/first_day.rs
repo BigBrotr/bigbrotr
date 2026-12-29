@@ -14,12 +14,11 @@ use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::web;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::text_index::TextIndex;
-use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::status_hour::Hour;
 use bigbrotr_store::pg::rows::{governor, seen};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 use futures_util::FutureExt;
 use serde_json::Value;
@@ -924,14 +923,12 @@ async fn a_clock_ahead_is_not_first() {
     let insert = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
                   SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES";
     ch(&db, &format!("{insert} {}", values.join(", "))).await;
-    for locator in [Locator::IdIndex, Locator::ByTime, Locator::ByAuthor] {
-        marked_day::mark(db.postgres(), locator, D.into(), SystemTime::now())
-            .await
-            .unwrap();
-    }
-    repair::rebuild_marked_with(db.store(), None, Hooks::default())
-        .await
-        .unwrap();
+    testkit::locate(
+        db.store(),
+        &[Locator::IdIndex, Locator::ByTime, Locator::ByAuthor],
+        "1",
+    )
+    .await;
     let ready = r#"UPDATE role_status SET fields = coalesce(fields, '{}') ||
         '{"text_index": {"state": "ready", "progress": 100, "kinds": [[0, 65535]], "stop": null}}' WHERE role = 'maintain'"#;
     assert_eq!(db.postgres().execute(ready, &[]).await.unwrap(), 1);
@@ -1074,9 +1071,7 @@ async fn visitor_of_a_new_installation() {
         Locator::ByTime,
         Locator::ByAuthor,
     ] {
-        marked_day::mark(db.postgres(), locator, D.into(), SystemTime::now())
-            .await
-            .unwrap();
+        testkit::is_whole(db.postgres(), locator, false).await;
     }
     let home = get(addr, "/").await;
     assert_eq!(home.status, 200, "{}", home.text());

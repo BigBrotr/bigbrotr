@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
 };
+use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
+use crate::migrations::Target;
 use crate::ops::bulk;
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
 
@@ -148,13 +149,20 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         None
     };
     if events.is_empty() {
-        if let Some(lacks) = is_hidden(store, before).await? {
+        if let Some(lacks) = is_hidden(store, select, before).await? {
+            let (why, fix) = match lacks.progress {
+                Some(_) => (
+                    "id_index finds no stored event with this id, but it is incomplete now, so the event can be stored",
+                    "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune",
+                ),
+                None => (
+                    "an event with this id is being stored now",
+                    "the same prune in a minute",
+                ),
+            };
             return Err(Error::PruneIndexIncomplete {
-                detail: "id_index finds no stored event with this id, but it is incomplete now, so the event can be \
-                         stored; nothing was changed"
-                    .to_owned(),
-                fix: "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune".to_owned(),
-                days: lacks.days,
+                detail: format!("{why}; nothing was changed"),
+                fix: fix.to_owned(),
                 progress: lacks.progress,
             });
         }
@@ -212,14 +220,32 @@ async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
     }
 }
 
-/// What the index lacks when a selection that found no event since the look `before` can have missed one
-/// (`Look::proves_miss`), as for a lookup by id.
-async fn is_hidden(store: &Store, before: Option<Look>) -> Result<Option<Incomplete>, Error> {
-    let Some(before) = before else {
+/// What the index lacks when `select`, which found no event since the look `before`, can have missed one, as for a lookup
+/// by id.
+async fn is_hidden(
+    store: &Store,
+    select: Select,
+    before: Option<Look>,
+) -> Result<Option<Incomplete>, Error> {
+    let (Some(before), Select::Id(id)) = (before, select) else {
         return Ok(None);
     };
     let now = store.look(before.locator).await?;
-    Ok(before.proves_miss(&now).err())
+    if let Err(lacks) = before.proves_miss(&now) {
+        return Ok(Some(lacks));
+    }
+    let of = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
+    let target = Target {
+        database: store.database().await?.to_owned(),
+        reads_threads: 1,
+    };
+    let arrives: bool = store
+        .clickhouse()
+        .query(&target.statement(&before.unfinished(&of)))
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the epochs that are not done"))?;
+    Ok(arrives.then(|| before.arrives()))
 }
 
 /// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.
@@ -231,7 +257,8 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
         return Ok(false);
     }
     let before = look(store, select).await?;
-    Ok(!any(store, "events", &select.find()).await? && is_hidden(store, before).await?.is_some())
+    Ok(!any(store, "events", &select.find()).await?
+        && is_hidden(store, select, before).await?.is_some())
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
@@ -253,7 +280,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -
         .map_err(ch_error("write the keys of the prune"))?;
     if before.is_some()
         && months(store, id).await?.is_empty()
-        && let Some(lacks) = is_hidden(store, before).await?
+        && let Some(lacks) = is_hidden(store, select, before).await?
     {
         return Err(Stop::IndexIncomplete(lacks));
     }

@@ -16,8 +16,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_store::chain::{Inputs, Item, Quota};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::ops::doctor;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::ops::{LOCATORS, doctor};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod,
@@ -303,29 +302,6 @@ pub(crate) async fn ch_count(db: &TempDb, sql: &str) -> u64 {
 
 pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-}
-
-/// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
-pub(crate) async fn above_300_parts(db: &TempDb, table: Locator) {
-    let ch = db.clickhouse();
-    let table = table.as_str();
-    ch.query(&format!("SYSTEM STOP MERGES {table}"))
-        .execute()
-        .await
-        .unwrap();
-    let columns = match table {
-        "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-        "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
-        "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
-        _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
-    };
-    ch.query(&format!(
-        "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
-         max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
-    ))
-    .execute()
-    .await
-    .unwrap();
 }
 
 /// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).
@@ -680,6 +656,17 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .await
         .unwrap()
         .get(0)
+}
+
+/// Every row of the four locators, as TSV.
+pub(crate) async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
+    let mut out = LOCATORS.map(|_| Vec::new());
+    for (rows, locator) in out.iter_mut().zip(LOCATORS) {
+        let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
+        let mut bytes = db.clickhouse().query(&sql).fetch_bytes("TSV").unwrap();
+        *rows = bytes.collect().await.unwrap().to_vec();
+    }
+    out
 }
 
 /// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.

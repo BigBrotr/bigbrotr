@@ -18,7 +18,7 @@ use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, TableSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
-use crate::pg::rows::{governor as row, marked_day, refetch};
+use crate::pg::rows::{governor as row, refetch};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
@@ -388,8 +388,6 @@ struct Reading {
     volume: Volume,
     /// The rows of `refetch`.
     refetch: u64,
-    /// The insert days marked for a locator rebuild.
-    marked: usize,
 }
 
 /// The longest wait for ClickHouse in one tick (start value). The row of the tick is the heartbeat of collect, so an
@@ -402,10 +400,6 @@ async fn read(store: &Store) -> Result<Reading, Error> {
     let (partitions, (merge_tasks, merge_size, uptime, delayed, rejected), volume) =
         engine.unwrap_or_else(|_| Err(ch_error(at)(clickhouse::error::Error::TimedOut)))?;
     let refetch = store.postgres_run(Again::Always, refetch::count).await?;
-    let marked = store
-        .postgres_run(Again::Always, marked_day::list)
-        .await?
-        .len();
     Ok(Reading {
         partitions,
         merge_tasks,
@@ -415,7 +409,6 @@ async fn read(store: &Store) -> Result<Reading, Error> {
         rejected,
         volume,
         refetch: u64::try_from(refetch).unwrap_or(0),
-        marked,
     })
 }
 
@@ -1051,8 +1044,6 @@ impl Governor {
         m.merge_pool_ratio.set(s.merge_pool);
         m.inserts_delayed_total.inc_by(delayed);
         m.inserts_rejected_total.inc_by(rejected);
-        m.days_marked
-            .set(i64::try_from(r.marked).unwrap_or(i64::MAX));
         s
     }
 }

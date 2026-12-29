@@ -8,10 +8,10 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::{Access, Event, Kind, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::{keys, signed, synthetic};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::lookup::{self};
+use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::doctor::{Day, closed_days};
 use bigbrotr_store::ops::prune::Poorer;
-use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, Epoch, ImportSighting, ImportWriter, Lane};
@@ -1146,24 +1146,13 @@ async fn failed_release_hides_no_other() {
     assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
 }
 
-/// Every row of the locators that a mark can name, as TSV.
-async fn locators(db: &TempDb) -> [Vec<u8>; 4] {
-    let mut out = LOCATORS.map(|_| Vec::new());
-    for (rows, locator) in out.iter_mut().zip(LOCATORS) {
-        let sql = format!("SELECT * FROM {} FINAL ORDER BY ALL", locator.as_str());
-        let mut bytes = db.clickhouse().query(&sql).fetch_bytes("TSV").unwrap();
-        *rows = bytes.collect().await.unwrap().to_vec();
-    }
-    out
-}
-
 // Property (fault injection, #2604): a block whose locator inserts are refused ends after its bodies: a new one, and the
 // full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number, by the
-// run that goes on or by maintain before it, marks both days for each locator: a lookup of the new event says that the
-// index is incomplete. The same block again finds both bodies known. Once the marked days are rebuilt each locator has
-// the rows of a run whose block was not refused. Source of truth: that run in a second database, `marked_day` by SQL.
+// run that goes on or by maintain before it, writes the rows of both in each locator first, so each locator has the rows
+// of a run whose block was not refused, and a lookup finds the new event. The same block again finds both bodies known.
+// Source of truth: that run in a second database.
 #[tokio::test]
-async fn cut_block_marks_its_days() {
+async fn cut_block_gets_its_locators() {
     let tagged = |n: u64, value: &str| {
         let tags = vec![vec!["t".to_owned(), value.to_owned()]];
         signed(
@@ -1225,20 +1214,9 @@ async fn cut_block_marks_its_days() {
         // Another user goes on: the role never gets its right back, so a late insert of the cut block is refused too.
         let run = import(&db, db.store()).await;
         assert_eq!(open_rows(&db).await, []);
-        let days = [SEAL_DAY - 1, SEAL_DAY].map(i32::from);
-        let marks = db
-            .postgres()
-            .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
-            .await
-            .unwrap();
-        let marks: BTreeSet<(String, i32)> = marks.iter().map(|r| (r.get(0), r.get(1))).collect();
-        let want = LOCATORS.map(|l| days.map(|d| (l.as_str().to_owned(), d)));
-        assert_eq!(marks, want.into_iter().flatten().collect());
-        let missed = lookup::event(db.store(), &new, None, SEAL_MS).await;
-        assert!(
-            matches!(missed, Err(LookupError::IndexIncomplete(_))),
-            "{missed:?}"
-        );
+        assert_eq!(locators(&db).await, whole);
+        let found = lookup::event(db.store(), &new, None, SEAL_MS).await;
+        assert!(found.is_ok(), "{:?}", found.err());
 
         let again = run
             .block(block(&events, relay), |_| Checkpoint::new())
@@ -1246,12 +1224,7 @@ async fn cut_block_marks_its_days() {
         let again = again.unwrap();
         assert_eq!((again.new, again.richer, again.known), (0, 0, 2));
         run.finish().await.unwrap();
-        assert_ne!(locators(&db).await, whole);
-        let rebuilt = repair::rebuild_marked_with(db.store(), None, Hooks::default()).await;
-        assert_eq!(rebuilt.unwrap().len(), 8);
         assert_eq!(locators(&db).await, whole);
-        let marked = "SELECT count(*) FROM marked_day";
-        assert_eq!(pg_count(&db, marked).await, 0);
         assert_eq!(broken(&db).await, []);
     }
 }

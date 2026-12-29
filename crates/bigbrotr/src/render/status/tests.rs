@@ -1792,7 +1792,7 @@ fn largest_stages() -> CollectDoc {
         .map(str::to_owned)
         .to_vec();
     doc.epoch = i64::try_from(LARGEST).ok();
-    (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
+    doc.credit_bytes = 1;
     let collect = doc.collect.as_mut().unwrap();
     collect.governor.wanted = LARGEST;
     collect.auth_clock_off_s = Some(-1_815_125_760);

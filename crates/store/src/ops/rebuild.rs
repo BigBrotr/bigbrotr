@@ -10,13 +10,15 @@ use tokio_postgres::{Client, GenericClient};
 use super::bulk::{self, Ids};
 use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::client::{self, Query};
+use crate::dedupe::fallback::{self, Key};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk, Turns};
+use crate::locator::{LOCATORS, Locator};
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
-use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch;
 use crate::pg::rows::{batch, job};
+use crate::writer::doubt;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// How often a rebuild that waits for the go-ahead asks for it again. While collect runs an ask reads one PostgreSQL row,
@@ -109,6 +111,42 @@ impl Rows {
     }
 }
 
+/// The locator rows of the bodies of `keys` that `events` holds, for a writer that ended after its bodies: those that the
+/// chain writes for them.
+pub(crate) async fn of_bodies(ch: &client::Client, keys: &[Key]) -> Result<(), Error> {
+    for batch in keys.chunks(fallback::BATCH) {
+        let (filter, fields) = fallback::of_these(batch);
+        of_rows(ch, &LOCATORS, &filter, &fields).await?;
+    }
+    Ok(())
+}
+
+/// The rows of `locators` of the rows of `events` that `filter` keeps, with its parameters `fields`.
+pub(crate) async fn of_rows(
+    ch: &client::Client,
+    locators: &[Locator],
+    filter: &str,
+    fields: &[String],
+) -> Result<(), Error> {
+    for &tbl in locators {
+        let rows = Rows {
+            tbl,
+            epoch: String::new(),
+            gone: 0,
+        };
+        doubt::insert(fallback::with_fields(
+            ch.query(&rows.insert(filter)),
+            fields,
+        ))
+        .await
+        .map_err(ch_error(format!(
+            "write the {} rows of stored bodies",
+            tbl.as_str()
+        )))?;
+    }
+    Ok(())
+}
+
 /// The blocks of a statement that reads the tags of whole events: one granule of them can be 25 MB and more, and with the
 /// query condition cache the engine reads no smaller block; and the blocks that it writes, as those of the statements of a
 /// job (docs/spec/statistics.md#tag-blocks).
@@ -166,7 +204,7 @@ async fn last_epochs(pg: &impl GenericClient) -> Result<String, Error> {
 }
 
 /// Waits until no epoch with an open number at the call can store a body any more. A writer writes the rows of
-/// `by_arrival` beside the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
+/// `by_arrival` before the bodies, so a `TRUNCATE` can take a row whose body is not in `events` yet. Once the number is
 /// acknowledged, or its writer has stopped (docs/spec/data.md#writer-stopped), the body is there or never comes.
 async fn bodies_landed(
     store: &Store,
@@ -306,8 +344,8 @@ async fn steps(
     }
     let rows = Rows::of(&lock.0, tbl).await?;
     // Step 3: the months that hold rows now. A row of `events` that lands later is in the table by the chain: a locator
-    // is written after `events`, so after this `TRUNCATE`, and a skipped insert marks its day (`repair`); `by_arrival`
-    // is written before, by an epoch that took its number after it (`bodies_landed`).
+    // is written after `events`, so after this `TRUNCATE`; `by_arrival` is written before, by an epoch that took its number
+    // after it (`bodies_landed`).
     let months: Vec<String> = ch
         .query(
             "SELECT partition_id FROM system.parts WHERE database = currentDatabase() AND table = 'events' \
@@ -432,27 +470,10 @@ pub(crate) fn job_name(tbl: Locator) -> String {
     format!("rebuild:{}", tbl.as_str())
 }
 
-/// What the locators lack: the work of two jobs of maintain (docs/spec/code.md#maintain-jobs).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Lacking {
-    /// The locators that need a whole rebuild (`run`), in the order of `REBUILT`.
-    pub whole: Vec<Locator>,
-    /// Whether an insert day of another locator is marked (`repair::rebuild_marked_with`).
-    pub days: bool,
-}
-
-/// What the locators lack now. A `running` row of a live rebuild counts too: `run` then answers `Busy`.
-pub async fn lacking(store: &Store) -> Result<Lacking, Error> {
-    store
-        .postgres_run(Again::Always, |pg| async move {
-            let whole = whole(pg).await?;
-            let marks = marked_day::list(pg).await?;
-            Ok(Lacking {
-                days: marks.iter().any(|m| !whole.contains(&m.tbl)),
-                whole,
-            })
-        })
-        .await
+/// The locators that need a whole rebuild (`run`) now, in the order of `REBUILT`: the work of a job of maintain
+/// (docs/spec/code.md#maintain-jobs). A `running` row of a live rebuild counts too: `run` then answers `Busy`.
+pub async fn lacking(store: &Store) -> Result<Vec<Locator>, Error> {
+    store.postgres_run(Again::Always, whole).await
 }
 
 /// The locators that need a whole rebuild, in the order of `REBUILT`: the state of each is not `ok`, or its rebuild is
@@ -685,11 +706,6 @@ impl Lock {
 
     /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
     /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`.
-    ///
-    /// The state `rebuilding` takes the place of the marked days of `tbl`: the run reads every row of `events` after
-    /// it. The marks go in its transaction, not at the end of the run: while a day is marked, a later skip of that day
-    /// writes no mark (`marked_day::mark`), and its bodies can land in a month that the run has read. A skip after this
-    /// writes a mark, which outlives the run.
     async fn state(
         &mut self,
         store: &Store,
@@ -702,11 +718,6 @@ impl Lock {
         copy_state(store, &row).await?;
         let at = || pg_error(format!("write the state of {}", tbl.as_str()));
         let tx = self.0.transaction().await.map_err(at())?;
-        if state == State::Rebuilding {
-            tx.execute("DELETE FROM marked_day WHERE tbl = $1", &[&tbl.as_str()])
-                .await
-                .map_err(at())?;
-        }
         derived::put_with(&tx, &row, done).await?;
         tx.commit().await.map_err(at())
     }

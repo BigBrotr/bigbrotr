@@ -17,7 +17,6 @@ use bigbrotr_store::ops::prune::{Waiting, statistics};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job::{self, SyncRow};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{
@@ -165,7 +164,6 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
         Snapshot {
             governor: row::read(pg).await.unwrap(),
             epochs: batches(db).await,
-            marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
             sessions: Sessions::new(),
             open_epoch: Lanes::default(),
@@ -196,11 +194,11 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
 }
 
 // Property: `Coordination::connect` takes a PostgreSQL URL alone and gives each read equal to the read through the
-// store's connection: the snapshot (governor row, newest epochs of collect, marked days, role rows), every relay status
+// store's connection: the snapshot (governor row, newest epochs of collect, role rows), every relay status
 // row with its URL and the row of one URL, and W; W stays the highest `w` by SQL. The ClickHouse database is dropped
 // first, so no read can need it, and the session is read-only, so no read writes. A read cancelled in flight leaves no
 // transaction open: each read is dropped while a statement of it waits on a table lock, the snapshot once at each of
-// its four statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
+// its three first statements; then no backend of the database is idle in a transaction (`pg_stat_activity`), and the next
 // snapshot sees a governor row written after the cancel. A read while the governor row is written again and again
 // gives one whole row each time, never older than the last read. A URL that is not one is a usage error; a database
 // that does not exist an engine error. Source of truth: the rows written here, read by SQL and by the row functions on
@@ -231,9 +229,6 @@ async fn reads_equal_store() {
     for r in [Role::Maintain, Role::Census] {
         role_status::upsert(pg, &role(r, 1)).await.unwrap();
     }
-    marked_day::mark(pg, Locator::Tags, 20_796, t(2_000))
-        .await
-        .unwrap();
     let mut w = db.writer().await;
     for (n, w_ms) in [(1, 5_000), (2, 9_000)] {
         let mut e = testkit::epoch(n);
@@ -262,7 +257,6 @@ async fn reads_equal_store() {
     let s = c.snapshot(10).await.unwrap();
     assert_eq!(s.governor, Some(gov(1)));
     assert_eq!(s.epochs.len(), 2);
-    assert_eq!(s.marked_days.len(), 1);
     assert_eq!(s.roles, [role(Role::Census, 1), role(Role::Maintain, 1)]);
     assert_eq!(c.w_ms().await.unwrap(), Some(9_000));
     let status2 = canonical("wss://status2.example.com").unwrap();
@@ -271,7 +265,7 @@ async fn reads_equal_store() {
     // Cancelled reads, each at a statement held by a lock, then a governor row that only a new snapshot can see.
     let lock = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
-    for (v, table) in (101..).zip(["governor", "batch", "marked_day", "role_status"]) {
+    for (v, table) in (101..).zip(["governor", "batch", "role_status"]) {
         cancel_blocked(c.snapshot(10), table, &lock, &watch).await;
         no_open_transaction(&c, &watch).await;
         row::upsert(pg, &gov(v)).await.unwrap();
@@ -421,7 +415,7 @@ async fn relay_lookup_three_answers() {
 }
 
 /// Commits state `v` in one transaction on `pg`, as one tick of collect and one of the census would: the governor row
-/// `gov(v)`, the `batch` row of epoch `v`, the marked day `20_000 + v` and the census row `role(Census, v)`. With
+/// `gov(v)`, the `batch` row of epoch `v` and the census row `role(Census, v)`. With
 /// `hold`, the transaction first takes that table, and the caller commits it.
 async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: Option<&str>) {
     pg.batch_execute("BEGIN").await.unwrap();
@@ -442,18 +436,14 @@ async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: Option<&str>) {
     )
     .await
     .unwrap();
-    let day = 20_000 + i32::try_from(v).unwrap();
-    marked_day::mark(pg, Locator::Tags, day, t(v))
-        .await
-        .unwrap();
     if hold.is_none() {
         pg.batch_execute("COMMIT").await.unwrap();
     }
 }
 
-/// The state number of a snapshot: the governor version, the newest epoch, the count of marked days and the tick of
-/// the census row, which are one number when the four come from one committed state.
-fn state(s: &Snapshot) -> (u64, u64, usize, u64) {
+/// The state number of a snapshot: the governor version, the newest epoch and the tick of the census row, which are
+/// one number when the three come from one committed state.
+fn state(s: &Snapshot) -> (u64, u64, u64) {
     let g = s
         .governor
         .as_ref()
@@ -467,7 +457,7 @@ fn state(s: &Snapshot) -> (u64, u64, usize, u64) {
         [census] => census.fields["round"].as_u64().unwrap(),
         more => panic!("one census row: {more:?}"),
     };
-    (g, e, s.marked_days.len(), r)
+    (g, e, r)
 }
 
 /// Waits, without a clock, until a statement of this database waits on a lock of `table`.
@@ -490,12 +480,12 @@ async fn until_blocked(watch: &tokio_postgres::Client, table: &str) {
     }
 }
 
-// Property: `snapshot` gives the governor row, the newest epochs, the marked days and the role rows of one committed
+// Property: `snapshot` gives the governor row, the newest epochs and the role rows of one committed
 // state. A writer commits the next state, a tick of collect and a tick of the census in one transaction, between the
 // statements of a read: it holds a table until the read waits on it, so the statements before it ran on the state
-// before. Held at `marked_day`, the marked-day and role statements run after the commit; held at `role_status`, only
+// before. Held at `batch`, the epoch and role statements run after the commit; held at `role_status`, only
 // the role statement does. Each time the snapshot gives the state before whole, the governor row and the census row
-// of the new tick in neither; the same four row reads as separate statements give a mix, so the arrangement catches a
+// of the new tick in neither; the same three row reads as separate statements give a mix, so the arrangement catches a
 // read that is not one snapshot. Then 60 states committed while snapshots run: each snapshot is one state, never older
 // than the one before. Race: the commit inside a running read. Restricted: a read-only session. Source of truth: the
 // state numbers written here, each in one transaction.
@@ -506,11 +496,11 @@ async fn snapshot_is_one_state() {
     let writer = connect(&db.postgres_url()).await;
     let watch = connect(&db.postgres_url()).await;
     let mut c = Coordination::connect(&url).await.unwrap();
-    assert_eq!(state(&c.snapshot(5).await.unwrap()), (0, 0, 0, 0));
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (0, 0, 0));
     write_state(&writer, 1, None).await;
-    assert_eq!(state(&c.snapshot(5).await.unwrap()), (1, 1, 1, 1));
+    assert_eq!(state(&c.snapshot(5).await.unwrap()), (1, 1, 1));
 
-    for (v, table) in [(2, "marked_day"), (3, "role_status")] {
+    for (v, table) in [(2, "batch"), (3, "role_status")] {
         write_state(&writer, v, Some(table)).await;
         let commit = async {
             until_blocked(&watch, table).await;
@@ -519,20 +509,15 @@ async fn snapshot_is_one_state() {
         let (s, ()) = tokio::join!(c.snapshot(5), commit);
         let s = s.unwrap();
         let before = v - 1;
-        let n = usize::try_from(before).unwrap();
-        assert_eq!(state(&s), (before, before, n, before), "held at {table}");
+        assert_eq!(state(&s), (before, before, before), "held at {table}");
         assert_eq!(s.governor, Some(gov(before)));
         assert_eq!(s.roles, [role(Role::Census, before)]);
-        let n = usize::try_from(v).unwrap();
-        assert_eq!(state(&c.snapshot(5).await.unwrap()), (v, v, n, v));
+        assert_eq!(state(&c.snapshot(5).await.unwrap()), (v, v, v));
     }
 
-    // The control: four statements outside one transaction.
+    // The control: three statements outside one transaction.
     let plain = connect(&url).await;
-    for (v, table, mixed) in [
-        (4, "marked_day", (3, 3, 4, 4)),
-        (5, "role_status", (4, 4, 4, 5)),
-    ] {
+    for (v, table, mixed) in [(4, "batch", (3, 4, 4)), (5, "role_status", (4, 4, 5))] {
         write_state(&writer, v, Some(table)).await;
         let separate = async {
             Snapshot {
@@ -544,7 +529,6 @@ async fn snapshot_is_one_state() {
                 )
                 .await
                 .unwrap(),
-                marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
                 sessions: Sessions::new(),
                 open_epoch: Lanes::default(),
@@ -573,8 +557,8 @@ async fn snapshot_is_one_state() {
     let read = async {
         let mut seen = Vec::new();
         while !done.get() {
-            let (g, e, m, r) = state(&c.snapshot(1).await.unwrap());
-            assert_eq!((e, u64::try_from(m).unwrap(), r), (g, g, g), "one state");
+            let (g, e, r) = state(&c.snapshot(1).await.unwrap());
+            assert_eq!((e, r), (g, g), "one state");
             seen.push(g);
             tokio::task::yield_now().await;
         }
@@ -582,10 +566,7 @@ async fn snapshot_is_one_state() {
     };
     let ((), seen) = tokio::join!(write, read);
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
-    assert_eq!(
-        state(&c.snapshot(1).await.unwrap()),
-        (last, last, usize::try_from(last).unwrap(), last)
-    );
+    assert_eq!(state(&c.snapshot(1).await.unwrap()), (last, last, last));
 }
 
 // Property: the version of the PostgreSQL ledger is its highest `version`. After `migrate` it is the number of

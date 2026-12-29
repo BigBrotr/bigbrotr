@@ -16,9 +16,8 @@ use bigbrotr_query::plan::{self, Path, Table};
 use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays, ServedCount};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb};
 
 /// The insert day of every body: 2026-11-28.
 pub(crate) const INS: i32 = 20_785;
@@ -42,20 +41,13 @@ pub(crate) async fn run(db: &TempDb, sql: &str) {
         .unwrap_or_else(|e| panic!("{sql}: {e}"));
 }
 
-/// Builds the rows of `locators` for the insert day as maintain does: a mark, then the rebuild of the marked days.
+/// Writes the rows of `locators` for the insert day of the fixture.
 pub(crate) async fn rebuild(db: &TempDb, locators: &[Locator]) {
     rebuild_day(db, locators, INS).await;
 }
 
 pub(crate) async fn rebuild_day(db: &TempDb, locators: &[Locator], ins: i32) {
-    for l in locators {
-        marked_day::mark(db.postgres(), *l, ins, SystemTime::now())
-            .await
-            .unwrap();
-    }
-    repair::rebuild_marked_with(db.store(), None, Hooks::default())
-        .await
-        .unwrap();
+    testkit::locate(db.store(), locators, &format!("ins = {ins}")).await;
 }
 
 pub(crate) const ALL: [Locator; 4] = [

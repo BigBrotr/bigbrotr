@@ -13,7 +13,6 @@ use tokio_postgres::types::{FromSql, ToSql, Type};
 use tokio_postgres::{Client, GenericClient, Row};
 
 use super::epoch_journal::{self, Held, Journal};
-use super::marked_day::{LOCATORS, Locator};
 use super::{get, live_journal};
 use crate::pg::lock::Key;
 use crate::writer::{Lane, Lanes};
@@ -382,29 +381,35 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 /// (docs/spec/data.md#writer-stopped): a row of the record that lands under a number later can be below a position
 /// that a walk by arrival has passed.
 ///
-/// The same statement marks the `days` of each row for the four locators: the block stopped after its bodies, perhaps,
-/// and no later run writes their locator rows, as it finds the bodies stored. So the rebuild of the marked days does
-/// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete. The marks go in
-/// the order of `writer::in_order`: an epoch of collect that marks the same days waits for them, never in a cycle.
+/// For an import only after `doubt::blocks`: from here on nothing names the bodies whose locator rows a stop can have cut.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
     let at = format!("release the epoch numbers of {writer}");
-    let row = c
-        .query_one(
-            "WITH gone AS (DELETE FROM open_epoch WHERE writer = $1 RETURNING epoch, days), \
-             marks AS (INSERT INTO marked_day (tbl, ins, since) \
-               SELECT tbl, ins, to_timestamp(min(epoch) / 1000.0) \
-               FROM gone, unnest(days) AS ins, unnest($2::text[]) AS tbl GROUP BY tbl, ins \
-               ORDER BY ins, tbl COLLATE \"C\" \
-               ON CONFLICT (tbl, ins, taken) DO NOTHING) \
-             SELECT count(*) FROM gone",
-            &[
-                &writer.to_string(),
-                &LOCATORS.map(Locator::as_str).as_slice(),
-            ],
-        )
-        .await
-        .map_err(pg_error(at.clone()))?;
-    get::<i64>(&row, 0, &at).map(|n| u64::try_from(n).unwrap_or(0))
+    c.execute(
+        "DELETE FROM open_epoch WHERE writer = $1",
+        &[&writer.to_string()],
+    )
+    .await
+    .map_err(pg_error(at))
+}
+
+/// The epochs that a look at a locator cannot count on (`locator::Look`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Unfinished {
+    /// The open numbers.
+    pub(crate) open: Vec<i64>,
+    /// The highest number that was taken; 0 before the first. An epoch that began later has a higher one.
+    pub(crate) last: i64,
+}
+
+pub(crate) async fn unfinished(c: &impl GenericClient) -> Result<Unfinished, Error> {
+    let at = "read the epochs that are not acknowledged";
+    let sql = "SELECT coalesce(array_agg(epoch ORDER BY epoch), '{}'), \
+               greatest(max(epoch), (SELECT max(epoch) FROM batch), 0) FROM open_epoch";
+    let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
+    Ok(Unfinished {
+        open: get(&row, 0, at)?,
+        last: get(&row, 1, at)?,
+    })
 }
 
 /// The end of the walk by arrival: the last acknowledged epoch below every open one, as the smaller of the highest

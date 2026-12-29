@@ -86,9 +86,8 @@ impl Marks {
                          not known; nothing was changed"
                     .to_owned(),
                 fix: "bigbrotr rebuild deletion, if no rebuild of it runs; then the same prune".to_owned(),
-                days: Vec::new(),
                 // the new table takes the place of the old one at its end
-                progress: 0,
+                progress: Some(0),
             });
         }
         if deletion.done_ins <= 0 {

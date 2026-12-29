@@ -295,12 +295,6 @@ impl Maintain<'_> {
                 .await
             {
                 Some(Ok(c)) => {
-                    if c.marked > 0 {
-                        tracing::warn!(
-                            marked = c.marked,
-                            "the host started again and no sync covers the locators: their last 24 h are built again"
-                        );
-                    }
                     if !c.cut.is_empty() {
                         tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
                     }

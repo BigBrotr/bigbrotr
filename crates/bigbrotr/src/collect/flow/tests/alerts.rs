@@ -26,7 +26,6 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
     let rows = status::Rows {
         governor: rows::governor::read(db.postgres()).await.unwrap(),
         epochs: Vec::new(),
-        marked_days: 0,
         ledger: Ledger::default(),
         roles: Vec::new(),
         sessions: rows::role_status::Sessions::new(),

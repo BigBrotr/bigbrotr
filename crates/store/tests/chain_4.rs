@@ -25,7 +25,6 @@ mod chain {
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::ops::LOCATORS;
-    use bigbrotr_store::pg::rows::marked_day;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
     use bigbrotr_store::writer::{Cold, Lane, Writer};
@@ -235,7 +234,8 @@ mod chain {
 
     // Property: `complete_journal` writes the sightings of the bodies that `events` holds, with the journaled `ins`,
     // relay, method and first_seen, one row per key at its earliest first_seen (the row holds one key twice), and none
-    // of a body not stored; it returns per epoch the sightings written and the bodies not found, and the row is gone.
+    // of a body not stored, and gives each locator the rows of the stored bodies, which the cut epoch did not write; it
+    // returns per epoch the sightings written and the bodies not found, and the row is gone.
     // The same row completed again (a crash inside the completion) writes the same keys: `sightings FINAL` is equal.
     // It runs as the user `collect`, with its grants. Source of truth: the entries written here with SQL, and
     // docs/spec/collect.md#start-stop-crash, step 3.0.
@@ -256,6 +256,11 @@ mod chain {
         );
         allow(&db, "sightings").await;
         assert_eq!(sightings_final(&db).await, []);
+        let whole = locators(&db).await;
+        for table in LOCATORS {
+            let sql = format!("TRUNCATE TABLE {}", table.as_str());
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
         db.postgres()
             .execute("DELETE FROM epoch_journal", &[])
             .await
@@ -274,10 +279,6 @@ mod chain {
         late.6 += 1_000;
         entries.insert(0, late);
         put_journal(&db, 7, i32::from(ins), &entries).await;
-        // The cut epoch can have ended before the locator rows of its bodies.
-        let marked: BTreeSet<(&str, i32)> = LOCATORS
-            .map(|table| (table.as_str(), i32::from(SEAL_DAY)))
-            .into();
         let stored: Vec<Journaled> = entries
             .iter()
             .filter(|e| events[..20].iter().any(|b| b.id.0 == e.3))
@@ -297,10 +298,7 @@ mod chain {
             );
             assert!(journal(&db).await.is_empty(), "run {run}");
             assert_eq!(sightings_final(&db).await, want, "run {run}");
-            let marks = marked_day::list(db.postgres()).await.unwrap();
-            let marks: BTreeSet<(&str, i32)> =
-                marks.iter().map(|m| (m.tbl.as_str(), m.ins)).collect();
-            assert_eq!(marks, marked, "run {run}");
+            assert_eq!(locators(&db).await, whole, "run {run}");
             assert_eq!(sightings_without_event(&db).await, 0);
             put_journal(&db, 7, i32::from(ins), &entries).await;
         }

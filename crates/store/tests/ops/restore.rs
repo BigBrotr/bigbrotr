@@ -15,6 +15,7 @@ use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
@@ -26,10 +27,8 @@ use bigbrotr_store::ops::backup::{self, Point, list, run, run_with};
 use bigbrotr_store::ops::restore::{self, Restore, RestoreDoc, SAMPLE};
 use bigbrotr_store::ops::{
     Facts, Halt, Hooks, LOCATORS, OpsCmd, OpsReport, Plan, REBUILT, doctor, rebuild, reconcile,
-    repair,
 };
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, PART};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
@@ -551,9 +550,9 @@ async fn backup_verify_restores_counts() {
             .find(|(t, _)| *t == f.table)
             .map(|(_, n)| *n)
             .unwrap();
-        // restore's reconcile rebuilds cursors and copies relays and hosts; restore marks the days after the cut and
-        // writes the state of each locator.
-        if ["cursor", "relay", "host", "marked_day"].contains(&f.table.as_str()) {
+        // restore's reconcile rebuilds cursors and copies relays and hosts; restore writes the state
+        // of each locator.
+        if ["cursor", "relay", "host"].contains(&f.table.as_str()) {
             assert!(
                 u64::try_from(n).unwrap() >= f.rows,
                 "{}: {n} of {}",
@@ -857,8 +856,8 @@ async fn a_disk_with_no_room() {
 }
 
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
-// after `sightings` was copied and before `events`: restore removes it with its transition, counts it in
-// `orphans_removed`, and marks its insert day for each of the four locators. The events that have no sighting by design
+// after `sightings` was copied and before `events`: restore removes it with its transition and counts it
+// in `orphans_removed`. The events that have no sighting by design
 // stay with their transitions, and `doctor` counts 0 `events_without_sighting` and exits 0: one on a later insert day
 // whose provenance was `off`, and on the day of the first one an event that `prune_kept` names and one of a month whose
 // sightings `prune --provenance` removed. Source of truth: the four events planted here in the pause of the backup, the
@@ -1010,21 +1009,6 @@ async fn rows_written_during_the_backup() {
             .await
             .unwrap();
         t.eq(&left[..], &planted[1..]);
-    }
-    let marks: Vec<(String, i32)> = b
-        .postgres()
-        .query("SELECT tbl, ins FROM marked_day ORDER BY tbl, ins", &[])
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect();
-    for locator in ["by_author", "by_time", "id_index", "tags"] {
-        let has = |ins| marks.contains(&(locator.to_owned(), ins));
-        t.ok(
-            has(cut) && !has(cut + 1),
-            format!("{locator} of {cut}: {marks:?}"),
-        );
     }
 
     // The three events that stay are no fault, and the restore left no other, so `doctor` exits 0 on this record
@@ -2103,27 +2087,16 @@ async fn answer(db: &TempDb, input: &Input) -> &'static str {
     }
 }
 
-async fn marked_days(db: &TempDb) -> Vec<(Locator, i32)> {
-    let marks = marked_day::list(db.postgres()).await.unwrap();
-    marks.into_iter().map(|m| (m.tbl, m.ins)).collect()
-}
-
 // Property: after a restore, an event that arrived 30 days before the cut of the backup answers "index incomplete", by
-// its id and by its address (its sightings are read through `id_index`), and so does an id that no event has; the
-// rebuild of the marked days takes no day of a locator that waits for its whole rebuild, so it changes no answer and
-// removes no mark. After a whole rebuild of each locator no day is marked, the old event is found both ways and the
-// unknown id is "not found". The backup holds the state `ok` of `id_index` and a marked day of `tags`, which say
-// nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
+// its id and by its address (its sightings are read through `id_index`), and so does an id that no event has.
+// After a whole rebuild of each locator the old event is found both ways and the unknown id is "not found". The backup
+// holds the state `ok` of `id_index`, which says nothing of the empty tables of the new host. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/api.md#res-event (an id not in `id_index` while it is incomplete), and the two events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_day_is_never_not_found() {
     let (a, old, new) = old_and_new().await;
     rebuilt(&a, Locator::IdIndex).await;
     assert_eq!(states(&a, Locator::IdIndex).await, ok("ok"));
-    let now = std::time::SystemTime::now();
-    marked_day::mark(a.postgres(), Locator::Tags, CUT - 3, now)
-        .await
-        .unwrap();
     let by_id = |e: &Event| Input::Event(e.id);
     let by_address = Input::Address(Coordinate {
         kind: old.kind,
@@ -2151,25 +2124,16 @@ async fn old_day_is_never_not_found() {
     onto(&b, &target, &backup.id).await.unwrap();
     canon_loader(&b).await;
     assert_eq!(answers(&b).await, ["incomplete"; 4]);
-    let marked = marked_days(&b).await;
-    assert!(marked.contains(&(Locator::Tags, CUT - 3)));
-    repair::rebuild_marked_with(b.store(), None, Hooks::default())
-        .await
-        .unwrap();
-    assert_eq!(marked_days(&b).await, marked);
-    assert_eq!(answers(&b).await, ["incomplete"; 4]);
     for tbl in LOCATORS {
         rebuilt(&b, tbl).await;
     }
-    assert!(marked_days(&b).await.is_empty());
     assert_eq!(answers(&b).await, whole);
     clean(&target).await;
 }
 
 // Property: after a restore the state of each of the five locators is `rebuilding`, in PostgreSQL and in its copy;
 // `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
-// engines is refused and changes no state. The rebuild of the marked days ends no state and closes no mark. The whole
-// rebuild of a locator ends its own state, closes its marked days and no other, while the others wait; after the last
+// engines is refused and changes no state. The whole rebuild of a locator ends its own state while the others wait; after the last
 // one `doctor` finds nothing. Source of truth: docs/spec/deploy.md#restore (step 8),
 // docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the
 // SQL of `rebuild::expected`.
@@ -2223,20 +2187,11 @@ async fn locators_state_ends_by_whole_rebuild() {
     assert!(e.to_string().contains("is not empty"), "{e}");
     assert_eq!(open().await, REBUILT);
 
-    repair::rebuild_marked_with(b.store(), None, Hooks::default())
-        .await
-        .unwrap();
-    assert_eq!(open().await, REBUILT);
     for (i, tbl) in REBUILT.into_iter().enumerate() {
         rebuilt(&b, tbl).await;
         let left = &REBUILT[i + 1..];
         assert_eq!(open().await, left, "{tbl:?}");
         assert_eq!(warned().await, names(left), "{tbl:?}");
-        let mut marked: Vec<Locator> = marked_days(&b).await.iter().map(|(l, _)| *l).collect();
-        marked.sort_by_key(|l| LOCATORS.iter().position(|x| x == l));
-        marked.dedup();
-        let marks_left: Vec<&Locator> = left.iter().filter(|l| LOCATORS.contains(l)).collect();
-        assert_eq!(marked.iter().collect::<Vec<_>>(), marks_left, "{tbl:?}");
         assert_eq!(actual(&b, tbl).await, expected(&b, tbl, "1").await);
     }
     clean(&target).await;

@@ -916,7 +916,7 @@ mod tests {
     use bigbrotr_query::ReadError;
     use bigbrotr_store::Error;
     use bigbrotr_store::locator::Incomplete;
-    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use bigbrotr_store::locator::Locator;
 
     use super::*;
     use clap::Parser as _;
@@ -954,8 +954,7 @@ mod tests {
     fn failure_classes() {
         let incomplete = Failure::read(&ReadError::IndexIncomplete(Incomplete {
             locator: Locator::IdIndex,
-            days: Vec::new(),
-            progress: 62,
+            progress: Some(62),
         }));
         assert_eq!(exit_code(incomplete.class), 1);
         assert_eq!(incomplete.problem.kind, "/docs/problems#index-incomplete");

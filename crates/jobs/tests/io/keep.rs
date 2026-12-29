@@ -23,7 +23,7 @@ use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
 use bigbrotr_store::ops::prune::{self, Month, statistics};
-use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
+use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
 
@@ -138,11 +138,6 @@ impl Rig {
         }
         testkit::seal(&mut epoch, SEAL_MS, W_MS);
         writer.commit(&epoch).await.unwrap();
-        // A slow engine makes the writer skip a locator insert and mark its day; maintain builds it again. Presence
-        // knows a removed id by its locator row alone, so the rows must be there before a removal.
-        repair::rebuild_marked_with(db.store(), None, Hooks::default())
-            .await
-            .unwrap();
         let rig = Rig {
             db,
             url,

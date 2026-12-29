@@ -8,7 +8,7 @@ mod common;
 
 use bigbrotr_query::plan::Table;
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError, RowCount};
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Read, Reads, T0, anonymous, arrive, bodies, budget, database, direct,

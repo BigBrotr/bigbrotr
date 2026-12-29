@@ -29,8 +29,10 @@ use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
+use crate::locator::Locator;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
+use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
@@ -1602,4 +1604,24 @@ fn unix_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Writes the rows of `locators` for the rows of `events` that `filter` keeps, as the chain does after its bodies: for the
+/// bodies that a test wrote by SQL.
+pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
+    rebuild::of_rows(store.clickhouse(), locators, filter, &[])
+        .await
+        .expect("the locator rows");
+}
+
+/// `locator` waits for its whole rebuild from now on, or is whole again, as a rebuild says it.
+pub async fn is_whole(pg: &tokio_postgres::Client, locator: Locator, whole: bool) {
+    let state = if whole { "ok" } else { "rebuilding" };
+    pg.execute(
+        "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ($1, 0, $2, now()) \
+         ON CONFLICT (tbl) DO UPDATE SET state = EXCLUDED.state, updated = EXCLUDED.updated",
+        &[&locator.as_str(), &state],
+    )
+    .await
+    .expect("the state of a locator");
 }

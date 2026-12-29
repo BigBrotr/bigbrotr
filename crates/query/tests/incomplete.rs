@@ -9,9 +9,9 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_query::{EventRelayFilter, Newest, Query, ReadError};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::rebuild::{self, Rebuild, Step};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::whole::Whole as _;
 use common::{
@@ -80,14 +80,16 @@ async fn rebuild_of(db: &TempDb, locator: Locator, hooks: Hooks<'_, Step>) {
     assert!(matches!(done, Ok(Rebuild::Done(_))), "{done:?}");
 }
 
-/// The answer to one request, or the locator and the insert days of `503 index-incomplete`, or the type of another
+/// The answer to one request, or the locator of `503 index-incomplete` and whether it waits for its whole rebuild, or the type of another
 /// problem.
-type Answer<T> = Result<T, (String, Vec<i32>)>;
+type Answer<T> = Result<T, (String, bool)>;
 
 fn answer<T>(answer: Result<T, ReadError>) -> Answer<T> {
     answer.map_err(|e| match e {
-        ReadError::IndexIncomplete(lacks) => (lacks.locator.as_str().to_owned(), lacks.days),
-        e => (e.problem().kind, Vec::new()),
+        ReadError::IndexIncomplete(lacks) => {
+            (lacks.locator.as_str().to_owned(), lacks.progress.is_some())
+        }
+        e => (e.problem().kind, false),
     })
 }
 
@@ -227,7 +229,7 @@ async fn stopped_rebuild_is_not_absent() {
     for rebuilt in ALL {
         rebuild_of(&db, rebuilt, Hooks::killed(Step::Month(1))).await;
         let gap = |of: Option<Locator>| match of {
-            Some(of) if of == rebuilt => Err((rebuilt.as_str().to_owned(), Vec::new())),
+            Some(of) if of == rebuilt => Err((rebuilt.as_str().to_owned(), true)),
             _ => Ok(()),
         };
         for (of, json, ids) in &reads {
@@ -292,11 +294,11 @@ async fn arrival_needs_no_rebuilt_locator() {
         let ids = stored(&db, &cond).await;
         let n = u64::try_from(ids.len()).ok();
         assert_eq!(page(&q, &json).await, Ok(ids), "{json}");
-        let want = of.map_or(Ok(n), |of| Err((of.as_str().to_owned(), Vec::new())));
+        let want = of.map_or(Ok(n), |of| Err((of.as_str().to_owned(), true)));
         assert_eq!(count(&q, &json).await, want, "count of {json}");
     }
     let gone = format!(r#"{{"ids": ["{new}", "{MISSING}"], "sort": "arrived_ms"}}"#);
-    let gap = (Locator::IdIndex.as_str().to_owned(), Vec::new());
+    let gap = (Locator::IdIndex.as_str().to_owned(), true);
     assert_eq!(page(&q, &gone).await, Err(gap));
 }
 
@@ -322,7 +324,7 @@ async fn arrival_waits_for_its_rebuild() {
     };
     assert_eq!(after_one().await, Ok(1));
 
-    let gap = || ("by_arrival".to_owned(), Vec::new());
+    let gap = || ("by_arrival".to_owned(), true);
     for (hooks, whole) in [
         (Hooks::killed(Step::Month(1)), false),
         (Hooks::default(), true),
@@ -409,7 +411,7 @@ async fn rebuild_during_a_request() {
             )
         });
         for (of, json, n) in walks.into_iter().chain(lists) {
-            let gap = || Err((of.as_str().to_owned(), Vec::new()));
+            let gap = || Err((of.as_str().to_owned(), true));
             let want = if is_rebuilt && n == 2 { gap() } else { Ok(()) };
             let got = page(&q, &json).await.map(|_| ());
             assert_eq!(
@@ -427,7 +429,7 @@ async fn rebuild_during_a_request() {
         }
         for (_, json, _) in whole_pages(new) {
             let (want, n) = match walks_arrival(&json) {
-                true if is_rebuilt => (Err(("by_arrival".to_owned(), Vec::new())), 2),
+                true if is_rebuilt => (Err(("by_arrival".to_owned(), true)), 2),
                 true => (Ok(()), 2),
                 // `by_author` and `by_time`
                 false if json.contains("kinds") => (Ok(()), 2),
@@ -443,7 +445,7 @@ async fn rebuild_during_a_request() {
         // Before the reads of `by_arrival` and of `id_index`, and after the miss, which ends the request when `id_index`
         // was rebuilt; else once more at `by_arrival`, after its last read.
         let (want, n) = if is_rebuilt {
-            (Err((Locator::IdIndex.as_str().to_owned(), Vec::new())), 3)
+            (Err((Locator::IdIndex.as_str().to_owned(), true)), 3)
         } else {
             (Ok(()), 4)
         };

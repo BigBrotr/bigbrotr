@@ -685,7 +685,7 @@ impl ImportWriter {
             return Ok(());
         }
         self.prove().await?;
-        send(&self.ch, table, rows, Some(self.ids.next()))
+        send(&self.ch, table, rows, self.ids.next())
             .await
             .map_err(|e| {
                 self.ids

@@ -1,13 +1,12 @@
 //! The events of the restricted kinds go to a party of them (docs/spec/api.md#restricted-events).
 
 use std::sync::Arc;
-use std::time::SystemTime;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::sign::Template;
 use bigbrotr_core::{Event, Kind, Level};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::{Value, json};
 
 use super::auth::{URL, answer, now, private, prove, signer};
@@ -15,7 +14,7 @@ use super::own::{MONITOR, full, hex_id, publish, relay, signed, store};
 use super::sync::set_of;
 use super::tail::epoch;
 use super::{Client, start};
-use crate::record::{INS, T0, acknowledge, arrive, database, run};
+use crate::record::{T0, acknowledge, arrive, database, run};
 
 /// The secrets of the keys of these tests.
 const ALICE: u8 = 1;
@@ -157,13 +156,7 @@ async fn nobody_hears_of_them() {
 #[tokio::test(flavor = "multi_thread")]
 async fn hidden_id_beside_a_gap() {
     let world = world().await;
-    let marked = marked_day::mark(
-        world.db.postgres(),
-        Locator::IdIndex,
-        INS,
-        SystemTime::now(),
-    );
-    marked.await.unwrap();
+    testkit::is_whole(world.db.postgres(), Locator::IdIndex, false).await;
     let addr = relay(&world.db, full(), false).await;
     let mut client = Client::open(addr).await;
     let mut said = Vec::new();

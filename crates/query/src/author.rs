@@ -18,9 +18,9 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -386,7 +386,8 @@ impl<'a> Author<'a> {
             .read(&every, "stored kinds of the author", self.rest)
             .await?;
         if kinds.is_empty() {
-            before.proves_miss(&self.look().await?)?;
+            let of = format!("pk4 = substring({pk8}, 1, 4)");
+            self.q.lacks(&before, &of, self.rest).await?;
             return Err(LookupError::NotFound);
         }
         for kind in kinds {

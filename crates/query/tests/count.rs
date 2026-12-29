@@ -6,14 +6,12 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
 };
 use bigbrotr_query::{Budget, KindsSoFar, LOOK, Query, ReadError, in_a_slot};
-use bigbrotr_store::pg::rows::marked_day;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
@@ -1292,9 +1290,7 @@ async fn the_largest_kinds() {
     assert_eq!((of(&few), few.is_about), (vec![(7, 30), (1, 20)], false));
     // a locator that waits for its repair, as each does on the first day, takes no number away
     for locator in ALL {
-        marked_day::mark(db.postgres(), locator, INS, SystemTime::now())
-            .await
-            .unwrap();
+        testkit::is_whole(db.postgres(), locator, false).await;
     }
     let counted = q.count(&filter("{}"), Some(GroupBy::Kind), ANSWER).await;
     let waits = matches!(counted, Err(ReadError::IndexIncomplete { .. }));

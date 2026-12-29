@@ -23,7 +23,6 @@ pub mod invariant_day;
 pub mod job;
 pub mod level_raise;
 pub mod live_journal;
-pub mod marked_day;
 pub mod migration_announce;
 pub mod open_epoch;
 pub mod own_events;

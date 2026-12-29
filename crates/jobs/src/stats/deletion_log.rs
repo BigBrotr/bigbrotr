@@ -6,10 +6,10 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::unix_ms;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::locator::{self, Look};
 use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::{RowOwned, RowRead};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
