@@ -323,7 +323,7 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
             &[
                 vec![format!(
                     "an ok history session covered {covered} without it, or a later audit found it gone; each as of \
-                     its session's end"
+                     its session's start"
                 )],
                 vec!["--relays --presence absent lists them with proofs and dates".to_owned()],
             ],

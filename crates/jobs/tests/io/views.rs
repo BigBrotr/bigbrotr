@@ -911,10 +911,11 @@ async fn v05_on_duckdb() {
     let ms = |s: u64| format!("fromUnixTimestamp64Milli({}250)", s);
     let row = |e: &(String, u64), relay: u32, at: u64, state: &str, session: u64| {
         format!(
-            "({}, unhex('{}'), {relay}, {}, '{state}', {session})",
+            "({}, unhex('{}'), {relay}, {}, {}, '{state}', {session})",
             e.1,
             e.0,
-            ms(at)
+            ms(at),
+            ms(at + 59)
         )
     };
     // address 3 is an alias of relay 1; NEXT + DAY is after the cut
@@ -927,19 +928,20 @@ async fn v05_on_duckdb() {
     ];
     for _ in 0..2 {
         rig.ch(&format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES {}",
             rows.join(", ")
         ))
         .await;
     }
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+        "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES \
          (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3, [(4, 4), (20000, 29999)]), \
-         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, []), \
+         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, []), \
          (2, {a}, 15, 'anon', {NOV}, {NOV} + 9, 4, [(0, 6), (8, 65535)]), \
          (2, {a}, 16, 'anon', {NOV}, {NOV} + 9, 5, [(1, 65535)]), (2, {a}, 17, 'anon', {NOV}, {NOV} + 9, 6, [(0, 65534)])",
         ms(NEXT + DAY),
-        a = ms(NEXT)
+        ms(NEXT + DAY + 59),
+        a = format!("{}, {}", ms(NEXT), ms(NEXT + 59))
     ))
     .await;
     rig.ch(&format!(
@@ -949,7 +951,12 @@ async fn v05_on_duckdb() {
     .await;
 
     let change = |e: &(String, u64), relay: &str, at: &str, change: &str, session: u64| {
-        format!("{} {} {relay} {change} {at}.250 {session}", e.0, e.1)
+        // each session ran for 59 s from the start of a minute
+        let ended = at.strip_suffix("00").unwrap();
+        format!(
+            "{} {} {relay} {change} {at}.250 {ended}59.250 {session}",
+            e.0, e.1
+        )
     };
     let transitions = [
         change(&note, A, "2026-12-10 00:00:00", "gone", 11),
@@ -959,15 +966,17 @@ async fn v05_on_duckdb() {
     ];
     let of_kind = |session: u64, n: u64, kind: u16, skipped: &str| {
         let to = NOV + 9;
-        format!("{B} anon 2026-12-10 00:00:00.250 {session} {NOV} {to} {n} {kind} {skipped}")
+        format!(
+            "{B} anon 2026-12-10 00:00:00.250 2026-12-10 00:00:59.250 {session} {NOV} {to} {n} {kind} {skipped}"
+        )
     };
     let horizons = [
         format!(
-            "{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3 \\N [(4,4),(20000,29999)]",
+            "{A} auth 2026-12-10 00:00:00.250 2026-12-10 00:00:59.250 11 {NOV} {} 3 \\N [(4,4),(20000,29999)]",
             NOV + 9
         ),
         format!(
-            "{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0 \\N []",
+            "{B} anon 2026-12-10 00:00:00.250 2026-12-10 00:00:59.250 13 {} {NOV} 0 \\N []",
             NOV - 9
         ),
         of_kind(15, 4, 7, "[(0,6),(8,65535)]"),
@@ -977,7 +986,7 @@ async fn v05_on_duckdb() {
     let late = [
         change(&note, B, "2026-12-11 00:00:00", "gone", 14),
         format!(
-            "{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0 \\N []",
+            "{B} anon 2026-12-11 00:00:00.250 2026-12-11 00:00:59.250 14 {NOV} {} 0 \\N []",
             NOV + 9
         ),
     ];
@@ -1004,11 +1013,12 @@ async fn v05_on_duckdb() {
     if !has_duckdb() {
         return;
     }
-    let at = "strftime(observed_at, '%Y-%m-%d %H:%M:%S.%g')";
+    let [at, ended] = ["observed_at", "ended"]
+        .map(|column| format!("strftime({column}, '%Y-%m-%d %H:%M:%S.%g')"));
     let columns = [
-        format!("id, created_at, relay, change, {at}, session"),
+        format!("id, created_at, relay, change, {at}, {ended}, session"),
         format!(
-            "relay, access, {at}, session, t_from, t_min, gone_events, coalesce(CAST(kind AS VARCHAR), '\\N'), \
+            "relay, access, {at}, {ended}, session, t_from, t_min, gone_events, coalesce(CAST(kind AS VARCHAR), '\\N'), \
              concat('[', array_to_string(list_transform(kinds_skipped, \
                                                         lambda r: concat('(', r.first, ',', r.last, ')')), ','), ']')"
         ),

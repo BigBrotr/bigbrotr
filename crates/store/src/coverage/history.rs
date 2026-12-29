@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::{PRESENT, RETRY, REVISIT, SYNC};
+use super::{AUDIT, PRESENT, RETRY, REVISIT, SYNC};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
@@ -27,6 +27,9 @@ pub struct Closed {
     /// history of its relay: it stops nothing and gives no top, and only what it covers history does not ask again. No
     /// window and no clock tells it apart from a session of history.
     pub revisit: bool,
+    /// The revisit is an audit (docs/spec/collect.md#audit). It can begin above the last revisit, so it does not say up to
+    /// where revisits read.
+    pub audit: bool,
     /// It asked the present state of people alone (docs/spec/collect.md#present-state): it covers these kinds and no other.
     pub present: bool,
     /// The operator asked its window (docs/spec/collect.md#relay-sync), which can lie anywhere: the history of its relay
@@ -154,7 +157,7 @@ pub struct History {
     /// The asked windows of its live recoveries that `every` does not hold whole yet: history asks them
     /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
     pub recovered: Vec<Window>,
-    /// The highest top that a revisit covered.
+    /// The highest top that a revisit covered, but no audit.
     pub revisited: Option<u64>,
     /// Its first history session with an answer (`Closed::tells`) that the operator did not ask: the start, the id and
     /// the top of the window.
@@ -193,7 +196,7 @@ impl History {
         if s.history() {
             self.every.cover(s);
             if s.revisit {
-                let top = (!s.window.is_empty()).then_some(s.window.t_to);
+                let top = (!s.window.is_empty() && !s.audit).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
             } else {
                 let begins = s.tells() && !s.sync;
@@ -424,6 +427,7 @@ pub(crate) struct Row {
     pub(crate) of_method: i8,
     pub(crate) of_status: i8,
     pub(crate) revisit: bool,
+    pub(crate) audit: bool,
     pub(crate) present: bool,
     pub(crate) sync: bool,
     pub(crate) retry: bool,
@@ -443,6 +447,8 @@ pub(crate) struct Note {
     pub(crate) since: Option<u64>,
     #[serde(default)]
     pub(crate) revisit: bool,
+    #[serde(default)]
+    pub(crate) audit: bool,
     #[serde(default)]
     pub(crate) present: bool,
     #[serde(default)]
@@ -467,6 +473,7 @@ impl Row {
             },
             status,
             revisit: self.revisit,
+            audit: self.audit,
             present: self.present,
             sync: self.sync,
             retry: self.retry,
@@ -493,7 +500,8 @@ impl Store {
         let mut rows = self
             .clickhouse()
             .query(&format!(
-                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {PRESENT} AS present, \
+                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {AUDIT} AS audit, \
+                   {PRESENT} AS present, \
                    {SYNC} AS sync, {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \

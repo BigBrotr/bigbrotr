@@ -2,16 +2,18 @@
 //! same answer.
 
 use bigbrotr_core::{Access, Kind};
+use bigbrotr_net::actor::{CheckedId, IdOutcome};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::coverage::{CoverageAt, Held};
 use bigbrotr_store::dedupe;
 
 use super::super::super::removals;
 use super::super::super::scheduler::samples;
-use super::super::super::spot::{AskedKinds, Named, Stretch};
+use super::super::super::spot::{AskedKinds, Named, Sampled, Stretch, Targets};
 use super::neg::presence;
 use super::spot::elsewhere;
 use super::*;
+use crate::metrics::SpotKind;
 
 /// What a relay of its own says of the event of the case: a session that did not get it, and the horizon of its audit.
 struct Case {
@@ -165,7 +167,7 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
     let claims = (Access::Anon, &stretch.kinds, 0);
     let mut audited = Audited::default();
     audited.holds(window.t_from);
-    let proved = removals::gone(store, holder, window, &ids, &audited.held, claims);
+    let proved = removals::gone(store, holder, window, &ids, audited.held, claims);
     let says = !proved.await.unwrap().gone.is_empty();
     assert!(
         says || held.iter().all(|h| !samples::checked(h.kind)),
@@ -173,6 +175,68 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
         case.name
     );
     says
+}
+
+// Property (#2655): the relay holds a target of a deletion request that it serves by id, also one that the record says it
+// lost, which is in no have list: the horizon of the audit lies at it and not above it, and an event that is gone from
+// after it has a row of its own. A target below the window of the audit moves nothing. Source of truth:
+// docs/spec/data.md#transitions ("Horizon", "Holes") and the times written here.
+#[tokio::test]
+async fn a_served_target_is_held() {
+    let db = TempDb::new().await;
+    let relay = elsewhere(&db).await;
+    let store = db.store_as("collect").await;
+    let key = &fixtures::keys()[0];
+    let of = |day: u64| {
+        fixtures::signed(
+            key,
+            NOV_1 + day * 86_400,
+            Kind(1),
+            Vec::new(),
+            String::new(),
+        )
+    };
+    let (older, target, lost) = (of(1), of(2), of(3));
+    let below = fixtures::signed(key, NOV_1 - 86_400, Kind(1), Vec::new(), String::new());
+    let given: Vec<(&Event, RelayId)> = [&older, &target, &lost].map(|e| (e, relay)).into();
+    sightings_by_writer(&db, &given).await;
+
+    let mut audited = Audited::default();
+    audited.holds(NOV_1 + 4 * 86_400);
+    audited.have(older.created_at, older.id);
+    audited.have(lost.created_at, lost.id);
+    let known = |e: &Event| samples::Known {
+        id: e.id,
+        kind: e.kind,
+        created_at: e.created_at,
+    };
+    let targets = Targets {
+        sampled: Sampled(vec![(
+            SpotKind::DeletedTarget,
+            vec![known(&target), known(&below)],
+        )]),
+        to_ms: None,
+        served: HashSet::new(),
+        missed: HashSet::new(),
+        lost: HashSet::from([target.id]),
+    };
+    let came = [target.id, below.id].map(|id| CheckedId {
+        id,
+        outcome: IdOutcome::Served,
+        asked_ms: 0,
+    });
+    assert!(!audited.targets(&targets, &came));
+    let window = Window {
+        t_from: NOV_1,
+        t_to: DEC_1,
+    };
+    let kinds = AskedKinds::default();
+    let claims = (Access::Anon, &kinds, 0);
+    let proved = removals::gone(&store, relay, window, &audited.have, audited.held, claims);
+    let proved = proved.await.unwrap();
+    assert_eq!(proved.gone, [(lost.created_at, lost.id)]);
+    let horizons: Vec<(u64, u64)> = proved.horizons.iter().map(|h| (h.t_min, h.n)).collect();
+    assert_eq!(horizons, [(target.created_at, 1)]);
 }
 
 // presence::rule_is_one. Property: what collect samples and marks as gone, the word of `bb.presence` and the
