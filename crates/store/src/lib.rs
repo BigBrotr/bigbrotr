@@ -394,6 +394,13 @@ pub(crate) fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
+/// The settings of a statement that groups many rows in the order of their key: the engine then holds the groups of the
+/// blocks that it reads and not all of them. It takes them from the statement and never from a view or a subquery of it. The
+/// second one bounds what it holds of each part, which is else 50 MB (measured on 26.8.73: 1 GB is not enough for 18
+/// parts of a month of `sightings`; with it 300 MB are).
+pub(crate) const IN_ORDER: &str =
+    "optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000";
+
 pub(crate) fn ch_error(at: impl Into<String>) -> impl FnOnce(clickhouse::error::Error) -> Error {
     let at = at.into();
     move |source| Error::ClickHouse { at, source }

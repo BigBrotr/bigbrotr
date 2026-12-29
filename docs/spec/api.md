@@ -2119,7 +2119,25 @@ Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum:
 - **`slow`.** A read of the events or of the sightings that neither a `kind` nor a `created_at` range narrows reads the table whole; the text then says "slow: add a kind and a created_at range". The plan of the engine says it (`EXPLAIN json = 1, indexes = 1`: the columns that each index of the read uses), not a search of the text, so it holds for a view, a raw table, a join and a subquery. This second statement goes out only when the estimate names one of the two tables; it evaluates the subqueries once more, and `subquery_rows` counts both.
 - **What has no estimate.** A syntax error is refused at its place in the statement, before the estimate, by the same parser query as for a run (`formatQuery`). A statement that is no `SELECT` (`INSERT`, `SET`, `SHOW`) has no estimate. Both, like two statements at once, are `sql-failed` with exit 1 ([cli.md#sql](cli.md#sql)).
 
-Tests: `sql::dry_run_reads_no_row` (for a scan of `bb.event` with and without a kind and a range, the printed rows equal the engine's estimate, and `system.query_log` holds no statement that read a table; for a statement with a subquery, the output names the rows that the subquery read, and the statement itself did not run), `sql::dry_run_marks_a_scan`, `sql::dry_run_document`, `sql::dry_run_refusals`.
+<a id="sql-streams"></a>**A long range of `bb.sighting` groups in the order of its key.** The view has one group for nearly each row that it reads, and a statement holds them in memory: about 80 bytes for each row, and at half of `max_memory_usage` they go to the disk. In the order of the key (`optimize_aggregation_in_order = 1`) it holds those of the blocks that it reads and no more. Measured (26.8.73, 18 parts of a month, "copies by relay"):
+
+| Rows, cap | In memory | In the order of the key |
+|---|---|---|
+| 2.8 M, 1 GB | 0.5 to 0.6 s of CPU, 260 MiB | 1.3 to 1.9 s, 260 to 290 MiB |
+| 8.3 M, 1 GB | 3.3 s, 600 MiB, 22 files spilled | 3.7 to 4.2 s, 280 MiB, none |
+| 19.4 M, 1 GB | 8.7 to 11.1 s, 640 MiB, 58 files spilled | 9.4 s, 300 MiB, none |
+| 19.4 M, 4 GB | 4.7 to 6.0 s, 1.5 GiB | 11.4 s, 290 MiB |
+
+So the order pays only where the groups do not fit. `bigbrotr sql` asks first: for a statement that names a view or a table of the sightings it sends `EXPLAIN ESTIMATE` with `max_rows_to_read` at one row for each 170 bytes of the cap (start value). The engine then refuses the statement before it reads a row, also for what a subquery would read, in 10 to 40 ms; and a refused one runs with the setting. `aggregation_in_order_max_block_bytes = 1000000` goes with it: without it the engine holds up to 50 MB of each part, and these 18 parts do not fit 1 GB. A statement that names one of the two settings keeps its own. Another client of the user `reader` adds both by hand where a statement spills:
+
+```sql
+SELECT relay, count() FROM bb.sighting WHERE created_at >= 1793491200 GROUP BY relay
+SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000;
+```
+
+They stand at the end of the statement: ClickHouse takes them from no view and no subquery (test `layers::a_setting_stands_on_its_statement`).
+
+Tests: `sql::spill::a_month_of_sightings_spills_nothing`, `sql::dry_run_reads_no_row` (for a scan of `bb.event` with and without a kind and a range, the printed rows equal the engine's estimate, and `system.query_log` holds no statement that read a table; for a statement with a subquery, the output names the rows that the subquery read, and the statement itself did not run), `sql::dry_run_marks_a_scan`, `sql::dry_run_document`, `sql::dry_run_refusals`.
 
 `bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this statement (SETTINGS max_execution_time = 3600 at its end)". Each `bigbrotr sql` is one request with no session, so a `SET` holds for nothing after it. With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
 
