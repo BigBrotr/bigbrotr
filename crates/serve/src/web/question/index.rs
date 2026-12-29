@@ -262,11 +262,11 @@ async fn answers(visit: &Visit, doc: &StatsIndexDoc, silent: &BTreeMap<&str, Sil
         }
     };
     let (map, (kinds, rank)) = visit.both(map, visit.both(kinds, rank)).await;
-    let moved = moved(doc).ok_or_else(|| {
-        of_events.cloned().unwrap_or(Silent {
+    let moved = moved(doc).unwrap_or_else(|| {
+        Err(of_events.cloned().unwrap_or(Silent {
             label: "not yet",
             why: Some("a change needs two months that have ended".to_owned()),
-        })
+        }))
     });
     let summary = Some((SUMMARY, moved));
     [summary, map, kinds, rank].into_iter().flatten().collect()
@@ -280,21 +280,29 @@ fn unread(e: &ReadError) -> Silent {
     }
 }
 
-/// What the numbers of this page did since the period before; `None` while none has one. A number that was read from other
-/// relays says nothing of the network.
-fn moved(doc: &StatsIndexDoc) -> Option<Html> {
+/// What the numbers of this page did since the period before; `None` while none has one before it. A number that was read
+/// from other relays says nothing of the network, and where all of them were, that is why no change is here.
+fn moved(doc: &StatsIndexDoc) -> Option<Result<Html, Silent>> {
     let now = doc.items.iter().filter_map(|item| item.now.as_ref());
-    let now = now.filter(|now| now.coverage_changed != Some(true));
-    let changes: Vec<f64> = now.filter_map(|now| now.change).collect();
-    let of = |is: fn(&f64) -> bool| changes.iter().filter(|change| is(change)).count();
-    (!changes.is_empty()).then(|| {
-        fmt::said(&format!(
-            "of the {} here that have a change, {} rose and {} fell",
-            fmt::counted(changes.len(), "number"),
-            of(|change| *change > 0.0),
-            of(|change| *change < 0.0),
-        ))
-    })
+    let now = now.filter_map(|now| Some((now.change?, now.coverage_changed == Some(true))));
+    let (other, own): (Vec<_>, Vec<_>) = now.partition(|(_, is_of_others)| *is_of_others);
+    if own.is_empty() {
+        return (!other.is_empty()).then(|| {
+            Err(Silent {
+                label: "no change to give",
+                why: Some("the last two months were read from other relays".to_owned()),
+            })
+        });
+    }
+    let of = |is: fn(f64) -> bool| own.iter().filter(|(change, _)| is(*change)).count();
+    let (rose, fell) = (of(|change| change > 0.0), of(|change| change < 0.0));
+    let moves = match own.len() - rose - fell {
+        0 => format!("{rose} rose and {fell} fell"),
+        same => format!("{rose} rose, {fell} fell and {same} stayed the same"),
+    };
+    let numbers = fmt::counted(own.len(), "number");
+    let said = format!("of the {numbers} here that have a change, {moves}");
+    Some(Ok(fmt::said(&said)))
 }
 
 /// The answer of a row in one sentence: a name, which leads to its page where this serve has one, and what it has.
@@ -326,33 +334,38 @@ async fn most_relays(visit: &Visit) -> Result<Html, ReadError> {
     };
     let countries = q.relay_counts(&clearnet, RelaysBy::Country, budget).await?;
     // an installation that collects none has the known ones
-    let of = |field: &str, first: &RelayCount, all: u64, scope: RelayScope, end: &str| {
-        let value = first.value.as_deref().unwrap_or_default();
+    let of = |field: &str, counts: &[&RelayCount], scope: RelayScope, end: &str| {
+        let value = counts.first()?.value.as_deref()?;
         let scope = scope_said(scope);
         let list = format!("?{field}={value}&scope={scope}");
-        let words = format!(
-            "has the most: {} of {} {scope} {}{end}",
-            fmt::count(first.relays),
-            fmt::count(all),
-            fmt::things(all, "relay")
-        );
-        leads(
-            Html::text(value),
-            visit.context().to("/relays", &list),
-            &words,
-        )
+        let words = format!("{}{end}", most(counts, scope)?);
+        let href = visit.context().to("/relays", &list);
+        Some(leads(Html::text(value), href, &words))
     };
     let placed = placed(&countries.items);
-    if let Some(first) = placed.first() {
-        let all = placed.iter().map(|country| country.relays).sum();
-        return Ok(of("country", first, all, countries.scope, " with a place"));
+    if let Some(said) = of("country", &placed, countries.scope, " with a place") {
+        return Ok(said);
     }
     let every = RelayFilter::default();
     let networks = q.relay_counts(&every, RelaysBy::Network, budget).await?;
-    let first = networks.items.iter().max_by_key(|network| network.relays);
-    Ok(match first.filter(|first| first.relays > 0) {
-        Some(first) => of("network", first, networks.total, networks.scope, ""),
-        None => Html::text(&format!("no {} relay yet", scope_said(networks.scope))),
+    let counts: Vec<&RelayCount> = networks.items.iter().collect();
+    let said = of("network", &counts, networks.scope, "");
+    Ok(said.unwrap_or_else(|| Html::text(&format!("no {} relay yet", scope_said(networks.scope)))))
+}
+
+/// What stands after the name of the first of `counts`, which have the most relays first: with two that have as many, no
+/// one of them has the most.
+fn most(counts: &[&RelayCount], scope: &str) -> Option<String> {
+    let first = counts.first()?.relays;
+    let all: u64 = counts.iter().map(|count| count.relays).sum();
+    let equal = counts.iter().filter(|count| count.relays == first).count();
+    let relays = format!("{} {scope} {}", fmt::count(all), fmt::things(all, "relay"));
+    Some(match equal.saturating_sub(1) {
+        0 => format!("has the most: {} of {relays}", fmt::count(first)),
+        more => format!(
+            "and {more} more have the most: {} each of {relays}",
+            fmt::count(first)
+        ),
     })
 }
 
@@ -788,6 +801,32 @@ fn page(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: one place of many with as many relays is not said to have the most. Source of truth: the counts written here.
+    #[test]
+    fn equal_places_share_the_most() {
+        let of = |relays: &[u64]| {
+            let count = |relays| RelayCount {
+                value: Some("DE".to_owned()),
+                relays,
+                addresses: None,
+                addresses_cdn: None,
+            };
+            let counts: Vec<RelayCount> = relays.iter().copied().map(count).collect();
+            most(&Vec::from_iter(&counts), "known")
+        };
+        for (counts, said) in [
+            (&[3, 2][..], "has the most: 3 of 5 known relays"),
+            (&[1], "has the most: 1 of 1 known relay"),
+            (
+                &[2, 2, 2, 1],
+                "and 2 more have the most: 2 each of 7 known relays",
+            ),
+        ] {
+            assert_eq!(of(counts).as_deref(), Some(said));
+        }
+        assert_eq!(of(&[]), None);
+    }
 
     // Property: each theme has a group on the page, in the order of the specification, so no way to it leads nowhere.
     // Source of truth: the table of docs/spec/web.md#stats-index.

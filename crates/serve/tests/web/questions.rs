@@ -794,6 +794,38 @@ async fn the_catalogue_is_the_list() {
     }
 }
 
+/// The answer in the row of `/stats` that asks `asks`.
+pub(crate) fn answer_of(stats: &[Tag], asks: &str) -> String {
+    let mut rows = rows(stats, "questions").into_iter();
+    let row = rows.find(|row| row[0] == asks);
+    row.unwrap_or_else(|| panic!("{asks}"))[1].clone()
+}
+
+// Property: where each number was read from other relays than the one before, the row of the changes says that, and not that
+// a month is still to come. Source of truth: `/v1/stats` over the same socket, and the coverage written here.
+#[tokio::test]
+async fn numbers_of_other_relays_give_no_change() {
+    let db = a_year().await;
+    let low = "ALTER TABLE headline_log UPDATE low_coverage = 1 WHERE start = '2026-11-01' SETTINGS mutations_sync = 1";
+    ch(&db, low).await;
+    let addr = open(&db).await;
+    let index = page(addr, "/stats").await;
+    let doc = document(addr, &index, 0).await;
+    let items = doc["items"].as_array().unwrap().iter();
+    let changes = items
+        .map(|item| &item["now"])
+        .filter(|now| now["change"].is_number());
+    let changes: Vec<&Value> = changes.collect();
+    assert!(
+        changes.len() == 4 && changes.iter().all(|now| now["coverage_changed"] == true),
+        "{doc}"
+    );
+    assert_eq!(
+        answer_of(&index, "How did the headline numbers change?"),
+        "no change to give: the last two months were read from other relays"
+    );
+}
+
 // Property (`web::stats_index_states`): a question that this installation cannot answer says why in its row, with no number
 // in its place: each one that needs the events where only the census runs, and the deletion requests where the events are
 // stored without their tags, and what only the census measures where it does not run. Source of truth:

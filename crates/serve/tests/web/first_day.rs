@@ -255,6 +255,11 @@ async fn kinds_so_far(addr: SocketAddr) {
         let own: String = named[from..].chars().take(80).collect();
         assert!(own.contains(events), "{kind} {events}: {own}");
     }
+    // the catalogue of the questions has the first of them
+    let stats = tags(get(addr, "/stats").await.text());
+    let answer = crate::questions::answer_of(&stats, "Which kinds are in use?");
+    let first = format!("{} has the most so far: {} event", seen[0][0], seen[0][4]);
+    assert!(answer.starts_with(&first), "{answer}: {first}");
     let notes = tags(get(addr, "/kinds?family=note").await.text());
     let notes = crate::questions::rows(&notes, "list");
     assert!(notes.iter().all(|row| row[2] == "note"), "{notes:?}");
