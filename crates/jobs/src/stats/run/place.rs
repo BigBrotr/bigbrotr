@@ -10,8 +10,8 @@
 //! comes before the mark.
 //!
 //! A person can remove an author while a step has the rows of that author in `<table>_next`. So a step whose rows count
-//! the insert days up to `day` takes such an author out before it puts them in place, and again after it: a removal can
-//! begin between the two (docs/spec/data.md#stays-removed).
+//! the insert days up to `day` takes such an author out in `settle`, before the merge that syncs, and again after the rows
+//! are in place: a removal can begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor::Day;
@@ -38,6 +38,8 @@ pub struct Next {
 #[must_use = "the rows of a step are in the table only once `<table>_next` is put in place"]
 pub struct Settled {
     table: &'static str,
+    /// The last insert day that they count.
+    day: Day,
 }
 
 /// The table that gets the rows of each slice of a fill (docs/spec/statistics.md#slice-cut).
@@ -85,13 +87,15 @@ pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
     Ok(Next { table })
 }
 
-/// Puts the rows of `next`, which are all there, on the disk: one merge of each partition, also of one with one part.
-pub async fn settle(store: &Store, next: Next) -> Result<Settled, Error> {
+/// Puts the rows of `next`, which are all there and count the insert days up to `day`, on the disk: one merge of each
+/// partition, also of one with one part. No statement writes into `<table>_next` after it.
+pub async fn settle(store: &Store, next: Next, day: Day) -> Result<Settled, Error> {
     let Next { table } = next;
+    author::take_out(store, table, &format!("{table}_next"), day).await?;
     // An engine that can merge nothing says so, and the rows do not go in place.
     let merge = format!("OPTIMIZE TABLE {table}_next FINAL SETTINGS optimize_throw_if_noop = 1");
     run(store, &merge, table, "settle").await?;
-    Ok(Settled { table })
+    Ok(Settled { table, day })
 }
 
 /// Gives the next statement of a fill of `target` a `<table>_slice` with no row. The one of a statement of this session
@@ -122,9 +126,8 @@ pub(super) async fn add_slice(
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
 /// nothing.
-pub async fn attach(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
-    let table = next.table;
-    author::take_out(store, table, &format!("{table}_next"), day).await?;
+pub async fn attach(store: &Store, next: Settled) -> Result<(), Error> {
+    let Settled { table, day } = next;
     let attach = format!("ALTER TABLE {table} ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "attach").await?;
     Ok(author::take_out(store, table, table, day).await?)
@@ -134,14 +137,8 @@ pub async fn attach(store: &Store, next: Settled, day: Day) -> Result<(), Error>
 /// the table. `partition` is the id of the month, the value of the column `month`: `YYYYMM`, or `YYYYMMDD` for a `Date`.
 /// With no such row the month of the table is dropped: the engine refuses to replace a partition from an empty one
 /// (docs/spec/statistics.md#month-replace).
-pub async fn replace_partition(
-    store: &Store,
-    next: Settled,
-    partition: u32,
-    day: Day,
-) -> Result<(), Error> {
-    let table = next.table;
-    author::take_out(store, table, &format!("{table}_next"), day).await?;
+pub async fn replace_partition(store: &Store, next: Settled, partition: u32) -> Result<(), Error> {
+    let Settled { table, day } = next;
     let kind = format!("{table}.month");
     let sql = format!("SELECT 1 FROM {table}_next WHERE _partition_id = {{id:String}} LIMIT 1");
     let new = open(store, &sql, &[("id", partition.to_string().into())], &kind)?
@@ -161,9 +158,8 @@ pub async fn replace_partition(
 /// The step of a whole table: a new copy of the table takes the parts of `<table>_next` and becomes the table, and the old
 /// one is dropped. Not `<table>_next` itself: its inserts are not synced, and beside the part that `settle` left it has
 /// those that the merge replaced, which a power loss can break and a start would take for lost rows.
-pub async fn exchange(store: &Store, next: Settled, day: Day) -> Result<(), Error> {
-    let table = next.table;
-    author::take_out(store, table, &format!("{table}_next"), day).await?;
+pub async fn exchange(store: &Store, next: Settled) -> Result<(), Error> {
+    let Settled { table, day } = next;
     empty_copy(store, table, table, "whole", "").await?;
     let attach = format!("ALTER TABLE {table}_whole ATTACH PARTITION ALL FROM {table}_next");
     run(store, &attach, table, "whole").await?;

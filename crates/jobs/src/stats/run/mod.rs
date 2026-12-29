@@ -18,6 +18,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk, Turn, Turns};
+use bigbrotr_store::ops::doctor::Day;
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -116,10 +117,11 @@ pub(crate) async fn settled(
     job: Job<'_>,
     session: &Session,
     next: place::Next,
+    day: Day,
 ) -> Result<place::Settled, Error> {
     let _turn = may_start(job).await?;
     session.prove().await?;
-    place::settle(job.store, next).await
+    place::settle(job.store, next, day).await
 }
 
 /// Sends `query`, a block that fills a table (`statement`), and says how long the engine worked on it.

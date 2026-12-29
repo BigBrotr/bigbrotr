@@ -635,8 +635,10 @@ async fn a_removal_beside_a_month() {
 
 // Property (race): a removal that begins and ends between the look of a job for the removed authors and the statement
 // that puts its rows in place leaves no row either, for each way in which a table gets its rows. The delete of an author
-// who was removed before the look waits here for the test, and with it the job. Source of truth: the rows of the two
-// authors in the table that the job puts in place.
+// who was removed before the look waits here for the test, and with it the job. The last statement that writes the rows of
+// a step before they go in place is the merge that syncs them, also when a removed author went out of them, whose number
+// that others gave is written again in `author_counts`. Source of truth: the rows of the two authors in the table that the
+// job puts in place, and the statements in the log of the engine.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_removal_between_the_look_and_the_place() {
     let rig = rig().await;
@@ -652,6 +654,7 @@ async fn a_removal_between_the_look_and_the_place() {
         ("author_kind", "pubkey"),
         ("author_day", "pk8"),
         ("selective_absence_author", "author"),
+        ("author_counts", "pubkey"),
     ];
     let mut nexts = Vec::new();
     for (table, column) in of {
@@ -660,33 +663,46 @@ async fn a_removal_between_the_look_and_the_place() {
             "INSERT INTO {table}_next SELECT * FROM {table} WHERE startsWith({column}, unhex('{GONE:02x}'))"
         ))
         .await;
-        nexts.push(place::settle(store, next).await.unwrap());
+        nexts.push(next);
         rig.ch(&format!("SYSTEM STOP MERGES {table}_next")).await;
     }
     remove(&rig, 1).await.unwrap();
-    let [kind, day, absence] = <[_; 3]>::try_from(nexts).unwrap();
-    let day_of = D + 1;
+    let [kind, day, absence, counts] = <[_; 4]>::try_from(nexts).unwrap();
+    let settled = |next| place::settle(store, next, D + 1);
     let jobs = async {
         tokio::join!(
-            place::attach(store, kind, day_of),
-            place::exchange(store, day, day_of),
-            place::replace_partition(store, absence, MONTH, day_of)
+            async { place::attach(store, settled(kind).await?).await },
+            async { place::exchange(store, settled(day).await?).await },
+            async { place::replace_partition(store, settled(absence).await?, MONTH).await },
+            async { place::exchange(store, settled(counts).await?).await }
         )
     };
     let removal = async {
         let waits = "SELECT count() FROM system.mutations WHERE database = currentDatabase() \
                      AND endsWith(table, '_next') AND NOT is_done";
-        while rig.read(waits).await != ["3"] {}
+        while rig.read(waits).await != ["4"] {}
         remove(&rig, 2).await.unwrap();
         for (table, _) in of {
             rig.ch(&format!("SYSTEM START MERGES {table}_next")).await;
         }
     };
-    let ((kind, day, absence), ()) = tokio::join!(jobs, removal);
-    kind.unwrap();
-    day.unwrap();
-    absence.unwrap();
+    let ((kind, day, absence, counts), ()) = tokio::join!(jobs, removal);
+    for placed in [kind, day, absence, counts] {
+        placed.unwrap();
+    }
     assert_eq!(left(&rig).await, Vec::<String>::new());
+    let writes: Vec<(String, String)> = (rig.db)
+        .query_log(
+            "SELECT extract(query, '([a-z_0-9]+)_next') AS of, argMax(toString(query_kind), event_time_microseconds) \
+             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND match(query, '^(INSERT INTO|DELETE FROM|OPTIMIZE TABLE) [a-z_0-9]+_next') \
+               AND of IN ('author_kind', 'author_day', 'selective_absence_author', 'author_counts') \
+             GROUP BY of ORDER BY of",
+            4,
+        )
+        .await;
+    assert_eq!(writes.len(), 4, "{writes:?}");
+    assert!(writes.iter().all(|w| w.1 == "Optimize"), "{writes:?}");
 }
 
 // Property: two removals at the same time end both: the one that finds the other at work is refused and changes nothing,
