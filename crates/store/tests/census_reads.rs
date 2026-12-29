@@ -1027,10 +1027,10 @@ impl Lcg {
     }
 }
 
-// Property: a row that is there twice counts once in every read that counts rows, gives them one by one, or takes the
-// newest few: the evidence and the rounds, the canary counts, the open time, the write probe, and the `limited` rounds that
-// the pages judge again. Each read has something to count here. Source of truth: docs/spec/data.md#equal-rows; the
-// same reads before the second copy, and hand counts of three of them.
+// Property: a row that is there twice counts once in every read that counts rows, replays them, or takes the newest few:
+// the evidence and the rounds, the canary counts, the open time, the write probe, the checks of a publication (kind
+// 30166), and the `limited` rounds that the pages judge again. Each read has something to count here. Source of truth:
+// docs/spec/data.md#equal-rows; the same reads before the second copy, and hand counts of three of them.
 #[tokio::test]
 async fn a_row_that_is_there_twice_counts_once() {
     let db = TempDb::new().await;
@@ -1084,7 +1084,10 @@ async fn a_row_that_is_there_twice_counts_once() {
         let open = census.open_p50_since(&[of], from).await.unwrap();
         let probe = census.probe_rows(from).await.unwrap();
         assert_eq!((evidence.len(), rounds.len(), probe.len()), (96, 24, 16));
-        format!("{evidence:?} {rounds:?} {open:?} {probe:?}")
+        let of = [(RelayId(2), 1002)];
+        let published = census.published_facts(&of, from, &[]).await.unwrap().checks;
+        assert!(published.len() >= 48);
+        format!("{evidence:?} {rounds:?} {open:?} {probe:?} {published:?}")
     };
     let once = read().await;
     // One round more often than the others, so that a median that counts it twice moves.
