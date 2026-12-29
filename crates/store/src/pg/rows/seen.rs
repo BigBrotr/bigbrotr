@@ -127,16 +127,22 @@ pub struct Acknowledged {
     pub open: Vec<u64>,
     /// An import wrote in the last hour of the day (start value). Collect asks the record for each id that it does not know,
     /// and one that this import had not yet written then has come again after midnight, as a new one.
-    pub is_import_near: bool,
+    is_import_near: bool,
     /// The row of each lane: its newest insert day, and the new events of that day and of the day before it.
     lanes: Vec<(i32, i64, i64)>,
 }
 
 impl Acknowledged {
-    /// The new events of collect of the insert days after `day`; `None` when a lane has come further than its row tells, and
-    /// before the first epoch of any: then nobody has counted.
+    /// The new events of the insert days after `day`, as collect has counted them; `None` when a lane has come further than
+    /// its row tells, when an import wrote near the end of the day, and when nobody has counted them. A record that only
+    /// imports have written has none while no epoch of any writer is after the day.
     pub fn new_after(&self, day: u16) -> Option<u64> {
         if self.lanes.is_empty() {
+            // the number of an epoch is the millisecond of its seal
+            let end = (u64::from(day) + 1) * 86_400_000;
+            return (1..end).contains(&self.last).then_some(0);
+        }
+        if self.is_import_near {
             return None;
         }
         let after = |of: i32| of > i32::from(day);

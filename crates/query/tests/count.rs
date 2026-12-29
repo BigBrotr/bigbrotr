@@ -632,6 +632,53 @@ async fn days_that_are_not_of_now() {
     assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
+// Property: of a record that only imports have written the number of `kind_day` is the one of now while no writer has an
+// epoch after its last insert day, also with an import in the last hour of that day. An epoch after it that nobody has
+// counted ends that, of an import or of collect, whatever the arrivals say; and so does a record with no epoch at all.
+// Source of truth: docs/spec/api.md#counts, and the rows written here.
+#[tokio::test]
+async fn a_record_of_imports_alone() {
+    let db = database().await;
+    let at = format!("{NOV} + number * 97");
+    bodies(&db, "a", 3_000, ["1", "SHA256('a')", &at, "[]"]).await;
+    let days = "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+                SELECT toDate(toUInt16(intDiv(created_at, 86400))) AS day, kind, ins, uniqExact(id), 0, 0 \
+                FROM events GROUP BY day, kind, ins";
+    run(&db, days).await;
+    rebuild(&db, &ALL).await;
+    done(&db, "kind_day", INS, "ok").await;
+    arrive(&db, &format!("{} + created_at % 5", epoch(INS)), "1").await;
+    let imported = "UPDATE batch SET writer = 'import:1'";
+    db.postgres().batch_execute(imported).await.unwrap();
+    let q = query(&db).await;
+    let f = filter(r#"{"kinds": [1]}"#);
+    let is_of_now = async |why: &str, of_now: bool| {
+        let days = q.count_days(&f, ANSWER).await.unwrap();
+        assert_eq!(days, of_now.then_some(3_000), "{why}");
+        let doc = q.count(&f, None, budget(1_000)).await.unwrap();
+        let last = (!of_now).then(|| "2026-11-28".to_owned());
+        assert_eq!((doc.count, doc.complete_to), (Some(3_000), last), "{why}");
+        assert_eq!(doc.cut.is_none(), of_now, "{why}");
+    };
+    is_of_now("nothing arrived since", true).await;
+    let near = epoch(INS + 1) - 1_000;
+    common::acknowledge_of(&db, "import:1", &[near]).await;
+    is_of_now("no collect stored an event of it again", true).await;
+
+    // its arrivals can be gone from their window, so none of them proves nothing
+    let later = epoch(INS + 1) + 70;
+    common::acknowledge_of(&db, "import:2", &[later]).await;
+    is_of_now("an import came after the day", false).await;
+    let none = format!("DELETE FROM batch WHERE epoch = {later}");
+    db.postgres().batch_execute(&none).await.unwrap();
+    is_of_now("no import after it", true).await;
+    common::acknowledge(&db, &[later]).await;
+    is_of_now("an epoch of collect that nobody has counted", false).await;
+    let none = "DELETE FROM batch";
+    db.postgres().batch_execute(none).await.unwrap();
+    is_of_now("no writer has said anything", false).await;
+}
+
 mod problem {
     use std::time::Duration;
 

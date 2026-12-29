@@ -445,8 +445,7 @@ impl Reads<'_> {
     ) -> Result<Option<Vec<(u64, u64)>>, ReadError> {
         let look = self.q.look(Locator::ByArrival).await?;
         let seen = self.q.acknowledged(day).await?;
-        let new = seen.new_after(day).filter(|_| !seen.is_import_near);
-        let Some(new) = new.filter(|new| *new <= HELD) else {
+        let Some(new) = seen.new_after(day).filter(|new| *new <= HELD) else {
             return Ok(None);
         };
         // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
