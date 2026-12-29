@@ -118,10 +118,16 @@ mod chain {
 
         /// The open epoch of `lane` is due, and an attempt of its `step` has failed.
         async fn fails(&self, lane: Lane, step: &str) {
-            let before = self.attempts(lane, step);
+            self.ends(lane, &[step]).await;
+        }
+
+        /// The open epoch of `lane` is due, and an attempt of each of its `steps` has ended, failed ones too.
+        async fn ends(&self, lane: Lane, steps: &[&str]) {
+            let attempts = || steps.iter().map(|step| self.attempts(lane, step));
+            let before: Vec<u64> = attempts().collect();
             self.due(lane).await;
-            while self.attempts(lane, step) == before {
-                assert!(!self.run.is_finished(), "the chains ended before {step}");
+            while attempts().zip(&before).any(|(now, before)| now == *before) {
+                assert!(!self.run.is_finished(), "the chains ended before {steps:?}");
                 tokio::task::yield_now().await;
             }
         }
@@ -822,9 +828,8 @@ mod chain {
                 let again = copy_at(e, relay, Level::Full);
                 both.send(Item::Copy(again, Seen::Unsure, permit));
             }
-            both.fails(Lane::Live, "by_arrival").await;
-            let full = "SELECT uniqExact(id) FROM events WHERE level = 'full'";
-            while landed && ch_count(&db, full).await < 3 {}
+            // Both inserts have their answer: a kill ends none that is under way, and it lands once the right is back.
+            both.ends(Lane::Live, &["by_arrival", "events"]).await;
             both.kill().await;
             allow(&db, "by_arrival").await;
             allow(&db, "events").await;
