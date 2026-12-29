@@ -183,8 +183,9 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v5
 
+  # Every red build but a try with test_tag: that of a tag or a release is a workflow_dispatch too (the job "tag").
   report:
-    if: failure() && github.event_name != 'workflow_dispatch'
+    if: failure() && !inputs.test_tag
     needs: [build, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 1
