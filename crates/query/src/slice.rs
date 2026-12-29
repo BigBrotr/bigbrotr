@@ -175,13 +175,12 @@ impl Slicer {
     }
 
     /// A longer slice from the top of `s`: down to the start of the month where `s` starts, whose parts are open. From there
-    /// the next length, only with `opens_months`. `None` when there is none.
+    /// down to that of the month where the next length starts, only with `opens_months`. `None` when there is none.
     pub(crate) fn longer(&self, s: &Slice, opens_months: bool) -> Option<Slice> {
-        let month = self.slice_from(s.to, start_of_partition(s.from));
-        let longer = match month.from < s.from {
-            true => month,
-            false if opens_months => self.slice(s.to, s.len.saturating_mul(self.growth)),
-            false => return None,
+        let down_to = |from: u64| self.slice_from(s.to, start_of_partition(from));
+        let longer = match down_to(s.from) {
+            month if month.from < s.from || !opens_months => month,
+            _ => down_to(self.slice(s.to, s.len.saturating_mul(self.growth)).from),
         };
         (longer.from < s.from).then_some(longer)
     }
@@ -451,24 +450,21 @@ mod tests {
     }
 
     // Property: a slice gets longer from the same top: first to the start of the month where it starts, which opens no month,
-    // then, only where that is asked, to 16 times its length and at last to the second 0; never below `since`. Source of
+    // then, only where that is asked, to that of the month 16 times as far, at last the second 0; never below `since`. Source of
     // truth: docs/spec/api.md#read-paths ("The rest of the range of a sorted read"), the dates and lengths by hand.
     #[test]
     fn a_slice_gets_longer() {
         let s = Slicer::of_cut(None, NOW, 100);
-        // 2027-01-15 08:00, and 2027-01-01
-        let (hour, jan) = (s.next(Some(NOW)), 1_798_761_600);
+        // 2027-01-15 08:00, 2027-01-01, and 2026-05-01, for 229 days back are 2026-05-31
+        let (hour, jan, may) = (s.next(Some(NOW)), 1_798_761_600, 1_777_593_600);
         let month = s.longer(&hour, false).unwrap();
         assert_eq!((month.from, month.to), (jan, Some(NOW)));
         assert_eq!(s.longer(&month, false), None);
         let longer = s.longer(&month, true).unwrap();
-        assert_eq!((longer.len, longer.to), (month.len * 16, Some(NOW)));
-        let mut last = longer;
-        while let Some(longer) = s.longer(&last, true) {
-            assert!(longer.from < last.from);
-            last = longer;
-        }
-        assert_eq!(last.from, 0);
+        assert_eq!((longer.from, longer.to), (may, Some(NOW)));
+        // 16 times 259 days are before 2020, which is one partition
+        let all = s.longer(&longer, true).unwrap();
+        assert_eq!((all.from, s.longer(&all, true)), (0, None));
         let s = Slicer::of_cut(Some(jan + 5), NOW, 100);
         let all = s.longer(&hour, true).unwrap();
         assert_eq!((all.from, s.longer(&all, true)), (jan + 5, None));
