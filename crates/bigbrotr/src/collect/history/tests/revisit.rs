@@ -105,6 +105,22 @@ async fn each_has(role: &mut Role, db: &TempDb, relays: &[(RelayId, RelayUrl)], 
     .await;
 }
 
+/// Steps a plan that takes no step of its own until `probe` holds, each time after an epoch: a slow machine gives the
+/// relays no more to do.
+async fn step_until<F, Fut>(role: &mut Role, what: &str, probe: F)
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..80 {
+        if probe().await {
+            return;
+        }
+        role.step_and_epoch().await;
+    }
+    panic!("not reached in 80 steps: {what}");
+}
+
 /// The counts of the relays whose daily walk was cut, as the runner logged them.
 fn cut_walks(role: &Role) -> Vec<u64> {
     let tapped = role.tapped.lock().unwrap();
@@ -419,8 +435,9 @@ async fn the_rest_is_asked_next() {
 // The other one refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of
 // collect, and the next window that it is asked ends at least a day later. The end of an asked window is the clock of
 // the plan at the start of its revisit; its row starts later, by the time of the `COUNT`. Race: the first older page of
-// the second relay comes 2 s late, so the other relay is asked twice before it. Hostile: both answer the `COUNT` of the
-// window that they then fail. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// the second relay comes 2 s late, so the other relay goes on before it. Hostile: both answer the `COUNT` of the window
+// that they then fail. Both refuse a range longer than a month, and the plan steps by hand: so history takes 85 sessions
+// and is not at its end when collect stops, however slow the machine is. Source of truth: `sessions FINAL`, read with SQL of these tests;
 // docs/spec/collect.md#recent-walk and #history-asks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_goes_on_beside_a_failed_revisit() {
@@ -440,11 +457,17 @@ async fn history_goes_on_beside_a_failed_revisit() {
         // The relay that refuses gives the next older page late: the page has no event.
         let late = AtomicBool::new(false);
         let port = front(net.addr(i), move |text| {
-            let since = text.split(r#""since":"#).nth(1);
-            let since = since.and_then(|t| t.split(',').next()?.parse().ok());
-            let recent = since.is_some_and(|t: u64| t >= START_S - HOUR_S);
+            let number = |key| -> Option<u64> {
+                let after = text.split_once(key)?.1;
+                after.split([',', '}']).next()?.parse().ok()
+            };
+            let since = number(r#""since":"#).unwrap_or(0);
+            let recent = since >= START_S - HOUR_S;
+            let long = number(r#""until":"#).is_some_and(|until| until - since > 31 * DAY_S);
             if !text.starts_with(r#"["REQ""#) {
                 Up::Pass(text.to_owned())
+            } else if long {
+                closed(text, "restricted: one month at most")
             } else if recent && i == 0 {
                 Up::Close
             } else if recent {
@@ -466,11 +489,11 @@ async fn history_goes_on_beside_a_failed_revisit() {
         write_class(&db, relay, Class::Paged).await;
         relays.push((relay, url));
     }
-    // 12 steps an hour: history of 85 months lasts longer than the two revisits.
+    // 12 steps an hour.
     const STEP: u64 = 300;
     let wiring = |first_step| Wiring {
         step_s: STEP,
-        every: Duration::from_millis(50),
+        every: Duration::from_secs(DAY_S),
         first_step,
         ..no_live_socket()
     };
@@ -478,9 +501,8 @@ async fn history_goes_on_beside_a_failed_revisit() {
     each_has(&mut role, &db, &relays, 1).await;
     role.skip(DAY_S / STEP + 1);
     let (closes, refuses) = (relays[0].0, relays[1].0);
-    // The clock of the plan goes on whatever the relays do: the months of one relay are no sign of those of the other,
-    // and one epoch can bring the rows of several revisits.
-    role.until(
+    step_until(
+        &mut role,
         "the second revisit that a closed socket ends, and a month after the refused one",
         || async {
             let asked = ended(&db, closes).await;
@@ -523,7 +545,8 @@ async fn history_goes_on_beside_a_failed_revisit() {
     // The second month past this hour comes from a step after it, and a step starts a revisit that is due first.
     let hour_ms = i64::try_from((rows[at[0]].asked.1 + HOUR_S) * 1_000).unwrap();
     let mut role = Role::start_with(&db, &relays, 0, wiring(first_step)).await;
-    role.until(
+    step_until(
+        &mut role,
         "two older months after the restart, past the hour of a revisit that failed",
         || async {
             let rows = ended(&db, refuses).await;
