@@ -536,6 +536,19 @@ async fn relays_of_each_day() {
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
+    let one = "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+               SELECT toDate('2025-10-01'), arrayJoin(['answered', 'known']), 'all', '', 1, 1, 1, 0";
+    ch(&db, one).await;
+    let one = page(
+        addr,
+        "/stats/relay-census?since=2025-10-01&until=2025-10-01",
+    )
+    .await;
+    let says = words(within(&one, "main"));
+    assert!(
+        says.contains("1 was known at the end of that day"),
+        "{says}"
+    );
     let known = has_the_form(
         &db,
         addr,
@@ -603,7 +616,8 @@ async fn relays_of_each_day() {
     let many = has_the_form(&db, addr, "relay_census", target).await;
     let doc = document(addr, &many, 1).await;
     let seen = rows(&many, "values");
-    assert_eq!((seen.len(), items(&doc).len()), (50, 100));
+    // values of 480 bytes: a page has the first of them that fit in the room of its fifty
+    assert_eq!((seen.len(), items(&doc).len()), (47, 100));
     for (row, item) in seen.iter().zip(items(&doc)) {
         assert_eq!(item["day"], "2026-12-09");
         assert_eq!(row[1], count(&item["relays"]));
@@ -800,7 +814,7 @@ async fn events_of_one_group() {
     );
     assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
-    assert_eq!(rows(&many, "groups").len(), 50);
+    assert_eq!(rows(&many, "groups").len(), 49);
     assert!(words(&many).contains("The rows with the most events."));
     // a software is a text also where it looks like the URL of a relay
     let seen = rows(&many, "groups");

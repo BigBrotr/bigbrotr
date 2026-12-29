@@ -149,7 +149,7 @@ async fn compare_overlap_words() {
     );
     assert_ne!(share("a_in_b"), share("b_in_a"));
     assert!(says.contains(&sentence), "{sentence}: {says}");
-    let outside = "wss://r1.example and wss://r8.example: not in the stored set; recipe 13 of the SQL recipes";
+    let outside = "wss://r1.example and wss://r8.example: not in the stored set; the record has the pair: SQL recipe 13.";
     assert!(says.contains(outside), "{says}");
 }
 

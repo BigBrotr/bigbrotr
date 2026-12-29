@@ -393,13 +393,14 @@ async fn hostile_content_is_inert() {
                 // of the operator and the pages of the project, for operators and of the recipes, are no text of a stranger
                 let address = address.strip_prefix("http://serve").unwrap_or(address);
                 let recipes = bigbrotr_net::site::here("sql-recipes");
-                if [
-                    "mailto:ops@example.org",
-                    "https://bigbrotr.com/operators",
-                    &*recipes,
-                ]
-                .contains(&address)
-                {
+                // one recipe is found by its number
+                let is_number = |n: &str| n.parse::<u8>().is_ok();
+                let is_recipe = match address.split_once('#') {
+                    Some((page, n)) => page == recipes && is_number(n),
+                    None => address == recipes,
+                };
+                let own = ["mailto:ops@example.org", "https://bigbrotr.com/operators"];
+                if is_recipe || own.contains(&address) {
                     continue;
                 }
                 assert!(

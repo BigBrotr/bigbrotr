@@ -187,7 +187,7 @@ pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
 
 /// A run at the insert day `day` in which two keys follow `author`, one of them for a week, and one did before; and the
 /// counts of the author.
-async fn ranking(db: &TempDb, author: &str, day: u16) {
+pub(super) async fn ranking(db: &TempDb, author: &str, day: u16) {
     let author: [u8; 32] = hex::decode(author).unwrap().try_into().unwrap();
     let of = |pubkey, score, rank| Ranked {
         pubkey,

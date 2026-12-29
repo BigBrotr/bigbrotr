@@ -262,7 +262,8 @@ def play(blocks, folder, env, receiver, own, document=None):
             if answers.CURL.match(line):
                 file = kept / str(len(examples))
                 examples.append((where, line, file))
-                script.append("ask %s '%s' %s" % (shlex.quote(str(file)), " ".join(answers.statuses(line)), line))
+                ask = "ask %s '%s' %s" % (shlex.quote(str(file)), " ".join(answers.statuses(line)), line)
+                script.append(ask + " || exit" if "&&" in line else ask)
             elif answers.asked(line):
                 return "%s: the answer goes into a pipe, where nothing holds it against openapi.json: %s" % (where, line)
             else:

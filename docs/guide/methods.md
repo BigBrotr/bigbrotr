@@ -204,7 +204,8 @@ paid. The sender is what the receipt says, and an anonymous zap has none.
 <!-- meaning: stats.summary -->
 
 `./bigbrotr stats summary`. After each day the numbers that the installation shows are written into a log that nobody changes later. So
-what you read last month can be read again, beside what the same month says today: the difference is what history brought since.
+what you read last month can be read again, beside what the same month says today. The difference is mostly what history brought
+since; an import, a rebuild of a table, and two addresses that are found to be one relay change a month too.
 
 ## The ranking { #rank }
 

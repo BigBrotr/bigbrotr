@@ -6,8 +6,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CensusFact, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc, RelayCount,
-    RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
+    CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
+    RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
@@ -78,6 +78,10 @@ pub(super) async fn map(
         by: CensusFact::Network,
         ..RelayCensusAsk::default()
     };
+    let census = Census {
+        runs: here.roles.contains(&CollectionRole::Census),
+        has_geo: app.installation.about.geo,
+    };
     let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
     let base = visit.page(TITLE);
     let page = MapPage::new(
@@ -86,10 +90,17 @@ pub(super) async fn map(
         &networks,
         countries.as_ref(),
         per_day,
-        app.installation.about.geo,
+        census,
         tables,
     );
     Ok(Html::of(&page))
+}
+
+/// What the census can say of a place here.
+#[derive(Clone, Copy)]
+struct Census {
+    runs: bool,
+    has_geo: bool,
 }
 
 /// The relays that answered on each of the last ended days.
@@ -212,7 +223,7 @@ impl<'a> MapPage<'a> {
         networks: &'a RelayCountsDoc,
         countries: Result<&'a RelayCountsDoc, &ReadError>,
         per_day: PerDay,
-        has_geo: bool,
+        census: Census,
         tables: Tables,
     ) -> MapPage<'a> {
         let scope = match networks.scope {
@@ -235,7 +246,7 @@ impl<'a> MapPage<'a> {
         let items = countries.map_or(&[][..], |doc| &doc.items);
         let cdn = items.iter().find(|i| i.value.as_deref() == Some(CDN));
         let placed = placed(items);
-        let shown = has_geo && !placed.is_empty();
+        let shown = census.has_geo && !placed.is_empty();
         let chart = shown.then(|| ranked(&placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
         let cdn = countries.is_ok().then_some(cdn);
@@ -267,7 +278,13 @@ impl<'a> MapPage<'a> {
                 ..Title::default()
             }
             .into(),
-            answer: answer(networks, shown.then_some(&placed[..]), cdn, scope),
+            answer: answer(
+                networks,
+                shown.then_some(&placed[..]),
+                cdn,
+                scope,
+                census.runs,
+            ),
             choices: Choices {
                 groups: vec![(
                     "Which relays",
@@ -284,7 +301,7 @@ impl<'a> MapPage<'a> {
             }),
             failed: countries.err().map(|e| failed("By country", e)),
             per_day: per_day.chart.figure,
-            has_geo,
+            has_geo: census.has_geo,
             networks,
         }
     }
@@ -309,6 +326,7 @@ fn answer(
     placed: Option<&[&RelayCount]>,
     cdn: Option<(u64, u64)>,
     scope: &str,
+    is_checked: bool,
 ) -> Html {
     let one = |n: u64, one, many| if n == 1 { one } else { many };
     let on_a_cdn = cdn.map(|(relays, edges)| {
@@ -344,11 +362,14 @@ fn answer(
                     let all = (fmt::number(n), one(n, "address", "addresses").to_owned());
                     std::iter::once(all).chain(on_a_cdn).collect()
                 }
-                None => vec![(
-                    state::unknown("not checked yet"),
-                    "on which addresses they are, and which are behind a CDN: the census checks each relay in turn"
-                        .to_owned(),
-                )],
+                None => {
+                    let (word, turn) = match is_checked {
+                        true => ("not checked yet", ": the census checks each relay in turn"),
+                        false => (MissingWord::NotMeasured.label(), ""),
+                    };
+                    let what = "on which addresses they are, and which are behind a CDN";
+                    vec![(state::unknown(word), format!("{what}{turn}"))]
+                }
             },
         ),
     };
@@ -448,9 +469,11 @@ mod tests {
         let networks = counts("network", &networks);
         let address = Address(Vec::new());
         let (base, tables) = (Page::default(), Tables::Closed);
+        let runs = true;
+        let census = Census { runs, has_geo };
         let per_day = PerDay::default();
         let page = MapPage::new(
-            base, &address, &networks, countries, per_day, has_geo, tables,
+            base, &address, &networks, countries, per_day, census, tables,
         );
         let html = Html::of(&page).to_string();
         words(html.split("<main").nth(1).unwrap())
