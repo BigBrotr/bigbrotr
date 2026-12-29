@@ -1,0 +1,801 @@
+relay,found,answer,prefix,reason,duplicate,login_asked,login_taken,restricted_writes,payment_required,read_back,deletion_ok,after_deletion
+1,first hour,refused,no prefix,list of keys,,,,,,,,
+2,later,taken,,,yes,,,,,yes,yes,gone
+3,first hour,taken,,,no,,,,,yes,yes,gone
+4,first hour,refused,blocked,list of keys,,,,,,,,
+5,first hour,refused,blocked,list of keys,,,,true,false,,,
+6,later,refused,blocked,other,,,,,,,,
+7,first hour,refused,blocked,kind,,,,true,,,,
+8,first hour,refused,blocked,list of keys,,,,,,,,
+9,first hour,refused,restricted,other,,,,true,,,,
+10,later,refused,blocked,other,,,,,,,,
+11,first hour,refused,restricted,payment,,,,,,,,
+12,first hour,taken,,,no,,,,,yes,yes,gone
+13,later,refused,restricted,other,,,,true,false,,,
+14,first hour,taken,,,no,,,false,false,yes,yes,gone
+15,first hour,refused,restricted,list of keys,,,,true,false,,,
+16,later,refused,restricted,list of keys,,yes,yes,,,,,
+17,later,taken,,,no,,,,,no,yes,gone
+18,later,refused,other prefix,other,,,,,,,,
+19,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+20,first hour,refused,blocked,list of keys,,,,,,,,
+21,later,refused,blocked,list of keys,,,,,false,,,
+22,later,refused,auth-required,list of keys,,yes,no,,,,,
+23,first hour,refused,blocked,kind,,,,,,,,
+24,later,refused,blocked,list of keys,,,,true,false,,,
+25,first hour,taken,,,no,,,,,yes,yes,gone
+26,later,refused,restricted,list of keys,,yes,yes,,,,,
+27,first hour,taken,,,no,,,false,false,yes,yes,gone
+28,later,refused,no text,not said,,,,,false,,,
+29,first hour,refused,blocked,kind,,,,true,false,,,
+30,later,refused,restricted,list of keys,,yes,yes,,,,,
+31,later,refused,auth-required,list of keys,,yes,yes,,,,,
+32,later,refused,error,other,,,,,,,,
+33,first hour,refused,blocked,other,,,,,,,,
+34,later,refused,restricted,owner,,yes,yes,true,false,,,
+35,later,refused,pow,proof of work,,,,,,,,
+36,later,refused,blocked,list of keys,,,,true,false,,,
+37,later,refused,blocked,list of keys,,,,true,false,,,
+38,first hour,taken,,,no,,,,,yes,yes,gone
+39,first hour,taken,,,no,,,,,yes,yes,gone
+40,later,refused,blocked,list of keys,,,,,,,,
+41,later,refused,restricted,list of keys,,yes,yes,,,,,
+42,later,refused,no prefix,kind,,,,,,,,
+43,first hour,refused,restricted,other,,,,true,,,,
+44,later,refused,restricted,list of keys,,,,true,false,,,
+45,first hour,taken,,,no,,,false,false,yes,yes,gone
+46,first hour,taken,,,no,,,false,false,yes,yes,gone
+47,first hour,refused,blocked,web of trust,,,,,,,,
+48,first hour,taken,,,no,,,,,yes,yes,gone
+49,first hour,refused,blocked,kind,,,,true,false,,,
+50,first hour,refused,blocked,kind,,,,,,,,
+51,later,refused,blocked,other,,,,,,,,
+52,first hour,taken,,,no,,,false,,yes,yes,gone
+53,later,refused,no text,not said,,,,,,,,
+54,later,refused,blocked,list of keys,,,,false,false,,,
+55,later,refused,restricted,list of keys,,,,true,,,,
+56,later,refused,blocked,list of keys,,,,true,false,,,
+57,later,refused,blocked,web of trust,,,,,,,,
+58,first hour,refused,no prefix,list of keys,,,,,,,,
+59,later,taken,,,no,,,,,yes,yes,gone
+60,first hour,refused,blocked,kind,,,,false,false,,,
+61,first hour,taken,,,no,,,,,yes,yes,gone
+62,later,refused,restricted,list of keys,,yes,yes,,,,,
+63,first hour,refused,restricted,other,,,,true,,,,
+64,later,taken,,,no,,,false,false,yes,yes,gone
+65,first hour,refused,blocked,list of keys,,,,,,,,
+66,later,refused,blocked,other,,,,,,,,
+67,first hour,refused,no prefix,other,,,,,,,,
+68,first hour,taken,,,yes,,,false,false,no,yes,gone
+69,first hour,refused,restricted,list of keys,,yes,yes,true,false,,,
+70,later,refused,blocked,list of keys,,,,true,false,,,
+71,later,refused,blocked,list of keys,,,,true,false,,,
+72,first hour,refused,blocked,list of keys,,,,,false,,,
+73,later,refused,blocked,list of keys,,,,true,false,,,
+74,first hour,no answer,,,,,,,,,,
+75,first hour,taken,,,no,,,,,yes,yes,gone
+76,first hour,refused,blocked,kind,,,,,,,,
+77,later,refused,restricted,list of keys,,,,true,false,,,
+78,first hour,refused,blocked,list of keys,,,,,,,,
+79,later,refused,blocked,list of keys,,,,,,,,
+80,later,refused,blocked,kind,,,,,,,,
+81,later,refused,restricted,list of keys,,yes,yes,,,,,
+82,first hour,refused,blocked,kind,,,,true,false,,,
+83,later,refused,blocked,list of keys,,,,true,false,,,
+84,later,refused,restricted,list of keys,,yes,yes,,,,,
+85,later,refused,no prefix,kind,,,,,,,,
+86,later,refused,error,kind,,yes,yes,,,,,
+87,first hour,refused,restricted,list of keys,,,,true,,,,
+88,later,refused,blocked,kind,,,,,,,,
+89,first hour,taken,,,no,,,,,yes,yes,gone
+90,later,refused,blocked,kind,,,,,,,,
+91,later,refused,blocked,owner,,,,,,,,
+92,later,refused,restricted,list of keys,,,,true,false,,,
+93,first hour,taken,,,no,,,,,yes,yes,gone
+94,first hour,taken,,,no,,,,,yes,yes,gone
+95,first hour,refused,blocked,other,,,,,,,,
+96,later,refused,blocked,list of keys,,,,true,false,,,
+97,later,refused,blocked,kind,,,,true,false,,,
+98,later,taken,,,no,,,false,false,yes,yes,gone
+99,first hour,taken,,,no,,,false,false,yes,no,
+100,first hour,taken,,,no,,,,,yes,yes,gone
+101,first hour,taken,,,no,,,,,yes,yes,gone
+102,first hour,refused,no prefix,other,,,,,,,,
+103,first hour,refused,blocked,owner,,,,,,,,
+104,later,refused,blocked,owner,,,,,,,,
+105,first hour,refused,restricted,list of keys,,yes,yes,true,false,,,
+106,first hour,refused,blocked,web of trust,,,,false,false,,,
+107,first hour,taken,,,no,,,,false,yes,yes,gone
+108,first hour,refused,restricted,list of keys,,,,,false,,,
+109,later,refused,auth-required,list of keys,,yes,yes,,,,,
+110,later,refused,no prefix,payment,,,,,,,,
+111,later,refused,error,other,,,,,,,,
+112,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+113,later,taken,,,no,,,,,yes,yes,gone
+114,first hour,refused,pow,proof of work,,,,,,,,
+115,later,taken,,,no,,,true,false,yes,yes,gone
+116,later,refused,blocked,proof of work,,,,false,false,,,
+117,later,refused,restricted,list of keys,,yes,yes,,,,,
+118,first hour,refused,blocked,kind,,,,,,,,
+119,later,taken,,,no,,,false,false,yes,yes,gone
+120,first hour,taken,,,no,,,,,yes,yes,gone
+121,first hour,taken,,,no,,,false,false,yes,yes,gone
+122,later,refused,blocked,list of keys,,,,true,false,,,
+123,first hour,refused,blocked,kind,,,,,,,,
+124,later,refused,blocked,kind,,,,false,false,,,
+125,later,refused,restricted,kind,,,,true,false,,,
+126,first hour,refused,no text,not said,,,,,true,,,
+127,first hour,taken,,,no,,,false,false,yes,yes,gone
+128,later,refused,blocked,web of trust,,,,true,false,,,
+129,later,refused,blocked,kind,,,,true,,,,
+130,first hour,refused,restricted,list of keys,,,,true,false,,,
+131,later,refused,blocked,kind,,,,,,,,
+132,first hour,taken,,,no,,,false,false,yes,yes,gone
+133,first hour,refused,restricted,web of trust,,,,true,false,,,
+134,first hour,refused,blocked,other,,,,,,,,
+135,later,taken,,,no,,,,,yes,yes,still served
+136,first hour,taken,,,no,,,,,yes,yes,gone
+137,first hour,refused,auth-required,other,,yes,no,false,false,,,
+138,first hour,taken,,,no,,,,,yes,yes,gone
+139,later,taken,,,no,,,false,false,yes,yes,gone
+140,later,taken,,,no,,,false,false,no,yes,
+141,later,refused,no prefix,list of keys,,,,true,false,,,
+142,first hour,taken,,,no,,,false,false,yes,yes,gone
+143,later,taken,,,no,,,,,yes,yes,gone
+144,later,refused,blocked,list of keys,,,,,false,,,
+145,later,refused,blocked,kind,,,,,,,,
+146,first hour,refused,no text,not said,,,,,,,,
+147,first hour,taken,,,no,,,false,false,yes,yes,gone
+148,later,refused,blocked,list of keys,,,,true,false,,,
+149,later,taken,,,no,,,false,false,yes,yes,gone
+150,first hour,taken,,,no,,,,,yes,yes,gone
+151,later,taken,,,yes,,,,,yes,yes,gone
+152,later,taken,,,no,,,,,yes,yes,gone
+153,first hour,taken,,,no,,,false,false,yes,yes,gone
+154,first hour,taken,,,no,,,,,yes,yes,gone
+155,first hour,refused,no text,not said,,,,,false,,,
+156,first hour,refused,blocked,kind,,,,,,,,
+157,later,refused,blocked,web of trust,,,,,,,,
+158,first hour,taken,,,no,,,false,false,yes,yes,gone
+159,first hour,refused,blocked,list of keys,,,,true,false,,,
+160,later,refused,blocked,other,,,,,,,,
+161,first hour,taken,,,no,,,false,false,yes,yes,gone
+162,first hour,taken,,,no,,,false,false,yes,no,
+163,later,no answer,,,,,,true,true,,,
+164,later,taken,,,no,,,false,false,yes,yes,gone
+165,first hour,no answer,,,,,,,,,,
+166,later,taken,,,yes,,,,,yes,yes,gone
+167,later,refused,restricted,payment,,,,true,false,,,
+168,later,refused,blocked,list of keys,,,,true,false,,,
+169,first hour,refused,no prefix,other,,,,,,,,
+170,later,taken,,,no,,,,,yes,yes,gone
+171,later,refused,blocked,kind,,,,,,,,
+172,first hour,taken,,,no,,,false,false,yes,yes,gone
+173,later,taken,,,no,,,,,yes,yes,still served
+174,later,refused,blocked,list of keys,,,,true,false,,,
+175,later,refused,blocked,owner,,,,true,false,,,
+176,later,refused,blocked,web of trust,,,,,,,,
+177,first hour,taken,,,no,,,false,false,yes,yes,gone
+178,first hour,refused,blocked,other,,,,true,false,,,
+179,later,refused,blocked,other,,,,,,,,
+180,later,refused,restricted,list of keys,,yes,yes,,,,,
+181,first hour,taken,,,no,,,,,no,yes,gone
+182,first hour,refused,blocked,list of keys,,,,,,,,
+183,later,taken,,,no,,,false,false,yes,yes,gone
+184,later,refused,blocked,web of trust,,,,,,,,
+185,later,refused,restricted,payment,,,,true,false,,,
+186,later,taken,,,yes,,,false,,yes,yes,gone
+187,first hour,refused,restricted,list of keys,,,,true,false,,,
+188,later,refused,blocked,owner,,,,,,,,
+189,first hour,taken,,,no,,,false,false,yes,yes,gone
+190,later,no answer,,,,,,false,false,,,
+191,first hour,taken,,,no,,,,,yes,yes,gone
+192,later,taken,,,no,,,,,yes,yes,gone
+193,first hour,refused,error,other,,,,,,,,
+194,first hour,taken,,,no,,,,,yes,yes,gone
+195,later,refused,blocked,list of keys,,,,true,false,,,
+196,first hour,taken,,,no,,,,,yes,yes,gone
+197,first hour,refused,restricted,list of keys,,,,true,,,,
+198,first hour,refused,blocked,list of keys,,,,true,true,,,
+199,later,refused,no prefix,payment,,,,,,,,
+200,first hour,refused,no text,not said,,,,,true,,,
+201,first hour,taken,,,no,,,false,false,yes,yes,gone
+202,later,refused,blocked,kind,,,,false,false,,,
+203,later,taken,,,no,,,,,yes,yes,gone
+204,later,refused,blocked,list of keys,,,,true,false,,,
+205,later,refused,restricted,list of keys,,yes,yes,,,,,
+206,later,taken,,,no,,,,,yes,yes,gone
+207,later,taken,,,yes,,,,false,yes,yes,gone
+208,later,refused,blocked,list of keys,,,,true,false,,,
+209,later,refused,restricted,list of keys,,yes,yes,,,,,
+210,first hour,refused,restricted,other,,,,true,false,,,
+211,later,taken,,,no,,,false,false,yes,yes,gone
+212,later,taken,,,yes,,,false,,yes,yes,gone
+213,first hour,taken,,,no,,,,,yes,yes,gone
+214,first hour,refused,restricted,payment,,,,true,false,,,
+215,first hour,refused,blocked,list of keys,,,,true,false,,,
+216,first hour,taken,,,no,,,,,yes,yes,gone
+217,first hour,taken,,,yes,,,,,yes,no,
+218,first hour,refused,restricted,web of trust,,,,true,false,,,
+219,first hour,refused,blocked,kind,,,,false,false,,,
+220,later,taken,,,no,,,false,false,yes,yes,gone
+221,later,refused,blocked,other,,,,,,,,
+222,later,refused,error,other,,,,,,,,
+223,later,refused,restricted,owner,,yes,yes,true,false,,,
+224,first hour,refused,blocked,kind,,,,true,false,,,
+225,first hour,taken,,,no,,,false,false,yes,yes,gone
+226,later,refused,restricted,other,,,,true,,,,
+227,later,refused,restricted,list of keys,,yes,yes,true,false,,,
+228,later,refused,blocked,owner,,,,,,,,
+229,first hour,refused,blocked,list of keys,,,,true,false,,,
+230,first hour,refused,no prefix,list of keys,,,,,,,,
+231,first hour,refused,auth-required,list of keys,,yes,yes,,,,,
+232,later,refused,restricted,list of keys,,yes,yes,true,false,,,
+233,first hour,taken,,,no,,,,,yes,yes,gone
+234,first hour,refused,no prefix,other,,,,,,,,
+235,first hour,refused,blocked,list of keys,,,,true,,,,
+236,first hour,refused,error,other,,,,,,,,
+237,first hour,refused,blocked,list of keys,,,,true,false,,,
+238,later,refused,blocked,list of keys,,,,true,false,,,
+239,first hour,refused,blocked,list of keys,,,,,,,,
+240,later,refused,blocked,owner,,,,,,,,
+241,first hour,refused,restricted,list of keys,,,,true,false,,,
+242,first hour,refused,pow,proof of work,,,,,,,,
+243,later,refused,blocked,kind,,,,true,true,,,
+244,later,refused,blocked,owner,,,,,,,,
+245,later,refused,blocked,payment,,,,true,true,,,
+246,later,refused,restricted,list of keys,,yes,yes,,,,,
+247,first hour,refused,blocked,other,,,,,,,,
+248,later,refused,blocked,list of keys,,,,,,,,
+249,later,refused,blocked,list of keys,,,,true,,,,
+250,first hour,taken,,,no,,,,false,yes,yes,gone
+251,later,taken,,,no,,,,,yes,yes,gone
+252,first hour,refused,blocked,kind,,,,false,false,,,
+253,first hour,taken,,,no,,,false,false,yes,yes,gone
+254,first hour,taken,,,no,,,,,yes,yes,gone
+255,first hour,taken,,,no,,,,,yes,yes,gone
+256,later,refused,blocked,list of keys,,,,true,false,,,
+257,later,taken,,,no,,,,,yes,yes,gone
+258,first hour,taken,,,no,,,false,false,yes,yes,gone
+259,later,refused,blocked,list of keys,,,,true,false,,,
+260,first hour,no answer,,,,,,,,,,
+261,later,taken,,,no,,,false,false,yes,yes,gone
+262,first hour,refused,restricted,other,,,,true,,,,
+263,later,refused,restricted,list of keys,,yes,yes,,,,,
+264,later,refused,restricted,list of keys,,yes,yes,,,,,
+265,later,taken,,,yes,,,false,,yes,yes,gone
+266,later,refused,restricted,list of keys,,yes,yes,,,,,
+267,first hour,no connection,,,,,,,,,,
+268,later,refused,error,list of keys,,,,true,true,,,
+269,later,refused,auth-required,other,,yes,no,true,false,,,
+270,first hour,taken,,,no,,,false,false,yes,yes,gone
+271,first hour,refused,restricted,web of trust,,,,false,false,,,
+272,first hour,taken,,,no,,,false,false,yes,yes,gone
+273,later,refused,restricted,list of keys,,yes,yes,,,,,
+274,later,taken,,,no,,,false,false,yes,yes,gone
+275,first hour,taken,,,no,,,,,yes,yes,gone
+276,later,refused,restricted,list of keys,,yes,yes,,,,,
+277,later,refused,blocked,list of keys,,,,true,false,,,
+278,first hour,refused,restricted,list of keys,,,,true,false,,,
+279,first hour,taken,,,no,,,,,yes,yes,gone
+280,later,taken,,,no,,,,,yes,yes,gone
+281,later,taken,,,no,,,,false,yes,no,
+282,first hour,refused,no text,not said,,,,,true,,,
+283,first hour,refused,blocked,list of keys,,,,,,,,
+284,later,refused,blocked,owner,,,,,,,,
+285,first hour,taken,,,no,,,false,false,yes,yes,gone
+286,later,refused,blocked,list of keys,,,,true,false,,,
+287,later,taken,,,no,,,,,yes,yes,gone
+288,first hour,refused,blocked,list of keys,,,,true,false,,,
+289,later,taken,,,no,,,,,yes,yes,gone
+290,first hour,refused,blocked,web of trust,,,,,,,,
+291,first hour,taken,,,no,,,,,yes,yes,gone
+292,later,refused,no prefix,list of keys,,,,,,,,
+293,later,refused,blocked,list of keys,,,,,,,,
+294,first hour,refused,blocked,kind,,,,,,,,
+295,later,refused,blocked,other,,,,,,,,
+296,first hour,taken,,,no,,,,,yes,yes,gone
+297,first hour,refused,no text,not said,,,,,false,,,
+298,first hour,refused,blocked,other,,,,,,,,
+299,first hour,refused,blocked,list of keys,,,,true,,,,
+300,first hour,refused,blocked,list of keys,,,,,,,,
+301,first hour,taken,,,no,,,,,yes,yes,gone
+302,first hour,refused,blocked,list of keys,,,,true,false,,,
+303,first hour,refused,blocked,list of keys,,,,,,,,
+304,first hour,refused,restricted,list of keys,,,,,,,,
+305,later,taken,,,no,,,false,false,yes,yes,gone
+306,first hour,taken,,,no,,,,,yes,yes,gone
+307,later,refused,restricted,list of keys,,yes,yes,true,false,,,
+308,later,refused,blocked,list of keys,,,,,,,,
+309,first hour,refused,restricted,owner,,yes,yes,true,false,,,
+310,first hour,refused,blocked,other,,,,,,,,
+311,first hour,refused,no prefix,other,,,,,,,,
+312,later,refused,blocked,other,,,,,,,,
+313,first hour,refused,blocked,kind,,,,false,false,,,
+314,later,refused,blocked,other,,,,true,false,,,
+315,first hour,taken,,,no,,,,,yes,yes,gone
+316,later,refused,restricted,list of keys,,yes,yes,,,,,
+317,first hour,refused,no prefix,other,,,,,,,,
+318,first hour,taken,,,no,,,false,false,yes,yes,gone
+319,first hour,taken,,,no,,,false,false,yes,yes,gone
+320,later,refused,restricted,list of keys,,yes,yes,,,,,
+321,first hour,refused,no text,not said,,,,,false,,,
+322,later,taken,,,no,,,false,false,yes,yes,gone
+323,first hour,refused,error,other,,,,,,,,
+324,first hour,refused,restricted,other,,,,,,,,
+325,first hour,taken,,,no,,,false,false,yes,no,
+326,first hour,refused,no prefix,kind,,,,,false,,,
+327,later,refused,blocked,other,,,,,,,,
+328,first hour,refused,no text,not said,,,,,,,,
+329,first hour,taken,,,no,,,,,yes,yes,gone
+330,later,refused,blocked,list of keys,,,,true,,,,
+331,first hour,taken,,,no,,,,,no,yes,gone
+332,first hour,taken,,,no,,,,,yes,yes,gone
+333,later,refused,blocked,web of trust,,,,true,false,,,
+334,later,refused,restricted,list of keys,,yes,yes,,,,,
+335,first hour,taken,,,no,,,,,yes,yes,gone
+336,first hour,taken,,,no,,,,,yes,yes,gone
+337,later,refused,restricted,owner,,,,,,,,
+338,later,refused,restricted,list of keys,,yes,yes,true,,,,
+339,later,refused,blocked,other,,,,,,,,
+340,first hour,taken,,,no,,,false,,yes,yes,gone
+341,later,refused,blocked,web of trust,,,,,,,,
+342,later,taken,,,no,,,false,false,yes,yes,gone
+343,later,refused,blocked,list of keys,,,,,,,,
+344,later,refused,restricted,other,,,,true,false,,,
+345,first hour,refused,restricted,web of trust,,,,true,false,,,
+346,later,refused,blocked,web of trust,,,,,,,,
+347,first hour,refused,blocked,kind,,,,true,false,,,
+348,later,refused,restricted,list of keys,,yes,yes,,,,,
+349,first hour,taken,,,no,,,,false,yes,yes,gone
+350,first hour,refused,blocked,other,,,,,,,,
+351,first hour,refused,blocked,other,,,,,,,,
+352,first hour,taken,,,no,,,,,yes,yes,gone
+353,later,refused,restricted,owner,,,,true,,,,
+354,first hour,refused,blocked,list of keys,,,,,,,,
+355,first hour,refused,blocked,kind,,,,,,,,
+356,later,refused,blocked,list of keys,,,,true,false,,,
+357,later,refused,blocked,web of trust,,,,,,,,
+358,first hour,refused,no prefix,payment,,,,,,,,
+359,first hour,refused,restricted,other,,,,true,,,,
+360,later,taken,,,no,,,,,yes,yes,gone
+361,first hour,taken,,,no,,,,,yes,yes,gone
+362,later,refused,restricted,list of keys,,yes,yes,,,,,
+363,first hour,refused,no prefix,kind,,,,,false,,,
+364,first hour,refused,blocked,list of keys,,,,,,,,
+365,first hour,refused,restricted,other,,,,true,,,,
+366,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+367,first hour,refused,blocked,kind,,,,true,false,,,
+368,first hour,taken,,,no,,,,,yes,yes,gone
+369,later,refused,restricted,list of keys,,,,,,,,
+370,later,refused,blocked,list of keys,,,,true,false,,,
+371,later,refused,restricted,owner,,yes,yes,true,false,,,
+372,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+373,later,refused,restricted,list of keys,,yes,yes,,,,,
+374,first hour,taken,,,no,,,,,yes,yes,gone
+375,later,refused,auth-required,list of keys,,yes,yes,,,,,
+376,later,refused,blocked,list of keys,,,,true,false,,,
+377,first hour,taken,,,no,,,false,false,yes,yes,gone
+378,first hour,refused,blocked,list of keys,,,,,,,,
+379,first hour,refused,blocked,other,,,,,,,,
+380,later,no answer,,,,,,,,,,
+381,first hour,refused,blocked,kind,,,,true,false,,,
+382,later,refused,blocked,kind,,,,true,false,,,
+383,later,refused,restricted,list of keys,,yes,yes,,,,,
+384,later,taken,,,no,,,,,yes,yes,gone
+385,first hour,taken,,,no,,,false,false,yes,yes,gone
+386,later,refused,auth-required,list of keys,,yes,yes,,,,,
+387,later,refused,blocked,list of keys,,,,true,false,,,
+388,later,refused,blocked,list of keys,,,,true,false,,,
+389,later,taken,,,no,,,,,yes,yes,gone
+390,later,refused,restricted,list of keys,,,,true,false,,,
+391,later,refused,restricted,list of keys,,,,true,true,,,
+392,later,refused,blocked,list of keys,,,,true,false,,,
+393,first hour,taken,,,no,,,false,false,yes,yes,gone
+394,first hour,refused,blocked,kind,,,,,,,,
+395,first hour,refused,no prefix,list of keys,,,,,,,,
+396,later,refused,blocked,list of keys,,,,true,false,,,
+397,later,refused,restricted,other,,,,true,false,,,
+398,first hour,refused,blocked,owner,,,,,,,,
+399,first hour,taken,,,no,,,,,yes,yes,gone
+400,first hour,refused,blocked,list of keys,,,,,,,,
+401,first hour,refused,blocked,kind,,,,false,false,,,
+402,later,refused,blocked,list of keys,,,,,,,,
+403,later,taken,,,no,,,false,false,yes,yes,gone
+404,later,taken,,,no,,,false,false,yes,yes,gone
+405,later,refused,blocked,list of keys,,,,true,false,,,
+406,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+407,later,refused,restricted,list of keys,,yes,yes,,,,,
+408,later,taken,,,no,,,false,false,yes,yes,gone
+409,first hour,refused,blocked,owner,,,,,,,,
+410,first hour,taken,,,no,,,,,yes,yes,gone
+411,first hour,taken,,,no,,,false,false,yes,yes,gone
+412,later,taken,,,yes,,,,,yes,yes,gone
+413,later,refused,restricted,list of keys,,yes,yes,,,,,
+414,first hour,refused,no text,not said,,,,,false,,,
+415,first hour,taken,,,no,,,,,yes,yes,gone
+416,first hour,taken,,,no,,,,,yes,yes,gone
+417,first hour,refused,no text,not said,,,,,true,,,
+418,later,refused,restricted,other,,,,true,true,,,
+419,later,taken,,,no,,,,,yes,yes,gone
+420,first hour,refused,restricted,kind,,,,true,false,,,
+421,later,refused,restricted,list of keys,,,,true,,,,
+422,later,taken,,,no,,,false,false,yes,yes,gone
+423,first hour,refused,blocked,other,,,,false,false,,,
+424,later,refused,blocked,list of keys,,,,true,false,,,
+425,later,refused,blocked,list of keys,,,,,,,,
+426,later,refused,blocked,list of keys,,yes,yes,,,,,
+427,first hour,taken,,,no,,,,,yes,yes,gone
+428,later,refused,auth-required,other,,yes,no,true,false,,,
+429,later,refused,blocked,list of keys,,,,true,false,,,
+430,later,refused,restricted,list of keys,,yes,yes,,,,,
+431,later,refused,blocked,list of keys,,,,true,false,,,
+432,later,taken,,,no,,,,,yes,no,
+433,first hour,refused,auth-required,list of keys,,yes,no,true,false,,,
+434,later,refused,auth-required,other,,yes,no,true,true,,,
+435,later,refused,blocked,list of keys,,,,true,false,,,
+436,later,no answer,,,,,,,,,,
+437,first hour,taken,,,no,,,,,yes,yes,gone
+438,later,refused,blocked,other,,,,,,,,
+439,later,refused,restricted,other,,,,true,true,,,
+440,first hour,refused,no prefix,list of keys,,,,,,,,
+441,first hour,refused,blocked,list of keys,,,,true,false,,,
+442,later,refused,blocked,owner,,,,true,false,,,
+443,later,taken,,,no,,,,,yes,yes,gone
+444,later,taken,,,no,,,,,yes,yes,gone
+445,first hour,refused,blocked,other,,,,,,,,
+446,first hour,refused,blocked,owner,,,,,,,,
+447,first hour,refused,blocked,web of trust,,,,,,,,
+448,later,refused,blocked,list of keys,,,,,,,,
+449,first hour,no connection,,,,,,,,,,
+450,later,taken,,,yes,,,,,yes,yes,gone
+451,later,refused,blocked,list of keys,,,,,,,,
+452,later,refused,blocked,kind,,,,false,false,,,
+453,later,refused,blocked,list of keys,,,,true,false,,,
+454,first hour,refused,no prefix,proof of work,,,,,,,,
+455,first hour,refused,no prefix,other,,,,,,,,
+456,later,refused,no prefix,kind,,,,true,false,,,
+457,first hour,refused,blocked,other,,,,,,,,
+458,first hour,taken,,,no,,,false,false,yes,yes,gone
+459,first hour,taken,,,no,,,,,yes,yes,gone
+460,later,refused,restricted,list of keys,,,,true,false,,,
+461,first hour,refused,auth-required,other,,yes,no,true,false,,,
+462,later,refused,blocked,web of trust,,,,,,,,
+463,first hour,refused,blocked,payment,,,,,,,,
+464,later,refused,auth-required,list of keys,,yes,no,,,,,
+465,later,refused,restricted,other,,,,true,,,,
+466,first hour,refused,no text,not said,,,,,false,,,
+467,first hour,refused,blocked,list of keys,,,,true,false,,,
+468,later,refused,blocked,owner,,,,true,,,,
+469,later,taken,,,no,,,,,yes,yes,gone
+470,first hour,refused,blocked,kind,,,,,,,,
+471,first hour,taken,,,no,,,false,false,no,yes,gone
+472,first hour,refused,blocked,list of keys,,,,,,,,
+473,first hour,refused,blocked,kind,,,,,,,,
+474,later,refused,blocked,list of keys,,,,true,false,,,
+475,later,taken,,,no,,,false,false,yes,yes,gone
+476,later,refused,blocked,kind,,,,,,,,
+477,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+478,first hour,taken,,,no,,,,,yes,yes,gone
+479,later,refused,blocked,list of keys,,,,true,false,,,
+480,later,refused,restricted,kind,,,,true,false,,,
+481,later,refused,blocked,web of trust,,,,,,,,
+482,later,refused,blocked,other,,,,,,,,
+483,first hour,refused,blocked,list of keys,,,,,,,,
+484,later,no answer,,,,,,,,,,
+485,later,refused,blocked,list of keys,,,,,,,,
+486,first hour,taken,,,no,,,false,false,yes,yes,gone
+487,later,refused,blocked,owner,,,,,,,,
+488,first hour,taken,,,no,,,false,false,yes,yes,gone
+489,first hour,taken,,,no,,,,,yes,yes,gone
+490,first hour,taken,,,yes,,,,,yes,yes,gone
+491,later,refused,blocked,list of keys,,,,,,,,
+492,first hour,refused,blocked,other,,,,,,,,
+493,first hour,refused,blocked,list of keys,,,,,,,,
+494,first hour,refused,blocked,other,,,,,,,,
+495,later,taken,,,no,yes,yes,false,false,yes,yes,gone
+496,first hour,taken,,,no,,,,,yes,yes,gone
+497,later,refused,blocked,list of keys,,,,,,,,
+498,first hour,taken,,,no,,,,,yes,yes,gone
+499,later,refused,restricted,list of keys,,yes,yes,true,false,,,
+500,first hour,taken,,,no,,,false,false,yes,yes,gone
+501,first hour,taken,,,no,,,,,yes,yes,gone
+502,later,refused,blocked,list of keys,,,,false,false,,,
+503,later,refused,restricted,other,,,,true,,,,
+504,first hour,taken,,,no,,,false,false,yes,yes,gone
+505,later,refused,no prefix,owner,,,,,,,,
+506,first hour,refused,blocked,kind,,,,false,false,,,
+507,later,refused,blocked,owner,,,,,,,,
+508,later,refused,auth-required,list of keys,,yes,yes,,,,,
+509,later,refused,restricted,list of keys,,yes,yes,,,,,
+510,first hour,refused,blocked,owner,,,,,,,,
+511,first hour,refused,restricted,web of trust,,,,true,false,,,
+512,later,no answer,,,,,,,,,,
+513,first hour,refused,no prefix,kind,,,,,,,,
+514,first hour,refused,pow,proof of work,,,,,,,,
+515,first hour,taken,,,no,,,,,yes,yes,gone
+516,later,refused,blocked,owner,,,,,,,,
+517,later,refused,restricted,list of keys,,yes,yes,,,,,
+518,later,refused,auth-required,list of keys,,yes,no,,,,,
+519,later,refused,restricted,web of trust,,,,true,false,,,
+520,later,no answer,,,,,,,,,,
+521,first hour,taken,,,no,,,,,yes,yes,gone
+522,later,refused,restricted,list of keys,,yes,yes,,,,,
+523,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+524,later,refused,blocked,list of keys,,,,true,false,,,
+525,later,refused,other prefix,kind,,,,,,,,
+526,first hour,no answer,,,,,,,,,,
+527,first hour,taken,,,no,,,true,false,yes,yes,gone
+528,first hour,refused,blocked,web of trust,,,,,,,,
+529,later,refused,blocked,list of keys,,,,true,false,,,
+530,later,refused,restricted,list of keys,,yes,yes,,,,,
+531,first hour,refused,blocked,other,,,,,,,,
+532,later,refused,blocked,kind,,,,true,false,,,
+533,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+534,first hour,taken,,,no,,,,,yes,yes,gone
+535,first hour,refused,blocked,kind,,,,,,,,
+536,later,refused,blocked,list of keys,,,,,,,,
+537,later,refused,restricted,list of keys,,yes,yes,,,,,
+538,later,taken,,,no,,,,false,yes,yes,gone
+539,first hour,refused,restricted,other,,,,true,,,,
+540,later,taken,,,no,,,false,false,yes,yes,gone
+541,first hour,taken,,,yes,,,,,yes,yes,gone
+542,first hour,taken,,,no,,,false,false,yes,yes,gone
+543,later,refused,restricted,other,,,,true,false,,,
+544,first hour,taken,,,no,,,,,yes,yes,gone
+545,first hour,no connection,,,,,,,,,,
+546,first hour,taken,,,no,,,,,yes,yes,gone
+547,later,refused,blocked,list of keys,,,,true,false,,,
+548,first hour,refused,blocked,list of keys,,,,,true,,,
+549,first hour,refused,restricted,other,,,,true,,,,
+550,first hour,refused,no prefix,list of keys,,,,,,,,
+551,later,taken,,,no,,,false,false,yes,yes,gone
+552,later,refused,blocked,kind,,,,true,,,,
+553,later,refused,blocked,other,,,,,,,,
+554,first hour,refused,blocked,list of keys,,,,,,,,
+555,first hour,taken,,,no,,,,,yes,yes,gone
+556,later,refused,restricted,list of keys,,,,true,false,,,
+557,first hour,refused,blocked,list of keys,,,,,true,,,
+558,first hour,refused,no text,not said,,,,,false,,,
+559,later,refused,blocked,list of keys,,,,true,false,,,
+560,first hour,refused,no prefix,kind,,,,,,,,
+561,later,refused,blocked,owner,,,,,false,,,
+562,later,refused,blocked,list of keys,,,,true,false,,,
+563,later,refused,blocked,kind,,,,true,false,,,
+564,later,taken,,,no,,,,,no,yes,gone
+565,first hour,taken,,,no,,,,,yes,yes,gone
+566,first hour,refused,pow,proof of work,,,,,,,,
+567,first hour,taken,,,no,,,,,yes,yes,gone
+568,later,refused,other prefix,other,,,,,,,,
+569,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+570,first hour,refused,blocked,kind,,,,,,,,
+571,first hour,refused,blocked,list of keys,,,,true,false,,,
+572,later,refused,blocked,list of keys,,,,true,false,,,
+573,first hour,refused,blocked,other,,,,,,,,
+574,later,refused,restricted,kind,,yes,yes,,,,,
+575,first hour,refused,blocked,kind,,,,,,,,
+576,later,refused,restricted,list of keys,,yes,yes,,,,,
+577,later,refused,blocked,list of keys,,,,,,,,
+578,later,refused,blocked,kind,,,,false,,,,
+579,later,refused,blocked,kind,,,,,,,,
+580,later,refused,restricted,list of keys,,,,true,false,,,
+581,first hour,refused,blocked,list of keys,,,,true,false,,,
+582,later,refused,restricted,list of keys,,yes,yes,,,,,
+583,first hour,taken,,,no,,,false,false,yes,yes,gone
+584,later,taken,,,no,,,false,false,yes,yes,gone
+585,later,refused,blocked,owner,,,,,,,,
+586,later,taken,,,no,,,,,yes,yes,gone
+587,first hour,refused,blocked,other,,,,,,,,
+588,first hour,taken,,,no,,,,,yes,yes,gone
+589,later,refused,blocked,list of keys,,,,true,,,,
+590,later,taken,,,no,,,,false,yes,yes,gone
+591,later,refused,restricted,owner,,,,true,,,,
+592,later,refused,blocked,list of keys,,,,true,false,,,
+593,first hour,taken,,,no,,,,,yes,yes,gone
+594,first hour,taken,,,no,,,false,false,yes,yes,gone
+595,later,refused,restricted,other,,,,true,,,,
+596,later,taken,,,no,,,,,yes,yes,gone
+597,later,refused,restricted,list of keys,,,,true,false,,,
+598,first hour,taken,,,no,,,,,yes,yes,gone
+599,first hour,refused,blocked,list of keys,,,,,,,,
+600,first hour,taken,,,no,,,false,false,yes,yes,gone
+601,first hour,refused,blocked,kind,,,,,,,,
+602,first hour,refused,blocked,kind,,,,true,false,,,
+603,first hour,refused,blocked,kind,,,,false,false,,,
+604,first hour,taken,,,no,,,,,yes,yes,gone
+605,first hour,taken,,,no,,,false,false,yes,yes,gone
+606,later,refused,no prefix,other,,,,,,,,
+607,later,refused,blocked,list of keys,,,,true,false,,,
+608,later,refused,blocked,list of keys,,,,true,false,,,
+609,first hour,refused,blocked,list of keys,,,,,,,,
+610,first hour,taken,,,no,,,,,yes,yes,gone
+611,first hour,taken,,,no,,,,,yes,yes,gone
+612,later,refused,restricted,list of keys,,yes,yes,true,,,,
+613,first hour,refused,no prefix,kind,,,,,,,,
+614,first hour,taken,,,no,,,false,false,yes,yes,gone
+615,later,no connection,,,,,,,,,,
+616,first hour,refused,blocked,list of keys,,,,true,false,,,
+617,first hour,taken,,,no,,,,,yes,yes,gone
+618,first hour,taken,,,no,,,,,yes,yes,gone
+619,later,refused,auth-required,list of keys,,yes,yes,,,,,
+620,later,refused,restricted,list of keys,,yes,yes,true,false,,,
+621,later,taken,,,no,,,,,yes,yes,gone
+622,first hour,refused,restricted,list of keys,,,,true,false,,,
+623,later,refused,blocked,list of keys,,,,,,,,
+624,later,refused,blocked,other,,,,,,,,
+625,later,taken,,,no,,,false,false,yes,yes,gone
+626,later,refused,blocked,list of keys,,,,true,false,,,
+627,later,refused,restricted,other,,,,true,false,,,
+628,later,refused,blocked,list of keys,,,,true,false,,,
+629,first hour,taken,,,no,,,,,yes,yes,gone
+630,later,refused,restricted,list of keys,,yes,yes,,,,,
+631,first hour,refused,blocked,list of keys,,,,,true,,,
+632,first hour,refused,no prefix,payment,,yes,yes,true,true,,,
+633,later,taken,,,no,,,,,yes,yes,gone
+634,later,refused,blocked,list of keys,,,,true,false,,,
+635,first hour,taken,,,no,,,false,false,yes,yes,still served
+636,later,refused,no text,not said,,,,,,,,
+637,later,taken,,,no,,,,,yes,yes,gone
+638,first hour,refused,blocked,kind,,,,,,,,
+639,first hour,refused,restricted,other,,yes,yes,,,,,
+640,first hour,refused,blocked,list of keys,,,,,true,,,
+641,first hour,refused,restricted,list of keys,,,,true,false,,,
+642,first hour,refused,blocked,payment,,,,,,,,
+643,later,refused,restricted,other,,,,true,,,,
+644,later,taken,,,no,,,false,,yes,yes,gone
+645,first hour,refused,restricted,other,,,,true,,,,
+646,first hour,refused,blocked,kind,,,,true,,,,
+647,first hour,refused,blocked,other,,,,true,false,,,
+648,later,refused,blocked,kind,,,,false,false,,,
+649,first hour,taken,,,no,,,,,yes,yes,gone
+650,first hour,taken,,,no,,,false,false,yes,yes,gone
+651,later,taken,,,no,,,,,no,yes,
+652,first hour,taken,,,no,,,,,yes,yes,gone
+653,first hour,taken,,,no,,,,,yes,yes,gone
+654,first hour,taken,,,no,,,,,yes,yes,gone
+655,later,refused,restricted,list of keys,,yes,yes,,,,,
+656,first hour,refused,no prefix,kind,,,,true,false,,,
+657,later,refused,blocked,list of keys,,,,true,false,,,
+658,later,refused,blocked,kind,,,,true,false,,,
+659,first hour,refused,restricted,web of trust,,,,false,false,,,
+660,first hour,taken,,,no,,,,,yes,yes,gone
+661,later,refused,blocked,list of keys,,,,,,,,
+662,later,refused,blocked,web of trust,,,,true,false,,,
+663,later,refused,blocked,kind,,,,,,,,
+664,first hour,refused,blocked,other,,,,,,,,
+665,first hour,refused,no prefix,kind,,,,,false,,,
+666,later,taken,,,yes,,,,,yes,yes,gone
+667,later,refused,blocked,list of keys,,,,true,false,,,
+668,later,refused,blocked,other,,,,true,,,,
+669,first hour,refused,restricted,kind,,,,true,false,,,
+670,first hour,taken,,,no,,,false,false,yes,yes,gone
+671,later,taken,,,yes,,,false,,yes,yes,gone
+672,first hour,refused,blocked,list of keys,,,,,true,,,
+673,later,taken,,,no,,,false,false,yes,yes,gone
+674,later,refused,blocked,web of trust,,,,,,,,
+675,first hour,taken,,,no,,,false,false,yes,yes,gone
+676,later,refused,other prefix,other,,,,,,,,
+677,first hour,taken,,,no,,,,,yes,yes,gone
+678,first hour,refused,restricted,web of trust,,,,false,false,,,
+679,later,refused,restricted,other,,,,,,,,
+680,first hour,refused,blocked,list of keys,,,,,,,,
+681,first hour,refused,restricted,kind,,yes,yes,,,,,
+682,first hour,taken,,,no,,,true,false,no,yes,gone
+683,first hour,refused,blocked,other,,,,,,,,
+684,later,refused,blocked,list of keys,,,,true,false,,,
+685,later,refused,restricted,list of keys,,yes,yes,,,,,
+686,later,refused,restricted,kind,,,,true,false,,,
+687,first hour,taken,,,no,,,false,false,yes,yes,gone
+688,first hour,taken,,,no,,,,,yes,yes,gone
+689,first hour,refused,restricted,list of keys,,,,true,false,,,
+690,later,refused,restricted,list of keys,,yes,yes,,,,,
+691,later,refused,error,other,,,,,,,,
+692,first hour,refused,blocked,list of keys,,,,,,,,
+693,first hour,refused,restricted,web of trust,,,,false,false,,,
+694,first hour,refused,blocked,list of keys,,,,,,,,
+695,later,refused,error,other,,,,true,,,,
+696,later,refused,blocked,web of trust,,,,,,,,
+697,later,refused,blocked,list of keys,,,,true,false,,,
+698,later,taken,,,no,,,false,false,yes,yes,gone
+699,first hour,refused,no prefix,owner,,,,,,,,
+700,first hour,taken,,,no,,,false,false,yes,yes,gone
+701,later,refused,blocked,kind,,,,true,false,,,
+702,later,refused,restricted,list of keys,,yes,yes,,,,,
+703,later,refused,blocked,list of keys,,,,true,false,,,
+704,first hour,taken,,,no,,,false,false,yes,yes,gone
+705,later,refused,blocked,list of keys,,,,true,false,,,
+706,first hour,refused,blocked,owner,,,,,,,,
+707,later,refused,blocked,list of keys,,,,,,,,
+708,later,taken,,,no,,,false,false,yes,yes,gone
+709,first hour,refused,blocked,other,,,,,,,,
+710,first hour,taken,,,no,,,,,yes,yes,gone
+711,first hour,refused,restricted,list of keys,,,,true,false,,,
+712,later,taken,,,no,,,,,no,yes,
+713,later,taken,,,no,,,,,yes,yes,gone
+714,later,refused,blocked,kind,,,,,,,,
+715,later,no answer,,,,,,,false,,,
+716,later,taken,,,no,,,,false,yes,yes,gone
+717,first hour,taken,,,no,,,,,yes,yes,gone
+718,later,refused,restricted,payment,,,,true,false,,,
+719,first hour,refused,restricted,list of keys,,,,true,false,,,
+720,later,refused,no prefix,list of keys,,,,true,false,,,
+721,later,refused,blocked,kind,,,,true,false,,,
+722,first hour,refused,restricted,list of keys,,,,true,false,,,
+723,later,taken,,,no,,,,,yes,yes,gone
+724,first hour,refused,restricted,other,,,,true,,,,
+725,first hour,refused,auth-required,list of keys,,yes,no,,,,,
+726,later,refused,blocked,list of keys,,,,true,false,,,
+727,first hour,refused,blocked,owner,,,,,,,,
+728,first hour,taken,,,no,,,,,yes,yes,gone
+729,first hour,refused,no prefix,payment,,,,,,,,
+730,first hour,taken,,,no,,,,,yes,yes,gone
+731,later,refused,error,kind,,yes,yes,,,,,
+732,later,refused,blocked,list of keys,,,,true,false,,,
+733,later,refused,blocked,list of keys,,,,true,false,,,
+734,first hour,refused,blocked,kind,,,,true,false,,,
+735,later,refused,blocked,list of keys,,,,true,false,,,
+736,later,refused,blocked,other,,,,,,,,
+737,later,refused,restricted,list of keys,,yes,yes,,,,,
+738,later,refused,restricted,list of keys,,yes,yes,,,,,
+739,first hour,taken,,,no,,,false,false,yes,yes,gone
+740,later,taken,,,no,,,false,,yes,yes,gone
+741,first hour,refused,blocked,kind,,,,false,false,,,
+742,later,refused,blocked,owner,,,,,,,,
+743,first hour,refused,blocked,list of keys,,,,,,,,
+744,later,refused,restricted,list of keys,,,,true,false,,,
+745,later,refused,blocked,kind,,,,false,false,,,
+746,first hour,taken,,,no,,,,,yes,yes,gone
+747,first hour,taken,,,no,,,,,yes,yes,gone
+748,first hour,refused,restricted,other,,,,true,,,,
+749,later,no connection,,,,,,,,,,
+750,later,refused,restricted,list of keys,,yes,yes,,,,,
+751,later,refused,no prefix,payment,,,,,,,,
+752,first hour,refused,blocked,list of keys,,,,,,,,
+753,first hour,taken,,,no,,,,,yes,yes,gone
+754,later,refused,blocked,list of keys,,,,true,false,,,
+755,later,refused,blocked,list of keys,,,,,,,,
+756,first hour,taken,,,no,,,false,false,yes,yes,gone
+757,later,refused,blocked,list of keys,,,,true,false,,,
+758,first hour,refused,no text,not said,,,,,false,,,
+759,later,refused,blocked,list of keys,,,,true,false,,,
+760,first hour,refused,blocked,other,,,,,,,,
+761,later,refused,blocked,list of keys,,,,,,,,
+762,first hour,taken,,,no,,,false,false,yes,yes,gone
+763,first hour,refused,blocked,list of keys,,,,,,,,
+764,later,taken,,,no,,,false,false,yes,yes,gone
+765,first hour,refused,blocked,list of keys,,,,true,false,,,
+766,first hour,taken,,,no,,,,,yes,yes,gone
+767,first hour,taken,,,no,,,,,yes,yes,gone
+768,later,refused,blocked,kind,,,,,,,,
+769,later,refused,blocked,other,,yes,yes,true,false,,,
+770,later,taken,,,yes,,,false,,yes,yes,gone
+771,first hour,refused,blocked,owner,,,,,,,,
+772,later,taken,,,no,,,false,false,yes,yes,gone
+773,later,refused,restricted,list of keys,,yes,yes,,,,,
+774,later,refused,restricted,list of keys,,yes,yes,,,,,
+775,first hour,taken,,,no,,,false,,yes,yes,gone
+776,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+777,later,refused,blocked,list of keys,,,,true,false,,,
+778,first hour,taken,,,no,,,,,yes,yes,gone
+779,later,refused,blocked,kind,,,,,,,,
+780,later,refused,restricted,list of keys,,,,,,,,
+781,first hour,refused,no prefix,owner,,,,,,,,
+782,first hour,refused,restricted,list of keys,,,,true,false,,,
+783,first hour,taken,,,no,,,,,yes,yes,gone
+784,later,refused,blocked,owner,,,,,,,,
+785,later,refused,blocked,kind,,,,,,,,
+786,first hour,refused,auth-required,other,,yes,yes,,,,,
+787,first hour,refused,blocked,list of keys,,,,,,,,
+788,first hour,refused,restricted,payment,,,,,true,,,
+789,later,refused,blocked,list of keys,,,,,,,,
+790,first hour,taken,,,no,,,,,yes,yes,gone
+791,later,refused,blocked,other,,,,,,,,
+792,first hour,taken,,,no,,,,false,yes,yes,gone
+793,first hour,refused,restricted,list of keys,,yes,yes,,,,,
+794,later,refused,restricted,list of keys,,yes,yes,,,,,
+795,first hour,refused,restricted,other,,,,true,,,,
+796,first hour,refused,restricted,list of keys,,,,true,,,,
+797,later,taken,,,no,,,,,yes,yes,gone
+798,later,refused,blocked,list of keys,,,,true,false,,,
+799,first hour,refused,restricted,list of keys,,,,true,false,,,
+800,first hour,refused,blocked,kind,,,,false,false,,,
