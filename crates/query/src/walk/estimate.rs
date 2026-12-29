@@ -22,8 +22,7 @@ const ENDS: u64 = 16_384;
 /// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
 pub(super) const PARTS: u64 = 16;
 
-/// The part of the rows of a request that the number of the matches of a search can read, where its page took less (start
-/// value).
+/// The part of the rows of a request that the number of the matches of a search can read beside its page (start value).
 const MATCHING_ROWS: u64 = 16;
 
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
@@ -181,10 +180,9 @@ impl Reads<'_> {
 
     /// The rows that the search of `f` matches in its whole range, a phrase and the other fields included: no fewer than
     /// its events, for a row that a merge has not replaced yet is one of them. `None` when the read of them costs more
-    /// than the page did and more than its own part (`MATCHING_ROWS`), or has no time, and for the fields that are in no row
-    /// of `events`. For words alone the engine counts them from the index, with no row read, but only with no cached
+    /// than its part of the budget (`MATCHING_ROWS`), or has no time, and for the fields that are in no row of `events`. For words alone the engine counts them from the index, with no row read, but only with no cached
     /// condition, and only with a token: the row policy of a visitor reads the kind of each match.
-    pub(super) async fn matching_at_most(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
+    pub(crate) async fn matching_at_most(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
         let is_in_row = f.ids.is_empty() && f.coordinates.is_empty() && f.relay.is_none();
         let Some(question) = self.question.as_ref().filter(|_| is_in_row) else {
             return Ok(None);
@@ -199,11 +197,10 @@ impl Reads<'_> {
             phrases.collect::<String>(),
             self.q.settings(FROM_INDEX),
         );
-        // The page stops at the months that fill it, so its rows alone would leave the number out where the list goes on. A
-        // page of no event reads nothing.
-        let most = match self.spent {
+        // a page of no event reads nothing
+        let most = match f.limit {
             0 => 0,
-            spent => spent.max(self.budget.max_rows_to_read / MATCHING_ROWS),
+            _ => self.budget.max_rows_to_read / MATCHING_ROWS,
         };
         let count = async {
             match self.estimated(&sql, f).await? {

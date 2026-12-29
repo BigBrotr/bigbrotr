@@ -268,7 +268,6 @@ impl Reads<'_> {
             items: out.items,
             next: out.at,
             end: out.end,
-            matching_at_most: None,
             marked: self.marked,
             plan: self.plan,
         })

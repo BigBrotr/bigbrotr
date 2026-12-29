@@ -21,6 +21,12 @@ pub struct OwnClickHouse {
 impl OwnClickHouse {
     /// Starts the server and waits until it answers. `dir` takes a file that the container reads.
     pub fn start(dir: &Path) -> OwnClickHouse {
+        Self::start_with(dir, &[])
+    }
+
+    /// `start`, with the policy `derived` on a disk of its own when `derived`, arguments of `docker run`, mounts one at
+    /// `/derived`.
+    pub fn start_with(dir: &Path, derived: &[&str]) -> OwnClickHouse {
         let compose = std::fs::read_to_string(
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
         )
@@ -57,7 +63,23 @@ impl OwnClickHouse {
         // `t_<unix>_` first, as a test database (docs/spec/code.md#own-engine).
         let name = format!("{}_clickhouse", fresh_name());
         let storage = dir.join(format!("{name}_storage.xml"));
-        std::fs::write(&storage, policies.join("\n")).expect("the folder of the test");
+        let mut policies = policies.join("\n");
+        if !derived.is_empty() {
+            for (one, two) in [
+                (
+                    "<policies>",
+                    "<disks><second><type>local</type><path>/derived/</path></second></disks><policies>",
+                ),
+                (
+                    "<derived><volumes><main><disk>default",
+                    "<derived><volumes><main><disk>second",
+                ),
+            ] {
+                assert_eq!(policies.matches(one).count(), 1, "{one}");
+                policies = policies.replace(one, two);
+            }
+        }
+        std::fs::write(&storage, policies).expect("the folder of the test");
         let own = OwnClickHouse {
             name,
             image,
@@ -92,6 +114,7 @@ impl OwnClickHouse {
         ] {
             args.extend(env(kv));
         }
+        args.extend(derived.iter().map(|&arg| arg.to_owned()));
         args.extend(["-v".to_owned(), mount, own.image.clone()]);
         own.docker(&args.iter().map(String::as_str).collect::<Vec<_>>());
         own.ready();

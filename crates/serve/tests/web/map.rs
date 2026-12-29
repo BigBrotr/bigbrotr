@@ -9,6 +9,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use crate::common::{OPS, app, asked, private, query, start};
 use crate::markup::{said, tags, within};
+use crate::questions::answer_of;
 use crate::recorded::canon_loader;
 use crate::world;
 
@@ -66,6 +67,25 @@ async fn map_cdn_apart() {
     );
 
     assert_eq!(asked(addr, "/map?scope=all", OPS).await.status, 400);
+
+    // the catalogue of the questions names the first country, out of the relays that have a place
+    let counts = "/v1/relays/count?by=country&network=clearnet";
+    let counts = asked(addr, counts, OPS).await.ok();
+    let items = counts["items"].as_array().unwrap();
+    let of = |place: &str| {
+        let item = items.iter().find(|item| item["value"] == place);
+        item.unwrap()["relays"].as_u64().unwrap()
+    };
+    let (most, other) = (of("DE"), of("US"));
+    assert!(most > other, "{counts}");
+    let said = format!(
+        "DE has the most: {most} of {} {} relays with a place",
+        most + other,
+        counts["scope"].as_str().unwrap()
+    );
+    let stats = tags(asked(addr, "/stats", OPS).await.text());
+    let answer = answer_of(&stats, "Where do the relays answer from?");
+    assert_eq!(answer, said, "{counts}");
 }
 
 // Property: the relays that answered per day are those of the question of the census by network, whatever part of the

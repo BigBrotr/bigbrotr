@@ -267,8 +267,11 @@ engines() {
 # WEIGHTS: the test seconds of each unit on a hosted runner (4 cores), every test of the unit summed, under nextest at
 # 8 tests at a time, those of 5 s or more; tools/gate weights prints them from a log (cat the logs of the share jobs
 # into one). A unit not listed weighs 1. A share takes about its weight / 8 seconds, and at least the seconds of its
-# slowest test. Here: the run 52371821816 (2026-12-28). One unit takes up to 1.5 times as long on another
-# runner.
+# slowest test. Here: the mean of the runs 52498138724 and 52499103195 (2026-12-29). One unit takes up to 1.5 times
+# as long on another runner.
+# BESIDE: what the job of share 1 does beside its tests, as a weight: the self-tests of the seed list tool (ci.yml),
+# 202 s for a runner that has 8 tests at a time. Without it share 1 was the last one in each of four runs of 2026-12-29:
+# 1,254 to 1,340 s, the mean of the eight 860 to 980 s.
 # Take them from a hosted run, never from a busy host (chain: 659 s there, 74 s
 # hosted), and again when units grow: stale weights gave shares of 106, 218, 274 and 467 s, and
 # on 2026-12-23 one of 985 s beside five of 260 to 430 s, which dropped a green PR from the train by its time limit.
@@ -282,122 +285,118 @@ engines() {
 # binary (100 to 160 s against 35 to 70 s), and the share that draws postgres::tcp_answers_right_after_up_wait (120
 # PostgreSQL starts, 137 to 262 s) runs it beside 1/N of every other test. A cut by test pays when no test takes
 # minutes.
+BESIDE=1616
 CUTS='
---test stats [a-p]
+--test stats [a-m]
 --test deploy [a-g]
 '
 WEIGHTS='
---test stats [a-p] 6224
---bin bigbrotr 4814
---test stats [^a-p] 4571
---test ops 4173
---test io 3906
---test web 3201
---test collect 2434
---test deploy [^a-g] 2042
---test relay 1946
---test http 1832
---test deploy [a-g] 1473
---test schema 1051
---test life 1019
---test arrival 1001
---test lookup 621
---test read 591
---test rebuild 506
---test probe 488
---test author 480
---test status 465
---test serve 447
---test presence 429
---test chain_1 422
---test party 379
---test slices 334
---test walk 301
---test checks 294
---test census 287
---test loadtest 282
---test chain_3 266
---test chain_2 244
---test cli 233
---test chain_5 222
---test chain_4 210
---test census_epoch 199
---test plan 189
---test generate 185
---lib 185
---test search 178
---test rank 173
---test coverage 170
---test count 141
---test dedupe 119
---test page 119
---test cycle 119
---test event 118
---test memory 117
---test alerts 115
---test testkit 113
---test collect_lock 113
---test dedupe_memory 112
---test collection 101
---test alias 101
---test values 95
---test migrate 94
---test nip11 93
---test registry 87
---test catch_all 86
---test governor 86
---test incomplete 85
---test discover 81
---test sql 76
---test live_pause 65
---test validate 65
---test denominator 60
---test recipes 57
---test query 53
---test logs 47
---test monitor 46
---test canon 43
---test live 41
---test bandwidth 41
---test run 40
---test served 38
---test pg 37
---test neg 36
---test census_reads 36
---test user_agent 35
---test config 35
---test verify 35
---test coordination 33
+--test stats [a-m] 5759
+--test stats [^a-m] 5713
+--bin bigbrotr 4723
+--test io 4672
+--test ops 3901
+--test serve 2518
+--test web 2340
+--test collect 2102
+--test deploy [^a-g] 1860
+--test deploy [a-g] 1296
+--test relay 942
+--test life 878
+--test schema 849
+--test arrival 750
+--test read 665
+--test rebuild 570
+--test http 526
+--test lookup 416
+--test status 375
+--test chain_3 352
+--test slices 295
+--test probe 266
+--test party 264
+--test author 262
+--test chain_1 257
+--test search 244
+--test loadtest 242
+--test cli 240
+--lib 228
+--test chain_5 226
+--test chain_4 212
+--test presence 206
+--test coverage 193
+--test census 187
+--test cycle 184
+--test chain_2 182
+--test walk 174
+--test checks 164
+--test collect_lock 148
+--test generate 144
+--test plan 144
+--test collection 138
+--test count 137
+--test migrate 134
+--test catch_all 131
+--test event 129
+--test census_epoch 112
+--test alerts 106
+--test discover 104
+--test dedupe_memory 100
+--test governor 98
+--test registry 89
+--test bandwidth 86
+--test nip11 84
+--test page 82
+--test alias 80
+--test dedupe 80
+--test validate 78
+--test testkit 77
+--test denominator 76
+--test live_pause 61
+--test memory 58
+--test incomplete 54
+--test query 52
+--test logs 50
+--test served 47
+--test canon 46
+--test sql 46
+--test neg 42
+--test monitor 40
+--test recipes 38
+--test run 38
+--test verify 38
+--test pg 34
+--test rank 34
+--test census_doors 32
 --test maintain 29
---test actor 29
---test census_doors 26
---test texts 24
---test url 22
---test disk 22
---test store 21
---test sync 20
---test places 19
+--test coordination 28
+--test texts 26
+--test config 24
+--test values 24
+--test sync 22
+--test census_reads 20
+--test live 19
+--test url 18
+--test user_agent 18
+--test store 17
 --test differential 16
---test meta 16
---test doors 15
---test limit 15
---test window 14
+--test disk 16
+--test disk_sync 16
+--test window 16
+--test doors 14
 --test history_dial 14
---test endpoints 13
---test resolve 10
---test kinds 9
---test config_log 9
---test replay 9
---test schemas 8
---test doc 7
+--test places 14
+--test config_log 10
+--test endpoints 10
+--test meta 10
+--test doc 8
+--test kinds 6
 --test layers 5
---test metrics 5
 '
 
 # $1: list N | part I N | covered FILE (the JSON lines of cargo, see covered) | weights LOG | flaky LOG | failed LOG |
 # budget LOG | config. In the root of a checkout (flaky, failed and budget: anywhere).
 units() {
-  WEIGHTS=$WEIGHTS CUTS=$CUTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
+  WEIGHTS=$WEIGHTS BESIDE=$BESIDE CUTS=$CUTS BUDGET=$BUDGET python3 - "$@" <<'EOF'
 import json, os, re, subprocess, sys
 
 
@@ -476,7 +475,7 @@ def split(found, n):
     for line in os.environ["WEIGHTS"].strip().splitlines():
         unit, seconds = line.rsplit(" ", 1)
         weight[unit] = float(seconds)
-    shares, load = [[] for _ in range(n)], [0.0] * n
+    shares, load = [[] for _ in range(n)], [float(os.environ["BESIDE"])] + [0.0] * (n - 1)
     for u in sorted(found, key=lambda u: (-weight.get(u, 1), u)):
         i = min(range(n), key=lambda i: (load[i], i))
         shares[i].append(u)
@@ -834,6 +833,9 @@ self_test() {
   [ "$got" = "$(cd "$ws" && units part 1 1)" ] || fail "6. a share with both halves runs less than the unit: $got"
   [ "$(cd "$ws" && CUTS='--test gone [a-m]' && units list 2)" = "$(cd "$ws" && units list 2)" ] || fail "6. a cut of no test binary changed the shares"
   if (cd "$ws" && CUTS='--lib [a-m]' && units list 2) 2> /dev/null; then fail "6. a cut of the unit tests passed"; fi
+  # what share 1 does beside its tests: the units go to the other share until it has as much
+  got=$(cd "$ws" && BESIDE=1000 && units part 1 2 2>&1)
+  [ "$got" != "$(cd "$ws" && BESIDE=0 && units part 1 2 2>&1)" ] || fail "6. share 1 has as many tests as if it did nothing beside them: $got"
   # covered reads the messages of cargo clippy --tests --message-format=json: a target that cargo compiles as a test
   # has "test": true in its profile and no executable (clippy links nothing). The units of this workspace pass; a
   # test target in no unit fails; a library that a test target needs (not compiled as a test) is no test target.
@@ -897,7 +899,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   # A share with one half of two cut units: nextest gets both filters as one argument, joined by "and".
   : > "$ws/calls"
   ( cd "$ws"; unset GITHUB_ACTIONS; start_engines() { :; }; engines() { :; }
-    CUTS=$(printf '%s\n' '--test both [a-m]' '--test only_a [a-m]'); WEIGHTS=$(printf '%s\n' '--test both [a-m] 9' '--test both [^a-m] 9' '--test only_a [a-m] 9' '--test only_a [^a-m] 9')
+    BESIDE=0; CUTS=$(printf '%s\n' '--test both [a-m]' '--test only_a [a-m]'); WEIGHTS=$(printf '%s\n' '--test both [a-m] 9' '--test both [^a-m] 9' '--test only_a [a-m] 9' '--test only_a [^a-m] 9')
     cargo() { for a in "$@"; do case "$a" in "not ("*) echo "filter: $a" >> "$ws/calls" ;; esac; done; }
     share 1/2 > /dev/null; share 2/2 > /dev/null ) 2> /dev/null &
   wait $! || fail "12. a share with a cut unit failed"

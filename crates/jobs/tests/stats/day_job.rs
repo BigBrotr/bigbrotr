@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::doc::GroupBy;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
@@ -17,6 +18,7 @@ use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::stats::day::{self, Failure, Report};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::{InTurns, Job, Limits, Session};
+use bigbrotr_query::Filter;
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{self, Inputs};
@@ -30,6 +32,7 @@ use bigbrotr_store::testkit::{self, Manual};
 use bigbrotr_store::writer::{Epoch, Lanes, Writer};
 use tokio_postgres::{Client, NoTls};
 
+use crate::query::ANSWER;
 use crate::rig::{A, D, DAY, Ev, ONE, Rig, T, TABLES, WORKING, after, hex32};
 use crate::run::killed;
 
@@ -1063,8 +1066,14 @@ async fn needs_the_user_of_maintain() {
 /// One UTC day in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
-/// Epoch `number` of collect with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`.
+/// Epoch `number` of collect with a copy of each of `events` from `relay`, sealed at second 1 of the insert day `ins`: each
+/// a new event.
 fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
+    epoch_of(number, events, relay, ins, Seen::New)
+}
+
+/// The same of copies that the dedupe map found as `seen`.
+fn epoch_of(number: u64, events: &[Event], relay: RelayId, ins: i32, seen: Seen) -> Epoch {
     let mut epoch = testkit::epoch(number);
     let at = i64::from(ins) * DAY_MS + 1_000;
     let policy = KindPolicy::all(Level::Full);
@@ -1080,7 +1089,7 @@ fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
             recv_ms: at - 500,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
         };
-        epoch.push(admit(&copy, &policy, 1 << 20, |_| None).unwrap(), Seen::New);
+        epoch.push(admit(&copy, &policy, 1 << 20, |_| None).unwrap(), seen);
     }
     testkit::seal(&mut epoch, at, at - 1_000);
     epoch
@@ -1188,6 +1197,52 @@ async fn closure() {
     assert_eq!(closed(&rig, D + 1).await, [D + 1], "the pass checked D");
     rig.run(D + 1).await;
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
+}
+
+// Property: the count of a filter of whole days is the exact one of now, from the table of the closed day and what arrived
+// after it, with the rows that the two writers of collect and the job of the day leave: with an event that both lanes have,
+// one that a relay gives again on the next day, and new ones of that day in both lanes. Before the first closed day the
+// record is counted. Source of truth: the events that are written here, and `docs/spec/api.md#count-of-days`.
+#[tokio::test]
+async fn the_count_of_now() {
+    let rig = Rig::new().await;
+    let store = rig.db.store();
+    let events = synthetic(12);
+    let collect = rig.db.store_as("collect").await;
+    let mut relays = Vec::new();
+    for url in ["wss://live.example", "wss://history.example"] {
+        let url = canonical(url).unwrap();
+        relays.push(store.relay_id(&url, "operator").await.unwrap());
+    }
+    // as after a start: the map knows no id, and the chain asks the record for each
+    let epoch = |n: u64, events: &[Event], relay: usize, ins: i32| {
+        let number = u64::try_from(i64::from(ins) * DAY_MS).unwrap() + 1_000 + n;
+        epoch_of(number, events, relays[relay], ins, Seen::Unsure)
+    };
+    let q = crate::query::query(&rig).await;
+    let count = async || {
+        let every = Filter::default();
+        let doc = q.count(&every, Some(GroupBy::Kind), ANSWER).await.unwrap();
+        (doc.count, doc.plan, doc.complete_to)
+    };
+
+    let mut lanes = writers(&collect).await;
+    let live = epoch(0, &events[..5], 0, D);
+    lanes.live.commit(&live).await.unwrap();
+    let bulk = epoch(1, &events[3..7], 1, D);
+    lanes.bulk.commit(&bulk).await.unwrap();
+    assert_eq!(count().await, (Some(7), "by_time".to_owned(), None));
+
+    let next = [&events[..1], &events[7..9]].concat();
+    let live = epoch(0, &next, 1, D + 1);
+    lanes.live.commit(&live).await.unwrap();
+    let bulk = epoch(1, &events[8..], 0, D + 1);
+    lanes.bulk.commit(&bulk).await.unwrap();
+    cut(&rig, lanes).await;
+    rig.run(D + 1).await;
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(rig.read("SELECT sum(n) FROM kind_day").await, ["7"]);
+    assert_eq!(count().await, (Some(12), "kind_day".to_owned(), None));
 }
 
 // Property: the closed days of the job are those of `doctor` in each case of the tests `doctor::day_closure`,
