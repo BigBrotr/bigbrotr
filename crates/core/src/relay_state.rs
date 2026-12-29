@@ -8,7 +8,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{CheckStatus, Health, RelayState};
+use crate::doc::{CheckStatus, Health, Network, RelayState};
 use crate::refusal::Refusal;
 use crate::time::Date;
 
@@ -138,11 +138,58 @@ impl Failing {
 /// The reason of the state that `relay unblock` gives a relay.
 pub const UNBLOCKED: &str = "relay-unblock";
 
+/// The start of the reason of the state that an import gives a relay; its number follows.
+pub const IMPORTED: &str = "import:";
+
+/// Whether `reason` of the state of a relay says that an import brought it.
+// Not a parser: `reason` is one that a role or a command of this program wrote, compared with one constant.
+pub fn is_imported(reason: &str) -> bool {
+    reason.starts_with(IMPORTED)
+}
+
 /// What every surface says of a relay that a user unblocked, until a check (`waits_for_its_check`).
 pub const BEING_CHECKED: &str = "unblocked, being checked";
 
 /// Nothing measures the relay.
 const NOT_MEASURED: &str = "its health is not measured by this installation";
+
+/// Why no role of this installation asks a relay anything, whatever the relay does: no word on its health is true of it. An open
+/// list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotAsked {
+    /// An import brought the relay, and no round has checked it.
+    Imported,
+    /// `[collect] networks` does not hold its network.
+    NetworkOff,
+}
+
+impl NotAsked {
+    /// The word of a relay in `state` whose network is in `[collect] networks` or not: the one rule. An alias and a blocked
+    /// relay have a cause of their own. `is_brought`: the reason of its state is an import (`is_imported`), and no round of
+    /// it failed or was refused since.
+    pub fn of(state: RelayState, is_on: bool, is_brought: bool) -> Option<NotAsked> {
+        match state {
+            RelayState::Alias | RelayState::Blocked => None,
+            _ if !is_on => Some(NotAsked::NetworkOff),
+            RelayState::Dormant if is_brought => Some(NotAsked::Imported),
+            RelayState::Dormant | RelayState::Active => None,
+        }
+    }
+
+    /// What every surface says of the relay, whose network is `network`.
+    pub fn says(self, network: Network) -> &'static str {
+        match (self, network) {
+            (NotAsked::Imported, _) => "not asked by this installation",
+            (NotAsked::NetworkOff, Network::Clearnet | Network::Tor) => {
+                "its network is off: this installation does not ask it; [collect] networks turns it on"
+            }
+            (NotAsked::NetworkOff, Network::I2p | Network::Loki) => {
+                "this release asks no relay of its network"
+            }
+        }
+    }
+}
 
 /// What a surface knows of a relay for its `sentence`.
 #[derive(Clone, Copy, Debug)]
@@ -153,6 +200,8 @@ pub struct Standing<'a> {
     /// The word that the surface shows: `unknown` also when the census says nothing now, none when nothing measures the
     /// relay: the census is off, or the relay is not in its list.
     pub health: Option<Health>,
+    /// The word, and the network of the relay.
+    pub not_asked: Option<(NotAsked, Network)>,
     /// The URL of the target of an alias.
     pub copy_of: Option<&'a str>,
     /// The first failed round of a relay with no answer since; none before the last `relay unblock` counts.
@@ -184,6 +233,9 @@ pub fn waits_for_its_check(
 /// What a relay is to this installation now, in one sentence (docs/spec/census.md#sentence): every surface that says it
 /// has it from here. The times are UTC.
 pub fn sentence(s: &Standing<'_>) -> String {
+    if let Some((not_asked, network)) = s.not_asked {
+        return not_asked.says(network).to_owned();
+    }
     match (s.state, s.refused) {
         (RelayState::Alias, _) => {
             return format!("it is a copy of {}", s.copy_of.unwrap_or("another relay"));

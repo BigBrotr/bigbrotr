@@ -16,6 +16,7 @@ use bigbrotr_query::stats::{
 };
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::backup::{self, ConfigFile, Run};
+use bigbrotr_store::ops::prune::statistics::{self, Kept};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 use bigbrotr_store::ops::restore::{self, Restore};
 use bigbrotr_store::testkit::TempDb;
@@ -644,36 +645,87 @@ pub(crate) async fn prune_before(rig: &Rig, month: &str) {
     rig.locate().await;
 }
 
+/// The rows of the partition `month` in each table that keeps those of a removed month: `table (row)`.
+async fn kept_rows(rig: &Rig, month: u32) -> Vec<String> {
+    let mut found = Vec::new();
+    for Kept {
+        table, month: of, ..
+    } in statistics::TABLES
+    {
+        let sql = format!(
+            "SELECT '{table}', toValidUTF8(toString(tuple(*))) AS row FROM {table} WHERE {of} = {month} ORDER BY row \
+             SETTINGS final = 1"
+        );
+        found.extend(rig.read(&sql).await);
+    }
+    found
+}
+
 // Property: the statistics of a month that `keep` removed go the whole way: into the record, into a backup, onto an empty
-// pair of engines, and there the rebuild that maintain starts by itself gives each table the rows of that month as they
-// were. The restore brings no statistics table. Source of truth: the rows of the jobs before the removal.
+// pair of engines, and there the rebuild that maintain starts by itself gives each table that keeps a removed month the
+// rows of it as they were: also what the month got again after its removal, which counts in `readded` alone, and the
+// checks of the ids that `samples` lost with it. The restore brings each copy of the month and no statistics table. A
+// second removal of the month, on the new pair, changes nothing either. Source of truth: the rows of the jobs before the
+// backup; the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_removed_month_through_a_backup_and_a_restore() {
+    const GONE: u32 = 202_609;
+    let gone = Month::parse("2026-09").unwrap();
     let a = rig().await;
     let author = hex32(0xa1, 1);
     // `keep` leaves the three newest months of the record alone: October, November and December here.
     let september = START - 35 * DAY;
-    let note = |at: u64, n: u64| Ev::new(1, &author, at, &hex32(1, n), D);
+    let note = |at: u64, n: u64, ins: i32| Ev::new(1, &author, at, &hex32(1, n), ins);
     a.write(&[
-        note(september, 1).seen(2, "req", T, D),
-        note(september + 1, 2),
-        note(START - 5 * DAY, 3),
-        note(START, 4),
-        note(T, 5),
+        note(september, 1, D).seen(2, "req", T, D),
+        note(september + 1, 2, D),
+        note(START - 5 * DAY, 3, D),
+        note(START, 4, D),
+        note(T, 5, D),
         Ev::new(1_059, &author, september, &hex32(3, 1), D),
     ])
     .await;
+    a.ch(&format!(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
+         (1, 1, unhex('{}'), {september}, 1, 'known', 'served', {}, {D})",
+        hex32(1, 1),
+        september + 3_600,
+    ))
+    .await;
     a.run(D).await;
     months(&a).await;
-    let before = of_month(&a, 202_609).await;
-    let november = of_month(&a, 202_611).await;
+    let counted = kept_rows(&a, GONE).await;
+    let november = kept_rows(&a, 202_611).await;
+    let tables = |rows: &[String]| -> BTreeSet<String> {
+        let table = |row: &String| row.split(' ').next().unwrap().to_owned();
+        rows.iter().map(table).collect()
+    };
+    let of_september = tables(&counted);
+    for table in [
+        "kind_day",
+        "relay_day",
+        "author_day",
+        "seen_day",
+        "id_checks",
+    ] {
+        assert!(of_september.contains(table), "{table}: {counted:#?}");
+    }
     assert!(
-        before.len() > 40 && november.len() > 20,
-        "{before:#?} {november:#?}"
+        of_september.len() > 16 && tables(&november).len() > 10,
+        "{of_september:?} {november:#?}"
     );
-    prune::keep(a.db.store(), Month::parse("2026-09").unwrap())
-        .await
-        .unwrap();
+
+    prune::keep(a.db.store(), gone).await.unwrap();
+    assert_eq!(kept_rows(&a, GONE).await, counted);
+    // Two events of September come again.
+    a.write(&[note(september, 1, D + 1), note(september + 1, 2, D + 1)])
+        .await;
+    a.locate().await;
+    a.run(D + 1).await;
+    let before = kept_rows(&a, GONE).await;
+    assert_ne!(before, counted);
+    let readded = "SELECT sum(n), sum(readded) FROM kind_day FINAL WHERE toYYYYMM(day) = 202609";
+    assert_eq!(a.read(readded).await, ["3 2"]);
 
     let target = s3::target(&s3::url(&format!("month-{}", a.db.name()))).await;
     // An hour ahead, so each part is older than the minute of the backup.
@@ -717,14 +769,36 @@ async fn a_removed_month_through_a_backup_and_a_restore() {
     target.delete("INSTALLATION.json").await.unwrap();
 
     let b = Rig::over(b).await;
-    assert_eq!(of_month(&b, 202_609).await, Vec::<String>::new());
+    assert_eq!(kept_rows(&b, GONE).await, Vec::<String>::new());
+    let copies = "SELECT count() FROM prune_stats WHERE row = ''";
+    let of_a = a.read(copies).await;
+    assert_ne!(of_a, ["0"]);
+    assert_eq!(b.read(copies).await, of_a);
     let events = "SELECT toYYYYMM(toDateTime(created_at, 'UTC')), count() FROM events FINAL GROUP BY 1 ORDER BY 1";
-    assert_eq!(b.read(events).await, ["202610 1", "202611 1", "202612 1"]);
-    let report = trigger(&b, D).await.unwrap();
+    assert_eq!(
+        b.read(events).await,
+        ["202609 2", "202610 1", "202611 1", "202612 1"]
+    );
+    let report = trigger(&b, D + 1).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     months(&b).await;
-    assert_eq!(of_month(&b, 202_609).await, before);
-    assert_eq!(of_month(&b, 202_611).await, november);
+    assert_eq!(kept_rows(&b, GONE).await, before);
+    // The tables of the month end name the last insert day that they were computed with: here one day later.
+    let later = |row: String| match row.split(' ').next() {
+        Some(table) if MONTHLY.contains(&table) || OF_AUTHORS.contains(&table) => {
+            row.replace(&format!(",{D})"), &format!(",{})", D + 1))
+        }
+        _ => row,
+    };
+    let november: Vec<String> = november.into_iter().map(later).collect();
+    assert_eq!(kept_rows(&b, 202_611).await, november);
+
+    prune::keep(b.db.store(), gone).await.unwrap();
+    let some = ["kind_day", "relay_day", "author_day", "seen_day"];
+    let again = rebuild::run(b.job(), &some, Removed::Keep, after(D + 1), ONE).await;
+    let again = again.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert_eq!(kept_rows(&b, GONE).await, before);
 }
 
 // Property: for each table, the months and the rows that `leaving` names are those that a rebuild without these months

@@ -1,5 +1,5 @@
 //! `bigbrotr.event_relays/1` (docs/spec/api.md#res-event-relays) and the presence summary of an event: the words of
-//! `bb.presence_of` (every relay that collect read up to the instant) joined with the rows of `bb.sightings_of`, each
+//! `bb.presence_of` (every relay that collect read up to the instant or that has a sighting) joined with the rows of `bb.sightings_of`, each
 //! with its session and the alias URL that it came by.
 
 use std::cmp::Ordering;
@@ -237,7 +237,7 @@ pub(super) async fn seen(reads: &Reads<'_>, id: &str) -> Result<Vec<Row>, Error>
         .map_err(ch_error("read the sightings of the event"))
 }
 
-/// The words of the stored event `id` at `at_ms` on every relay that collect read up to then: the rule of
+/// The words of the stored event `id` at `at_ms` on every relay that collect read up to then or that has a sighting of it: the rule of
 /// `bb.presence_of`. The rule names the facts of the event some 40 times, and the engine reads a scalar query again for
 /// each name, so they come first and go in as a value.
 pub(super) async fn answers(

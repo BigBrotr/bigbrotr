@@ -1285,6 +1285,7 @@ async fn a_pruned_author_stays_removed() {
 async fn reader(db: &TempDb) -> Query {
     let collect = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: OwnHosts::default(),
         relays: Relays::Discovered,
     };

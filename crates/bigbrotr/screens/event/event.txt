@@ -10,7 +10,7 @@ marks    no stored request of its author to delete it
 
 on 3 of the author's 4 write relays
   their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at
-of 100 collected relays, at 2027-05-14 09:41:12 UTC
+of 100 relays, at 2027-05-14 09:41:12 UTC
   ● served    4
   ◐ announced 1
   ○ absent    61 · at the last check · gone 1: unexplained 1

@@ -46,7 +46,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::doc::{ProblemType, Provenance};
+use bigbrotr_core::doc::{CollectRelays, ProblemType, Provenance};
 use bigbrotr_core::path::collect_gap;
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::RelayUrl;
@@ -375,7 +375,7 @@ async fn run(
             Outcome::Paused(sign) => {
                 // No tick sets them until the resume: every live copy is acknowledged, and no relay has an actor.
                 handles.collect.live_lag_seconds.set(0.0);
-                handles.collect.relays_without_live.set(0);
+                handles.collect.set_without_live(&CollectRelays::default());
                 tokio::select! {
                     sign = gone_after_free(|| look(ch, pg, &handles.store), sign, &handles.store.engines) => {
                         waiting = sign;

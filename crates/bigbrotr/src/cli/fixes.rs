@@ -97,7 +97,7 @@ const SENTENCES: [(&str, &str); 13] = [
         "bigbrotr event <ref> --json",
     ),
     (
-        "bigbrotr relay list prints the collected relays",
+        "bigbrotr relay list prints the relays",
         "bigbrotr relay list",
     ),
     (

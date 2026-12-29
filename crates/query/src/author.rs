@@ -751,6 +751,7 @@ mod tests {
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,
+                networks: bigbrotr_core::url::Network::ALL.to_vec(),
                 own_hosts: Default::default(),
                 relays: Relays::Discovered,
             },

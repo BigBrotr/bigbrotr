@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use bigbrotr_core::relay_state::REFUSES_MS;
+use bigbrotr_core::url::Network;
 use tokio_postgres::GenericClient;
 
 use super::get;
@@ -19,10 +20,10 @@ pub(crate) const BESIDE_ITSELF: &str = "LEFT JOIN relay_status s ON s.relay = r.
      CROSS JOIN (SELECT $1::timestamptz AS at) t";
 
 /// The word of the relay `r` at `$1`, with the rows of `BESIDE` or `BESIDE_ITSELF`. `$2`: the URLs that the census
-/// measures, null for each relay of the registry. Null: nothing measures the relay.
+/// measures, null for each relay of the registry; `$3`: the networks that it dials. Null: nothing measures the relay.
 pub(crate) fn word() -> String {
     format!(
-        "CASE WHEN t.at IS NULL OR r.url <> ALL($2::text[]) THEN NULL \
+        "CASE WHEN t.at IS NULL OR r.url <> ALL($2::text[]) OR r.network <> ALL($3::text[]) THEN NULL \
            WHEN r.state <> 'active' THEN r.health \
            WHEN t.at < $1::timestamptz - interval '{STALE_MS} ms' OR coalesce(r.health_until < $1, true) \
              OR {} THEN 'unknown' \
@@ -47,10 +48,12 @@ pub struct Words {
     pub refusing: u64,
 }
 
-/// The `Words` at `at` of the relays `listed`, `None` for each relay of the registry; `None` when no census runs.
+/// The `Words` at `at` of the relays `listed`, `None` for each relay of the registry, on `networks`; `None` when no census
+/// runs.
 pub async fn words(
     c: &impl GenericClient,
     listed: Option<&[&str]>,
+    networks: &[Network],
     at: SystemTime,
 ) -> Result<Option<Words>, Error> {
     let what = "count the relays by health";
@@ -64,7 +67,8 @@ pub async fn words(
         word(),
         refuses()
     );
-    let row = c.query_one(&sql, &[&at, &listed]).await;
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
+    let row = c.query_one(&sql, &[&at, &listed, &networks]).await;
     let row = row.map_err(pg_error(what))?;
     let n = |i| get::<i64>(&row, i, what).map(i64::unsigned_abs);
     let words = Words {

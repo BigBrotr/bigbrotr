@@ -57,7 +57,7 @@ pub(super) async fn relay(
     door.finds(url)?;
     let reads = Reads::of(door).await?;
     let store = door.store;
-    let r = registry::one(store, url.as_str(), &collect.relays, now_ms)
+    let r = registry::one(store, url.as_str(), collect, now_ms)
         .await?
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
@@ -112,6 +112,7 @@ pub(super) async fn relay(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health: r.health,
+        not_asked: r.not_asked,
         down_since_ms: r.silent_since_ms.filter(|_| silent),
         failing: measured
             .facts
@@ -328,7 +329,9 @@ fn pace(
     lines: &[evidence::Line],
     (host_active, delivers): (u64, bool),
 ) -> Result<Option<Pace>, LookupError> {
-    if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
+    if matches!(r.state, RelayState::Alias | RelayState::Blocked)
+        || !collect.holds(&r.url, r.network.as_str())
+    {
         return Ok(None);
     }
     let refuses_403 = words.is_some_and(Words::daily);
@@ -375,7 +378,8 @@ fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<Rela
             value: format!("seen on no other {:.1}%", share * 100.0),
         });
     }
-    let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
+    let listed =
+        matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url, r.network.as_str());
     let since = r
         .silent_since_ms
         .filter(|_| listed && r.state == RelayState::Active);
@@ -637,7 +641,7 @@ impl Sessions {
         let open = self.live > 0;
         Live {
             socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
-            revisit_reason: r.revisit_reason.map(|r| r.as_str().to_owned()),
+            no_live: r.no_live.map(|r| r.as_str().to_owned()),
             sockets: Sockets {
                 live: u8::try_from(self.live).unwrap_or(u8::MAX),
                 history: u8::try_from(self.history).unwrap_or(u8::MAX),

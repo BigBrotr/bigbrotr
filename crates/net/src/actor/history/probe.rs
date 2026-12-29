@@ -23,7 +23,7 @@ use tokio::sync::oneshot;
 use super::sync::{Piece, Reconciled};
 use super::{Answer, Authenticated, History};
 use crate::actor::live::EOSE_WAIT;
-use crate::actor::status::ReqFilter;
+use crate::actor::status::{NoLive, ReqFilter};
 use crate::actor::{Running, created_at, unix_s};
 use crate::dial::Resolve;
 use crate::live::Stored;
@@ -74,7 +74,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.ctx.limit_zero_ignored.store(stored, Ordering::Relaxed);
         }
         self.ctx.probed.store(true, Ordering::Relaxed);
-        let probe = probe::classify(&Answers::of(&steps));
+        let mut probe = probe::classify(&Answers::of(&steps));
+        let live = steps.iter().rfind(|s| matches!(s, Step::Live { .. }));
+        let passed = matches!(live, Some(Step::Live { end: End::Eose, .. }));
+        // A step 1 with no answer takes nothing back (docs/spec/collect.md#no-live).
+        let refused = *self.ctx.no_live.borrow();
+        let refused = refused.filter(|why| !passed && *why != NoLive::BroadFiltersRefused);
+        probe.auth_required |= refused == Some(NoLive::AuthRequired);
         self.frame_limit = usize::try_from(probe.frame_limit).unwrap_or(usize::MAX);
         self.ctx.history.set(probe.filter);
         let broad = probe.broad_filters_refused;
@@ -83,11 +89,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             s.auth_required = Some(probe.auth_required);
             s.page = None;
         });
-        self.ctx.broad.send_replace(broad);
-        let live = steps.iter().rfind(|s| matches!(s, Step::Live { .. }));
-        if matches!(live, Some(Step::Live { end: End::Eose, .. })) {
-            self.ctx.shut.send_replace(false);
-        }
+        self.ctx
+            .refuses(refused.or(broad.then_some(NoLive::BroadFiltersRefused)));
         let _ = reply.send(Probed { probe, steps });
     }
 

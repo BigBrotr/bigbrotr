@@ -35,7 +35,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::path::Path;
 use bigbrotr_core::sign::may_sign;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_net::dial::Resolve;
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
@@ -882,13 +882,21 @@ async fn counts<R>(
     metrics: &CensusMetrics,
     fields: &watch::Sender<Map<String, Value>>,
 ) {
+    let mut networks = Network::ALL.to_vec();
+    networks.retain(|network| net.guard.dials(*network));
     let read = async {
         let now = system_time(clock.now_ms());
-        let read = store.census_status(measured, now, true).await?;
+        let read = store.census_status(measured, &networks, now, true).await?;
         metrics.set_relays(&read.relays);
         let clock_offset_s = net.clock_offset_s();
         let ended = read.newest_round.as_ref().map(|r| r.row.finished_ms);
-        status::role_fields(store, measured, (read.last_check_ms, ended), clock_offset_s).await
+        status::role_fields(
+            store,
+            (measured, &networks),
+            (read.last_check_ms, ended),
+            clock_offset_s,
+        )
+        .await
     };
     match read.await {
         Ok(read) => {

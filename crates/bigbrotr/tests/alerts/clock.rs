@@ -134,7 +134,7 @@ async fn offset_from_dates() {
         let offset = net.clock_offset_s();
         let fields = role_fields(
             &store,
-            &Relays::Discovered,
+            (&Relays::Discovered, &bigbrotr_core::url::Network::ALL),
             (Some(from), Some(from)),
             offset,
         );

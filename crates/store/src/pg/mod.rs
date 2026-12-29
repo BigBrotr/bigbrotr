@@ -196,10 +196,10 @@ impl Store {
     /// The relays that the last run of collect took out of live for `transfer_per_month` (docs/spec/flow.md#live-cap).
     pub async fn out_for_traffic(&self) -> Result<BTreeSet<RelayId>, Error> {
         let at = "read the relays out of live";
-        let why = relay_status::RevisitReason::TrafficLimit.as_str();
+        let why = relay_status::NoLive::TrafficLimit.as_str();
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
-                let sql = "SELECT relay FROM relay_status WHERE revisit_reason = $1";
+                let sql = "SELECT relay FROM relay_status WHERE no_live = $1";
                 pg.query(sql, &[&why]).await.map_err(pg_error(at))
             })
             .await?;

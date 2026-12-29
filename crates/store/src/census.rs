@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::relay_state::ChangeReason;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{self, RelayUrl};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use tokio_postgres::types::{FromSql, Type};
@@ -331,20 +331,21 @@ impl Store {
         Ok(registry.max(rounds).max(checks).max(copy))
     }
 
-    /// The rows of `status census` at `at` of a census that measures `relays`, which is the caller with `itself`: in
-    /// one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state, health and network, the candidates
+    /// The rows of `status census` at `at` of a census that measures `relays` on `networks`, which is the caller with
+    /// `itself`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state, health and network, the candidates
     /// by status and the session that holds the census lock; from ClickHouse the newest `rounds` row, the `unknown`
     /// rounds, the `checks` rows and the newest census `open` or `read` of `relay_latest`.
     pub async fn census_status(
         &self,
         relays: &Relays,
+        networks: &[url::Network],
         at: SystemTime,
         itself: bool,
     ) -> Result<CensusStatus, Error> {
         let registry = async {
             let (mut slot, seen) = self.pg_tx.lock().await;
             slot.run(Again::Always, seen, |mut c| async move {
-                let read = registry(&mut c, relays, at, itself).await;
+                let read = registry(&mut c, (relays, networks), at, itself).await;
                 (c, read)
             })
             .await
@@ -417,7 +418,7 @@ struct Registry {
 
 async fn registry(
     c: &mut Client,
-    relays: &Relays,
+    (relays, networks): (&Relays, &[url::Network]),
     now: SystemTime,
     itself: bool,
 ) -> Result<Registry, Error> {
@@ -429,6 +430,7 @@ async fn registry(
         .start()
         .await
         .map_err(pg_error(at))?;
+    let networks: Vec<&str> = networks.iter().map(|n| n.as_str()).collect();
     let relays = tx
         .query(
             &format!(
@@ -439,10 +441,11 @@ async fn registry(
                  GROUP BY r.state, word, r.network ORDER BY r.state, word, r.network",
                 if itself { health::BESIDE_ITSELF } else { health::BESIDE },
                 word = health::word(),
-                measured = "r.state = 'active' AND (r.url <> ALL($2::text[])) IS NOT TRUE",
+                measured = "r.state = 'active' AND (r.url <> ALL($2::text[])) IS NOT TRUE \
+                            AND r.network = ANY($3::text[])",
                 refuses = health::refuses(),
             ),
-            &[&now, &relays.urls()],
+            &[&now, &relays.urls(), &networks],
         )
         .await
         .map_err(pg_error(at))?

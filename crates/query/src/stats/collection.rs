@@ -48,7 +48,9 @@ const DAY_MS: i64 = 86_400_000;
 /// The relays whose values a document asks for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Asked {
-    Every,
+    /// Those of the list, with the events of the whole record on each or not: that number reads a row for each relay and
+    /// day.
+    Every { with_events: bool },
     /// The one with this registry number, and whether collect reads it.
     One(u32, bool),
 }
@@ -60,16 +62,13 @@ pub(crate) async fn collections(
     asked: Asked,
     rest: Rest,
 ) -> Result<Collections, ReadError> {
-    let (relay, is_collected) = match asked {
-        Asked::Every => (None, true),
-        Asked::One(relay, is_collected) => (Some(relay), is_collected),
+    let (relay, is_collected, with_events) = match asked {
+        Asked::Every { with_events } => (None, true, with_events),
+        Asked::One(relay, is_collected) => (Some(relay), is_collected, false),
     };
     let r = Reads::of_part(q, rest);
     // a statement of the engine comes first: a client that goes away in it uses its quota
-    let closed = match q.collect.runs {
-        true => Some(Closed::of(r, &TABLES).await?),
-        false => None,
-    };
+    let (closed, periods) = Closed::of(r, &TABLES).await?;
     let mut all = Collections {
         reach: match (reach(q, rest).await, relay) {
             // the place of one relay is a count of all: a document has every other field without it
@@ -78,9 +77,16 @@ pub(crate) async fn collections(
         },
         ..Collections::default()
     };
-    let Some((closed, periods)) = closed else {
+    if with_events {
+        all.events = Some(match events(r, &closed).await {
+            // it reads the days of the whole record: the list has every other field without it
+            Err(ReadError::QueryTooBroad { .. }) => Err(MissingWord::OverBudget),
+            events => events?,
+        });
+    }
+    if !q.collect.runs {
         return Ok(all);
-    };
+    }
     let (history, audited) = history(q, relay.as_ref().map(std::slice::from_ref), rest).await?;
     all.keeps = keeps(r, relay, &audited).await?;
     all.declared_by = match closed.day("relay_list_stats") {
@@ -181,6 +187,21 @@ pub(crate) async fn collections(
         }
     }
     Ok(all)
+}
+
+/// The events of the record on each relay up to the last closed day, whatever brought their sightings.
+async fn events(r: Reads<'_>, closed: &Closed) -> Result<Part<u64>, ReadError> {
+    let Some(day) = closed.day("relay_day") else {
+        return Ok(Err(MissingWord::NotYet));
+    };
+    if closed.is_off((0, day)) {
+        return Ok(Err(MissingWord::NotRecorded));
+    }
+    let sql = format!(
+        "SELECT relay, sum(n) FROM bigbrotr.relay_day FINAL WHERE ins <= {day} GROUP BY relay"
+    );
+    let rows: Vec<(u32, u64)> = r.rows("events per relay", &sql, &[]).await?;
+    Ok(Ok(rows.into_iter().collect()))
 }
 
 /// The authors that name each relay in their relay list at the insert day `day`, and the part of its pairs that come from

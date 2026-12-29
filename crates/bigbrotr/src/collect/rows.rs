@@ -38,11 +38,11 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Class, RelayId};
-use bigbrotr_net::actor::status::{Fault, Outcome, Socket, Status};
+use bigbrotr_net::actor::status::{self as net_status, Fault, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_net::dial::DialError;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, Listed, NoLive, Tick};
 use bigbrotr_store::writer::{ColdBytes, Lanes};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
@@ -53,7 +53,7 @@ use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
-use super::stages::{States, TRAFFIC, Tally};
+use super::stages::{States, Tally};
 use crate::config::REQUESTS_MAX;
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
@@ -732,52 +732,44 @@ impl Rows {
                 .collect(),
             ..Seen::default()
         };
-        // One flagged `broad filters refused` gets no live connection until a probe clears the flag, a week later at most:
-        // it waits for no turn (docs/spec/collect.md#class).
-        let undialled = |s: &Status| {
-            s.socket == Socket::Probe
-                && s.outcome.is_none()
-                && s.broad_filters_refused != Some(true)
-        };
+        // One with no live connection by rule waits for its next probe, up to a week, and for no turn.
+        let undialled =
+            |s: &Status| s.socket == Socket::Probe && s.outcome.is_none() && s.no_live.is_none();
         let undialled = snapshots.iter().filter(|(_, s)| undialled(s)).count();
         seen.states.first_dial = u32::try_from(undialled).unwrap_or(u32::MAX);
         let since = (self.refused_since.lock()).unwrap_or_else(PoisonError::into_inner);
         // A relay with no actor because of the 403 rule still refuses this installation.
         let out = self.board.barred().out.clone();
-        let refused = Socket::Refused.as_str();
-        let of_traffic = self.board.revisit_of().clone();
-        let of_traffic = |relay| of_traffic.get(relay) == Some(&relays::Reason::TrafficLimit);
-        let word = |relay, s: &Status| match s.socket {
-            Socket::Revisit if of_traffic(relay) => TRAFFIC,
-            socket => socket.as_str(),
+        let places = self.board.revisit_of().clone();
+        let of = |(relay, s): &(RelayId, Status)| {
+            let why = no_live(s, places.get(relay).copied());
+            (*relay, s.socket, why, s.credit_bytes, s.host_wait)
         };
-        let relays = snapshots
-            .iter()
-            .map(|(relay, s)| (relay, word(relay, s), s.credit_bytes, s.host_wait))
-            .chain(out.iter().map(|relay| (relay, refused, 0, false)));
-        for (relay, socket, credit_bytes, host_wait) in relays {
+        let refused = |relay: &RelayId| (*relay, Socket::Refused, None, 0, false);
+        let relays = snapshots.iter().map(of).chain(out.iter().map(refused));
+        for (relay, socket, why, credit_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
                 .ok()
                 .and_then(|k| since.get(&k).copied());
-            seen.states.count(socket, run, at_ms);
+            seen.states.count(socket, why, run, at_ms);
             if credit_bytes > 0 {
                 seen.requests += 1;
             }
-            if let Some(url) = self.board.url(*relay) {
-                if socket == Socket::Connected.as_str() && self.table.on_path(&url) {
+            if let Some(url) = self.board.url(relay) {
+                if socket == Socket::Connected && self.table.on_path(&url) {
                     seen.on_path += 1;
                 }
                 if self.table.paused(&url).is_some() {
                     seen.paused.insert(url.host().to_owned());
                 }
                 if host_wait {
-                    seen.host_waits.insert(*relay, url.host().to_owned());
+                    seen.host_waits.insert(relay, url.host().to_owned());
                     if self.table.dial_waits(&url) {
-                        seen.dial_waits.insert(*relay);
+                        seen.dial_waits.insert(relay);
                     }
                 }
                 if self.table.held_by_key(&url, REQUESTS_MAX) {
-                    seen.at_key.insert(*relay);
+                    seen.at_key.insert(relay);
                 }
                 seen.hosts.insert(url.host().to_owned());
             }
@@ -1057,14 +1049,29 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         t.history = ours.history;
     }
     t.seen_on_no_other = ours.no_other.map(real);
+    t.no_live = no_live(s, ours.revisit);
     t.open_found = ours.found;
-    let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
-    t.revisit_reason = reason.map(|r| match r {
-        relays::Reason::LiveBudget => relay_status::RevisitReason::LiveBudget,
-        relays::Reason::AddressCap => relay_status::RevisitReason::AddressCap,
-        relays::Reason::TrafficLimit => relay_status::RevisitReason::TrafficLimit,
-    });
     t
+}
+
+/// Why the relay of `s` has no live connection, by rule: the one place that says it, for its row and for the counts.
+/// `place`: why the runner gave it no live place. One that refuses live has its place until the next read of the registry.
+fn no_live(s: &Status, place: Option<relays::Reason>) -> Option<NoLive> {
+    let why = match s.socket {
+        Socket::Revisit => place,
+        Socket::Probe => s.no_live.map(relays::Reason::Refuses),
+        _ => None,
+    };
+    why.map(|why| match why {
+        relays::Reason::LiveBudget => NoLive::LiveBudget,
+        relays::Reason::AddressCap => NoLive::AddressCap,
+        relays::Reason::TrafficLimit => NoLive::TrafficLimit,
+        relays::Reason::Refuses(net_status::NoLive::AuthRequired) => NoLive::AuthRequired,
+        relays::Reason::Refuses(net_status::NoLive::Blocked) => NoLive::Blocked,
+        relays::Reason::Refuses(net_status::NoLive::BroadFiltersRefused) => {
+            NoLive::BroadFiltersRefused
+        }
+    })
 }
 
 /// The name of a check reason, as the `checks` rows store it (docs/spec/census.md#check-result).
@@ -1182,6 +1189,7 @@ pub(super) mod tests {
             credit_bytes: 0,
             broad_filters_refused: None,
             auth_required: None,
+            no_live: None,
             page: None,
             limit_zero_ignored: false,
             day: 0,
@@ -1754,12 +1762,13 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
-    // Property: the row of a relay with no live place says why, live budget, address cap or traffic limit, as the runner
-    // placed it, and that of a relay in any other socket state says nothing, also when an older placement names it. Source
-    // of truth: docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
+    // Property: the row of a relay with no live connection by rule says why: with no live place, live budget, address
+    // cap or traffic limit, as the runner placed it, and in `probe` what its actor says. That of a relay in any other
+    // socket state says nothing, also when an older placement names it. Source of truth: docs/spec/collect.md#no-live,
+    // and the column in docs/spec/data.md#postgresql.
     #[test]
-    fn revisit_says_its_reason() {
-        let of = |socket, reason: Option<relays::Reason>| {
+    fn no_live_says_its_reason() {
+        let of = |socket, reason: Option<relays::Reason>, refuses: Option<net_status::NoLive>| {
             let ours = Ours {
                 cold: 0,
                 pinned: None,
@@ -1772,25 +1781,48 @@ pub(super) mod tests {
                 found: None,
                 no_other: None,
             };
-            tick(7, None, &snapshot(socket, Outcome::Answered), ours).revisit_reason
+            let status = Status {
+                no_live: refuses,
+                ..snapshot(socket, Outcome::Answered)
+            };
+            tick(7, None, &status, ours).no_live
         };
         let (budget, cap) = (relays::Reason::LiveBudget, relays::Reason::AddressCap);
+        let (auth, blocked) = (
+            net_status::NoLive::AuthRequired,
+            net_status::NoLive::Blocked,
+        );
+        let broad = net_status::NoLive::BroadFiltersRefused;
         let words = [
             (
                 Socket::Revisit,
                 Some(budget),
-                Some(relay_status::RevisitReason::LiveBudget),
+                None,
+                Some(NoLive::LiveBudget),
             ),
+            (Socket::Revisit, Some(cap), None, Some(NoLive::AddressCap)),
             (
                 Socket::Revisit,
-                Some(cap),
-                Some(relay_status::RevisitReason::AddressCap),
+                Some(relays::Reason::TrafficLimit),
+                None,
+                Some(NoLive::TrafficLimit),
             ),
-            (Socket::Revisit, None, None),
-            (Socket::Connected, Some(cap), None),
+            (Socket::Revisit, None, None, None),
+            (Socket::Connected, Some(cap), None, None),
+            (Socket::Probe, None, Some(auth), Some(NoLive::AuthRequired)),
+            (Socket::Probe, None, Some(blocked), Some(NoLive::Blocked)),
+            (
+                Socket::Probe,
+                Some(cap),
+                Some(broad),
+                Some(NoLive::BroadFiltersRefused),
+            ),
+            (Socket::Probe, Some(cap), None, None),
+            (Socket::Backoff, None, Some(broad), None),
         ];
-        for (socket, reason, want) in words {
-            assert_eq!(of(socket, reason), want, "{socket:?} {reason:?}");
+        for (socket, reason, refuses, want) in words {
+            let found = of(socket, reason, refuses);
+            assert_eq!(found, want, "{socket:?} {reason:?} {refuses:?}");
         }
     }
 

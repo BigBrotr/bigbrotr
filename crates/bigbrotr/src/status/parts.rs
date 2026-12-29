@@ -39,6 +39,8 @@ pub(crate) struct CollectDoc {
     pub(crate) collects: bool,
     /// `roles.collect` of `bigbrotr.status/1`; null before the first tick of collect, as `stages`.
     pub(crate) collect: Option<CollectStatus>,
+    /// The configuration has a history to ask for (`asks` of `bigbrotr.status.history/1`).
+    pub(crate) asks: bool,
     pub(crate) stages: Option<Stages>,
     // docs/spec/flow.md#epoch-number.
     /// The newest acknowledged epoch: its number is the time of its seal, Unix ms; null with none.
@@ -344,6 +346,12 @@ pub(crate) trait Parts {
     fn backup_part(&self) -> BackupDoc;
 }
 
+/// `asks` of `HistoryDoc` and of `CollectDoc`.
+fn asks(v: &View) -> bool {
+    let since = v.collect.as_ref().map(|c| c.history.since.as_str());
+    v.limits.asks_history && since != Some("none")
+}
+
 impl Parts for View {
     fn collect_part(&self) -> Result<CollectDoc, ReadError> {
         let g = self.row()?;
@@ -356,6 +364,7 @@ impl Parts for View {
             governor_tick_ms: g.at_ms,
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
+            asks: asks(self),
             stages: self.collect.as_ref().map(|c| c.stages.clone()),
             epoch: self.epoch,
             lag: self.doc.lag,
@@ -414,7 +423,7 @@ impl Parts for View {
             collects: self.doc.collects,
             collect: self.doc.roles.collect.clone(),
             since: c.map(|c| c.history.since.clone()),
-            asks: self.limits.asks_history && c.is_none_or(|c| c.history.since != "none"),
+            asks: asks(self),
             months: c.map(|c| c.history.months),
             months_done: c.map(|c| c.history.months_done),
             memory_bytes: c.map(|c| c.memory.used_bytes),

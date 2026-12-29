@@ -319,7 +319,7 @@ pub fn relays_cursor(
     }
 }
 
-/// The page of the collected relays of the event of `head` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
+/// The page of the relays of the event of `head` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
 /// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
 /// instant on every page: that of page 1. `NoRelay` for the URL of a relay that collect did not read up to then.
 pub async fn event_relays(
@@ -391,7 +391,10 @@ pub async fn relay_id(
     if relay.state == RelayState::Alias {
         return Ok(None);
     }
-    let is_collected = collect.collects(&relay.url, relay.state == RelayState::Active);
+    let is_collected = {
+        let is_active = relay.state == RelayState::Active;
+        collect.collects(&relay.url, relay.network.as_str(), is_active)
+    };
     Ok(Some((relay.id, is_collected)))
 }
 

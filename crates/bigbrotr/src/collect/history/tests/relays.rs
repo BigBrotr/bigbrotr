@@ -159,6 +159,80 @@ async fn no_rotation() {
     assert!(live_sessions(&db, out).await.is_empty());
 }
 
+// Property: a relay that refuses what live asks holds no live place: with places for two of three relays, the first of the
+// seed list asks for a login, and the other two are live, also from the start of the next run, which sends it no live
+// `REQ`. When it lets everybody read and its probe says so, it takes no place in use, and gets the first one that is
+// free. Source of truth: docs/spec/collect.md#no-live and #relays, rules 1 and 2; the live subscriptions and the live
+// `REQ`s that the replay relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_refuses_live_gives_its_place() {
+    use Socket::{Connected, Revisit};
+    let db = TempDb::new().await;
+    let net = replay(3, synthetic(20), ReplayClass::Paged).await;
+    net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
+    let relays = relays(&db, &net).await;
+    let first = relays[0].0;
+    let live = || [0, 1, 2].map(|i| net.live_subscriptions(i));
+    let asked = || {
+        let reqs = net.counters(0).reqs;
+        reqs.iter().filter(|r| r.sub == "live").count()
+    };
+    let start = async || {
+        let wiring = Wiring {
+            seeds: relays.iter().map(|(_, url)| url.clone()).collect(),
+            ..discovered(2)
+        };
+        Role::start_with(&db, &relays, NOV_1, wiring).await
+    };
+    let probe = async |sql: &str| {
+        let id = i32::try_from(first.0).unwrap();
+        db.postgres().query_opt(sql, &[&id]).await.unwrap()
+    };
+    let others = [Some(Revisit), Some(Connected), Some(Connected)];
+
+    let mut role = start().await;
+    role.until("the other two are live", || async { live() == [0, 1, 1] })
+        .await;
+    role.until("the first is probed", || async {
+        let sql = "SELECT 1 FROM relay_status WHERE relay = $1 AND auth_required AND probed_at IS NOT NULL";
+        probe(sql).await.is_some()
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    role.stop().await;
+    let before = asked();
+
+    let mut role = start().await;
+    role.until("the other two are live again", || async {
+        live() == [0, 1, 1]
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    assert_eq!(asked(), before, "a live REQ to a relay that refuses it");
+
+    net.set_hostile(0, None).unwrap();
+    probe("UPDATE relay_status SET probed_at = to_timestamp(0) WHERE relay = $1").await;
+    let actors = Arc::clone(&role.actors);
+    role.until("the probe takes the reason back", || async {
+        let actors = read_actors(&actors);
+        actors.get(&first).is_some_and(|a| {
+            let s = a.status();
+            s.no_live.is_none() && s.auth_required == Some(false)
+        })
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    set_state(&db, relays[1].0, "dormant").await;
+    role.until("the free place goes to it", || async {
+        live() == [1, 0, 1]
+    })
+    .await;
+    role.stop().await;
+}
+
 // Property: a relay whose address has its 32 live sockets gets none, whatever the budget: it is in socket state
 // `revisit`; a live place that ends on the address goes to it. Source of truth: docs/spec/collect.md#limits (32 live
 // sockets of one address that is no CDN) and #relays, rule 3 (`address cap`); the live subscriptions that the replay

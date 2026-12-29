@@ -11,7 +11,7 @@ mod serve;
 use std::sync::atomic::AtomicU64;
 
 use bigbrotr_census::metrics::RelaysLabel;
-use bigbrotr_core::doc::{Health, RelayState, VerdictState};
+use bigbrotr_core::doc::{CollectRelays, Health, RelayState, VerdictState};
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
@@ -200,7 +200,34 @@ macro_rules! word_label {
         }
     )*};
 }
-word_label!(SpotKind, SpotResult);
+word_label!(SpotKind, SpotResult, OutOfLive);
+
+/// Why relays have no live connection by rule: the counts of `collect.relays` in `/v1/status`, by their names there.
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum OutOfLive {
+    BeyondLiveBudget,
+    BeyondTraffic,
+    AuthRequired,
+    Blocked,
+    BroadFiltersRefused,
+}
+
+impl OutOfLive {
+    fn word(self) -> &'static str {
+        match self {
+            OutOfLive::BeyondLiveBudget => "beyond_live_budget",
+            OutOfLive::BeyondTraffic => "beyond_traffic",
+            OutOfLive::AuthRequired => "auth_required",
+            OutOfLive::Blocked => "blocked",
+            OutOfLive::BroadFiltersRefused => "broad_filters_refused",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub(crate) struct OutOfLiveLabel {
+    pub(crate) reason: OutOfLive,
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub(crate) struct SpotLabel {
@@ -213,9 +240,28 @@ pub(crate) struct SpotLabel {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CollectMetrics {
     pub(crate) live_lag_seconds: Gauge<f64, AtomicU64>,
-    pub(crate) relays_without_live: Gauge,
+    pub(crate) relays_without_live: Family<OutOfLiveLabel, Gauge>,
     pub(crate) dedupe_hit_ratio: Gauge<f64, AtomicU64>,
     pub(crate) spot_checks: Family<SpotLabel, Counter>,
+}
+
+impl CollectMetrics {
+    /// Sets the relays with no live connection by rule, by cause.
+    pub(crate) fn set_without_live(&self, r: &CollectRelays) {
+        for (reason, n) in [
+            (OutOfLive::BeyondLiveBudget, r.beyond_live_budget),
+            (OutOfLive::BeyondTraffic, r.beyond_traffic),
+            (OutOfLive::AuthRequired, r.no_live.auth_required),
+            (OutOfLive::Blocked, r.no_live.blocked),
+            (
+                OutOfLive::BroadFiltersRefused,
+                r.no_live.broad_filters_refused,
+            ),
+        ] {
+            let of = OutOfLiveLabel { reason };
+            self.relays_without_live.get_or_create(&of).set(n.into());
+        }
+    }
 }
 
 /// Registers every `bb_collect_*` metric but those of the admission stage and returns the handles. One call per
@@ -228,6 +274,7 @@ pub(crate) fn register(registry: &mut Registry) -> CollectMetrics {
             let _ = m.spot_checks.get_or_create(&SpotLabel { kind, result });
         }
     }
+    m.set_without_live(&CollectRelays::default());
     // As in the stage summary: no copy needed a read while none came.
     m.dedupe_hit_ratio.set(1.0);
     let r = registry.sub_registry_with_prefix("bb_collect");
@@ -238,7 +285,7 @@ pub(crate) fn register(registry: &mut Registry) -> CollectMetrics {
     );
     r.register(
         "relays_without_live",
-        "Relays with no live socket for the live budget, the address cap or the traffic limit, read by the revisits",
+        "Relays with no live connection by rule: beyond a limit, or they refuse what live asks until their next probe",
         m.relays_without_live.clone(),
     );
     r.register(
@@ -824,11 +871,12 @@ mod tests {
         // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
         // and health of the census relays; one job of the lags of maintain; one series per alert rule; the version and
-        // the commit; the five states of the verdict; the two lanes of the tail of serve.
+        // the commit; the five states of the verdict; the two lanes of the tail of serve; the five reasons of no live
+        // connection.
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            18 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
+            18 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2 + 5
         );
     }
 

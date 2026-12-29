@@ -121,7 +121,7 @@ pub use relay::{
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
-    WriteProbe, YesNoUnknown, without_tags,
+    WriteProbe, YesNoUnknown, refuses_live, without_tags,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, HistoryReach, HistoryState, KindKept, ProbeRead,
@@ -166,9 +166,9 @@ pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, Broken, CensusRelays, CensusStatus,
     CollectRelays, CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState,
     HistoryLeft, HistoryWaits, Imported, IndexStep, Ingest, JobWait, KeepNext, Lag, MaintainStatus,
-    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, OpenPrune, Pending, PresentLeft,
-    RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState, Roles,
-    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait,
+    Memory, MemoryLimit, MemoryUse, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending,
+    PresentLeft, RankOver, RankRun, RankStatus, RefetchEnded, RefetchOpen, Refetches, RoleState,
+    Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, SpaceWait,
     StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
     VerifyCycle, every_key_required,
 };

@@ -75,11 +75,12 @@ What it looks at, in this order. What does not fit is one sentence and the way t
 | `BIGBROTR_VERSION`, when it is set, in the form `X.Y.Z` | the variable picks another release, and goes into the name of the image. With none the script takes the release that it belongs to, never `latest` |
 | Linux, also in WSL | on a Mac BigBrotr is only to try ([Platforms](#platforms)): the way is the long line |
 | `docker` that is not podman under this name, whose context is a socket of this host (`unix://`) | a Docker of another host makes the folder there |
-| an answer of Docker to this user | the repair of a missing right is another one than that of a stopped Docker |
+| an answer of Docker to this user | each cause has a repair of its own: a missing right, a stopped Docker, a socket or a context that is gone, and a `docker` that is no client and only prints what to do (as in WSL without the integration of Docker Desktop) |
 | Docker and Compose at the oldest versions above | `init` runs in a container and sees neither |
 | no rootless Docker and no `userns-remap` | a container with the uid of the person cannot write a folder of that person there (measured with Docker 29.4.3) |
+| no SELinux in the security options of Docker | a container can then use only a folder with a label for containers ([Docker](https://docs.docker.com/engine/storage/bind-mounts/#configure-the-selinux-label)), and no mount of `init` or of `compose.yaml` sets one. The packages of Docker itself leave it off; those of a distribution can have it on (not tried on such a host) |
 | a terminal, or a flag of `init` | stdin of the shell is the script, so `init` reads `/dev/tty`. With no terminal it can ask nothing |
-| a folder that is not there or is empty, can be written, and has no `:` in its path | `bigbrotr`, or the first argument when that does not start with `-`. Every other argument goes to `init` |
+| a folder that is not there or is empty, can be written, and has no `:` in its path | `bigbrotr`, or the first argument when that does not start with `-`. Every other argument goes to `init`. A folder with a `bigbrotr.toml` is an installation: the way is to go on there |
 
 It ends with what `init` prints and with its exit code. A script cannot change the folder of the shell that called it, so it gives `init` the whole path of the folder as `BIGBROTR_FOLDER`: `next:` then begins with `cd <folder>`, and the `chown` of a run as root names that path and no `.`, so that no order of the lines gives another folder away (with `/root` of another user, sshd refuses the key of root). When `init` wrote nothing (an error, `--help`, Ctrl-C), a folder that the script made is gone again. Where no Docker is, the way is the script of Docker, `https://get.docker.com`, which a person types; for an older Docker or Compose it is the page of Docker, because that script breaks half way over the packages of Debian 13 (tried on 2026-12-28).
 

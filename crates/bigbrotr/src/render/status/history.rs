@@ -179,6 +179,17 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
     }
 }
 
+/// Why history has no relay to ask, as in the first minute, and for as long as no relay gives its past; `None` while it
+/// has one. `asks`: the file has a history to ask for.
+pub(super) fn asks_nobody(c: &CollectStatus, asks: bool) -> Option<&'static str> {
+    (c.relays.history == 0).then_some(match asks {
+        true => {
+            "History asks no relay yet: one that gives its past joins by itself after its first probe."
+        }
+        false => "There is no history to fetch: the file asks for none.",
+    })
+}
+
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
 /// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
 /// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most; `broken`:
@@ -564,13 +575,7 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         let why = "History waits with collect for a prune, and goes on by itself when it ends.";
         return (why.to_owned(), Next::Nothing);
     }
-    if c.relays.history == 0 {
-        let why = match doc.asks {
-            true => {
-                "History has asked no relay yet: each one waits for its first probe, and joins by itself."
-            }
-            false => "There is no history to fetch: the file asks for none.",
-        };
+    if let Some(why) = asks_nobody(c, doc.asks) {
         return (why.to_owned(), Next::Nothing);
     }
     let why = held(doc);

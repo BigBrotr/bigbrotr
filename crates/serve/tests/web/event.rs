@@ -180,9 +180,9 @@ async fn event_presence_line() {
     let meter = shown.iter().find(|t| t.is("meter")).unwrap();
     assert_eq!(
         meter.get("aria-label"),
-        Some("Of 10 collected relays: served 3, announced 1, absent 2, unknown 4")
+        Some("Of 10 relays: served 3, announced 1, absent 2, unknown 4")
     );
-    let first = "4 of 10 collected relays had it < 2 s after its date, first seen live On 2 of the author’s 6 write \
+    let first = "4 of 10 relays had it < 2 s after its date, first seen live On 2 of the author’s 6 write \
                  relays (the list of 2026-11-27)";
     assert!(answer.contains(first), "{answer}");
     for relay in [

@@ -18,6 +18,7 @@ use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::ops::{large, text_index};
+use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
@@ -72,8 +73,8 @@ pub(crate) fn compare(
         Ok(url) => url.as_deref().and_then(|url| relays(checked, url)),
         Err(why) => registry_not_read(checked, why),
     };
-    if let Some(active) = relays {
-        of_the_registry(checked, active);
+    if let Some((active, refuse)) = relays {
+        of_the_registry(checked, active, refuse);
     }
     // The disk and the parts of the record are in system tables that `reader` has no grant for.
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
@@ -86,7 +87,7 @@ pub(crate) fn compare(
     memory(checked, root);
     places(checked);
     Around {
-        relays,
+        relays: relays.map(|(active, _)| active),
         keep,
         publish,
         rank,
@@ -311,21 +312,29 @@ pub(crate) fn applied(
     }
 }
 
-/// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a
-/// list those that are active or new. Each listed relay in another state is a warning, and so is each host of the user
-/// with no relay. `None`: the file has an error, or the registry was not read, which is a note.
-fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
+/// The number of relays that collect reads by the registry of `postgres_url`, and of those that refuse what live asks
+/// (docs/spec/collect.md#no-live): the active ones in `networks`, and of a list those that are active or new. Each
+/// listed relay in another state is a warning, and so is each host of the user with no relay. `None`: the file has an error, or the registry was not read, which is a note.
+fn relays(checked: &mut Checked, postgres_url: &str) -> Option<(u64, u64)> {
     let (config, _) = checked.valid.as_ref()?;
     let read = read(async {
         let coordination = Coordination::connect_once(postgres_url).await;
-        let relays = async { coordination?.relays().await };
+        let relays = async {
+            let coordination = coordination?;
+            let not_live = coordination.out_of_live(SystemTime::now()).await?;
+            Ok::<_, bigbrotr_store::Error>((coordination.relays().await?, not_live))
+        };
         relays.await.map_err(|e| e.problem().title)
     });
-    let registry = match read {
-        Ok(registry) => registry,
+    let (registry, not_live) = match read {
+        Ok(read) => read,
         Err(why) => return registry_not_read(checked, &why),
     };
-    let (count, warnings) = read_by(config, &registry);
+    let refuse = not_live
+        .into_iter()
+        .filter(|l| l.row.tick.no_live.is_some_and(NoLive::refuses));
+    let refuse = refuse.map(|l| l.url).collect();
+    let (count, warnings) = read_by(config, &registry, &refuse);
     let of_no_relay = without_relay(config, &registry);
     let of_tor = proxy_down(config, &registry);
     for message in warnings {
@@ -340,17 +349,17 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     Some(count)
 }
 
-/// The connections, their warning and what follows them for the `relays` that collect reads by the registry, as collect
-/// itself sizes them, in place of those of the file or of the seed list. A registry with no relay yet says nothing: the
-/// list says what comes.
-fn of_the_registry(checked: &mut Checked, relays: u64) {
+/// The connections, their warning and what follows them for the `relays` that collect reads by the registry, `refuse` of
+/// which refuse what live asks, as collect itself sizes them, in place of those of the file or of the seed list. A registry
+/// with no relay yet says nothing: the list says what comes.
+fn of_the_registry(checked: &mut Checked, relays: u64, refuse: u64) {
     let Some((config, derived)) = checked.valid.as_mut() else {
         return;
     };
     if relays == 0 || !derived.collects {
         return;
     }
-    derived.for_relays(relays);
+    derived.for_relays(relays, refuse);
     let warnings = [
         connections_short(config, derived),
         live_above_the_cap(derived),
@@ -368,16 +377,21 @@ fn of_the_registry(checked: &mut Checked, relays: u64) {
     }
 }
 
-fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
+/// The relays that collect reads, and those of them in `refuse`; and a warning for each listed one that it does not read.
+fn read_by(
+    config: &Config,
+    registry: &[Registered],
+    refuse: &HashSet<String>,
+) -> ((u64, u64), Vec<String>) {
     let read = |url: &RelayUrl| config.networks.contains(&url.network());
     let mut warnings = Vec::new();
-    let count = match &config.relays {
+    let relays: Vec<RelayUrl> = match &config.relays {
         Relays::Discovered => {
             let active = registry.iter().filter(|r| r.state == State::Active);
             active
                 .filter_map(|r| canonical(&r.url).ok())
                 .filter(read)
-                .count()
+                .collect()
         }
         Relays::Listed(list) => {
             let states: HashMap<&str, State> =
@@ -397,10 +411,13 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
                     ));
                     false
                 })
-                .count()
+                .cloned()
+                .collect()
         }
     };
-    (u64::try_from(count).unwrap_or(u64::MAX), warnings)
+    let count = |n| u64::try_from(n).unwrap_or(u64::MAX);
+    let refuse = relays.iter().filter(|url| refuse.contains(url.as_str()));
+    ((count(relays.len()), count(refuse.count())), warnings)
 }
 
 /// The Tor relays that wait for a proxy that does not answer (docs/spec/collect.md#tor); `None`: there is none, or it
@@ -430,7 +447,7 @@ fn without_relay(config: &Config, registry: &[Registered]) -> Vec<String> {
         .collect()
 }
 
-fn registry_not_read(checked: &mut Checked, why: &str) -> Option<u64> {
+fn registry_not_read<T>(checked: &mut Checked, why: &str) -> Option<T> {
     checked.notes.push(format!(
         "the registry is not read: {why}; the relays are those of the seed list"
     ));

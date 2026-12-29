@@ -4298,10 +4298,11 @@ async fn event_larger_than_a_part_of_the_quota() {
     assert_eq!(turns.iter().map(|t| t.moved).sum::<u64>(), EVENTS);
 }
 
-/// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy of each walk. The
-/// first walk has one page. The second gets the same 3, and nothing larger ever came, so it looks below them with one page
+/// Restricted: a relay with 3 events, all of one second, and a credit that falls to 0 with the first copy of each walk,
+/// before the actor reads it: with credit at the end of its first page a walk rightly asks the next one. The first walk
+/// has one page. The second gets the same 3, and nothing larger ever came, so it looks below them with one page
 /// of 20 events and a permit past the credit: it reads the relay to the end of the window, and gives the permit back.
-/// Source of truth: the corpus.
+/// Source of truth: the corpus, and the requests that the relay counted.
 #[tokio::test(start_paused = true)]
 async fn look_below_a_second_goes_out_at_credit_0() {
     let second = SYNTHETIC_BASE + 50;
@@ -4309,7 +4310,19 @@ async fn look_below_a_second_goes_out_at_credit_0() {
         .map(|bytes| fixtures::sized_at(bytes, second))
         .to_vec();
     let net = replay(config_replay(corpus, Vec::new())).await;
-    let mut run = spawn_at(Some(net.addr(0)), None);
+    let (pool, ids, _) = common::actor::roomy();
+    let gov = pool.clone();
+    let play = Play {
+        up: Box::new(|text| Up::Pass(text.to_owned())),
+        down: Box::new(move |text| {
+            if text.starts_with(r#"["EVENT","h"#) {
+                gov.credit().set(0);
+            }
+            Some(text.to_owned())
+        }),
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let mut run = spawn_with(tap.addr, pool, ids);
     let mut left = Window {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 100,
@@ -4328,7 +4341,6 @@ async fn look_below_a_second_goes_out_at_credit_0() {
             .history(left, Class::Paged, SessionId(session), None);
         let end = loop {
             match run.next().await {
-                Report::Copy { .. } => _ = run.pool.credit().set(0),
                 Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
                 Report::SessionEnd(end) => break end,
                 _ => {}
@@ -4339,6 +4351,14 @@ async fn look_below_a_second_goes_out_at_credit_0() {
         left.t_to = end.window.t_from;
     }
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+    let reqs = net.counters(0).reqs;
+    let pages: Vec<_> = (reqs.iter().filter(|r| r.sub.starts_with('h')))
+        .map(|r| (r.filters[0].until, r.filters[0].limit))
+        .collect();
+    let of = |until: u64, limit: usize| (Some(until), Some(limit));
+    let first = of(SYNTHETIC_BASE + 99, PAGE_START);
+    let again = of(second, PAGE_START);
+    assert_eq!(pages, [first, again, of(second - 1, 20)]);
 }
 
 /// Hostile: the relay is known to cut at 20 events, so a page reserves 50 kB, and below the one or three small events of its

@@ -21,7 +21,7 @@ fn now_ms() -> i64 {
 
 fn known(country: &[&str]) -> RelayFilter {
     RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         country: country.iter().map(|c| (*c).to_owned()).collect(),
         ..RelayFilter::default()
     }
@@ -171,6 +171,7 @@ async fn nip11_and_counts_doors() {
     assert_eq!(doc.document, Some(json!({"name": "open"})));
     let collect = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };

@@ -761,9 +761,11 @@ pub(crate) fn memory_for(sockets: u64, layout: &Layout) -> Option<u64> {
     gb.checked_mul(GB).map(|_| gb)
 }
 
-/// The sockets of the computed need: every relay live and the full history pool (docs/spec/config.md#shares).
-pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
-    relays.saturating_add(relays.min(history_wanted(bandwidth)))
+/// The sockets of the computed need: every relay that can be live, live, and the full history pool
+/// (docs/spec/config.md#shares).
+pub(crate) fn sockets_of_need(relays: Demand, bandwidth: Option<u64>) -> u64 {
+    let history = relays.history.min(history_wanted(bandwidth));
+    relays.live.saturating_add(history)
 }
 
 /// The most lines of the seed list whose computed need fits in `memory`, with that need; the text index counts with
@@ -776,7 +778,7 @@ pub(crate) fn best_list(
     text_per_event: u64,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
-        let sockets = sockets_of_need(len(n), bandwidth);
+        let sockets = sockets_of_need(Demand::of(len(n)), bandwidth);
         let layout = Layout {
             most: most(len(n)),
             ..*layout
@@ -1108,7 +1110,7 @@ mod tests {
             (1_814, 7),
             (2_000, 7),
         ] {
-            let sockets = sockets_of_need(relays, Some(5 * MB));
+            let sockets = sockets_of_need(Demand::of(relays), Some(5 * MB));
             assert_eq!(
                 memory_for(sockets, &Layout::default()),
                 Some(gb),
