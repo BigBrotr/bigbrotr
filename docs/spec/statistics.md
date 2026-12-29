@@ -1457,7 +1457,7 @@ FROM gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
                  d1 = {d1:UInt16}, d2 = {d2:UInt16})                                -- the insert days
 ```
 
-It reads the winner of the coordinate from `current`, the requests from `deletion`: by the 32 bytes of the id (`e`), by the coordinate (`a`), and by the author (`v`) for each relay in the scope. A scope names a relay by any of its addresses, through the relay map. The same author made the event and the request. `retention` is no cause of a `gone` row: such a copy is in a `retention` row. An event with no stored body, or of a restricted kind, has no row.
+It reads the winner of the coordinate from `current`, the requests from `deletion`: by the 32 bytes of the id (`e`), by the coordinate (`a`), and by the author (`v`) for each relay in the scope. A scope names a relay by any of its addresses, through the relay map. A stranger writes it, up to the size of an event, so it can name the whole registry: no reader of `deletion` compares it with each relay or keeps its text as a key. The names become rows that join the registry by `url`, and where a statement tells requests apart it holds the hash of the scope (test `overlap::a_request_that_names_the_registry_fits`). The same author made the event and the request. `retention` is no cause of a `gone` row: such a copy is in a `retention` row. An event with no stored body, or of a restricted kind, has no row.
 
 What counts as replaced or deleted follows [data.md#current-state](data.md#current-state):
 

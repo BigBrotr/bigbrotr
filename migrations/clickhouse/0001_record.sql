@@ -1920,16 +1920,19 @@ CREATE OR REPLACE VIEW bb.sighting (
   first_seen DateTime64(3) COMMENT 'First arrival over the addresses of the relay, UTC milliseconds; live: local receive time.',
   insert_day Date          COMMENT 'The UTC day the first row of the sighting entered.'
 ) AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, r.url AS relay,
-       replaceOne(toString(s.method), '_auth', '') AS method,
-       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       nullIf(s.src, 0) AS import_id, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
-       toDate(min(s.ins)) AS insert_day
-FROM bigbrotr.sightings AS s
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
-        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
-GROUP BY s.created_at, s.id, r.url, method, access, s.src
-SETTINGS optimize_aggregation_in_order = 1
+-- grouped by numbers, and the address joined after it: a group with a text takes twice the CPU and spills sooner
+SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.url AS relay,
+       replaceOne(toString(g.method), '_auth', '') AS method,
+       if(endsWith(toString(g.method), '_auth'), 'auth', 'anon') AS access,
+       nullIf(g.src, 0) AS import_id, CAST(g.first_seen AS DateTime64(3)) AS first_seen,
+       toDate(g.ins) AS insert_day
+FROM (SELECT s.created_at AS created_at, s.id AS id,
+             dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) AS canonical,
+             s.method AS method, s.src AS src, CAST(any(s.kind) AS UInt16) AS kind,
+             min(s.first_seen) AS first_seen, min(s.ins) AS ins
+      FROM bigbrotr.sightings AS s
+      GROUP BY s.created_at, s.id, canonical, s.method, s.src) AS g
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = g.canonical
 COMMENT 'One row per event, canonical relay, method, access and import run. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
 
 -- What the latest NIP-11 document of each address states, for bb.relay and bb.retention_horizon: an address whose latest
@@ -4010,15 +4013,18 @@ WITH
     SELECT target, author, max(del_ca) AS until_ca, 1 AS hit FROM bigbrotr.deletion
     WHERE tk = 'a' AND target IN (SELECT coord FROM ev WHERE repl) GROUP BY target, author),
   scopes AS (
-    SELECT author, scope, max(del_ca) AS until_ca FROM bigbrotr.deletion
-    WHERE tk = 'v' AND scope != 'none' AND target IN (SELECT substring(pubkey, 1, 32) FROM ev) GROUP BY author, scope),
+    SELECT author, scope, del_ca FROM bigbrotr.deletion
+    WHERE tk = 'v' AND scope != 'none' AND target IN (SELECT substring(pubkey, 1, 32) FROM ev)),
   vanish AS (   -- a scope that names any address of a relay names the relay
     SELECT author, groupArray((relay, until_ca)) AS rows
-    FROM (SELECT author, 0 AS relay, until_ca FROM scopes WHERE scope = ''
-          UNION ALL
-          SELECT s.author, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id), s.until_ca
-          FROM scopes AS s CROSS JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r
-          WHERE s.scope != '' AND has(splitByChar(' ', s.scope), r.url))
+    FROM (SELECT author, relay, max(del_ca) AS until_ca
+          FROM (SELECT author, toUInt32(0) AS relay, del_ca FROM scopes WHERE scope = ''
+                UNION ALL
+                SELECT s.author, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id), s.del_ca
+                -- a scope can be as long as an event, so nothing holds it: not a relay that it names, and not a group
+                FROM (SELECT author, del_ca, arrayJoin(splitByChar(' ', scope)) AS url FROM scopes WHERE scope != '') AS s
+                INNER JOIN (SELECT DISTINCT id, url FROM bigbrotr.relays) AS r ON r.url = s.url)
+          GROUP BY author, relay)
     GROUP BY author)
 SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
        ev.expires AS expires, ev.d AS d,
@@ -4218,9 +4224,9 @@ WITH
    WHERE repl AND kind = k AND pubkey = unhex(event.5)
      AND startsWith(d, d_start) AND (d = d_start OR length(d_start) = 128)
      AND hex(sipHash128(d)) = substring(event.6, 1, 32)) AS winner,
-  -- how many requests to delete it, and the scopes of the requests to vanish at or after it
-  (SELECT (countIf(tk = 'e' OR tk = 'a' AND del_ca >= ca),
-           groupArrayIf(scope, tk = 'v' AND scope != 'none' AND del_ca >= ca))
+  -- how many requests to delete it, and to vanish at or after it: from every relay, and from those of a scope
+  (SELECT (countIf(tk = 'e' OR tk = 'a' AND del_ca >= ca), countIf(tk = 'v' AND scope = '' AND del_ca >= ca),
+           countIf(tk = 'v' AND scope NOT IN ('', 'none') AND del_ca >= ca))
    FROM bigbrotr.deletion
    WHERE gone = 0 AND author = unhex(event.5)
      AND (tk = 'e' AND k != 5 AND target = eid
@@ -4244,9 +4250,12 @@ WITH
     AS stale,
   k = 62 AND gone = 0 OR requests.1 > 0 AS deleted,
   -- the canonical relays that the author vanished from (0: every relay)
-  if(has(requests.2, ''), [toUInt32(0)],
+  if(requests.2 > 0, [toUInt32(0)],
      (SELECT groupUniqArray(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id)) FROM bigbrotr.relays
-      WHERE notEmpty(requests.2) AND has(arrayFlatten(arrayMap(x -> splitByChar(' ', x), requests.2)), url))) AS vanished,
+      WHERE requests.3 > 0 AND url IN (
+        SELECT url FROM (SELECT arrayJoin(splitByChar(' ', scope)) AS url FROM bigbrotr.deletion
+                         WHERE tk = 'v' AND target = unhex(event.5) AND author = unhex(event.5) AND del_ca >= ca)
+        WHERE url IN (SELECT url FROM bigbrotr.relays)))) AS vanished,
   -- the closed history sessions up to the instant that covered created_at or asked for it, each with what it says of it
   sess AS (SELECT c, id, method, access, t_from, t_to, status, ended,
                   -- the kind is skipped: inside a run [first, last] of skipped, or inside no run of kept

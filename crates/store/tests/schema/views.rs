@@ -596,6 +596,99 @@ const FAST: [(&str, &str, u64); 11] = [
     ),
 ];
 
+/// `bb.sighting` grouped by the text of the address, as the reference: the same rows from one plain statement.
+const BY_ADDRESS: &str = "(SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, \
+       r.url AS relay, replaceOne(toString(s.method), '_auth', '') AS method, \
+       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access, nullIf(s.src, 0) AS import_id, \
+       CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen, toDate(min(s.ins)) AS insert_day \
+     FROM {db}.sightings AS s \
+     INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM {db}.relays GROUP BY id) AS r \
+             ON r.id = dictGetOrDefault('{db}.canon', 'canonical', toUInt64(s.relay), s.relay) \
+     GROUP BY s.created_at, s.id, r.url, method, access, s.src)";
+
+// Property: `bb.sighting` has one row for each event, canonical relay, method, access and import run, with the first arrival
+// over the addresses of the relay: the rows of `BY_ADDRESS`, each column the same. The rows are random: no merge has joined
+// the parts, many first arrivals share a millisecond, a third of the addresses are aliases, some events are removed, and
+// none has a body. A filter by time, by kind, by relay and by id reads as many rows of `sightings` as with the reference, and a
+// day at most a tenth of them. Source of truth: the reference statement, and `read_rows` of `system.query_log`.
+#[tokio::test]
+async fn sighting_groups_by_the_canonical_relay() {
+    const ROWS: u64 = 120_000;
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    let ch = db.clickhouse();
+    let run = async |sql: &str| ch.query_raw(sql).execute().await.unwrap();
+    run("INSERT INTO relays (id, url, network, host) \
+         SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(1, 60)")
+    .await;
+    run("INSERT INTO relay_canon (relay, canonical, version, at, reason) \
+         SELECT number, if(number % 3 = 0, number - 1, number), 1, now64(3), 'test' FROM numbers(1, 60)")
+    .await;
+    run(&format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name())).await;
+    // 4,000 events of 30 days, with one of the year 1970 and one of the last second that there is
+    for part in 0..4 {
+        run(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT multiIf(n = 0, 0, n = 1, 18446744073709551615, {NOV} + cityHash64(n) % 2592000), SHA256(toString(n)), \
+                    1 + cityHash64(number, 'relay', {part}) % 60, \
+                    ['live', 'req', 'neg', 'import', 'live_auth', 'req_auth', 'neg_auth'][cityHash64(number, 'how', {part}) % 7 + 1], \
+                    cityHash64(number, 'src', {part}) % 3, \
+                    fromUnixTimestamp64Milli(toInt64({NOV}000 + cityHash64(number, 'ms', {part}) % 5)), \
+                    {INS} + cityHash64(number, 'ins', {part}) % 4, n % 5 \
+             FROM (SELECT number, cityHash64(number, 'event', {part}) % 4000 AS n FROM numbers({})) \
+             WHERE {part} = 0 OR n >= 350 OR n % 7 != 0",
+            ROWS / 4
+        ))
+        .await;
+        // the removed events are in the first part alone, which has no other to merge with
+        if part == 0 {
+            let removed = "SELECT SHA256(toString(number * 7)) FROM numbers(50)";
+            run(&format!("DELETE FROM sightings WHERE id IN ({removed})")).await;
+            run("SYSTEM STOP MERGES sightings").await;
+        }
+    }
+
+    let by_address = BY_ADDRESS.replace("{db}", db.name());
+    let day = format!("created_at BETWEEN {NOV} AND {NOV} + 86399");
+    let one = format!("SELECT created_at, id FROM {by_address} WHERE {day} ORDER BY 1, 2 LIMIT 1");
+    let (second, id): (u64, String) = ch.query(&one).fetch_one().await.unwrap();
+    let mut read = Vec::new();
+    for (n, cond) in [
+        "1".to_owned(),
+        day.clone(),
+        format!("kind = 3 AND {day}"),
+        format!("relay = 'wss://r2.example' AND {day}"),
+        format!("relay = 'wss://r3.example' AND {day}"),
+        format!("id = '{id}' AND created_at = {second}"),
+        "method = 'live' AND access = 'auth' AND import_id = 2".to_owned(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sql = |from: &str| {
+            format!(
+                "SELECT concat(toString(count()), ' ', toString(sum(h)), ' ', toString(uniqExact(h))) \
+                 FROM (SELECT sipHash64(formatRowNoNewline('TSV', *)) AS h FROM {from} WHERE {cond})"
+            )
+        };
+        let (rows, of_view, _) = read_cost(&db, &sql("bb.sighting"), &format!("view_{n}")).await;
+        let (expected, of_reference, _) =
+            read_cost(&db, &sql(&by_address), &format!("text_{n}")).await;
+        assert_eq!(rows, expected, "{cond}");
+        assert_eq!(
+            rows[0].starts_with("0 "),
+            cond.contains("r3."),
+            "{cond}: {rows:?}"
+        );
+        assert_eq!(of_view, of_reference, "{cond}");
+        read.push(of_view);
+    }
+    assert!(
+        read[0] > ROWS / 2 && read[1..6].iter().all(|n| *n < read[0] / 10),
+        "{read:?}"
+    );
+}
+
 // Property: the filter that `bb.help` names for a fast read reaches the key of the table: with 400,000 rows in the table
 // the read takes at most a quarter of them, and gives every row that has the value. The same view with no filter reads
 // them all. Source of truth: the rows written here, and the read_rows of the query log.

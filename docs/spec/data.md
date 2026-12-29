@@ -2200,15 +2200,16 @@ GROUP BY r.url, method, access, s.src
 COMMENT 'Which relays had event {id}, by method, access and import run, first seen when. Reads about ten rows.';
 
 CREATE VIEW bb.sighting AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, any(s.kind) AS kind, r.url AS relay,
-       replaceOne(toString(s.method), '_auth', '') AS method,
-       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       nullIf(s.src, 0) AS import_id, min(s.first_seen) AS first_seen, toDate(min(s.ins)) AS insert_day
-FROM bigbrotr.sightings AS s
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
-        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
-GROUP BY s.created_at, s.id, r.url, method, access, s.src
-SETTINGS optimize_aggregation_in_order = 1
+SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.url AS relay,
+       replaceOne(toString(g.method), '_auth', '') AS method,
+       if(endsWith(toString(g.method), '_auth'), 'auth', 'anon') AS access,
+       nullIf(g.src, 0) AS import_id, g.first_seen AS first_seen, toDate(g.ins) AS insert_day
+FROM (SELECT s.created_at AS created_at, s.id AS id,
+             dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) AS canonical,
+             s.method AS method, s.src AS src, any(s.kind) AS kind, min(s.first_seen) AS first_seen, min(s.ins) AS ins
+      FROM bigbrotr.sightings AS s
+      GROUP BY s.created_at, s.id, canonical, s.method, s.src) AS g
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = g.canonical
 COMMENT 'One row per event, canonical relay, method, access and import run; first_seen is the first over the addresses of the relay.';
 
 -- one view with the parameter kind behind the three bb.current_* views; it is not in bb
@@ -2231,7 +2232,7 @@ CREATE VIEW bb.current_profile AS SELECT * FROM bigbrotr.current_rows(kind = 0) 
 COMMENT 'The current kind 0 of each author. ...';
 ```
 
-`bb.sighting` groups in the order of the `sightings` key, so its `GROUP BY` streams under the reader's memory cap. The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deletion_requested` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version), NULL until the job of `deletion` has ended one day.
+`bb.sighting` groups the rows of `sightings` by numbers, the canonical relay among them, and takes the address of the relay after that. ClickHouse holds the groups of the range that is asked in memory, and at half of the reader's cap it writes them to the disk: a longer range takes more time, never more memory. (A setting inside a view, such as `optimize_aggregation_in_order`, does nothing: the engine takes it from the question alone.) The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deletion_requested` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version), NULL until the job of `deletion` has ended one day.
 
 Release: v0.3 (the base views, `bb.presence_of`, `bb.spot_check`, `bb.help`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at the tag `0.1.0`: from then a change keeps every existing column; frozen at v1.0.
 
