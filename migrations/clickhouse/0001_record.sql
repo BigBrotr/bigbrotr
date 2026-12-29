@@ -1910,16 +1910,19 @@ CREATE OR REPLACE VIEW bb.sighting (
   first_seen DateTime64(3) COMMENT 'First arrival over the addresses of the relay, UTC milliseconds; live: local receive time.',
   insert_day Date          COMMENT 'The UTC day the first row of the sighting entered.'
 ) AS
-SELECT lower(hex(s.id)) AS id, s.created_at AS created_at, CAST(any(s.kind) AS UInt16) AS kind, r.url AS relay,
-       replaceOne(toString(s.method), '_auth', '') AS method,
-       if(endsWith(toString(s.method), '_auth'), 'auth', 'anon') AS access,
-       nullIf(s.src, 0) AS import_id, CAST(min(s.first_seen) AS DateTime64(3)) AS first_seen,
-       toDate(min(s.ins)) AS insert_day
-FROM bigbrotr.sightings AS s
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
-        ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay)
-GROUP BY s.created_at, s.id, r.url, method, access, s.src
-SETTINGS optimize_aggregation_in_order = 1
+-- grouped by numbers, and the address joined after it: a group with a text takes twice the CPU and spills sooner
+SELECT lower(hex(g.id)) AS id, g.created_at AS created_at, g.kind AS kind, r.url AS relay,
+       replaceOne(toString(g.method), '_auth', '') AS method,
+       if(endsWith(toString(g.method), '_auth'), 'auth', 'anon') AS access,
+       nullIf(g.src, 0) AS import_id, CAST(g.first_seen AS DateTime64(3)) AS first_seen,
+       toDate(g.ins) AS insert_day
+FROM (SELECT s.created_at AS created_at, s.id AS id,
+             dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) AS canonical,
+             s.method AS method, s.src AS src, CAST(any(s.kind) AS UInt16) AS kind,
+             min(s.first_seen) AS first_seen, min(s.ins) AS ins
+      FROM bigbrotr.sightings AS s
+      GROUP BY s.created_at, s.id, canonical, s.method, s.src) AS g
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = g.canonical
 COMMENT 'One row per event, canonical relay, method, access and import run. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
 
 -- What the latest NIP-11 document of each address states, for bb.relay and bb.retention_horizon: an address whose latest
