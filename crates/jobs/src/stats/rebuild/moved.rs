@@ -174,9 +174,6 @@ pub(super) async fn run(
         let swept = sweep(job, &session).await;
         ran.and(swept)?;
     }
-    for ended in &done.ended {
-        failed::settle(&session, ended.table, Piece::Map).await?;
-    }
     for lock in &locks {
         session.unlock(lock).await?;
     }
@@ -233,12 +230,14 @@ impl Group<'_> {
             match table {
                 Table::Month(table) => {
                     let months = self.months(*table, touches).await?;
+                    self.settle(name).await?;
                     marks::set(self.job, self.session, *table, self.canon, &months).await?;
                     done.ended.push(self.ended(name, row.epoch));
                 }
                 _ if !touches.of(*table) => {
                     let (canon, kept) = (self.canon, self.kept(*table).await?);
                     let same = |row: &mut Derived| (row.canon, row.canon_removed) = (canon, kept);
+                    self.settle(name).await?;
                     self.session.change(self.job, name, same).await?;
                     done.ended.push(self.ended(name, row.epoch));
                 }
@@ -284,6 +283,13 @@ impl Group<'_> {
                 done.ended.push(self.ended(step.table, epoch + 1));
             }
         }
+        Ok(())
+    }
+
+    /// Takes the failure of the map away, just before the checkpoint that makes `table` count by the loaded one: another
+    /// table of the run that fails after it brings none back, for this one is not tried again.
+    async fn settle(&self, table: &str) -> Result<(), Error> {
+        failed::settle(self.session, table, Piece::Map).await?;
         Ok(())
     }
 
@@ -533,6 +539,7 @@ impl Group<'_> {
             .change(self.job, table, |row| row.state = State::Rebuilding)
             .await?;
         place::exchange(self.job.store, next, self.day.into()).await?;
+        self.settle(table).await?;
         session
             .change(self.job, table, |row| {
                 row.state = State::Ok;

@@ -5,11 +5,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
+use bigbrotr_jobs::stats::failed;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, Month, Poorer};
 
 use crate::delays::{LAGS, LAGS_DIRECT};
 use crate::first;
+use crate::overlap;
 use crate::rebuild::{months_of, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::sent;
@@ -947,4 +950,60 @@ async fn drawn_months() {
     for (table, rows) in now {
         assert_eq!(rows, rebuilt[table], "{table}");
     }
+}
+
+/// The tables that maintain names as failed or waiting on the day after `D`.
+async fn failed_now(rig: &Rig) -> Vec<String> {
+    let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+    let standing = failed::standing(&coordination, after(D)).await.unwrap();
+    standing.into_iter().map(|f| f.table.table).collect()
+}
+
+// Property: a table that counts by the new map has no failure of it any more, also when another table of the same run
+// failed after it: a monthly table has no later run that would take it away. While the map of it is failed, a month that
+// failed and is made leaves the table `ok`. Source of truth: docs/spec/statistics.md#failed (a failure leaves just before
+// the checkpoint that makes its piece good; a monthly table is `ok` when none of its months is failed), the constraints
+// that no row meets, set here.
+#[tokio::test]
+async fn a_failure_of_the_map_ends_with_its_own_table() {
+    let read = ["current", "deletion", "write_relay_span"];
+    let rig = five(false, &[&["overlap", "relay_day"], &read]).await;
+    let (author, october) = (hex32(0xa1, 1), T - 60 * DAY);
+    rig.write(&[on(1, &author, october, 1), on(5, &author, october, 2)])
+        .await;
+    rig.run(D).await;
+    months_of(&rig, |table| table == "overlap").await;
+    map(&rig, &[(5, 1)], 1).await;
+    let tried = async || {
+        let run = Box::pin(rebuild::trigger(rig.job(), after(D), ONE));
+        rig.beside_collect(run).await.is_ok()
+    };
+    let states = "SELECT tbl, canon, state FROM derived_state FINAL WHERE tbl IN ('overlap', 'relay_day') ORDER BY tbl";
+
+    // The first try fails before a table counts by the new map.
+    rig.ch("ALTER TABLE derived_state ADD CONSTRAINT none CHECK tbl != 'overlap'")
+        .await;
+    assert!(!tried().await);
+    assert_eq!(failed_now(&rig).await, ["relay_day", "overlap"]);
+    rig.ch("ALTER TABLE derived_state DROP CONSTRAINT none")
+        .await;
+    let month = async || overlap::run(&rig, "overlap", 202_610, 1_000).await.is_ok();
+    rig.ch("ALTER TABLE overlap ADD CONSTRAINT none CHECK month = 0")
+        .await;
+    assert!(!month().await);
+    rig.ch("ALTER TABLE overlap DROP CONSTRAINT none").await;
+    assert!(month().await);
+    assert_eq!(rig.read(states).await, ["overlap 0 ok", "relay_day 0 ok"]);
+
+    // The second one brings `overlap` to it, and fails at `relay_day`.
+    rig.ch("ALTER TABLE relay_day ADD CONSTRAINT none CHECK day = '1970-01-01'")
+        .await;
+    assert!(!tried().await);
+    assert_eq!(rig.read(states).await, ["overlap 1 ok", "relay_day 0 ok"]);
+    assert_eq!(failed_now(&rig).await, ["relay_day"]);
+    rig.ch("ALTER TABLE relay_day DROP CONSTRAINT none").await;
+
+    assert!(tried().await);
+    assert_eq!(rig.read(states).await, ["overlap 1 ok", "relay_day 1 ok"]);
+    assert_eq!(failed_now(&rig).await, [""; 0]);
 }

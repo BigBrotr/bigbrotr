@@ -1,6 +1,7 @@
 //! The failure of a statistics table, from its run to the list that maintain reads (docs/spec/statistics.md#failed).
 
 use bigbrotr_core::doc::FailedWhy;
+use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::failed;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::coordination::Coordination;
@@ -176,4 +177,27 @@ async fn a_reason_quotes_no_row() {
     let of = |name: &str| standing.iter().find(|f| f.table.table == name).unwrap();
     assert_eq!(of("author_kind").table.why, FailedWhy::Other);
     assert_eq!(of("author_kind").table.reason, REFUSED);
+}
+
+// Property: the checks of the days of a pass that fail end it before a table has a day, so each table that waited for it
+// has the failure, as when the read of the pass fails; the next pass makes them all. Source of truth:
+// docs/spec/statistics.md#failed ("when one read for many tables fails"); the body with no sighting, whose check reads the
+// table that is away here.
+#[tokio::test]
+async fn a_failed_check_is_said() {
+    let rig = Rig::new().await;
+    let ev = |n| Ev::new(1, &rig::hex32(b'p', 1), START + 5, &rig::hex32(b'e', n), D);
+    rig.write(&[ev(1).seen(1, "live", rig::T, D), ev(2).unseen()])
+        .await;
+    rig.ch("RENAME TABLE prune_kept TO away").await;
+    let run = Box::pin(day::run(rig.job(), after(D), ONE));
+    let ran = rig.beside_collect(run).await;
+    assert!(ran.is_err(), "{ran:?}");
+    let failed = standing(&rig).await;
+    let gone = "statistics kind_day - [] 1: a table of the record is missing in ClickHouse (UNKNOWN_TABLE, code 60)";
+    assert!(failed.contains(&gone.to_owned()), "{failed:?}");
+
+    rig.ch("RENAME TABLE away TO prune_kept").await;
+    rig.run(D).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
 }

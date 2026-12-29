@@ -135,13 +135,15 @@ pub(crate) async fn note(session: &Session, table: &str, piece: Piece, error: &E
     .await;
 }
 
-/// `piece` of `table` is made, or waits for no run any more. Returns whether nothing of the table is failed now.
+/// `piece` of `table` is made, or waits for no run any more. Returns whether none of the months of the table is failed now:
+/// the map or a rebuild of it that failed says nothing of a month, and has an end of its own.
 pub(super) async fn settle(session: &Session, table: &str, piece: Piece) -> Result<bool, Error> {
     let mut pieces = pieces(session, table).await?;
     if pieces.remove(&piece.key()).is_some() {
         put(session, table, &pieces).await?;
     }
-    Ok(pieces.is_empty())
+    let is_month = |key: &String| matches!(Piece::of_key(key), Some(Piece::Month(_)));
+    Ok(!pieces.keys().any(is_month))
 }
 
 /// Every piece of `table` is made.

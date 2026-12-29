@@ -1364,6 +1364,8 @@ impl Rebuild<'_> {
                 if report.has_failed(name) {
                     continue;
                 }
+                // Before its failure: a run that stops between the two leaves it for the next rebuild.
+                self.not_ended(name).await;
                 self.fail(report, name, error).await;
                 // The other table of its step, and one that reads it, have no such month either.
                 let (lost, others): (Vec<_>, Vec<_>) =
