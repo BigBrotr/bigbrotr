@@ -276,12 +276,13 @@ pub(crate) async fn transitions(db: &TempDb) -> Vec<TransitionOf> {
         .unwrap()
 }
 
-/// The rows of `retention`: the relay, `at` and `ended` in milliseconds, the session, the access, `t_from`, `t_min` and `n`.
+/// The rows of `retention`, equal ones as one: the relay, `at` and `ended` in milliseconds, the session, the access,
+/// `t_from`, `t_min` and `n`.
 pub(crate) async fn retentions(db: &TempDb) -> Vec<(u32, (i64, i64), u64, String, u64, u64, u64)> {
     db.clickhouse()
         .query(
             "SELECT relay, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), session, toString(access), \
-                    t_from, t_min, n FROM retention \
+                    t_from, t_min, n FROM retention FINAL \
              ORDER BY ALL",
         )
         .fetch_all()

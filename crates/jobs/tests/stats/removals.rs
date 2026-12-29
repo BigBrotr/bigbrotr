@@ -222,6 +222,7 @@ async fn removal_causes_equal_direct() {
     .await;
     // Each can be there twice (docs/spec/data.md#equal-rows).
     for table in ["retention", "transitions"] {
+        rig.ch(&format!("SYSTEM STOP MERGES {table}")).await;
         rig.ch(&format!("INSERT INTO {table} SELECT * FROM {table}"))
             .await;
     }

@@ -115,7 +115,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
--- One row per ok audit (a neg session over a month that history covered) that found a horizon
+-- One row per ok audit (a neg session over a month that history covered) that found a horizon. The key is the whole row, so
+-- only equal ones merge, and a new column goes into the hash (docs/spec/data.md#retention-key): read with FINAL
 CREATE TABLE IF NOT EXISTS retention (
   relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
   at      DateTime64(3)  COMMENT 'Start of the session.' CODEC(ZSTD(3)),
@@ -129,7 +130,9 @@ CREATE TABLE IF NOT EXISTS retention (
   kind    Nullable(UInt16) MATERIALIZED if(arraySum(k -> toUInt32(k.2) - k.1 + 1, skipped) = 65535, toUInt16(if(skipped[1].1 = 1, 0, skipped[1].2 + 1)), NULL)
                          COMMENT 'The kind of a row of one kind alone; NULL: the row is of every kind but skipped.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
-) ENGINE = MergeTree ORDER BY (relay, at)
+) ENGINE = ReplacingMergeTree
+PRIMARY KEY (relay, at)
+ORDER BY (relay, at, sipHash64(tuple(ended, session, access, t_from, t_min, n, skipped, kind, ins)))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
@@ -3069,10 +3072,10 @@ CREATE OR REPLACE VIEW bb.retention (
   kind        Nullable(UInt16) COMMENT 'The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped.',
   kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own.'
 ) AS
-SELECT DISTINCT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.ended AS ended, h.session AS session,
+SELECT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.ended AS ended, h.session AS session,
        h.t_from AS t_from, h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
        CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
-FROM bigbrotr.retention AS h
+FROM bigbrotr.retention AS h FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(h.relay), h.relay)
 COMMENT 'One row per horizon that an audit session found on a relay: it held nothing older in the audited window of the kinds that the row speaks of (kinds_skipped). An audit has one row for the whole relay, and one for each kind that the relay drops sooner. The newest per relay: bb.retention_horizon.';

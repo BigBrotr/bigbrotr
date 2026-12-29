@@ -23,9 +23,8 @@ SELECT dictGetOrDefault('canon', 'canonical', toUInt64(address), address) AS rel
 FROM (
   SELECT relay AS address, toYYYYMM(at) AS month, toYYYYMM(toDateTime(least(t_from, 4294967295))) AS w_month, ins,
          sum(n) AS below, 0 AS ids
-  -- a row can be there twice (docs/spec/data.md#equal-rows)
-  FROM (SELECT DISTINCT relay, at, ins, t_from, n, session, skipped FROM retention
-        WHERE t_from BETWEEN {a:UInt64} AND {b:UInt64} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16})
+  FROM retention FINAL
+  WHERE t_from BETWEEN {a:UInt64} AND {b:UInt64} AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
   GROUP BY address, month, w_month, ins
   UNION ALL
   -- the month of the start, as that of `at` in the rows that the audit wrote

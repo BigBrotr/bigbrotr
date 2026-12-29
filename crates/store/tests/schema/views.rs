@@ -2005,6 +2005,54 @@ async fn relay_removal_month_one_pass() {
     );
 }
 
+// Property: the key of `retention` holds every column, so two horizons of one audit that differ in one column alone, `n` or
+// `skipped` too, are two rows of bb.retention, before and after a full merge, and each that is there twice is one. Source of
+// truth: docs/spec/data.md#retention-key; the rows written here by hand; the columns and the key in `system.columns` and
+// `system.tables`.
+#[tokio::test]
+async fn near_horizons_stay_apart() {
+    use statistics_views::{read, run};
+    let db = statistics_views::database().await;
+    let left_out = "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'retention' \
+                    AND NOT has((SELECT splitByRegexp('[^a-z0-9_]+', sorting_key) FROM system.tables \
+                                 WHERE database = currentDatabase() AND name = 'retention'), name)";
+    assert_eq!(fixture::rows(&db, left_out).await, [""; 0]);
+
+    run(&db, "SYSTEM STOP MERGES retention").await;
+    let near = [
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [])",
+        "(3, 5, 7, 8, 'anon', 100, 200, 4, [])",
+        "(1, 6, 7, 8, 'anon', 100, 200, 4, [])",
+        "(1, 5, 6, 8, 'anon', 100, 200, 4, [])",
+        "(1, 5, 7, 9, 'anon', 100, 200, 4, [])",
+        "(1, 5, 7, 8, 'auth', 100, 200, 4, [])",
+        "(1, 5, 7, 8, 'anon', 101, 200, 4, [])",
+        "(1, 5, 7, 8, 'anon', 100, 201, 4, [])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 5, [])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(4, 4)])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(0, 3), (5, 65535)])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(0, 4), (6, 65535)])",
+    ];
+    let columns = "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES";
+    for row in near.iter().chain(&near) {
+        run(&db, &format!("{columns} {row}")).await;
+    }
+    let stored = "SELECT toString(count()) FROM retention";
+    assert_eq!(fixture::rows(&db, stored).await, ["24"]);
+    let mut before = read(&db, "retention").await;
+    before.sort();
+    let mut distinct = before.clone();
+    distinct.dedup();
+    assert_eq!((before.len(), distinct.len()), (12, 12), "{before:?}");
+
+    run(&db, "SYSTEM START MERGES retention").await;
+    run(&db, "OPTIMIZE TABLE retention FINAL").await;
+    assert_eq!(fixture::rows(&db, stored).await, ["12"]);
+    let mut after = read(&db, "retention").await;
+    after.sort();
+    assert_eq!(after, before);
+}
+
 // Property: a row of `transitions` or of `retention` written twice reads as one row of its view; the rows of an alias address name its
 // canonical relay in bb.transition, bb.retention and bb.presence; bb.delay_first and bb.relay_lag give their tables
 // summed over the insert days up to the checkpoint, each bucket by its two bounds, with the arrivals before created_at
@@ -2015,6 +2063,7 @@ async fn v05_scan_views_canonical() {
     let db = statistics_views::database().await;
     let id = format!("{:064x}", 0xab);
     run(&db, "SYSTEM STOP MERGES transitions").await;
+    run(&db, "SYSTEM STOP MERGES retention").await;
     for sql in [
         "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')".to_owned(),
         format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
