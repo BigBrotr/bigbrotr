@@ -106,11 +106,11 @@ impl Worst {
     }
 }
 
-// Property of each test here: with the worst events of one author in the record, a registry of 19,000 relays and the
-// memory of the smallest installation, every step that maintain takes ends with every table `ok`: the pass of the day, the
-// tables of the month, the locators, the discovery, the ranking, a rebuild of every table and a prune of the author. Each view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and
-// one of another, whose counts are written here.
-
+/// The property of each test here: with the worst events of one author in the record, a registry of 19,000 relays and the
+/// memory of the smallest installation, every step that maintain takes ends with every table `ok`: the pass of the day, the
+/// tables of the month, the locators, the discovery, the ranking, a rebuild of every table and a prune of the author. Each
+/// view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and one of another,
+/// whose counts are written here.
 async fn harms_nothing(worst: &[Worst]) {
     harms_nothing_and(worst, &[]).await;
 }
