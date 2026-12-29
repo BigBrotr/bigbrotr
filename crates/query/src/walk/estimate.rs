@@ -343,6 +343,25 @@ impl Reads<'_> {
         Ok(Cost::of(way, of, &estimates, w.kin))
     }
 
+    /// What the sets alone of `way` cost in `slice`, with their weight (`Path::read`).
+    async fn sets(
+        &mut self,
+        w: &Walk<'_>,
+        way: usize,
+        slice: &Slice,
+        start: &Start,
+        known: &mut HashMap<String, Option<Estimate>>,
+    ) -> Result<u64, ReadError> {
+        // no row of the main table
+        let mut rows = vec![0];
+        for sql in w.ways[way].source.reads(slice, start).into_iter().skip(1) {
+            let estimate = self.estimate_of(&sql, w.f).await?;
+            rows.push(estimate.map_or(u64::MAX, |e| e.rows));
+            known.insert(sql, estimate);
+        }
+        Ok(Path::read(&rows))
+    }
+
     /// The longest slice from the top of `slice` that costs little more than `first`, the cost of `slice`, and that cost: at
     /// most twice as much, or no more rows over it than the files are worth that the next slice opens again. A slice of
     /// `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it is:
@@ -362,9 +381,14 @@ impl Reads<'_> {
             let Some(longer) = slicer.longer(&longest.0, first.is_of_sets()) else {
                 break;
             };
-            let cost = self
-                .cost(w, first.way, &longer, start, &mut HashMap::new())
-                .await?;
+            // The sets first: they are cut by no month, so their estimates open few files. Where they alone cost too much,
+            // no part of a longer range is opened.
+            let mut known = HashMap::new();
+            let sets = self.sets(w, first.way, &longer, start, &mut known).await?;
+            if !(Cost { all: sets, ..first }).is_little_over(first) {
+                break;
+            }
+            let cost = self.cost(w, first.way, &longer, start, &mut known).await?;
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
             if !cost.is_little_over(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
                 break;
