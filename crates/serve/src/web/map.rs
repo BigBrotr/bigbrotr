@@ -226,10 +226,7 @@ impl<'a> MapPage<'a> {
         census: Census,
         tables: Tables,
     ) -> MapPage<'a> {
-        let scope = match networks.scope {
-            RelayScope::Collected => "collected",
-            RelayScope::Known => "known",
-        };
+        let scope = scope_said(networks.scope);
         let by_network = format!("{JSON}?by=network&scope={scope}");
         let by_country = format!("{JSON}?by=country&network=clearnet&scope={scope}");
         let context = base.context.clone();
@@ -382,8 +379,16 @@ fn answer(
     answer.into()
 }
 
+/// The word of a scope, as its parameter has it.
+pub(super) fn scope_said(scope: RelayScope) -> &'static str {
+    match scope {
+        RelayScope::Collected => "collected",
+        RelayScope::Known => "known",
+    }
+}
+
 /// The items that are a country.
-fn placed(items: &[RelayCount]) -> Vec<&RelayCount> {
+pub(super) fn placed(items: &[RelayCount]) -> Vec<&RelayCount> {
     let is_country = |i: &&RelayCount| i.value.as_deref().is_some_and(|value| value != CDN);
     items.iter().filter(is_country).collect()
 }

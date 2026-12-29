@@ -5,10 +5,11 @@ use std::net::SocketAddr;
 use bigbrotr_query::Budget;
 use bigbrotr_serve::http::{Limits, Trust};
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::testkit::TempDb;
 
 use crate::common::{HOUR, OPS, app, asked, get, limited, start};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::AUTHOR;
+use crate::recorded::{AUTHOR, D, located};
 use crate::story::{ASKED, NOTE, id, story};
 
 async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
@@ -179,4 +180,151 @@ async fn a_filter_over_the_budget() {
         fix.join(", ")
     );
     assert!(words.contains(&says), "{says}: {words}");
+}
+
+// Property (`web::events_total`): the number over a list that goes on is the one of the count, at any size, where the
+// statistics have the days of its kinds, without the events that are dated later, which their own line has; with no day
+// counted it is "more than 10,000", and where the count does not fit "more than" the rows of the page: never those rows
+// as all of them. Source of truth: the 12,000 events of the past and the 3 of the year 2100 written here, and
+// `/v1/events/count`.
+#[tokio::test]
+async fn events_total() {
+    let db = TempDb::new().await;
+    for (salt, n, at) in [
+        ("a", 12_000, "1795000000 + number"),
+        ("b", 3, "4102444800 + number"),
+    ] {
+        let events = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 7, unhex('{AUTHOR}'), {at}, SHA256(concat('{salt}', toString(number))), toFixedString('', 64), [], \
+             '+', 1, 'full', {D} FROM numbers({n})"
+        );
+        db.clickhouse().query(&events).execute().await.unwrap();
+    }
+    located(&db).await;
+    let small = Limits {
+        operator_budget: Budget {
+            max_rows_to_read: 9_000,
+            ..HOUR.operator_budget
+        },
+        ..HOUR
+    };
+    let (app, few) = (app(&db).await, limited(&db, small, Trust::default()).await);
+    let addr = start(app, http::api(), web::pages()).await;
+    let few = start(few, http::api(), web::pages()).await;
+    let target = "/events?kinds=7&limit=2";
+    let words = async |addr| said(&page(addr, target).await);
+    for (addr, says) in [
+        (addr, "More than 10,000 events match"),
+        (few, "More than 2 events match"),
+    ] {
+        let words = words(addr).await;
+        assert!(words.contains(says), "{says}: {words}");
+    }
+
+    for sql in [
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate(toUInt16(intDiv(created_at, 86400))) AS day, kind, ins, count(), 0, 0 FROM events \
+         GROUP BY day, kind, ins"
+            .to_owned(),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT 'kind_day', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    // collect has counted them, and none of the day after
+    let seen = format!("INSERT INTO seen VALUES ('live', 12003, '{{1}}', now(), {D}, 12003, 0)");
+    db.postgres().batch_execute(&seen).await.unwrap();
+    for addr in [addr, few] {
+        let words = words(addr).await;
+        assert!(words.contains("12,000 events match"), "{words}");
+        assert!(words.contains("3 events are dated later"), "{words}");
+        assert!(!words.contains("More than"), "{words}");
+        let count = asked(addr, "/v1/events/count?kinds=7", OPS).await.ok();
+        assert_eq!(
+            (&count["count"], &count["plan"]),
+            (&12_003.into(), &"kind_day".into())
+        );
+    }
+}
+
+// Property (`web::events_total`): the page asks for the number of the statistics only after it has "More than 10,000", so that
+// one which does not end in the time of the page takes no words from it; a filter with fewer events never asks for it. Source of
+// truth: the statements of the pages in `system.query_log`, and the events written here.
+#[tokio::test]
+async fn the_statistics_come_after_ten_thousand() {
+    let db = TempDb::new().await;
+    for (kind, n) in [(7, 12_000), (8, 5)] {
+        let events = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT {kind}, unhex('{AUTHOR}'), 1795000000 + number, SHA256(concat('{kind} ', toString(number))), \
+             toFixedString('', 64), [], '+', 1, 'full', {D} FROM numbers({n})"
+        );
+        db.clickhouse().query(&events).execute().await.unwrap();
+    }
+    located(&db).await;
+    for sql in [
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate(toUInt16(intDiv(created_at, 86400))) AS day, kind, ins, count(), 0, 0 FROM events \
+         GROUP BY day, kind, ins"
+            .to_owned(),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT 'kind_day', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let seen = format!("INSERT INTO seen VALUES ('live', 12005, '{{1}}', now(), {D}, 12005, 0)");
+    db.postgres().batch_execute(&seen).await.unwrap();
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    for (kind, says, tables) in [
+        // the first one is of the events that are dated later
+        (8, "5 events match", &["by_time"; 2][..]),
+        (
+            7,
+            "12,000 events match",
+            &["by_time", "by_time", "kind_day"],
+        ),
+    ] {
+        let from: String = db
+            .clickhouse()
+            .query("SELECT toString(now64(6))")
+            .fetch_one()
+            .await
+            .unwrap();
+        let words = said(&page(addr, &format!("/events?kinds={kind}&limit=2")).await);
+        assert!(words.contains(says), "{says}: {words}");
+        let counts = format!(
+            "SELECT if(query LIKE '%.kind_day %', 'kind_day', 'by_time') AS of FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND query_start_time_microseconds >= '{from}' \
+             AND (query LIKE 'SELECT %.kind_day %' OR query LIKE 'SELECT count() FROM (SELECT DISTINCT %{kind}%') \
+             ORDER BY query_start_time_microseconds"
+        );
+        let counts: Vec<String> = db.query_log(&counts, tables.len()).await;
+        assert_eq!(counts, tables, "{kind}");
+    }
+}
+
+// Property: a number beside the rows that the engine refuses takes no page: the rows stand, with "More than" as many events, and
+// with no word for a coverage that was not read. Source of truth: docs/spec/api.md#beside; the user of the page has no grant
+// on the tables that these reads alone take.
+#[tokio::test]
+async fn a_refused_number_takes_no_page() {
+    let db = story("mara", "a text").await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let words = async || said(&page(addr, "/events?kinds=1&limit=2").await);
+    let whole = words().await;
+    assert!(whole.contains("read for this time"), "{whole}");
+    let reader = db.reader().await;
+    let sql = format!("REVOKE SELECT ON {}.relay_canon FROM {reader}", db.name());
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let left = words().await;
+    assert!(
+        left.contains("how many relays gave it is not known"),
+        "{left}"
+    );
+    assert!(left.contains("events match"), "{left}");
 }

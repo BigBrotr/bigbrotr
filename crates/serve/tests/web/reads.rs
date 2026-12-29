@@ -58,8 +58,9 @@ async fn no_chart_reads_raw_events() {
         ("/stats/events?kinds=1", 22),
         ("/stats/events?kinds=1,7&compare=previous", 23),
         // six of them are the runs of the questions that a job counts by the month, and three say why a question has no
-        // number: the levels of the periods, the first start of collect, and which of these questions have an item
-        ("/stats", 13),
+        // number: the levels of the periods, the first start of collect, and which of these questions have an item. The others
+        // are the first row of the map and of the kinds
+        ("/stats", 24),
         ("/stats/summary", 5),
         ("/kinds", 26),
         ("/kinds/1", 30),

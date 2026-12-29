@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::common::{
     OPS, READ, asked, get, private, query, query_over, send, start, tick, with_proxy,
 };
+use crate::first_day::in_one_hour;
 use crate::markup::{Tag, said, tags, within};
 use crate::questions::words;
 
@@ -61,6 +62,10 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 // what. The end of history is the least that it takes, with the limit that sets it in the words of a person.
 #[tokio::test]
 async fn status_clickhouse_down() {
+    in_one_hour(clickhouse_down).await;
+}
+
+async fn clickhouse_down() {
     let db = TempDb::new().await;
     let mut row = tick();
     let at_ms = bigbrotr_core::unix_ms(row.at);
@@ -178,6 +183,10 @@ async fn status_clickhouse_down() {
 // docs/spec/web.md#status, and the rows written here.
 #[tokio::test]
 async fn status_from_the_first_minute() {
+    in_one_hour(from_the_first_minute).await;
+}
+
+async fn from_the_first_minute() {
     let db = TempDb::new().await;
     db.postgres().batch_execute(ROLES).await.unwrap();
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -210,7 +219,10 @@ async fn status_from_the_first_minute() {
     assert!(c.put_hour(&hour).await.unwrap());
     for (age_ms, stage) in [
         (20_000, "receive → queryablenot measured yet"),
-        (540_000, "receive → queryableno event in the last minute"),
+        (
+            540_000,
+            "receive → queryableno live event in the last minute",
+        ),
     ] {
         let (page, last, lag) = read(age_ms, 0.0).await;
         assert!(lag.is_null());
@@ -237,7 +249,7 @@ async fn status_from_the_first_minute() {
     governor::upsert(db.postgres(), &row).await.unwrap();
     let page = tags(asked(addr, "/status", OPS).await.text());
     let text = words(&page);
-    assert!(!text.contains("no event in the last minute"), "{text}");
+    assert!(!text.contains("event in the last minute"), "{text}");
     for id in ["live-delay", "collect-memory"] {
         let text = block(&page, id);
         assert!(text.contains("not recorded"), "{id}: {text}");

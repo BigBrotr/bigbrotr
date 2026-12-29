@@ -141,17 +141,22 @@ async fn so_far(
     own: &Own,
     families: &[Family],
 ) -> Result<Option<Table<'static>>, ReadError> {
-    const HEADS: [Head; 5] = [
-        Head::Words("Kind"),
-        Head::Words("Defined by"),
-        Head::Words("Family"),
-        Head::Words("Kept here"),
-        Head::Number("Events so far, about"),
-    ];
+    const fn heads(events: &'static str) -> [Head; 5] {
+        [
+            Head::Words("Kind"),
+            Head::Words("Defined by"),
+            Head::Words("Family"),
+            Head::Words("Kept here"),
+            Head::Number(events),
+        ]
+    }
+    const COUNTED: [Head; 5] = heads("Events so far");
+    const ABOUT: [Head; 5] = heads("Events so far, about");
     let q = visit.query();
     let every = usize::from(u16::MAX);
-    let found = match q.largest_kinds(every, visit.budget()).await {
-        Ok(found) => found.kinds,
+    let (found, heads) = match q.largest_kinds(every, visit.budget()).await {
+        Ok(found) if found.is_about => (found.kinds, &ABOUT),
+        Ok(found) => (found.kinds, &COUNTED),
         Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
@@ -177,7 +182,7 @@ async fn so_far(
     let rows: Vec<Vec<Cell>> = rows.collect();
     Ok((!rows.is_empty()).then_some(Table {
         what: "The largest kinds so far",
-        heads: &HEADS,
+        heads,
         rows,
     }))
 }

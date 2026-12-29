@@ -261,6 +261,9 @@ async fn reads(name: &str) {
             for never in shape.never.iter().filter(|never| text.contains(*never)) {
                 fails(&ask, format!("says {never:?}"));
             }
+            if body.contains(r#"<span class="say"></span>"#) {
+                fails(&ask, "has an answer with no word".to_owned());
+            }
             if let Some(count) = one_of_many(&text) {
                 fails(&ask, format!("says {count:?}"));
             }

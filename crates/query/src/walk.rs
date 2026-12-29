@@ -448,8 +448,6 @@ const SET: u64 = 1_000_000;
 /// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
 /// operator, 50 million, would be 10 GB.
 const SORTED: u64 = 2_000_000;
-/// The part of the time of a request that the number of the matches of a search gets, where its page took less (start value).
-const MATCHING: u32 = 4;
 /// The rows of one granule of `by_time`: what the place of one body costs in each part of the table.
 const OF_TIME: u64 = 1_024;
 
@@ -462,8 +460,6 @@ pub(crate) struct Read {
     pub(crate) next: Option<Key>,
     /// The last position that a walk by arrival can reach now; `None` for a page by `created_at`.
     pub(crate) end: Option<Key>,
-    /// The rows that a search matches in the whole range of its filter: no fewer than its events.
-    pub(crate) matching_at_most: Option<u64>,
     /// What is known of the requests about its items; `None` with no item.
     pub(crate) marked: Option<Asked>,
     /// The path of the page.
@@ -908,7 +904,6 @@ pub(crate) struct Reads<'q> {
     unfound: Option<Unfound>,
     /// The most bytes of the events of a page.
     page_bytes: u64,
-    began: Instant,
     /// The end of the time of the budget.
     deadline: Instant,
 }
@@ -1017,7 +1012,6 @@ impl<'q> Reads<'q> {
             share: Share::Open,
             unfound: None,
             page_bytes: PAGE_BYTES,
-            began: Instant::now(),
             deadline: Instant::now() + budget.max_time,
         }
     }
@@ -1065,16 +1059,11 @@ impl<'q> Reads<'q> {
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
         let plan = self.first.unwrap_or(self.plan);
         let not_found = self.not_found(absent, &items).await?;
-        // It asks the index of every part, which can take a slow disk the rest of the time: the page is worth more.
-        let most = self.began.elapsed().max(self.budget.max_time / MATCHING);
-        self.deadline = self.deadline.min(Instant::now() + most);
-        let matching_at_most = self.matching_at_most(f).await?;
         Ok(Read {
             not_found,
             items,
             next,
             end: None,
-            matching_at_most,
             marked: self.marked,
             plan,
         })

@@ -58,8 +58,8 @@
 {%- if let Some((tick, c)) = collect %}
 {% call part("collect", "Collect", "bigbrotr status collect", tick) %}
 <table class="tbl own rows mid dense"><thead><tr><th>Stage</th><th class="num">p95</th></tr></thead><tbody>
-{%- for (stage, seconds) in self.stages() -%}
-<tr><td class="w lead"><span class="say">{{ stage }}</span></td><td class="num r">{{ self.seconds(seconds) }}</td></tr>
+{%- for (stage, seconds, none) in self.stages() -%}
+<tr><td class="w lead"><span class="say">{{ stage }}</span></td><td class="num r">{{ self.seconds(seconds, none) }}</td></tr>
 {%- endfor -%}
 </tbody></table><p class="cap">When receive → queryable grows, the stage at fault is the one that grows.</p>
 <dl class="facts"><dt>limits now</dt><dd class="w"><code>{{ fmt::visible(c.bottleneck) }}</code></dd>

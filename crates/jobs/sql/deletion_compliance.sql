@@ -16,21 +16,24 @@ WITH
       if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
          [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], [])) AS ref),
   -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
-  -- to vanish names an author in the way of its scope, and `last` is the id of that request
+  -- to vanish names an author in the way of its scope, and `last` is the id of that request. A scope can be as long as an
+  -- event, so its hash is there for it; '' is every relay
   hit AS (
     SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, t.target AS target, t.author AS author,
-           d.scope AS scope, d.until_ca AS until_ca, d.last AS last
+           d.way AS way, d.until_ca AS until_ca, d.last AS last
     FROM refs AS t
-    INNER JOIN (SELECT toString(s.tk) AS tk, s.target AS target, s.author AS author, s.scope AS scope,
-                       max(s.del_ca) AS until_ca, max(s.last).2 AS last
+    INNER JOIN (SELECT toString(s.tk) AS tk, s.target AS target, s.author AS author,
+                       if(s.scope = '', '', hex(sipHash128(s.scope))) AS way, max(s.del_ca) AS until_ca, max(s.last).2 AS last
                 FROM deletion AS s
                 WHERE (s.tk, s.target) IN (SELECT tk, target FROM refs) AND s.scope != 'none'
-                GROUP BY tk, target, author, scope) AS d
+                GROUP BY tk, target, author, way
+                -- else a read whose rows all go away takes 1,024 scopes at once
+                SETTINGS optimize_move_to_prewhere = 0) AS d
       ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
     WHERE t.tk = 'e' OR d.until_ca >= t.created_at),
   -- those requests, a row for each target that one names
   requests AS (
-    SELECT DISTINCT author, scope, until_ca AS created_at, last AS id, tk, target FROM hit WHERE tk = 'v'
+    SELECT DISTINCT author, way, until_ca AS created_at, last AS id, tk, target FROM hit WHERE tk = 'v'
     UNION ALL
     SELECT pubkey, '', created_at, id, ref.1, ref.2
     FROM (SELECT pubkey, created_at, id, argMax(e.tags, e.ver) AS tags
@@ -40,25 +43,33 @@ WITH
           GROUP BY pubkey, created_at, id)
     ARRAY JOIN arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
                         arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags)) AS ref),
-  -- the relays that a scope names: one that names any address of a relay names the relay
-  scopes AS (
-    SELECT s.author AS author, s.scope AS scope, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
-    FROM (SELECT DISTINCT author, scope, arrayJoin(splitByChar(' ', scope)) AS url FROM deletion
-          WHERE tk = 'v' AND scope NOT IN ('', 'none') AND target IN (SELECT target FROM refs WHERE tk = 'v')) AS s
-    INNER JOIN relays AS r ON r.url = s.url),
-  -- the first time that each relay gave a request of the target
-  asked AS (
-    SELECT h.created_at AS created_at, h.id AS id, any(h.kind) AS kind, s.r AS r, min(s.at) AS t_req
+  -- the first time that each relay gave each of them
+  given AS (
+    SELECT q.author AS author, q.way AS way, q.created_at AS created_at, q.tk AS tk, q.target AS target, s.r AS r, s.at AS at
     FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
           FROM sightings
           -- the kinds of a request first: the engine reads no other id
           WHERE kind IN (5, 62) AND (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0
             AND ins <= {d:UInt16}
           GROUP BY created_at, id, r) AS s
-    INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id
-    INNER JOIN hit AS h ON h.author = q.author AND h.scope = q.scope AND h.until_ca = q.created_at AND h.tk = q.tk
+    INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id),
+  -- of the relays that a scope names those that gave it, for many scopes can name every relay: one that names any address
+  -- of a relay names the relay
+  scopes AS (
+    SELECT DISTINCT s.author AS author, s.way AS way, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
+    FROM (SELECT author, way, url
+          FROM (SELECT author, hex(sipHash128(scope)) AS way, splitByChar(' ', scope) AS urls FROM deletion
+                WHERE tk = 'v' AND scope NOT IN ('', 'none') AND target IN (SELECT target FROM refs WHERE tk = 'v'))
+          ARRAY JOIN urls AS url) AS s
+    INNER JOIN relays AS r ON r.url = s.url
+    WHERE (author, way, relay) IN (SELECT author, way, r FROM given WHERE way != '')),
+  -- the first time that each relay gave a request of the target
+  asked AS (
+    SELECT h.created_at AS created_at, h.id AS id, any(h.kind) AS kind, q.r AS r, min(q.at) AS t_req
+    FROM given AS q
+    INNER JOIN hit AS h ON h.author = q.author AND h.way = q.way AND h.until_ca = q.created_at AND h.tk = q.tk
                        AND h.target = q.target
-    WHERE h.scope = '' OR (h.author, h.scope, s.r) IN (SELECT author, scope, relay FROM scopes)
+    WHERE h.way = '' OR (h.author, h.way, q.r) IN (SELECT author, way, relay FROM scopes)
     GROUP BY created_at, id, r),
   -- the first time of each method that gave the target to this installation; the request came after one of them
   held AS (

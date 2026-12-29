@@ -335,6 +335,69 @@ async fn events_on_many_relays_fit() {
     assert!(of("overlap") < 128, "{peaks:?}");
 }
 
+// Property: 200 requests to vanish of one author, each of which names nearly the whole registry of 19,000 relays, 400 KB,
+// stop no month, and every reader of a request has its answer, at the memory of the smallest installation: no row holds
+// the text of a request, or its names, for each relay or for each name. Source of truth: the one note written here, on
+// two relays that had it, got the requests and dropped it.
+#[tokio::test]
+async fn a_request_that_names_the_registry_fits() {
+    const ASKED: u64 = START + 30 * DAY;
+    let rig = Rig::new().await;
+    on(&rig, 1, 0, 1, &[100, 101]).await;
+    let request = "toFixedString(concat('v', toString(number)), 32)";
+    for sql in [
+        "INSERT INTO relays (id, url, network) \
+         SELECT 100 + number, concat('wss://m', toString(number), '.example'), 'clearnet' FROM numbers(19000)"
+            .to_owned(),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+             SELECT 'v', substring(toFixedString('p', 32), 1, 32), toFixedString('p', 32), \
+                    arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
+                                               arrayFilter(i -> i != 10 + number, range(19000))), ' '), \
+                    {ASKED} + number, ({ASKED} + number, {request}) FROM numbers(200)"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {ASKED} + number, {request}, arrayJoin([100, 101]), 'live', 0, toDateTime64({T} + 60, 3), {D}, 62 \
+             FROM numbers(200)"
+        ),
+        format!(
+            "INSERT INTO transitions (relay, created_at, id, at, session, state, ins) \
+             SELECT 100 + number, {START}, unhex(repeat('0', 64)), toDateTime64({T} + 7200, 3), 1, 'gone', {D} \
+             FROM numbers(2)"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    relay_day(&rig).await;
+    let store = limited(&rig, &memory(STATEMENT)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let tables = monthly::tables().unwrap();
+    let ran = monthly::run(rig.job_on(&store), &session, &tables, MONTH, ONE).await;
+    let ran = ran.unwrap();
+    assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    let cells = "SELECT r1, r2, n FROM overlap ORDER BY r1, r2";
+    let both = ["100 100 1", "100 101 1", "101 100 1", "101 101 1"];
+    assert_eq!(rig.read(cells).await, both);
+    let told = "SELECT relay, kind, told, still_served, still_announced, removed FROM deletion_compliance ORDER BY relay";
+    assert_eq!(rig.read(told).await, ["100 1 1 0 0 1", "101 1 1 0 0 1"]);
+    // The readers with one event, as the job of a day and a visitor ask them.
+    rig.locate().await;
+    let causes = "SELECT concat(toString(relay), ' ', toString(cause)) FROM gone_causes(a = 0, b = 18446744073709551615, \
+                  i = repeat('00', 32), j = repeat('ff', 32), d1 = 0, d2 = 65535) ORDER BY relay";
+    let presence = format!(
+        "SELECT concat(presence, ' ', ifNull(cause, '')) FROM bb_presence(relay = 'wss://m1.example', \
+         id = repeat('0', 64), at = toDateTime64({T} + 86400, 3))"
+    );
+    for (sql, answer) in [
+        (causes, &["100 deleted", "101 deleted"][..]),
+        (&presence, &["absent deleted"]),
+    ] {
+        let rows = store.clickhouse().query(sql).fetch_all::<String>().await;
+        assert_eq!(rows.unwrap(), answer);
+    }
+}
+
 // Property: `overlap` covers the 1,000 relays with the most events of the month, and a tie goes to the lower id: the
 // relay after them is in no row, and an event that it shares with one of them is no pair. The time before 2020 is one
 // month, with its own set. Source of truth: the events written here.
