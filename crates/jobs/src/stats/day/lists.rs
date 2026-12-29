@@ -97,6 +97,34 @@ impl<'a> Lists<'a> {
         }))
     }
 
+    /// `part` in two, between two of its authors or, of one author, between two of its lists: a stranger can write as many
+    /// lists as they like, each as long as an event. None: it is one list.
+    async fn cut_lists(&self, part: Written) -> Result<Vec<Written>, Error> {
+        const FILE: &str = "list_halves";
+        let authors = self.cut(part.authors).await?;
+        if !authors.is_empty() {
+            let of = |authors| Written { authors, ..part };
+            return Ok(authors.into_iter().map(of).collect());
+        }
+        // The part holds the lists of one author, whatever its keys are.
+        let Some(author) = self.author(part.authors).await? else {
+            return Ok(Vec::new());
+        };
+        let part = Written {
+            authors: Keys {
+                p: author,
+                q: author,
+            },
+            ..part
+        };
+        let ends: Vec<Version> =
+            run::rows(self.job, sql::load(FILE)?, &part.bounds(), FILE).await?;
+        Ok(match ends[..] {
+            [last, first] => vec![Written { last, ..part }, Written { first, ..part }],
+            _ => Vec::new(),
+        })
+    }
+
     /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one
     /// that does not fit.
     async fn send(&self, file: &str, target: Target, parts: &[Keys]) -> Result<(), Error> {
