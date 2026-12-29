@@ -2039,4 +2039,34 @@ mod one_sync {
         let covered = coverage.unwrap().of(relay, []).covered(None).len();
         (known.unwrap().len(), covered)
     }
+
+    // Property: an epoch of live beside an open block of an import is acknowledged whatever number of its copies the record
+    // has: their ids do not have to fit into one statement of ClickHouse (262,144 bytes). A body of the open block goes in
+    // again, also the last one of them. Source of truth: the acknowledgement, and `by_arrival` by SQL, which gets no second
+    // row of another stored body.
+    #[tokio::test]
+    async fn an_open_block_holds_no_live_epoch_of_many_stored_copies() {
+        let (db, disk, relays) = setup().await;
+        disk.takes_an_epoch();
+        let events = synthetic(14_000);
+        let mut stored = walk(0, &events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        testkit::commit(&mut bulk, &mut stored).await.unwrap();
+        let open = "INSERT INTO open_epoch (epoch, writer) VALUES (1, 'import:1')";
+        db.postgres().execute(open, &[]).await.unwrap();
+        let theirs = "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+                      SELECT 1, id8, kind, created_at, pk4 FROM by_arrival ORDER BY id8 LIMIT 7";
+        db.clickhouse().query(theirs).execute().await.unwrap();
+        let mut epoch = testkit::epoch(0);
+        for e in &events {
+            epoch.push(known_copy_at(e, relays[1], 1, Level::Full), Seen::Unsure);
+        }
+        let mut live = db.writers().await.live;
+        testkit::commit(&mut live, &mut epoch).await.unwrap();
+        let of_live =
+            "SELECT count() FROM by_arrival WHERE epoch = (SELECT max(epoch) FROM by_arrival)";
+        assert_eq!(ch_count(&db, of_live).await, 7);
+        let all = "SELECT uniqExact(id8) FROM by_arrival";
+        assert_eq!(ch_count(&db, all).await, 14_000);
+    }
 }

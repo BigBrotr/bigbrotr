@@ -178,6 +178,16 @@ pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
     (rows, fields)
 }
 
+/// The first 8 bytes of ids as a subquery, and the parameters that it reads.
+pub(crate) fn id8s_of(ids: &[[u8; 8]]) -> (String, Vec<String>) {
+    let (bytes, fields) = bytes_of(ids.as_flattened());
+    let ids = format!(
+        "({bytes} SELECT toFixedString(substring(bytes, n * 8 + 1, 8), 8) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), 8))) AS n))"
+    );
+    (ids, fields)
+}
+
 /// `data` as the string parameters of a query, in hex, and the `WITH` that joins them again as `bytes`.
 pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
     let hex = hex::encode(data);

@@ -1974,18 +1974,20 @@ impl Writer {
             return Ok(());
         }
         let id8 = |id: &[u8; 32]| u64::from_le_bytes(prefix(id));
-        let ids: Vec<u64> = found.keys().map(id8).collect();
-        let theirs: Vec<u64> = self
-            .ch
-            .query(
-                "SELECT reinterpretAsUInt64(id8) AS id FROM by_arrival WHERE epoch IN ? AND id IN ?",
-            )
-            .bind(open)
-            .bind(ids)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the bodies of the open blocks"))?;
-        let theirs: HashSet<u64> = theirs.into_iter().collect();
+        let ids: Vec<[u8; 8]> = found.keys().map(prefix).collect();
+        let mut theirs: HashSet<u64> = HashSet::new();
+        for part in ids.chunks(fallback::BATCH) {
+            let (id8s, fields) = fallback::id8s_of(part);
+            let sql = format!(
+                "SELECT reinterpretAsUInt64(id8) FROM by_arrival WHERE epoch IN ? AND id8 IN {id8s}"
+            );
+            let read = fallback::with_fields(self.ch.query(&sql).bind(&open), &fields);
+            let rows: Vec<u64> = read
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the bodies of the open blocks"))?;
+            theirs.extend(rows);
+        }
         found.retain(|id, _| !theirs.contains(&id8(id)));
         Ok(())
     }
@@ -2175,7 +2177,6 @@ fn network(name: &str) -> Option<Network> {
         .ok()
 }
 
-/// The `events` key of a journal entry.
 /// The parts of `held`, `AT_ONCE` in memory at a time.
 fn in_turns(held: &Held) -> impl Iterator<Item = Range<usize>> + use<> {
     let parts = held.parts();
@@ -2191,6 +2192,7 @@ fn journal_keys(row: &Journal) -> Vec<Key> {
     keys.into_iter().collect()
 }
 
+/// The `events` key of a journal entry.
 fn entry_key(e: &Entry) -> Key {
     Key {
         kind: Kind(e.kind),
