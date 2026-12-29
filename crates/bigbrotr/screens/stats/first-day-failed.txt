@@ -1,6 +1,6 @@
 $ bigbrotr stats
 kind_day failed: there was not enough memory for it; 3 tries since 2026-12-09
-03:00 UTC; the next try is at 2026-12-09 06:07 UTC, in 17 min.
+  03:00 UTC; the next try is at 2026-12-09 06:07 UTC, in 17 min.
 now        bigbrotr query '{}' --count --by kind
 
 events         How many events were published?
