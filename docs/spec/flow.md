@@ -127,7 +127,7 @@ The rules of the share:
 4. **Lists above their room cut the window,** as a `NEG-ERR blocked` that names no maximum does ([collect.md#nip77](collect.md#nip77), "Windows"): the client closes the reconciliation, and the halves run one after the other. An id that the relay names again counts once. A window of 1 h has no smaller part, so it runs once more with all the room that one session can have, at most 1,000,000 ids; above that the session ends `refused_size`.
 5. **A reconciliation has 10 min of the time that the relay takes for its answers.** Then the client closes it, and its window is cut as in 4. Our own waits do not count. Why: a relay that answers each round just inside the silence limit, with no end, would keep the room from the others.
 
-The start values, and why. 1/8 of the rest holds 1.4 M ids on the default machine and 15.8 M on the load test machine: 21 and 241 reconciliations at once. That is no brake: a relay lists 65,536 ids in 5 frames of strfry, and collect fetches 2,400 bodies a second. 65,536 ids are two messages of the largest size (2 MiB of hex, 32,768 ids), so one message does not fill the lists; the bodies of that many ids take 132 requests, so one more `COUNT` and `NEG-OPEN` for the next piece adds under 2%. 10 min: the largest set, 1,000,000 ids, takes 64 frames of strfry, 5.3 min at 5 s a frame. No configuration key: the share follows `memory`. Why a share at all: with none, a session holds the need ids of its whole window, and 64 NIP-77 relays held 250 MB of them in a collect of 1.9 GB (a replay run, #2270). With it, sessions that start in one step take 2.6 MB each, and the others wait.
+The start values, and why. 1/8 of the rest holds 1.4 M ids on the default machine and 13.4 M on the load test machine: 21 and 204 reconciliations at once. That is no brake: a relay lists 65,536 ids in 5 frames of strfry, and collect fetches 2,400 bodies a second. 65,536 ids are two messages of the largest size (2 MiB of hex, 32,768 ids), so one message does not fill the lists; the bodies of that many ids take 132 requests, so one more `COUNT` and `NEG-OPEN` for the next piece adds under 2%. 10 min: the largest set, 1,000,000 ids, takes 64 frames of strfry, 5.3 min at 5 s a frame. No configuration key: the share follows `memory`. Why a share at all: with none, a session holds the need ids of its whole window, and 64 NIP-77 relays held 250 MB of them in a collect of 1.9 GB (a replay run, #2270). With it, sessions that start in one step take 2.6 MB each, and the others wait.
 
 Tests: `neg::more_sessions_than_the_room` (six sessions, room for two: the room never holds more, and each window is covered), `neg::set_above_the_largest_is_cut`, `neg::hour_above_the_lists_gets_all_the_room`, `neg::endless_relay_is_cut`, `neg::endless_relay_gives_the_room_back`, `neg::have_ids_count_in_the_room`, `neg::relay_closes_while_the_session_waits`, `neg::dial_with_the_room_in_hand_ends`, `neg::frame_in_the_wait_for_the_room_holds_no_byte`, `neg::room_comes_while_the_pool_is_empty`, `neg::wait_for_the_room_ends`, `neg::held_relay_has_no_room`, `neg::full_host_has_no_room`, `neg::two_sessions_in_a_small_pool`, `neg::ten_sessions_start_at_once` (a pool with room for two answers: each window is covered), `neg::local_set_holds_no_room`.
 
@@ -166,29 +166,29 @@ rule           sockets held ≥ history floor, else config check error
 
 The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memory to the container: an error here is an OOM, not a slowdown. collect measures its memory on the cgroup (`memory.current`), never on RSS.
 
-**How the collector share is split.** One key holds the memory of the whole stack (`memory`). Each service gets what its work needs, 2.87 GB together, and the rest goes to ClickHouse (69%) and to the collector (31%; [config.md#shares](config.md#shares)). Inside the collector share:
+**How the collector share is split.** One key holds the memory of the whole stack (`memory`). Each service gets what its work needs, 2.87 GB together, and the rest goes to ClickHouse (69%) and to the collector (31%, up to what its relays use; [config.md#shares](config.md#shares)). Inside the collector share:
 
 | | Small machine | Whole network, default | Load test machine |
 |---|---|---|---|
 | memory · active relays · `bandwidth` | 3 GB · 20 (`seeds:20`) · 5 MB/s | 7 GB · 1,812 · 5 MB/s | 24 GB · 2,000 · 20 MB/s |
 | sockets: live + history pool | 20 + 20 = 40 | 1,812 + 400 = 2,212 | 2,000 + 1,600 = 3,600 |
-| collector share: 786 MB + 31% × (memory − 2.87 GB) | 0.83 GB | 2.07 GB | 7.34 GB |
+| collector share: 786 MB + 31% × (memory − 2.87 GB), up to [its most](config.md#collect-most) | 0.83 GB | 2.07 GB | 6.56 GB |
 | socket reserve: sockets × 464 KiB | 0.02 GB | 1.05 GB | 1.71 GB |
 | message pool | 0.07 GB | 0.07 GB | 0.07 GB |
 | working memory (runtime, parsing, epoch buffers) | 0.50 GB | 0.50 GB | 0.50 GB |
-| **rest, in eighths** | 0.24 GB | 0.45 GB | 5.06 GB |
-| dedupe map: 1/8 ([collect.md#dedupe-map](collect.md#dedupe-map)) | 30 MB | 56 MB | 632 MB |
-| ids that it holds, at 64 B an id | 0.47 M | 0.88 M | 9.9 M |
-| live pool: 1/8 | 30 MB | 56 MB | 632 MB |
-| history cap: 2/8 | 60 MB | 112 MB | 1265 MB |
-| cold buffers: 1/8 | 30 MB | 56 MB | 632 MB |
+| **rest, in eighths** | 0.24 GB | 0.45 GB | 4.29 GB |
+| dedupe map: 1/8 ([collect.md#dedupe-map](collect.md#dedupe-map)) | 30 MB | 56 MB | 536 MB |
+| ids that it holds, at 64 B an id | 0.47 M | 0.88 M | 8.4 M |
+| live pool: 1/8 | 30 MB | 56 MB | 536 MB |
+| history cap: 2/8 | 60 MB | 112 MB | 1072 MB |
+| cold buffers: 1/8 | 30 MB | 56 MB | 536 MB |
 | cold per relay, in each lane: 1/16 of the cold buffers, from 2 MiB to 32 MB | 2.1 MB | 3.5 MB | 32 MB |
-| lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 632 MB |
-| lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 1265 MB |
+| lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 536 MB |
+| lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 1072 MB |
 
 The deletion requests that wait for a session ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets") are in the working memory: 40 a relay at most, of 56 B each in a tree, so at most about 4 KB a relay and 6 MB with 1,560 relays.
 
-R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
+R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` up to the most of collect, and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
 
 ```
 $ bigbrotr config check
@@ -208,7 +208,7 @@ A `connections` number that the share cannot hold is an error, not a warning ([c
 |---|---|---|---|---|
 | Small machine, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 30 MB |
 | Whole network, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 56 MB |
-| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 632 MB |
+| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 536 MB |
 
 Counting what stays in RAM needs about 10 MB at 10 × live. The rest of the pool is time: while the chain waits for a slow disk the rows of live stay in RAM, and the pool of the whole network holds those of about 90 s at 1 × live (computed: 38 MB at 116 new events/s × 2,500 B and 2,555 known copies/s × 48 B).
 
@@ -852,8 +852,8 @@ Each cell breaks between its words in its own column, two cells always have a sp
 | `host_pace` | the same | its host had its requests of this minute ([collect.md#pace](collect.md#pace)), or asked for a pause | `requests_per_minute`, while it is below its most and more than half of these hosts are at it and showed no limit below (`host_pace_at_key`); else no setting |
 | `hourly_connections` | the same | a new connection of the relay or of its host ([collect.md#limits](collect.md#limits)) | no setting |
 | `relay_wait` | the same | the time after a session or a connection that failed ([collect.md#history-wait](collect.md#history-wait)), or after a read of our own store that failed ([#history-start](#history-start)) | no setting |
-| `memory` | the same | room for its lists ([#history-memory](#history-memory)) | `memory` |
-| `sockets` | the same | a place of the history pool ([#permits](#permits)); the sentence says how many are taken and how many there may be ([#sizes-follow](#sizes-follow)) | `bandwidth` or `memory`; `connections` where the file sets it |
+| `memory` | the same | room for its lists ([#history-memory](#history-memory)), or for more of its cold rows ([#cold-quota](#cold-quota)) | `memory`, or `collect` under `[resources.memory_parts]` beyond the most of collect ([config.md#collect-most](config.md#collect-most)) |
+| `sockets` | the same | a place of the history pool ([#permits](#permits)); the sentence says how many are taken and how many there may be ([#sizes-follow](#sizes-follow)) | `bandwidth`, or `memory` as in the row above; `connections` where the file sets it |
 | `credit` | the same | some credit: a disk guard, the quota of the day or the governor has it at 0, and nothing starts | no setting: it goes on by itself |
 | `own_fault` | the same | this installation: its Tor proxy does not answer, its network takes no new connection and the relay has no history socket, or its clock is off while the relay asks for a login ([collect.md#own-fault](collect.md#own-fault)) | no setting: `status` names the repair |
 

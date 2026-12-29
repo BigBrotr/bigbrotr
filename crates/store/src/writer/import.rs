@@ -141,6 +141,8 @@ pub struct Turn<'a> {
 struct Copied {
     relays: HashSet<u32>,
     hosts: HashSet<u32>,
+    /// Those that the source names (`ImportWriter::brings`).
+    of_source: HashSet<u32>,
 }
 
 impl Store {
@@ -181,7 +183,11 @@ impl Store {
             run,
             job,
             checkpoint,
-            copied: Mutex::new(Copied { relays, hosts }),
+            copied: Mutex::new(Copied {
+                relays,
+                hosts,
+                of_source: HashSet::new(),
+            }),
             meta_kinds: Mutex::new(HashSet::new()),
             ch,
             clock: Arc::new(Wall),
@@ -338,6 +344,13 @@ impl ImportWriter {
     /// for a run that starts there.
     pub fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
+    }
+
+    /// The relays that the source names, once they are in the registry: the first block that cites one of them copies them
+    /// all, so a source of many blocks writes `hosts` and `relays` once (docs/spec/data.md#import, "Addresses").
+    pub async fn brings(&self, relays: impl IntoIterator<Item = RelayId>) {
+        let relays = relays.into_iter().map(|r| r.0);
+        self.copied.lock().await.of_source.extend(relays);
     }
 
     /// The turn of one block. While a prune holds `prune_pause` it waits, with the job lock free
@@ -528,10 +541,11 @@ impl ImportWriter {
     /// The copies of the relays that the sightings cite, and of their hosts, before the first row that cites them.
     async fn copy_registry(&self, epoch: &Epoch) -> Result<(), Error> {
         let mut copied = self.copied.lock().await;
-        let relays = epoch.relays();
+        let mut relays = epoch.relays();
         if relays.is_subset(&copied.relays) {
             return Ok(());
         }
+        relays.extend(&copied.of_source);
         let known = (&copied.relays, &copied.hosts);
         let (hosts, relays) = self
             .on_session("read the registry rows", async |pg| {
