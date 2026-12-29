@@ -800,6 +800,38 @@ async fn a_refused_step_changes_nothing() {
     );
 }
 
+// Property: an exchange is on the disk before the state of the table is: after it ClickHouse writes the definition of the
+// table again and syncs that, which takes the exchange along (docs/spec/code.md#power-cut, form `exchange`, with a disk);
+// the exchange itself syncs nothing. The table keeps its settings. Source of truth: the statements that changed the table,
+// in the order of the engine, each with its counter `FileSync`, and the rows and settings of the table.
+#[tokio::test]
+async fn an_exchange_is_on_the_disk() {
+    let db = TempDb::new().await;
+    let made = "MergeTree ORDER BY (month, k) SETTINGS min_rows_to_fsync_after_merge = 1, index_granularity = 8192";
+    let create = format!("CREATE TABLE day (month UInt32, k String, n UInt64) ENGINE = {made}");
+    exec(&db, &create).await;
+    let next = place::next(db.store(), "day").await.unwrap();
+    exec(&db, "INSERT INTO day_next VALUES (202601, 'a', 1)").await;
+    place::exchange(db.store(), next, 0).await.unwrap();
+    assert_eq!(months(&db, "day").await, cells(&[(202_601, "a", 1)]));
+    let engine =
+        "SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = 'day'";
+    let engine: String = db.clickhouse().query(engine).fetch_one().await.unwrap();
+    assert_eq!(engine, made);
+    let changes: Vec<(String, bool)> = db
+        .query_log(
+            "SELECT query_kind, ProfileEvents['FileSync'] > 0 FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND match(query, '^(EXCHANGE TABLES|ALTER TABLE) .{0,1}day') \
+             ORDER BY event_time_microseconds",
+            2,
+        )
+        .await;
+    assert_eq!(
+        changes,
+        [("Rename".to_owned(), false), ("Alter".to_owned(), true)]
+    );
+}
+
 // Property: a step passes the drop limits of the engine: for a user whose limits are 1 byte, a plain `DROP TABLE` of a
 // `<table>_next` with rows is refused, and `next`, a replaced month, a dropped month and an exchange succeed. Source of
 // truth: docs/spec/data.md#drop-limits (the month replace of `prune::drops_pass_engine_limits`), and the engine's

@@ -1165,6 +1165,8 @@ Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day
 | `replace` | `history`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
 | `merges` | `history`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |
 | `merges-bare` | the same with `min_rows_to_fsync_after_merge = 0`: the control of `merges`. It must lose rows |
+| `exchange` | a new table goes in place by `EXCHANGE TABLES`, ClickHouse writes its definition again (a change of a setting to the value that it has), and PostgreSQL, on a file system of its own, says that it is there. The old table must not come back |
+| `exchange-bare` | the same with no second write of the definition: a control. The old table must come back |
 
 `errors` shows what the design of a failed call rests on: a write that fails is told once to each folder that was open before it, never to one that was opened later, and the call waits for a disk that hangs (`dm-flakey`, a suspended device).
 
@@ -1180,7 +1182,7 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 | `none` | 13, 11 | 13, 13 |
 | `each`, before ClickHouse synced its merges | 22, 9: the locators and the tables of the views | 22, 6 |
 
-`tests/load/power-cut/run` itself, with the schema file as it is now and 10 epochs for each form (28 December, the first two rows 29 December):
+`tests/load/power-cut/run` itself, with the schema file as it is now and 10 epochs for each form, 8 for the last two (28 December, the first two rows and the last two 29 December):
 
 | Form | ext4 | XFS |
 |---|---|---|
@@ -1189,6 +1191,10 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 | `live` | 30, 0 (24 before the journal was sent again) | 30, 0 (20) |
 | `merges` | 22, 0 | 22, 0 |
 | `merges-bare` | 22, 7 | 22, 6 |
+| `exchange` | 16, 0 | 16, 0 |
+| `exchange-bare` | 16, 9 | 16, 8 |
+
+`exchange-bare` is what `migrate` would do for the table `kinds` with no second write: nothing that ClickHouse syncs follows its exchange. A statistics table has the insert into `derived_state` after it, which ClickHouse syncs before PostgreSQL says `ok`. On one disk that insert takes the exchange along: the same step with it and with no second write brought the old table back in 0 of 28 cuts, and in 17 of 28 with the disk `derived` on a file system of its own. With the second write it holds there too (14 cuts on ext4, 0).
 
 In each cut that `once` lost, the session of the epoch of 160 months was on the disk and 60 to 170 of its 200 bodies were not.
 

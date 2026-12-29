@@ -2,13 +2,12 @@
 # The power-cut test (docs/spec/code.md#power-cut): in a scratch machine, ClickHouse takes epochs on a disk whose log
 # says when each write became durable; the disk is then made again as it was at many points of that log, and a fresh
 # ClickHouse starts on each. Exit 0: no cut lost a row of an acknowledged epoch or kept an engine from its start, and
-# the controls (no sync at all, merges that nothing syncs, one sync for a whole epoch) did lose rows. It needs docker and
-# no root; with
-# /dev/kvm it is about ten times as fast.
+# the controls (no sync at all, merges that nothing syncs, one sync for a whole epoch, a table exchanged with no sync) did
+# lose rows. It needs docker and no root; with /dev/kvm it is about ten times as fast.
 #   tests/load/power-cut/run [--fs ext4,xfs] [--forms history,live] [--epochs 24] [--cuts 24]     (every form without --forms)
 set -eu
 cd "$(git rev-parse --show-toplevel)"
-fs=ext4,xfs forms=history,once,live,each,none,replace,merges,merges-bare epochs=24 cuts=24
+fs=ext4,xfs forms=history,once,live,each,none,replace,merges,merges-bare,exchange,exchange-bare epochs=24 cuts=24
 while [ $# -gt 0 ]; do
   case $1 in
     --fs) fs=$2 ;; --forms) forms=$2 ;; --epochs) epochs=$2 ;; --cuts) cuts=$2 ;;

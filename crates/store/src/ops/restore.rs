@@ -1102,6 +1102,7 @@ impl<'a> Record<'a> {
                 .execute()
                 .await
                 .map_err(ch_error("put the ledger of the backup in place"))?;
+            disk_sync::exchanged(ch, LEDGER).await?;
             ch.query(&format!("DROP TABLE {LEDGER_RESTORED} SYNC"))
                 .execute()
                 .await

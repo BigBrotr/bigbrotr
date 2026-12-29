@@ -8,13 +8,17 @@ FORM: history (a syncfs after the bodies of an epoch, before a row speaks for th
 (the second one alone: a control, as a cut in the middle of it can keep a session and take the bodies), live (the epoch whole in
 PostgreSQL first, its inserts with no sync, a syncfs now and then), each (ClickHouse syncs each insert), none (no sync: the control, which must lose rows),
 replace (history, with partitions replaced as prune does), merges (history, and no syncfs between a merge and the removal of
-the parts that it replaced), merges-bare (the same, with merges that ClickHouse does not sync: a control too).
+the parts that it replaced), merges-bare (the same, with merges that ClickHouse does not sync: a control too), exchange (a
+statistics table goes in place by EXCHANGE TABLES, ClickHouse writes its definition again, and PostgreSQL, on a file system of
+its own, says that it is there), exchange-bare (the same with no second write of the definition: a control).
 """
 
 import ctypes, glob, json, os, random, re, select, shutil, struct, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-LIVE, CUTS, SHARE = "/mnt/live", "/cuts", "/share"
+LIVE, CUTS, SHARE, APART = "/mnt/live", "/cuts", "/share", "/mnt/postgres"
+# XFS refuses a second mount of a file system that it knows, as is that of an image.
+NOUUID = {"ext4": "", "xfs": ",nouuid"}
 DATA, LOG, SPARE = "/dev/vdb", "/dev/vdc", "/dev/vdd"
 SYNCED = "fsync_after_insert = 1, fsync_part_directory = 1"
 TABLES = ("events sightings sessions id_index tags by_time by_author by_arrival collect_span session_span").split()
@@ -26,7 +30,8 @@ KEPT = "cityHash64(id) % 2 = 0"
 # The seconds that ClickHouse keeps the sources of a merge in these forms, in place of 480.
 MERGES, LIFE = ("merges", "merges-bare"), 8
 # With nothing that syncs, or not all: a cut of these takes rows, else it shows nothing.
-CONTROLS = ("none", "merges-bare", "once")
+CONTROLS = ("none", "merges-bare", "once", "exchange-bare")
+EXCHANGES = ("exchange", "exchange-bare")
 SYNCED_MERGE = "min_rows_to_fsync_after_merge = 1"
 # What stands for the bytes of an epoch in the journal: 1 MB, as a full epoch of 2 s.
 WHOLE = "(SELECT string_agg(sha512(int4send(g)), '') FROM generate_series(1, 16000) g)"
@@ -174,6 +179,49 @@ class Journal:
         self.postgres.kill()
 
 
+def halves():
+    """The bytes of the first part of the disk, that of ClickHouse, and of the rest, that of PostgreSQL."""
+    whole = int(sh("blockdev", "--getsize64", DATA))
+    first = whole // 3 * 2 >> 20 << 20
+    return first, whole - first
+
+
+def exchanged(server, form, mark, epochs):
+    """The step of a whole statistics table, again and again: PostgreSQL says which version is in place."""
+    postgres = Postgres(29432, APART)
+    assert postgres.is_up(), "PostgreSQL did not start"
+    postgres.ask("CREATE TABLE state (done int)", "INSERT INTO state VALUES (0)")
+    server.ask(f"CREATE TABLE whole (done UInt32) ENGINE = MergeTree ORDER BY done SETTINGS {SYNCED}, {SYNCED_MERGE}")
+    sh("sync")
+    mark("start")
+    for n in range(1, epochs + 1):
+        server.ask("CREATE TABLE whole_next AS whole")
+        server.ask(f"INSERT INTO whole_next VALUES ({n})")
+        server.ask("EXCHANGE TABLES whole_next AND whole")
+        if form == "exchange":
+            server.ask(f"ALTER TABLE whole MODIFY SETTING {SYNCED_MERGE}")
+        postgres.ask(f"UPDATE state SET done = {n}")
+        mark(f"ack-{n}")
+        server.ask("DROP TABLE whole_next")
+        time.sleep(1)
+    postgres.kill()
+
+
+def taken_back(server, port, image, fs):
+    """What PostgreSQL says is in place, when the table is an earlier one."""
+    mount = f"/mnt/{port}-postgres"
+    os.makedirs(mount, exist_ok=True)
+    sh("mount", "-o", f"loop,offset={halves()[0]}{NOUUID[fs]}", image, mount)
+    postgres = Postgres(port + 100, mount)
+    try:
+        assert postgres.is_up(), "PostgreSQL did not start"
+        said, there = int(postgres.ask("SELECT done FROM state")), int(server.ask("SELECT max(done) FROM whole"))
+        return {"whole": f"{said} said, {there} there"} if there < said else {}
+    finally:
+        postgres.kill()
+        sh("umount", "-d", mount, check=False)
+
+
 def schema():
     """The tables of an epoch and their views, from the schema file of the product."""
     with open(f"{SHARE}/0001_record.sql") as f:
@@ -274,24 +322,38 @@ def make(fs, device):
     sh(*options, device)
 
 
-def mounted(name, table, fs):
-    """A file system `fs` on a new device `name` of device-mapper, at LIVE, with the folders of an installation."""
-    os.makedirs(LIVE, exist_ok=True)
-    sh("wipefs", "-a", DATA)
+def device(name, table):
     dm("--noudevrules", "create", name, "--table", table)
     dm("mknodes", name)
-    make(fs, f"/dev/mapper/{name}")
-    sh("mount", f"/dev/mapper/{name}", LIVE)
+    return f"/dev/mapper/{name}"
+
+
+def mounted(name, table, fs, is_apart=False):
+    """A file system `fs` on a new device `name` of device-mapper, at LIVE, with the folders of an installation; with
+    `is_apart` two on that device, the second one, at APART, for PostgreSQL."""
+    sh("wipefs", "-a", DATA)
+    whole, postgres = device(name, table), LIVE
+    places = {LIVE: whole}
+    if is_apart:
+        (first, rest), postgres = (size // 512 for size in halves()), APART
+        places = {LIVE: device("engine", f"0 {first} linear {whole} 0"), APART: device("apart", f"0 {rest} linear {whole} {first}")}
+    for place, on in places.items():
+        os.makedirs(place, exist_ok=True)
+        make(fs, on)
+        sh("mount", on, place)
     for folder in ("clickhouse", "disk"):
         os.makedirs(f"{LIVE}/{folder}")
     os.chown(f"{LIVE}/clickhouse", 1000, 1000)
-    os.makedirs(f"{LIVE}/postgres", mode=0o700)
-    shutil.chown(f"{LIVE}/postgres", "postgres", "postgres")
+    os.makedirs(f"{postgres}/postgres", mode=0o700)
+    shutil.chown(f"{postgres}/postgres", "postgres", "postgres")
 
 
-def unmounted(name):
+def unmounted(name, is_apart=False):
+    if is_apart:
+        sh("umount", APART)
     sh("umount", LIVE)
-    dm("remove", "--retry", name)
+    for each in ("engine", "apart", name) if is_apart else (name,):
+        dm("remove", "--retry", each)
 
 
 def entries(log):
@@ -310,11 +372,11 @@ def entries(log):
 def write(form, fs, epochs):
     """The epochs, on a disk whose log gets a mark at each acknowledgement. Returns the wide epochs."""
     sh("dd", "if=/dev/zero", f"of={LOG}", "bs=1M", "count=4", "conv=fsync")
-    mounted("log", f"0 {sh('blockdev', '--getsz', DATA)} log-writes {DATA} {LOG}", fs)
+    mounted("log", f"0 {sh('blockdev', '--getsz', DATA)} log-writes {DATA} {LOG}", fs, form in EXCHANGES)
     server, wide = Server("live", 29361, LIVE), set() if form == "replace" else {epochs // 2}
     assert server.is_up(), server.said()
     server.ask("CREATE DATABASE bigbrotr", database="default")
-    for name, ddl in schema():
+    for name, ddl in () if form in EXCHANGES else schema():
         ddl = ddl if form == "each" else ddl.replace(SYNCED, SYNCED.replace("1", "0"))
         server.ask(ddl.replace(SYNCED_MERGE, SYNCED_MERGE.replace("1", "0")) if form in ("none", "merges-bare") else ddl)
         if form in MERGES and name in TABLES:
@@ -332,9 +394,12 @@ def write(form, fs, epochs):
 
     journal = Journal(sync) if form == "live" else None
     syncer.call()
-    mark("start")
+    if form in EXCHANGES:
+        exchanged(server, form, mark, epochs)
+    else:
+        mark("start")
     with ThreadPoolExecutor(8) as pool:
-        for n in range(1, epochs + 1):
+        for n in () if form in EXCHANGES else range(1, epochs + 1):
             if journal:
                 journal.take(n)
                 mark(f"safe-{n}")
@@ -368,7 +433,7 @@ def write(form, fs, epochs):
     mark("end")
     syncer.end()
     server.kill()
-    unmounted("log")
+    unmounted("log", form in EXCHANGES)
     return wide
 
 
@@ -429,11 +494,14 @@ def look(image, port, form, fs, acked, wide):
     """What a fresh ClickHouse finds on the disk `image`."""
     mount = f"/mnt/{port}"
     os.makedirs(mount, exist_ok=True)
-    sh("mount", "-o", "loop,nouuid" if fs == "xfs" else "loop", image, mount)
+    part = f",sizelimit={halves()[0]}" if form in EXCHANGES else ""
+    sh("mount", "-o", f"loop{part}{NOUUID[fs]}", image, mount)
     server = Server(f"look-{port}", port, mount)
     try:
         if not server.is_up():
             return {"no_start": server.said()}
+        if form in EXCHANGES:
+            return {"lost": taken_back(server, port, image, fs)}
         broken = "SELECT concat(table, ' ', toString(count())) FROM system.detached_parts GROUP BY table ORDER BY table"
         return {
             **(sent_again(server, port, mount, acked, wide) if form == "live" else {}),

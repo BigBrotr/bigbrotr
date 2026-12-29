@@ -10,6 +10,7 @@
 //! begin between the two (docs/spec/data.md#stays-removed).
 
 use bigbrotr_store::Store;
+use bigbrotr_store::disk_sync;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::author;
 
@@ -130,11 +131,13 @@ pub async fn replace_partition(
     Ok(author::take_out(store, table, table, day).await?)
 }
 
-/// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped.
+/// The step of a whole table: `<table>_next` becomes the table, and the old table is dropped. The exchange is on the disk
+/// when it returns, as the caller then writes the state of the table.
 pub async fn exchange(store: &Store, next: Next, day: Day) -> Result<(), Error> {
     let table = next.table;
     author::take_out(store, table, &format!("{table}_next"), day).await?;
     swap(store, next).await?;
+    disk_sync::exchanged(store.clickhouse(), table).await?;
     Ok(author::take_out(store, table, table, day).await?)
 }
 

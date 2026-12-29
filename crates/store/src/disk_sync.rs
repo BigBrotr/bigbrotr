@@ -488,6 +488,19 @@ async fn set(ch: &Client, table: &str, synced: bool) -> Result<(), Error> {
     .map_err(ch_error("set how the tables of an epoch are synced"))
 }
 
+/// Puts an exchange that gave `table` its name on the disk, before anyone says that the table is there. ClickHouse syncs no
+/// rename of a table. It does sync the definition that a change of a setting writes, also of one to the value that every
+/// table has, and the journals of ext4 and XFS take each earlier rename to the disk with it (form `exchange` of
+/// docs/spec/code.md#power-cut). It needs no folder, so it is the one way in both forms of `EpochSync`.
+pub async fn exchanged(ch: &Client, table: &str) -> Result<(), Error> {
+    ch.query(&format!(
+        "ALTER TABLE `{table}` MODIFY SETTING min_rows_to_fsync_after_merge = 1"
+    ))
+    .execute()
+    .await
+    .map_err(ch_error(format!("put the exchange of {table} on the disk")))
+}
+
 // docs/spec/flow.md#one-sync.
 /// How the rows of an epoch come onto the disk of ClickHouse. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
