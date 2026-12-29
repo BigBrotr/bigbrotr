@@ -95,6 +95,9 @@ jobs:
   #   Dockerfile does not copy, code of a release build alone) turns the push run of dev red after the merge. A train
   #   with no changed file is dev alone, which a red train asks for: it has the job. The compare of GitHub names at
   #   most 300 files: a train with so many has the job.
+  # - A run whose branch train/* is gone ends itself. GitHub can leave a run with no job for many minutes and take no
+  #   cancel for it (52438912860 and 52447870257, 2026-12-29); tools/merge-train starts another one and deletes the
+  #   branch. The first one woke up later and held runners for work that was merged.
   changed:
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -131,6 +134,10 @@ jobs:
                 if [ -n "$mine" ] && [ "$(tree "$train")" = "$mine" ]; then echo "the green train run of $train has this tree"; tests=false; break; fi
               done ;;
             *" refs/heads/train/"*)
+              if gh api "repos/$GH_REPO/git/ref/${GITHUB_REF#refs/}" 2>&1 > /dev/null | grep -q 'HTTP 404' && gh run cancel "$GITHUB_RUN_ID"; then
+                echo "the branch of this run is gone: nobody waits for its verdict"
+                sleep 60  # the cancel ends this step
+              fi
               files=$(gh api "repos/$GH_REPO/compare/dev...$GITHUB_SHA" --jq '.files[] | .filename, .previous_filename // empty') || files=Dockerfile
               [ -z "$files" ] || [ "$(echo "$files" | wc -l)" -ge 300 ] || echo "$files" | grep -E \
                 -e '^(Dockerfile|\.dockerignore|Cargo\.lock|rust-toolchain\.toml|compose\.yaml|\.github/workflows/ci\.yml)$' \
