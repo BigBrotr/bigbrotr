@@ -69,6 +69,13 @@ mod tests {
     async fn a_month_of_sightings_spills_nothing() {
         let db = TempDb::new().await;
         let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+        // the user that loads the dictionary `canon`, which an installation has from `deploy/clickhouse/users.d`
+        run("CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'").await;
+        run(&format!(
+            "GRANT SELECT ON {}.relay_canon TO canon_loader",
+            db.name()
+        ))
+        .await;
         run("INSERT INTO relays (id, url, network, host) \
              SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(1, 50)")
         .await;
@@ -105,6 +112,8 @@ mod tests {
 
         let capped = (db.store().clickhouse().clone())
             .with_setting("max_threads", "4")
+            // the engine writes only groups that it has split in two levels, by default from 100,000 of a thread on
+            .with_setting("group_by_two_level_threshold", "1000")
             .with_setting("max_bytes_before_external_group_by", GROUPS.to_string());
         let mut found: Vec<(Vec<(String, u64)>, u64)> = Vec::new();
         for (name, reader) in [("memory", capped.clone()), ("order", in_order(capped))] {
@@ -118,8 +127,14 @@ mod tests {
             let log: Vec<u64> = db.query_log(&written, 1).await;
             found.push((rows, log[0]));
         }
-        assert_eq!(found[0].0, found[1].0);
-        assert_eq!(found[0].0.len(), 50);
-        assert!(found[0].1 > 0 && found[1].1 == 0, "{found:?}");
+        let [(plain, plain_wrote), (ordered, ordered_wrote)] = &found[..] else {
+            panic!("two reads");
+        };
+        assert_eq!(plain, ordered);
+        assert_eq!(plain.len(), 50);
+        assert!(
+            *plain_wrote > 0 && *ordered_wrote == 0,
+            "{plain_wrote} {ordered_wrote}"
+        );
     }
 }
