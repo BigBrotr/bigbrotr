@@ -283,7 +283,7 @@ impl Store {
         // The journal first: a row leaves it once it is in ClickHouse.
         let waiting = self
             .postgres_run(Again::Always, |pg| async move {
-                alias_journal::oldest(&*pg, i64::MAX).await
+                alias_journal::oldest(&*pg, usize::MAX).await
             })
             .await?;
         let waiting = waiting.iter().map(|(_, test)| test);

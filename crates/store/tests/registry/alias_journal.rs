@@ -134,6 +134,24 @@ async fn each_test_as_it_was() {
     assert_eq!(stored(&db).await.len(), 3);
 }
 
+// Property: the key of `alias_tests` holds every column, so two rows that differ in any one never merge, also in one that
+// comes later. Source of truth: the columns and the key of the table in `system.columns` and `system.tables`.
+#[tokio::test]
+async fn the_key_is_the_whole_row() {
+    let db = TempDb::new().await;
+    let left_out: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'alias_tests' \
+             AND NOT has((SELECT splitByRegexp('[^a-z0-9_]+', sorting_key) FROM system.tables \
+                          WHERE database = currentDatabase() AND name = 'alias_tests'), name)",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(left_out, [""; 0]);
+}
+
 // Property: two tests never merge, however near they are: tests against one reference in one ms that differ in one column
 // alone, NULL beside a value too, each keep their row, and the same rows sent again a second time add none. Source of truth:
 // docs/spec/data.md#alias-tests-key; the rows after a full merge, by SQL.
