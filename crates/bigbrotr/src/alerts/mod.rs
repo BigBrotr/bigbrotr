@@ -994,9 +994,8 @@ pub(crate) const RULES: &[Rule] = &[
         because: &CAUSES,
         read: |i, _| i.failed.is_some(),
         says: "a statistic cannot be counted: its answer has older numbers, or none",
-        fix: "`docker compose logs maintain --tail 50` has the error of the engine; for memory, more memory in \
-              [resources] of bigbrotr.toml, then `bigbrotr config env && docker compose up -d`; for space, `bigbrotr \
-              status disk`",
+        fix: "`docker compose logs maintain --tail 50` has the error of the engine; `bigbrotr status disk` when the disk has \
+              no room; when the memory is not enough at each try, a larger memory in [resources] of bigbrotr.toml",
     },
     Rule {
         name: "ChainSlow",

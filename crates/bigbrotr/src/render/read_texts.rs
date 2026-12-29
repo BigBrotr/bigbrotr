@@ -601,13 +601,26 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
         doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
     });
-    let failed: ReplicationDoc = changed("stats.replication", |doc| {
-        doc["failed"] = json!({
-            "table": "replication_month", "waits_for": "overlap", "why": "memory",
+    let failure = |table: &str, waits_for: Value| {
+        json!({
+            "table": table, "waits_for": waits_for, "why": "memory",
             "reason": "there was not enough memory for it", "months": [], "since_ms": 1_796_785_200_000_i64,
             "tries": 3, "tried_ms": 1_796_792_820_000_i64, "next_ms": 1_796_796_420_000_i64
-        });
+        })
+    };
+    let failed: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["failed"] = failure("replication_month", "overlap".into());
     });
+    let none_failed = FirstCount {
+        failed: serde_json::from_value(failure("kind_day", Value::Null)).unwrap(),
+        at_ms: Some(1_796_796_420_000),
+        in_s: 1_020,
+        ..count.clone()
+    };
+    let none_failed = StatsIndexDoc {
+        first_count: Some(none_failed),
+        ..none.clone()
+    };
     let of_month: StatsEventsDoc = changed("stats.events", |doc| {
         doc["params"]["period"] = "month".into();
         let item = |kind: u16, name: &str, family: &str, n: u64, bytes: [u64; 2]| {
@@ -858,6 +871,12 @@ pub(crate) fn references() -> Vec<Reference> {
         ),
         Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
         Reference::new("stats/first-day", "bigbrotr stats", &none, stats::index),
+        Reference::new(
+            "stats/first-day-failed",
+            "bigbrotr stats",
+            &none_failed,
+            stats::index,
+        ),
         Reference::fixed(
             "stats/question-first-day",
             "bigbrotr stats events",

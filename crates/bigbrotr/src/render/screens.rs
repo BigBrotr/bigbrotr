@@ -1264,6 +1264,17 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status/1",
+        "`why` is the word of `reason`, the tables that wait stand behind the failed ones, and the last try is the one \
+         before the next, which the line has",
+        "/roles/maintain/failed/*/tried_ms /roles/maintain/failed/*/waits_for /roles/maintain/failed/*/why",
+    ),
+    (
+        "bigbrotr.coverage/1",
+        "the sentence of the first count is one for all, and `stats/first-day-failed` has a failure in it",
+        "/first_count/failed",
+    ),
+    (
+        "bigbrotr.status/1",
         "the line `setup` names one page with every step, and an alert has its fix",
         "/setup/*/fix /alerts/*/doc /warnings/*/doc",
     ),

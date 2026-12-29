@@ -573,7 +573,8 @@ fn rules_match_spec() {
         let row = spec.iter().find(|s| s.name == name).unwrap();
         let severity = match row.severity.as_deref() {
             Some("critical") => Severity::Critical,
-            _ => Severity::Warn,
+            Some(_) => Severity::Warn,
+            None => Severity::Warning,
         };
         assert_eq!(
             (r.severity, r.says, r.fix, r.hold_s),
@@ -585,7 +586,9 @@ fn rules_match_spec() {
             ),
             "{name}"
         );
-        assert_eq!(row.severity.as_deref(), Some(r.severity.word()), "{name}");
+        // the table of the warnings has no such column
+        let word = row.severity.as_deref().unwrap_or("warn");
+        assert_eq!(word, r.severity.word(), "{name}");
         let held = r.when.ends_with(&format!(" for {} min", r.hold_s / 60));
         assert_eq!(held, r.hold_s > 0, "{name}: {}", r.when);
         let mut i = base.clone();

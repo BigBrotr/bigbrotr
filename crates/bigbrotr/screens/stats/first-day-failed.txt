@@ -1,0 +1,16 @@
+$ bigbrotr stats
+Kind_day failed: there was not enough memory for it; 3 tries since 2026-12-09
+03:00 UTC; the next try is at 2026-12-09 06:07 UTC, in 17 min.
+now        bigbrotr query '{}' --count --by kind
+
+events         How many events were published?
+replication    How many notes are on one relay?
+authors        How many keys published?
+author-volume  How many keys published a note?
+cited          Which events do the most authors cite?
+delay          How late does an event arrive here?
+deletions      How many deletions do authors ask for?
+overlap        Which relays hold the same events?
+relay          What was seen on one relay?
+
+more       bigbrotr stats <question>

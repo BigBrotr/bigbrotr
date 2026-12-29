@@ -629,7 +629,7 @@ fn statistics_keys_in_order() {
         if covered.contains(&question) {
             want.push("coverage");
         }
-        want.extend(["missing", "complete_to", "rebuilding"]);
+        want.extend(["missing", "complete_to", "rebuilding", "failed"]);
         if monthly.contains(&question) {
             want.push("kept");
         }
