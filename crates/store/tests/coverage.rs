@@ -1855,6 +1855,7 @@ async fn history_received() {
         method: SessionMethod::Req,
         status: Status::Interrupted,
         revisit: false,
+        audit: false,
         present: false,
         sync: false,
         retry: false,
@@ -1884,7 +1885,7 @@ async fn history_received() {
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
 // Refused, it is no refused session and gives no top of the range, also when its top lies inside the window of a later
 // live recovery; it counts in nothing that history received; what it covers is covered; it is an end of its relay with
-// its mark. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
+// its mark. An audit is a revisit that covers and gives no top of the last revisit. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
 // when it covered a part; an open one, one that ended before the instant and one whose filter names no window are not
 // it. A note that is no `true` marks nothing. A refused session of history that asked two months stops nothing either,
 // and still gives the top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
@@ -1947,6 +1948,16 @@ async fn revisits_apart() {
         },
         // Relay 4: a refused range of two months.
         row(11, 4, "", (900, 90), hour(90), "refused_age"),
+        // An audit of the running month took its newest piece alone (#2655): the seconds down to the last revisit are in
+        // no session.
+        row(
+            13,
+            4,
+            r#","revisit":true,"audit":true"#,
+            (50, 2),
+            hour(20),
+            "ok",
+        ),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -1974,7 +1985,7 @@ async fn revisits_apart() {
             Some(hour(72)),
             Some(hour(12)),
         ),
-        (4, vec![], vec![], None, Some(hour(90))),
+        (4, vec![], vec![window(20, 2)], None, Some(hour(90))),
     ] {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
@@ -2347,6 +2358,19 @@ enum Fact {
     Back,
     /// The relay holds nothing with a `created_at` from the first to the second, the second not in.
     Horizon(u64, u64),
+    /// The other two of an audit that ended at this time.
+    GoneIn(i64),
+    HorizonIn(u64, u64, i64),
+}
+
+impl Fact {
+    /// From when on the record says it, for one of the time `at`.
+    fn known(&self, at: i64) -> i64 {
+        match self {
+            Fact::GoneIn(ended) | Fact::HorizonIn(.., ended) => *ended,
+            _ => at,
+        }
+    }
 }
 
 /// The record of a deletion test: its events, and its facts by event (none for a horizon), relay and time in ms.
@@ -2461,16 +2485,20 @@ impl Record {
                         "({created_at}, unhex('{id}'), {relay}, '{method}', {src}, fromUnixTimestamp64Milli({at}), {day}, {kind}),"
                     );
                 }
-                Fact::Gone | Fact::Back => {
-                    let state = if *fact == Fact::Gone { "gone" } else { "back" };
+                Fact::Gone | Fact::GoneIn(_) | Fact::Back => {
+                    let state = if *fact == Fact::Back { "back" } else { "gone" };
+                    let ended = fact.known(*at);
                     moved += &format!(
-                        "({created_at}, unhex('{id}'), {relay}, fromUnixTimestamp64Milli({at}), '{state}', 1),"
+                        "({created_at}, unhex('{id}'), {relay}, fromUnixTimestamp64Milli({at}), \
+                          fromUnixTimestamp64Milli({ended}), '{state}', 1),"
                     );
                 }
-                Fact::Horizon(t_from, t_min) => {
+                Fact::Horizon(t_from, t_min) | Fact::HorizonIn(t_from, t_min, _) => {
+                    let ended = fact.known(*at);
                     send(format!(
-                        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-                         VALUES ({relay}, fromUnixTimestamp64Milli({at}), 1, 'anon', {t_from}, {t_min}, 1)"
+                        "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) \
+                         VALUES ({relay}, fromUnixTimestamp64Milli({at}), fromUnixTimestamp64Milli({ended}), 1, 'anon', \
+                                 {t_from}, {t_min}, 1)"
                     ))
                     .await;
                 }
@@ -2481,7 +2509,7 @@ impl Record {
         }
         if !moved.is_empty() {
             send(format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {moved}"
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES {moved}"
             ))
             .await;
         }
@@ -2502,13 +2530,15 @@ impl Record {
     fn lost(&self, event: &Event, of: &[u32], t: i64) -> bool {
         let facts = |is: &dyn Fn(&Fact, bool) -> bool| {
             let times = self.facts.iter().filter(|(i, relay, at, fact)| {
-                of.contains(relay) && *at <= t && is(fact, *i == event.id)
+                of.contains(relay) && fact.known(*at) <= t && is(fact, *i == event.id)
             });
             times.map(|(_, _, at, _)| *at).max()
         };
         let removal = facts(&|fact, same| match fact {
-            Fact::Gone => same,
-            Fact::Horizon(lo, hi) => (*lo..*hi).contains(&event.created_at),
+            Fact::Gone | Fact::GoneIn(_) => same,
+            Fact::Horizon(lo, hi) | Fact::HorizonIn(lo, hi, _) => {
+                (*lo..*hi).contains(&event.created_at)
+            }
             _ => false,
         });
         let back = facts(&|fact, same| same && *fact == Fact::Back);
@@ -2912,7 +2942,8 @@ async fn served_targets_by_the_last_answer() {
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
-// asks what the relay did with it. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
+// asks what the relay did with it, and so does one of an audit that still ran when the request came: the relay can have
+// dropped the target for it. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
 // force"), and the list by hand.
 #[tokio::test]
 async fn deletion_targets_not_lost_before() {
@@ -2920,7 +2951,7 @@ async fn deletion_targets_not_lost_before() {
     write_relays(&db).await;
     let mut r = Record::default();
     let q = FROM + H / 2;
-    for n in 1..=11 {
+    for n in 1..=13 {
         r.held(n, ANN, 1, WROTE + u64::from(n), vec![]);
     }
     // 1: lost before the request. 2: lost at its time. 3: lost after it.
@@ -2948,14 +2979,18 @@ async fn deletion_targets_not_lost_before() {
         .push(([0; 32], ASKED, q + 1, Fact::Horizon(WROTE, WROTE + 11)));
     r.facts
         .push(([0; 32], OTHER_B, q - H, Fact::Horizon(0, WROTE + 20)));
-    r.request(100, ANN, 5, q, (1..=11).map(e).collect());
+    // 12 and 13: lost, one below a horizon, in an audit that began before the request and ended after it.
+    r.fact(12, ASKED, q - H, Fact::GoneIn(q + 1));
+    let below = Fact::HorizonIn(WROTE + 13, WROTE + 14, q + 1);
+    r.facts.push(([0; 32], ASKED, q - H, below));
+    r.request(100, ANN, 5, q, (1..=13).map(e).collect());
     // A second request: the relay had lost 3 when it gave this one, and had 5 and 8 again.
     r.request(101, ANN, 5, q + 2, [1, 3, 5, 8].map(e).to_vec());
     r.write(&db).await;
 
     let store = db.store_as("collect").await;
     let expected = r.targets(&[ASKED, ALIAS], &[], FROM, q);
-    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11].map(event_id).into();
+    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11, 12, 13].map(event_id).into();
     assert_eq!(
         expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
         by_hand

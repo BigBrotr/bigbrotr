@@ -1318,8 +1318,8 @@ struct Running {
     note: Option<Note>,
     /// `SessionEnd::retry`: the row has the key `retry`.
     retry: Option<Retry>,
-    /// `SessionOpen::resumes`.
-    resumes: bool,
+    /// It goes on with the lists of the sessions before it (`SessionOpen::resumes`): the start of the first of them.
+    resumes: Option<i64>,
     /// `SessionEnd::parked`.
     parked: bool,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
@@ -1405,6 +1405,9 @@ impl Running {
         }
         if self.retry.is_some() {
             members.push(r#""retry":true"#.to_owned());
+        }
+        if let Some(at) = self.resumes {
+            members.push(format!(r#""lists_ms":{at}"#));
         }
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
@@ -1579,7 +1582,7 @@ impl<R> Ctx<R> {
             start: None,
             note: None,
             retry: None,
-            resumes: false,
+            resumes: None,
             parked: false,
             message_limit: false,
             cause: None,
@@ -1617,7 +1620,7 @@ impl<R> Ctx<R> {
             started_ms: s.started_ms,
             retries: s.retries,
             asked: s.asked != Some(false),
-            resumes: s.resumes,
+            resumes: s.resumes.is_some(),
         })
     }
 

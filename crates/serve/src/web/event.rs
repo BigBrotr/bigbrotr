@@ -550,19 +550,26 @@ fn requests(doc: &EventDoc, seen: &[EventRelay], is_all: bool) -> Vec<Request> {
 fn since(seen: &[EventRelay], ms: i64) -> [u64; 4] {
     let mut counts = [0; 4];
     for item in seen.iter().filter(|item| !item.sightings.is_empty()) {
-        let is_lost = item.absent_as_of_ms.is_some_and(|at_ms| at_ms >= ms);
+        // It can have dropped the event for a request that came while the audit ran (docs/spec/data.md#two-times).
+        let ended_ms = match item.proof.as_ref() {
+            Some(Proof::Transition(gone)) => Some(gone.ended_ms),
+            Some(Proof::Retention(below)) => Some(below.ended_ms),
+            Some(Proof::Session(_)) | None => item.absent_as_of_ms,
+        };
+        let is_lost = ended_ms.is_some_and(|ended_ms| ended_ms >= ms);
         let lost = item
             .transitions
             .iter()
             .rfind(|t| t.change == TransitionState::Gone);
-        let from = lost.map_or(ms, |t| ms.max(t.at_ms.saturating_add(1)));
-        let backs = item.transitions.iter().map(|t| (t.at_ms, t.method));
-        let given = item
-            .sightings
-            .iter()
-            .map(|s| (s.first_seen_ms, Some(s.method)));
-        let methods = backs.chain(given).filter(|(at_ms, _)| *at_ms >= from);
-        let methods: Vec<Method> = methods.filter_map(|(_, method)| method).collect();
+        // A back ends each removal of an audit that began before its own session ended.
+        let backs = item.transitions.iter();
+        let backs = backs.map(|t| (t.at_ms, t.ended_ms, t.method));
+        let given = item.sightings.iter();
+        let given = given.map(|s| (s.first_seen_ms, s.first_seen_ms, Some(s.method)));
+        let methods = backs.chain(given).filter(|(at_ms, ended_ms, _)| {
+            *at_ms >= ms && lost.is_none_or(|gone| *ended_ms > gone.at_ms)
+        });
+        let methods: Vec<Method> = methods.filter_map(|(.., method)| method).collect();
         let place = match item.presence {
             PresenceWord::Absent if is_lost => 0,
             PresenceWord::Absent | PresenceWord::Unknown => 3,
@@ -1384,9 +1391,10 @@ mod tests {
         let word = state::unknown("not collected");
         let words = format!("<span class=\"d\">1</span>&nbsp;· <code>deleted</code> {word})");
         assert!(page.as_str().contains(&words), "{page}");
-        let audit_ms = 1_796_224_200_000;
-        assert_eq!(since(&relays.items, audit_ms), [1, 0, 0, 0]);
-        assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 0, 1]);
+        // The end of the audit: a request that came while it ran can be why the event is gone.
+        let audited_ms = 1_796_224_289_000;
+        assert_eq!(since(&relays.items, audited_ms), [1, 0, 0, 0]);
+        assert_eq!(since(&relays.items, audited_ms + 1), [0, 0, 0, 1]);
     }
 
     // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login:
@@ -1534,6 +1542,7 @@ mod tests {
         item.transitions.clear();
         item.proof = Some(Proof::Retention(RetentionProof {
             at_ms: gone.at_ms,
+            ended_ms: gone.ended_ms,
             session: gone.session,
             access: Access::Anon,
             t_from: 0,
@@ -1547,13 +1556,15 @@ mod tests {
         let shown: Vec<_> = rows.rows.iter().map(of).collect();
         assert_eq!(shown, [(gone.session, "horizon", cause)]);
         let since = |ms| super::since(std::slice::from_ref(&item), ms);
-        assert_eq!(since(gone.at_ms), [1, 0, 0, 0]);
-        assert_eq!(since(gone.at_ms + 1), [0, 0, 0, 1]);
+        assert!(gone.at_ms < gone.ended_ms);
+        assert_eq!(since(gone.ended_ms), [1, 0, 0, 0]);
+        assert_eq!(since(gone.ended_ms + 1), [0, 0, 0, 1]);
 
         // The relay has it again: a walk got the event, and a set of ids announced it. What came before a removal is over.
         let back = |method, at_ms| Transition {
             change: TransitionState::Back,
             at_ms,
+            ended_ms: at_ms,
             session: 1,
             cause: None,
             method: Some(method),
@@ -1699,6 +1710,7 @@ mod tests {
                     item.presence = PresenceWord::Absent;
                     item.proof = Some(Proof::Transition(Transition {
                         at_ms: first + 1_000_000,
+                        ended_ms: first + 1_090_000,
                         session: 41_207,
                         change: TransitionState::Gone,
                         cause: None,

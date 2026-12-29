@@ -118,7 +118,7 @@ struct WordRow {
     reason: Option<String>,
     absent_as_of: Option<i64>,
     proof: String,
-    moves: Vec<(String, i64, u64, String)>,
+    moves: Vec<(String, i64, i64, u64, String)>,
 }
 
 /// The proof of `absent` as the view writes it: beside a removal it names the sighting before it, which the document has
@@ -186,7 +186,7 @@ impl WordRow {
             }
         };
         // the last text is the cause of a `gone` and the method of a `back`
-        let moved = |(change, at_ms, session, how): (String, i64, u64, String)| {
+        let moved = |(change, at_ms, ended_ms, session, how): (String, i64, i64, u64, String)| {
             let (change, cause, method) = match change.as_str() {
                 "gone" => {
                     let cause = serde_json::from_value(how.into());
@@ -203,6 +203,7 @@ impl WordRow {
             Ok(Transition {
                 change,
                 at_ms,
+                ended_ms,
                 session,
                 cause,
                 method,

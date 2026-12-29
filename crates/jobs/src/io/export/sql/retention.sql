@@ -13,6 +13,7 @@ SELECT
   transform(dictGetOrDefault('canon', 'canonical', toUInt64(h.relay), h.relay), urls.1, urls.2, '') AS relay,
   toString(h.access) AS access,
   h.at AS observed_at,
+  h.ended AS ended,
   h.session AS session,
   h.t_from AS t_from,
   h.t_min AS t_min,

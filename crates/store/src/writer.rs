@@ -2617,6 +2617,7 @@ impl SessionRecord {
             of_method: self.method,
             of_status: self.status,
             revisit: note.revisit,
+            audit: note.audit,
             present: note.present,
             sync: note.sync,
             retry: note.retry,

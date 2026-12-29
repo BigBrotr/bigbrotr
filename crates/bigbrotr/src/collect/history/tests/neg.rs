@@ -1294,7 +1294,8 @@ async fn a_second_is_one_piece() {
 // neg::a_stopped_session_goes_on (docs/spec/collect.md#nip77, "An open piece"). Property: a session that a pause or credit
 // 0 stops in the middle of its piece covers nothing, and the next one goes on from there: the relay names its ids once,
 // no id is asked twice, and the window is then covered whole. The piece has 1,200 ids; the stop comes when the bodies of
-// the first request are there. Source of truth: the corpus, the request log of the relay, and `sessions FINAL`.
+// the first request are there. The row of the second says when the first one began, as it stands on the list of that time
+// (#2655). Source of truth: the corpus, the request log of the relay, and `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stopped_session_goes_on() {
     let events = synthetic(1_200);
@@ -1341,6 +1342,19 @@ async fn a_stopped_session_goes_on() {
         assert_eq!(rows[0].status, status, "{rows:?}");
         assert_eq!(rows[0].t_from, rows[0].t_to, "{by}: {rows:?}");
         assert_chain(&rows);
+        let lists: Vec<(i64, i64)> = db
+            .clickhouse()
+            .query(
+                "SELECT toUnixTimestamp64Milli(started), JSONExtractInt(filter, 'lists_ms') FROM sessions FINAL \
+                 WHERE relay = ? AND method = 'neg' AND asked_from = ? ORDER BY id",
+            )
+            .bind(a.0)
+            .bind(NOV_1)
+            .fetch_all()
+            .await
+            .unwrap();
+        let (first, second) = (lists[0], lists[1]);
+        assert_eq!((first.1, second.1), (0, first.0), "{by}: {lists:?}");
         assert_eq!(own::seen(&db, a, "req").await, hex_ids(&events), "{by}");
         assert_eq!(named, 1_200, "{by}");
         let asked: Vec<EventId> = own.asked(0).into_iter().flatten().collect();
