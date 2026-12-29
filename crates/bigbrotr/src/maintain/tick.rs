@@ -299,6 +299,9 @@ impl Maintain<'_> {
                     if !c.cut.is_empty() {
                         tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
                     }
+                    if !c.took.is_empty() {
+                        tracing::warn!(parts = ?c.took, "ClickHouse can no longer read these parts, which no sync is known to cover: they are out of their tables, in the folder `detached`, and rows can be missing");
+                    }
                     if !c.queued.is_empty() {
                         tracing::warn!(queued = ?c.queued, "ClickHouse set aside a damaged part of these tables: they are built again");
                     }

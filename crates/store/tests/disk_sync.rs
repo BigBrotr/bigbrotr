@@ -105,3 +105,141 @@ async fn a_folder_of_the_disk_gives_the_one_call() {
     let role = db.store_through("collect", addr).await;
     assert_eq!(unsynced(role, None).await, all(), "right after a start");
 }
+
+// Property: what tells a start which parts can be missing on the disk, held against ClickHouse itself. A part that a merge
+// made of two is not in doubt, and ClickHouse synced each file of it, also of parts that nothing had synced; an insert
+// has no sync and is in doubt, in a table that merges equal keys and in a plain one, and so is each part that a mutation,
+// a REPLACE, an ATTACH or a RESTORE made, whatever its level. Source of truth: the fsync calls of each statement in
+// `system.query_log`, and the files of the part in `system.parts`.
+#[tokio::test]
+async fn a_merged_part_is_synced_and_an_insert_is_in_doubt() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let run = async |sql: String| ch.query(&sql).execute().await.unwrap();
+    let syncs = async |like: String| -> u64 {
+        let sql = "SELECT ProfileEvents['FileSync'] FROM system.query_log WHERE current_database = ? \
+                   AND type = 'QueryFinish' AND query LIKE ";
+        db.query_log::<u64>(&format!("{sql}'{like}'"), 1).await[0]
+    };
+    let relay =
+        "id, url, network, host, norm_version, secret_path, discovered_at, discovered_source";
+    for (table, columns, row) in [
+        (
+            "relays",
+            relay,
+            "number, 'wss://a.example', 'clearnet', 1, 1, 0, now64(3), 'seed'",
+        ),
+        (
+            "relay_state_log",
+            "relay, at, from_state, to_state, health, round_outcome, alias_of, reason, round",
+            "number, now64(3), '', 'active', 'up', '', 0, 'x', 0",
+        ),
+    ] {
+        for of in [table.to_owned(), format!("{table}_beside")] {
+            if of != table {
+                run(format!("CREATE TABLE {of} AS {table}")).await;
+            }
+            let off = "fsync_after_insert = 0, fsync_part_directory = 0";
+            run(format!("ALTER TABLE {of} MODIFY SETTING {off}")).await;
+            run(format!("SYSTEM STOP MERGES {}.{of}", db.name())).await;
+        }
+        let beside = format!("{table}_beside");
+        for n in 1..=2_u32 {
+            let insert =
+                format!("INSERT INTO {table} ({columns}) SELECT {row} FROM numbers({n}, 10)");
+            run(insert).await;
+        }
+        assert_eq!(db.in_doubt(table).await.len(), 2, "{table}: two inserts");
+        assert_eq!(
+            syncs(format!("INSERT INTO {table} (%numbers(1, 10)")).await,
+            0
+        );
+
+        run(format!(
+            "ALTER TABLE {beside} ATTACH PARTITION ID 'all' FROM {table}"
+        ))
+        .await;
+        assert_eq!(db.in_doubt(&beside).await.len(), 2, "{table}: attached");
+
+        run(format!("SYSTEM START MERGES {}.{table}", db.name())).await;
+        run(format!("OPTIMIZE TABLE {table} FINAL")).await;
+        assert_eq!(db.in_doubt(table).await, [""; 0], "{table}: a merge");
+        let files: u64 = ch
+            .query(
+                "SELECT count() FROM system.parts_columns WHERE database = currentDatabase() AND table = ? AND active",
+            )
+            .bind(table)
+            .fetch_one()
+            .await
+            .unwrap();
+        // A compact part has one file for its columns, and the files of the part beside them.
+        let calls = syncs(format!("OPTIMIZE TABLE {table} FINAL")).await;
+        assert!(
+            files > 0 && calls >= 8,
+            "{table}: {calls} syncs of a merged part"
+        );
+
+        let of = if table == "relays" {
+            "discovered_source"
+        } else {
+            "reason"
+        };
+        run(format!(
+            "ALTER TABLE {table} UPDATE {of} = 'y' WHERE 1 SETTINGS mutations_sync = 1"
+        ))
+        .await;
+        assert_eq!(
+            db.in_doubt(table).await,
+            [""; 0],
+            "{table}: a mutation of a merged part"
+        );
+        run(format!(
+            "INSERT INTO {table} ({columns}) SELECT {row} FROM numbers(3, 10)"
+        ))
+        .await;
+        run(format!(
+            "ALTER TABLE {table} UPDATE {of} = 'z' WHERE 1 SETTINGS mutations_sync = 1"
+        ))
+        .await;
+        assert_eq!(
+            db.in_doubt(table).await.len(),
+            1,
+            "{table}: a mutation of an insert"
+        );
+
+        run(format!(
+            "ALTER TABLE {beside} REPLACE PARTITION ID 'all' FROM {table}"
+        ))
+        .await;
+        assert_eq!(
+            db.in_doubt(&beside).await.len(),
+            2,
+            "{table}: replaced, one of them merged"
+        );
+
+        let backup = format!("Memory('{}_{table}')", db.name());
+        // A backup in memory lives as long as its session.
+        for step in [
+            format!("BACKUP TABLE {beside} TO {backup} FORMAT Null"),
+            format!("RESTORE TABLE {beside} AS {table}_back FROM {backup} FORMAT Null"),
+        ] {
+            let step = ch.query(&step).with_setting("session_id", db.name());
+            step.execute().await.unwrap();
+        }
+        assert_eq!(
+            db.in_doubt(&format!("{table}_back")).await.len(),
+            2,
+            "{table}: restored"
+        );
+    }
+    // The schema gives each table that ClickHouse merges the setting that the sync of a merge hangs on.
+    let without: Vec<String> = ch
+        .query(
+            "SELECT name FROM system.tables WHERE database = currentDatabase() AND engine LIKE '%MergeTree' \
+             AND NOT match(engine_full, 'min_rows_to_fsync_after_merge = 1(,|$)')",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(without, [""; 0]);
+}

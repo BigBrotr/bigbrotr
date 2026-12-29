@@ -32,6 +32,7 @@ use bigbrotr_core::{
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Serialize, Serializer};
 use tokio::sync::{Mutex, watch};
+use tokio_postgres::GenericClient;
 use tracing::Instrument;
 
 pub(crate) use census::{COLLECT_METHOD, StateLogRecord, reason};
@@ -53,7 +54,7 @@ pub use live::whole_journal;
 use live::{Kept, Unsynced};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
-pub(crate) use stopped::Runs;
+pub(crate) use stopped::{Leaving, Runs};
 pub use transitions::{Retention, Transition};
 use transitions::{RetentionRecord, TransitionRecord};
 
@@ -64,6 +65,7 @@ use crate::coverage::{self, Closed};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
 use crate::disk_sync::{DiskSync, Ended, Since};
+use crate::doubt::{self, Doubt};
 use crate::governor::ChainTimes;
 use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Held, Journal, Sample};
@@ -1072,8 +1074,8 @@ impl Writer {
         bodies: Bodies,
     ) -> Result<Writer, Error> {
         let ch = insert_client(ch);
-        let (copied, hosts) = copied_ids(&ch).await?;
         let pg = connection.client().await?;
+        let (copied, hosts) = copied_ids(&ch, pg).await?;
         let chain = ChainIds::read(&ch, pg, Form::Collect(lane)).await?;
         // Only the live lane moves the live cursors.
         let pinned: Vec<(RelayId, i64)> = match lane {
@@ -1136,6 +1138,15 @@ impl Writer {
     /// journal rows are complete, so no row can land under them (docs/spec/flow.md#epoch-number).
     pub async fn complete_journal(&mut self) -> Result<Vec<Completed>, Error> {
         self.stop_earlier_inserts().await?;
+        // First: which windows history asks again, and which samples are written, is read from the sessions.
+        doubt::whole(
+            &self.ch,
+            self.pg.lock().await.client().await?,
+            &self.disk,
+            &doubt::OF_COLLECT,
+            doubt::COLLECT,
+        )
+        .await?;
         let epochs = epoch_journal::each(self.pg.lock().await.client().await?, |_| ()).await?;
         let mut done = Vec::with_capacity(epochs.len());
         for epoch in epochs {
@@ -1170,12 +1181,22 @@ impl Writer {
         let mut stored = HashMap::new();
         let mut sightings = 0;
         let mut days = BTreeSet::new();
+        let mut again = BTreeMap::new();
+        let doubt = {
+            let mut connection = self.pg.lock().await;
+            Doubt::since_restore(&self.ch, connection.client().await?, "events").await?
+        };
         for from in (0..held.parts()).step_by(epoch_journal::AT_ONCE) {
             let parts = from..held.parts().min(from + epoch_journal::AT_ONCE);
             let rows =
                 epoch_journal::rows(self.pg.lock().await.client().await?, &held, parts).await?;
             let row = rows.ok_or(Error::CollectLocked)?;
             sightings += self.complete_rows(&row, &mut stored, &mut days).await?;
+            let keys: BTreeSet<Key> = row.entries.iter().map(entry_key).collect();
+            let keys: Vec<Key> = keys.into_iter().collect();
+            for (part, rows) in fallback::again(&self.ch, &keys, &doubt.sql()).await? {
+                *again.entry(part).or_default() += rows;
+            }
         }
         // The bodies that the cut epoch left are read here for the first time, so this call covers them too.
         self.disk.sync(since).await?;
@@ -1190,6 +1211,9 @@ impl Writer {
         let now = SystemTime::now();
         for (table, ins) in in_order(days.iter().flat_map(|&ins| LOCATORS.map(|t| (t, ins)))) {
             marked_day::mark(&tx, table, ins, now).await?;
+        }
+        for (part, rows) in again {
+            repeats::add(&tx, repeats::Table::Events, part, rows).await?;
         }
         tx.commit().await.map_err(pg_error(at))?;
         Ok(Completed {
@@ -2180,19 +2204,24 @@ fn insert_client(ch: Client) -> Client {
         .with_setting("max_partitions_per_insert_block", "0")
 }
 
-/// The relays and the hosts that have a copy in ClickHouse.
-async fn copied_ids(ch: &Client) -> Result<(HashSet<u32>, HashSet<u32>), Error> {
-    let relays: Vec<u32> = ch
-        .query("SELECT DISTINCT id FROM relays")
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the relays copies"))?;
-    let hosts: Vec<u32> = ch
-        .query("SELECT DISTINCT id FROM hosts")
-        .fetch_all()
-        .await
-        .map_err(ch_error("read the hosts copies"))?;
-    Ok((relays.into_iter().collect(), hosts.into_iter().collect()))
+/// The relays and the hosts that have a copy on the disk of ClickHouse. One whose copy is in doubt gets another with the
+/// next row that cites it.
+async fn copied_ids(
+    ch: &Client,
+    pg: &impl GenericClient,
+) -> Result<(HashSet<u32>, HashSet<u32>), Error> {
+    let ids = async |table: &str| -> Result<HashSet<u32>, Error> {
+        let doubt = Doubt::since_restore(ch, pg, table).await?.sql();
+        let ids: Vec<u32> = ch
+            .query(&format!(
+                "SELECT DISTINCT id FROM {table} WHERE NOT {doubt}"
+            ))
+            .fetch_all()
+            .await
+            .map_err(ch_error(format!("read the {table} copies")))?;
+        Ok(ids.into_iter().collect())
+    };
+    Ok((ids("relays").await?, ids("hosts").await?))
 }
 
 /// The registry rows, for their copies, of the relays of `relays` and the hosts of `hosts` (each with a relay that

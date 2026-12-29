@@ -14,6 +14,8 @@
 //! default of the engine keeps about 100 KB for each read that misses the page cache to the end of the query, so a full
 //! queue would pass the limit of the query on a large record and be sent again with no end.
 
+use std::collections::BTreeMap;
+
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::{Deserialize, Serialize};
 
@@ -139,26 +141,9 @@ where
 {
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
-        let mut data = Vec::with_capacity(batch.len() * KEY_BYTES);
-        for k in batch {
-            data.extend_from_slice(&k.kind.0.to_le_bytes());
-            data.extend_from_slice(&k.pubkey.0);
-            data.extend_from_slice(&k.created_at.to_le_bytes());
-            data.extend_from_slice(&k.id.0);
-        }
-        let (bytes, fields) = bytes_of(&data);
-        // The offsets are those of `KEY_BYTES`, from 1.
+        let (rows, fields) = of_keys(batch);
         let sql = format!(
-            "SELECT {columns} FROM events \
-             PREWHERE id IN ({bytes} \
-             SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
-             FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
-             WHERE (kind, pubkey, created_at, id) IN ({bytes} \
-             SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
-             reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
-             FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
-             range(intDiv(length(bytes), {KEY_BYTES})))) AS k)) \
-             GROUP BY kind, pubkey, created_at, id \
+            "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id \
              SETTINGS local_filesystem_read_method = 'pread'"
         );
         let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
@@ -168,6 +153,59 @@ where
         found.extend(rows);
     }
     Ok(found)
+}
+
+/// The rows of `keys` that `doubt` keeps, in `events` once more (`crate::doubt`). Returns how many, by partition.
+pub(crate) async fn again(
+    ch: &Client,
+    keys: &[Key],
+    doubt: &str,
+) -> Result<BTreeMap<i32, u64>, Error> {
+    let mut again = BTreeMap::new();
+    for batch in keys.chunks(BATCH) {
+        let (rows, fields) = of_keys(batch);
+        let sql = format!("SELECT toInt32(_partition_id), count() {rows} AND {doubt} GROUP BY 1");
+        let found: Vec<(i32, u64)> = with_fields(ch.query(&sql), &fields)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the bodies in doubt"))?;
+        if found.is_empty() {
+            continue;
+        }
+        let sql = format!("INSERT INTO events SELECT * {rows} AND {doubt}");
+        crate::doubt::insert(with_fields(ch.query(&sql), &fields))
+            .await
+            .map_err(ch_error("write the bodies in doubt again"))?;
+        for (partition, n) in found {
+            *again.entry(partition).or_default() += n;
+        }
+    }
+    Ok(again)
+}
+
+/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
+fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+    let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
+    for k in keys {
+        data.extend_from_slice(&k.kind.0.to_le_bytes());
+        data.extend_from_slice(&k.pubkey.0);
+        data.extend_from_slice(&k.created_at.to_le_bytes());
+        data.extend_from_slice(&k.id.0);
+    }
+    let (bytes, fields) = bytes_of(&data);
+    // The offsets are those of `KEY_BYTES`, from 1.
+    let rows = format!(
+        "FROM events \
+         PREWHERE id IN ({bytes} \
+         SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
+         FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
+         WHERE (kind, pubkey, created_at, id) IN ({bytes} \
+         SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
+         reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
+         FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
+         range(intDiv(length(bytes), {KEY_BYTES})))) AS k))"
+    );
+    (rows, fields)
 }
 
 /// `data` as the string parameters of a query, in hex, and the `WITH` that joins them again as `bytes`.

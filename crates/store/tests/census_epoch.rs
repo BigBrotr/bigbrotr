@@ -356,6 +356,66 @@ async fn a_census_epoch_waits_for_the_disk() {
     assert_eq!(rows().await, twice);
 }
 
+// Property: a census that ends between a failed call and the next good one leaves documents, certificates and addresses
+// that the next census takes for stored. Its start writes them again before it reads one: with the parts of before gone
+// each is there, and a second start adds no part. Source of truth: the rows before, and the parts that this test takes
+// away.
+#[tokio::test]
+async fn a_start_of_the_census_writes_again_what_it_trusts() {
+    const TABLES: [&str; 3] = ["docs", "certs", "ip_info"];
+    let mut db = TempDb::new().await;
+    let mut calls = 0;
+    db.sync_with(move || {
+        calls += 1;
+        if calls == 1 {
+            Err("a test disk that fails".to_owned())
+        } else {
+            Ok(())
+        }
+    });
+    for table in TABLES {
+        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let mut epoch = fixture();
+    let mut w = db.census_writer().await;
+    w.commit_census(&mut epoch).await.unwrap_err();
+    drop((w, epoch));
+    let rows = async || -> Vec<String> {
+        let mut rows = Vec::new();
+        for table in TABLES {
+            let sql = format!("SELECT hex(toString(tuple(*))) FROM {table} ORDER BY 1");
+            let of: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+            assert!(!of.is_empty(), "{table}");
+            rows.extend(of);
+        }
+        rows
+    };
+    let before = rows().await;
+    let parts = async || -> Vec<(String, String)> {
+        db.clickhouse()
+            .query(
+                "SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active \
+                 AND has(?, table) ORDER BY table, name",
+            )
+            .bind(TABLES.as_slice())
+            .fetch_all()
+            .await
+            .unwrap()
+    };
+    let lost = parts().await;
+    let census = db.store_as("census").await.with_disk_of(db.store());
+    for _ in 0..2 {
+        drop(census.census_lock().await.unwrap());
+        assert_eq!(parts().await.len(), 2 * TABLES.len());
+    }
+    for (table, part) in lost {
+        let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    assert_eq!(rows().await, before);
+}
+
 /// SplitMix64: the random epochs of a test, the same in every run.
 struct Random(u64);
 

@@ -4924,8 +4924,9 @@ async fn merges(db: &TempDb, verb: &str) {
 // Property (the review of #2192): `--to lean` writes only the copies still missing. The lean copies of 2024-12, and of
 // one row of 2025-01, are there before it, as a run that stopped after that partition and in the middle of the next
 // leaves them; the run then loses its room before its first partition and exits 1 with nothing written, and the
-// start with room writes the 8 copies left: before its deletes each of the 12 rows of kind 4 has one lean copy, no
-// more, and after it the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
+// start with room writes the 8 copies left, and once more the 4 that a stopped run left, as no call is known to cover
+// them (docs/spec/flow.md#doubt): with the parts of before gone each of the 12 rows of kind 4 has one lean copy before the
+// deletes, and after them the 12 lean rows are all that is left of kind 4. Merges are stopped until the copies are
 // counted, so a doubled copy cannot merge away. Source of truth: docs/spec/data.md#prune ("Order of `--to`"; a step
 // that runs again writes only what is missing), the fixture (3 rows of kind 4 per month), and the copies written here
 // with SQL.
@@ -4966,7 +4967,18 @@ async fn level_writes_only_missing_copies() {
     assert_eq!(fours_at(&db, "lean").await, 4);
 
     engine_refusal(&db, 0).await;
+    let lost: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT _part FROM events WHERE kind = 4 AND level = 'lean'")
+        .fetch_all()
+        .await
+        .unwrap();
     let copies = async {
+        assert_eq!(fours_at(&db, "lean").await, 16);
+        for part in lost {
+            let sql = format!("ALTER TABLE events DROP PART '{part}'");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
         assert_eq!(fours_at(&db, "lean").await, 12);
         merges(&db, "START").await;
     };

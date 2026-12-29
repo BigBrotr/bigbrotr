@@ -44,6 +44,7 @@ use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::disk_sync::Since;
+use crate::doubt::{self, Doubt, Noted};
 use crate::locator::Incomplete;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
@@ -1543,6 +1544,7 @@ async fn finish_locked(
 ) -> Result<Vec<u64>, Error> {
     let mut finished = Vec::new();
     for mut run in Run::running(store).await? {
+        let logged = run.step;
         // A rewrite with no room waits, and its row stays `running`: a drop under the same full disk, and the start
         // of maintain, must not wait for it (docs/spec/flow.md#disk: "the guards must not block the way out").
         if let Some(reason) = room::waits(store, &run).await? {
@@ -1595,6 +1597,7 @@ async fn finish_locked(
             step = run.step,
             "finishing a prune that stopped in the middle"
         );
+        trusted_again(store, &run, logged).await?;
         let ended = steps(store, lock, pause, &mut run, &Seen::new(), hooks).await;
         if let Some(alone) = alone {
             alone.release().await?;
@@ -1615,6 +1618,31 @@ async fn finish_locked(
         }
     }
     Ok(finished)
+}
+
+/// What a step of `run` after the step `logged` wrote can be missing on the disk, and the steps that go on write only the
+/// rows that they do not find: so the keys (step 1) and the poorer rows (step 2) go in again first (`crate::doubt`). The
+/// call before the next log of the run covers them.
+async fn trusted_again(store: &Store, run: &Run, logged: u8) -> Result<(), Error> {
+    if logged >= 2 {
+        return Ok(());
+    }
+    let ch = bulk::limited(store.clickhouse());
+    let restored = Noted::restored(store.postgres()).await?;
+    let mut tables = Vec::new();
+    if run.form.has_keys() && logged < 1 {
+        tables.push(("prune_keys", format!("run = {}", run.id)));
+    }
+    match run.form {
+        Form::Level(rewrite) => tables.push(("events", rewrite.poorer())),
+        Form::Marked(to) => tables.push(("events", Lowering { run: run.id, to }.lowered())),
+        _ => {}
+    }
+    for (table, rows) in tables {
+        let doubt = Doubt::of(&ch, &[&restored], table).await?.sql();
+        doubt::again(&ch, table, &format!("{doubt} AND {rows}")).await?;
+    }
+    Ok(())
 }
 
 /// Whether a session holds the advisory lock `prune_pause` of this database: collect pauses while one does

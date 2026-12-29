@@ -517,7 +517,8 @@ async fn backup_verify_restores_counts() {
     }
     assert!(m.tables.iter().all(|e| e.rows > 0), "{m:?}");
 
-    let b = TempDb::unmigrated().await;
+    let mut b = TempDb::unmigrated().await;
+    b.sync_with(|| Ok(()));
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -529,6 +530,10 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // The call of the restore covers what it brought, so the first start writes none of it again (docs/spec/flow.md#doubt).
+    for e in &m.tables {
+        assert_eq!(b.in_doubt(&e.table).await, [""; 0], "{}", e.table);
+    }
     // No piece holds a table of the views: it is computed from the rows that came back.
     let there = read_times(&a, OF_ROWS).await;
     assert!(!there.is_empty() && !named.contains(&"collect_span"));
@@ -563,12 +568,13 @@ async fn backup_verify_restores_counts() {
             let want = [
                 format!("backup running {id}"),
                 "nip85 done".to_owned(),
+                "on_disk:restore done".to_owned(),
                 format!("restore done {id}"),
             ];
             assert_eq!(
                 (jobs, f.rows),
                 (want.to_vec(), 2),
-                "the row of the backup and two marks, and no daily backup"
+                "the row of the backup and three marks, and no daily backup"
             );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");

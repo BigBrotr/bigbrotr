@@ -5,8 +5,8 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU16;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::verify::Admitted;
@@ -24,6 +24,7 @@ use crate::calendar::day;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::disk_sync::{DiskSync, Since};
+use crate::doubt;
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -129,6 +130,8 @@ pub struct ImportWriter {
     /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
     /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
+    /// Since when a block waits for the disk; its first call counts, also when it failed and the block went out again.
+    waits_for_disk: std::sync::Mutex<Option<SystemTime>>,
     /// The kinds that this process knows to be in `imports.meta_kinds` (`name_meta_kinds`). A block holds it while it
     /// adds some, so a block beside it writes a body at `meta` only once its kind is there.
     meta_kinds: Mutex<HashSet<u16>>,
@@ -171,7 +174,12 @@ impl Store {
             }
             tokio::time::sleep(POLL).await;
         }
-        let freed = open_epoch::release(&lock.pg, BodyWriter::Import(run)).await?;
+        let since = self.disk.since();
+        let writer = BodyWriter::Import(run);
+        if !doubt::blocks(&ch, &lock.pg, writer).await?.is_empty() {
+            self.disk.sync(since).await?;
+        }
+        let freed = open_epoch::release(&lock.pg, writer).await?;
         if freed > 0 {
             tracing::info!(
                 run,
@@ -179,12 +187,13 @@ impl Store {
                 "open epoch numbers of the earlier process released"
             );
         }
-        let (relays, hosts) = copied_ids(&ch).await?;
+        let (relays, hosts) = copied_ids(&ch, &lock.pg).await?;
         Ok(ImportWriter {
             run,
             job,
             checkpoint,
             copied: Mutex::new(Copied { relays, hosts }),
+            waits_for_disk: std::sync::Mutex::default(),
             meta_kinds: Mutex::new(HashSet::new()),
             ch,
             disk: self.disk.clone(),
@@ -327,6 +336,15 @@ impl Turn<'_> {
 }
 
 impl ImportWriter {
+    /// Since when a block waits for the disk; `None`: none does. A disk that hangs or refuses has no bound here, so the
+    /// caller tells the person.
+    pub fn waits_for_disk(&self) -> Option<SystemTime> {
+        *self
+            .waits_for_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The writer with `clock` for the seal time of its blocks; without it the wall clock.
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> ImportWriter {
         self.clock = clock;
@@ -493,8 +511,17 @@ impl ImportWriter {
             self.insert("by_time", &by_time),
             self.insert("by_author", &by_author),
         )?;
+        self.waits_for_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(SystemTime::now);
         // Blocks beside each other that end together share one call.
-        self.disk.sync(since).await
+        self.disk.sync(since).await?;
+        *self
+            .waits_for_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        Ok(())
     }
 
     /// Passes when no session holds `prune_pause`, and keeps the pause of a later block out until the guard goes.

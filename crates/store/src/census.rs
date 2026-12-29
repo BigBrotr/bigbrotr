@@ -19,6 +19,7 @@ use serde::de::{DeserializeOwned, IntoDeserializer};
 use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::{Client, IsolationLevel, Row};
 
+use crate::doubt;
 use crate::lookup::registry::{Relays, STATE_REASON};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::candidate::{self, Status as Candidate};
@@ -254,6 +255,7 @@ impl Store {
             .await?
             .stop(&self.ch)
             .await?;
+        doubt::whole(&self.ch, &pg, &self.disk, &doubt::OF_CENSUS, doubt::CENSUS).await?;
         Ok(CensusLock {
             pg: tokio::sync::Mutex::new(pg),
             ended,

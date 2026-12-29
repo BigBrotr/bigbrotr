@@ -16,6 +16,7 @@ use crate::calendar::day;
 use crate::client::{Client, Query};
 use crate::disk::DiskFreeMin;
 use crate::disk_sync::EpochSync;
+use crate::doubt::Noted;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
@@ -104,6 +105,9 @@ struct Checkpoint {
     /// One call covers every table of an epoch, the locators too (`EpochSync::Once`), and `on_disk` is of such a call.
     #[serde(default)]
     one_call: bool,
+    /// The parts that this repair took out of a table, `<table>/<part>` (`take_out`): ClickHouse gives no reason for them.
+    #[serde(default)]
+    taken: Vec<String>,
 }
 
 impl Checkpoint {
@@ -147,6 +151,7 @@ pub(super) struct Broken {
     first: Option<i64>,
     /// Of the storage policy `record`: no rebuild gives its rows again.
     pub(super) record: bool,
+    taken: bool,
 }
 
 impl Broken {
@@ -156,7 +161,8 @@ impl Broken {
     /// host did not stop, so nothing that was written is lost, or when no sync is known.
     /// A run of the ranking is whole or gone, so each broken part of one counts.
     fn is_loss(&self, on_disk: Option<&Blocks>) -> bool {
-        if OF_A_RUN.contains(&self.table.as_str()) {
+        // Nobody can say what an unreadable part held.
+        if self.taken || OF_A_RUN.contains(&self.table.as_str()) {
             return true;
         }
         let (Some(on_disk), Some(first)) = (on_disk, self.first) else {
@@ -174,17 +180,20 @@ impl Broken {
 async fn set_aside(
     store: &Store,
     on_disk: Option<&Blocks>,
+    taken: &[String],
 ) -> Result<(Vec<Broken>, Vec<Broken>), Error> {
     let broken: Vec<Broken> = store
         .clickhouse()
         .query(
             "SELECT table, name, ifNull(partition_id, '') AS partition, min_block_number AS first, \
                table IN (SELECT name FROM system.tables \
-                 WHERE database = currentDatabase() AND storage_policy = 'record') AS record \
+                 WHERE database = currentDatabase() AND storage_policy = 'record') AS record, \
+               has(?, concat(table, '/', name)) AS taken \
              FROM system.detached_parts WHERE database = currentDatabase() \
-               AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
+               AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected') OR taken) \
              ORDER BY table, name",
         )
+        .bind(taken)
         .fetch_all()
         .await
         .map_err(ch_error("read the detached parts"))?;
@@ -193,15 +202,80 @@ async fn set_aside(
 
 /// The parts of the record that ClickHouse set aside and that held acknowledged rows.
 pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
-    let on_disk = match (boot_id(), checkpoint(store).await?) {
+    let stored = checkpoint(store).await?;
+    let on_disk = match (boot_id(), &stored) {
         (Ok(id), Some(stored)) => {
             let now = Seen::now(store.clickhouse(), &id).await?;
-            stored.before_the_cut(&now).cloned()
+            stored.before_the_cut(&now)
         }
         _ => None,
     };
-    let (lost, _) = set_aside(store, on_disk.as_ref()).await?;
+    let taken = stored.as_ref().map_or(&[][..], |c| &c.taken);
+    let (lost, _) = set_aside(store, on_disk, taken).await?;
     Ok(count(lost.iter().filter(|part| part.record).count()))
+}
+
+/// The errors that ClickHouse keeps are looked at for so long after they came: some ticks, so that one that is late misses
+/// none.
+const ERRORS_S: u32 = 60;
+
+/// Takes the parts out of their tables that the last errors of ClickHouse name and that `CHECK TABLE` cannot read, but only
+/// those that an insert made and that no call may have covered: on a disk that refused a write such a part is gone, and
+/// each read and each merge that meets it fails for ever. The name goes into the checkpoint first, so a part that is out is
+/// always counted. A damaged part that was on the disk stays for a person: it is a fault of the disk.
+async fn take_out(
+    store: &Store,
+    stored: &mut Checkpoint,
+    now: SystemTime,
+) -> Result<Vec<String>, Error> {
+    #[derive(clickhouse::Row, Deserialize)]
+    struct Named {
+        table: String,
+        uuid: String,
+        name: String,
+        block: i64,
+    }
+    let ch = store.clickhouse();
+    let named: Vec<Named> = ch
+        .query(
+            "WITH (SELECT groupArray(last_error_message) FROM system.errors \
+                   WHERE last_error_time > now() - ?) AS errors \
+             SELECT p.table AS table, toString(t.uuid) AS uuid, p.name AS name, p.min_block_number AS block \
+             FROM system.parts AS p INNER JOIN system.tables AS t ON t.database = p.database AND t.name = p.table \
+             WHERE p.database = currentDatabase() AND p.active AND p.min_block_number = p.max_block_number \
+               AND p.level <= 1 AND arrayExists(e -> position(e, p.path) > 0, errors) ORDER BY table, name",
+        )
+        .bind(ERRORS_S)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the parts that an error names"))?;
+    if named.is_empty() {
+        return Ok(Vec::new());
+    }
+    let restored = Noted::restored(store.postgres()).await?;
+    let mut took = Vec::new();
+    for part in named.iter().filter(|p| p.block > restored.of(&p.uuid)) {
+        let good: u8 = ch
+            .query(&format!("CHECK TABLE `{}` PART ?", part.table))
+            .bind(&part.name)
+            .with_setting("check_query_single_value_result", "1")
+            .fetch_one()
+            .await
+            .map_err(ch_error("check a part that an error names"))?;
+        if good == 1 {
+            continue;
+        }
+        let name = format!("{}/{}", part.table, part.name);
+        stored.taken.push(name.clone());
+        job::set_position(store.postgres(), JOB, &json(stored), now).await?;
+        ch.query(&format!("ALTER TABLE `{}` DETACH PART ?", part.table))
+            .bind(&part.name)
+            .execute()
+            .await
+            .map_err(ch_error("take a damaged part out of its table"))?;
+        took.push(name);
+    }
+    Ok(took)
 }
 
 /// The blocks of now, once they are on the disk: after a power cut they tell a damaged part from one that the cut took
@@ -230,6 +304,8 @@ pub struct Checked {
     pub marked: u64,
     /// The parts that ClickHouse set aside and that held nothing acknowledged, `<table>/<part>`, removed.
     pub cut: Vec<String>,
+    /// The parts that ClickHouse could not read any more, `<table>/<part>`, taken out of their tables.
+    pub took: Vec<String>,
     /// The `rebuild:<table>` jobs queued for broken parts of derived tables.
     pub queued: Vec<String>,
     /// The runs of the ranking that lost a part, dropped whole.
@@ -263,7 +339,11 @@ pub async fn run(
     open_postgres(store).await?;
     let ch = store.clickhouse();
     let now_seen = Seen::now(ch, boot_id).await?;
-    let stored = checkpoint(store).await?;
+    let mut stored = checkpoint(store).await?;
+    let took = match &mut stored {
+        Some(c) => take_out(store, c, now).await?,
+        None => Vec::new(),
+    };
     let is_start = stored
         .as_ref()
         .is_none_or(|c| now_seen.has_started_since(&c.seen));
@@ -282,7 +362,8 @@ pub async fn run(
     };
     let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
     let at_boot = at_boot.cloned();
-    let (lost, cut) = set_aside(store, at_boot.as_ref()).await?;
+    let taken = stored.as_ref().map(|c| c.taken.clone()).unwrap_or_default();
+    let (lost, cut) = set_aside(store, at_boot.as_ref(), &taken).await?;
     for part in &cut {
         ch.query(&format!(
             "ALTER TABLE `{}` DROP DETACHED PART ? SETTINGS allow_drop_detached = 1",
@@ -308,6 +389,7 @@ pub async fn run(
         }
         return Ok(Checked {
             cut: cut.iter().map(named).collect(),
+            took,
             ..Checked::default()
         });
     }
@@ -345,6 +427,7 @@ pub async fn run(
         },
         on_disk: on_disk.or(kept),
         at_boot,
+        taken,
     };
     let checkpoint = json(&checkpoint);
     let at = "write the repair after a start";
@@ -380,6 +463,7 @@ pub async fn run(
     Ok(Checked {
         marked,
         cut: cut.iter().map(named).collect(),
+        took,
         queued,
         runs,
     })
@@ -522,7 +606,8 @@ mod tests {
     }
 
     // Property: a broken part is a loss when its first block is at or below the highest one that was on the disk;
-    // also when nothing says what was on the disk, its name gives no block, or it is of a run. Source of truth:
+    // also when nothing says what was on the disk, its name gives no block, it is of a run, or the repair took it out
+    // itself. Source of truth:
     // docs/spec/data.md#unclean-stop, the cases by hand.
     #[test]
     fn a_broken_part_is_a_loss_by_its_blocks() {
@@ -532,6 +617,7 @@ mod tests {
             partition: "202612".to_owned(),
             first,
             record: true,
+            taken: false,
         };
         let on_disk = Blocks([("events".to_owned(), 7)].into());
         for (first, is_loss) in [(Some(7), true), (Some(8), false), (None, true)] {
@@ -544,6 +630,11 @@ mod tests {
             ..part(Some(8))
         };
         assert!(of_a_run.is_loss(Some(&on_disk)));
+        let taken = Broken {
+            taken: true,
+            ..part(Some(8))
+        };
+        assert!(taken.is_loss(Some(&on_disk)));
         // The table had no part at all when its last sync ended.
         assert!(!part(Some(1)).is_loss(Some(&Blocks([("tags".to_owned(), 7)].into()))));
     }

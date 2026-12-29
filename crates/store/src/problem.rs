@@ -371,6 +371,14 @@ fn silent(engine: Engine, detail: String) -> ProblemDoc {
 /// The problem of a statement that ClickHouse refused at the step `at`. The engine answered, so no way forward looks at
 /// its container.
 fn clickhouse_refusal(at: &str, text: &str) -> ProblemDoc {
+    /// What a read of bytes answers that are not those written.
+    const DAMAGED: [&str; 5] = [
+        "(CHECKSUM_DOESNT_MATCH)",
+        "(CORRUPTED_DATA)",
+        "(CANNOT_DECOMPRESS)",
+        "(UNKNOWN_COMPRESSION_METHOD)",
+        "(CANNOT_READ_ALL_DATA)",
+    ];
     const AGAIN: &str = "run the same command again: other reads share the limit";
     let (title, fix): (&str, &[&str]) = if text.contains("(MEMORY_LIMIT_EXCEEDED)") {
         (
@@ -392,6 +400,13 @@ fn clickhouse_refusal(at: &str, text: &str) -> ProblemDoc {
         (
             "a table of the record is missing in ClickHouse",
             &["bigbrotr doctor", "bigbrotr backup list"],
+        )
+    } else if DAMAGED.iter().any(|name| text.contains(name)) {
+        // maintain takes a part that the disk never had out of its table (docs/spec/data.md#unclean-stop): `status` says
+        // whether it runs.
+        (
+            "ClickHouse cannot read a part of a table: the disk damaged it",
+            &["bigbrotr status", "bigbrotr doctor"],
         )
     } else {
         ("ClickHouse refused a statement", &["bigbrotr doctor"])
@@ -645,6 +660,17 @@ mod errors {
                 "ClickHouse refused a statement: its disk has no room",
                 Some("code 243: Cannot reserve 1 MiB. (NOT_ENOUGH_SPACE)\n(count)"),
                 &["bigbrotr status disk"],
+            ),
+            (
+                answered(
+                    "Code: 40. DB::Exception: Checksum doesn't match: corrupted data. (CHECKSUM_DOESNT_MATCH)",
+                ),
+                ("store-refused", 503, 1),
+                "ClickHouse cannot read a part of a table: the disk damaged it",
+                Some(
+                    "code 40: Checksum doesn't match: corrupted data. (CHECKSUM_DOESNT_MATCH)\n(count)",
+                ),
+                &["bigbrotr status", "bigbrotr doctor"],
             ),
             (
                 answered("Code: 60. DB::Exception: Unknown table 'bb.events'. (UNKNOWN_TABLE)"),

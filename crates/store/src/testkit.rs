@@ -29,6 +29,7 @@ use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
+use crate::doubt::Doubt;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
@@ -38,7 +39,7 @@ use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
     lower_to,
 };
-use crate::{Engine, Error, Store, clickhouse_client};
+use crate::{Engine, Error, Store, ch_error, clickhouse_client};
 
 pub mod ranking;
 mod server;
@@ -636,6 +637,26 @@ impl TempDb {
         match DiskSync::start(Duration::from_secs(3_600), sync) {
             Ok(disk) => self.store.disk = disk,
             Err(e) => panic!("the sync of {}: {e}", self.name),
+        }
+    }
+
+    /// The parts of `table` that a start does not trust (docs/spec/flow.md#doubt), by name.
+    pub async fn in_doubt(&self, table: &str) -> Vec<String> {
+        let read = async {
+            let ch = self.store.clickhouse();
+            let doubt = Doubt::since_restore(ch, self.postgres(), table).await?;
+            let sql = format!(
+                "SELECT DISTINCT _part FROM {table} WHERE {} ORDER BY 1",
+                doubt.sql()
+            );
+            ch.query(&sql)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the parts in doubt"))
+        };
+        match read.await {
+            Ok(parts) => parts,
+            Err(e) => panic!("{table} of {}: {e}", self.name),
         }
     }
 

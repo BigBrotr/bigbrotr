@@ -1,12 +1,15 @@
 //! The rule that a writer of bodies has stopped (docs/spec/data.md#writer-stopped), and what it allows: the release of
 //! the epoch numbers that a stopped writer left open (docs/spec/flow.md#epoch-number, rule 3).
 
+use std::collections::HashMap;
 use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
 use super::{ChainIds, Form, ImportIds, Lane};
+use crate::disk_sync::{Ended, Rows};
+use crate::doubt;
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -19,6 +22,10 @@ const COLLECT_SILENT: Duration = Duration::from_secs(600);
 /// The longest read of the inserts that run, while the transaction of a release holds the lock of the writer: a start
 /// of that writer waits behind it or fails.
 const RUNNING_WAIT: Duration = Duration::from_secs(2);
+
+/// By import, the numbers whose bodies are written again, and the end of these writes.
+#[derive(Default)]
+pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, (Vec<i64>, Ended)>>);
 
 /// What still runs of a writer of bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,6 +141,9 @@ impl Store {
     /// the collect fence, so a writer that comes back ends at its next take of the lock. Returns each freed writer with
     /// how many numbers it held, and each writer whose check or release failed with its error: the others are freed all
     /// the same.
+    ///
+    /// The bodies of an import go onto the disk before its numbers go (`doubt::blocks`), and nobody waits here for a disk
+    /// that is slow: the numbers of an import can take one more tick, after the call that covers them.
     pub async fn free_stopped_writers(
         &self,
         now: SystemTime,
@@ -143,7 +153,10 @@ impl Store {
             .await?;
         let mut freed = Vec::new();
         for writer in writers {
-            let numbers = self.free(writer, now).await;
+            let numbers = match writer {
+                BodyWriter::Collect(_) => self.free(writer, now, None).await,
+                BodyWriter::Import(_) => self.free_import(writer, now).await,
+            };
             if !matches!(numbers, Ok(0)) {
                 freed.push((writer, numbers));
             }
@@ -151,8 +164,44 @@ impl Store {
         Ok(freed)
     }
 
-    /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped.
-    async fn free(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
+    async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
+        let mut leaving = self.leaving.0.lock().await;
+        let written = leaving
+            .get(&writer)
+            .map(|(blocks, ended)| (blocks, self.disk.rows(*ended)));
+        if let Some((_, Rows::Waiting)) = written {
+            return Ok(0);
+        }
+        if let Some((blocks, Rows::OnDisk)) = written {
+            let freed = self.free(writer, now, Some(blocks)).await?;
+            leaving.remove(&writer);
+            return Ok(freed);
+        }
+        if !self.writer_stopped(writer).await? {
+            return Ok(0);
+        }
+        let since = self.disk.since();
+        let blocks = self
+            .postgres_run(Again::Always, |pg| async move {
+                doubt::blocks(self.clickhouse(), pg, writer).await
+            })
+            .await?;
+        let ended = self.disk.ended(since);
+        if self.disk.rows(ended) == Rows::OnDisk {
+            return self.free(writer, now, Some(&blocks)).await;
+        }
+        leaving.insert(writer, (blocks, ended));
+        Ok(0)
+    }
+
+    /// The transaction of `free_stopped_writers` for `writer`; 0 when it has not stopped, or when it has other numbers than
+    /// `blocks`.
+    async fn free(
+        &self,
+        writer: BodyWriter,
+        now: SystemTime,
+        blocks: Option<&[i64]>,
+    ) -> Result<u64, Error> {
         let at = "release the numbers of a stopped writer";
         let (mut slot, seen) = self.pg_tx.lock().await;
         // A first run that committed left no row: the second one releases none.
@@ -171,6 +220,12 @@ impl Store {
                     || self.inserts_run(&tx, writer).await?
                 {
                     return Ok(0);
+                }
+                if let Some(blocks) = blocks {
+                    let open = open_epoch::of_writer(&tx, writer).await?;
+                    if !open.iter().map(|(number, _)| number).eq(blocks) {
+                        return Ok(0);
+                    }
                 }
                 if of_collect {
                     collect_fence::replace(&tx).await?;

@@ -139,15 +139,23 @@ impl Rewrite {
     /// else the copy of a marked event could lose its mark.
     fn copies(self, window: &str) -> String {
         let to = self.to.as_str();
-        let below = match self.to {
-            Poorer::Lean => &["lean", "meta"][..],
-            Poorer::Meta => &["meta"],
-        };
         format!(
             "(SELECT created_at, id, arrayJoin(range(toUInt8(lowered + 1))) FROM events \
              WHERE {window} AND {} AND (level = '{to}' OR lowered = 1))",
-            self.rows(below)
+            self.poorer()
         )
+    }
+
+    /// The rows at the target or below it: every copy that `copy` made is one of them.
+    pub(crate) fn poorer(self) -> String {
+        self.rows(self.below())
+    }
+
+    fn below(self) -> &'static [&'static str] {
+        match self.to {
+            Poorer::Lean => &["lean", "meta"],
+            Poorer::Meta => &["meta"],
+        }
     }
 
     /// The rows above the target in `window` that have no poorer copy yet: what `copy` writes there.
@@ -188,6 +196,15 @@ pub(crate) struct Lowering {
 }
 
 impl Lowering {
+    /// The lowered rows of the keys: every row that `copy` wrote is one of them.
+    pub(crate) fn lowered(self) -> String {
+        format!(
+            "lowered = 1 AND (kind, pubkey, created_at, id) IN \
+             (SELECT kind, pubkey, created_at, id FROM prune_keys WHERE run = {})",
+            self.run
+        )
+    }
+
     /// The rows of `partition` that `copy` writes there: those of the keys that are not lowered that far yet. The
     /// requests never are, whatever the keys name.
     pub(crate) fn missing(self, partition: u32) -> String {

@@ -431,6 +431,109 @@ async fn a_failed_sync_sends_the_block_again() {
     assert_eq!(batches, 1);
 }
 
+// Property: an import that ends between a failed call and the next good one leaves a block that nobody acknowledged and
+// that the disk does not have. Before its number is freed, by its own next start or by `maintain`, its bodies and their
+// arrivals are written again and a call covers them: with the parts of before gone, each body is there with its insert
+// day and its number, also the one that made a poorer row richer. `maintain` waits for no call: it
+// frees the number at the tick after a good one, and a call that fails makes it write them once more. Source of truth: the
+// rows before, and the parts that this test takes away.
+#[tokio::test]
+async fn the_blocks_of_a_stopped_import_go_onto_the_disk() {
+    for by_maintain in [false, true] {
+        let mut db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let called = Arc::clone(&calls);
+        db.sync_with(move || {
+            called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            answers.recv().unwrap()
+        });
+        let good = || answer.send(Ok(())).unwrap();
+        let bad = || {
+            answer
+                .send(Err("a test disk that fails".to_owned()))
+                .unwrap()
+        };
+        for table in ["events", "by_arrival"] {
+            let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+            db.clickhouse().query(&stop).execute().await.unwrap();
+        }
+        let events = synthetic(6);
+        let run = import(&db, db.store()).await;
+        let mut poorer = Block::default();
+        poorer.push_stated(&stripped(&events[0], Level::Lean), Poorer::Lean, 6);
+        good();
+        run.block(poorer, |_| Checkpoint::new()).await.unwrap();
+        let day = "SELECT toUInt64(min(ins)) FROM events";
+        let first_day = ch_count(&db, day).await;
+        let run = run.with_clock(Arc::new(Manual::new(SEAL_MS + 86_400_000)));
+        let acknowledged = parts_of(&db).await;
+
+        // The block ends in the wait after a refusal, or in the call after it.
+        bad();
+        let ended = tokio::time::timeout(
+            Duration::from_secs(1),
+            run.block(block(&events, relay), |_| Checkpoint::new()),
+        );
+        assert!(ended.await.is_err());
+        bad();
+        drop(run);
+        let mut lost = parts_of(&db).await;
+        lost.retain(|p| !acknowledged.contains(p));
+        let rows = async || -> (Vec<String>, Vec<String>) {
+            let read = async |sql: &str| db.clickhouse().query(sql).fetch_all().await.unwrap();
+            (
+                read("SELECT concat(hex(id), ' ', toString(level), ' ', toString(ins)) FROM events FINAL ORDER BY 1").await,
+                read("SELECT concat(hex(id8), ' ', toString(epoch)) FROM by_arrival FINAL ORDER BY 1").await,
+            )
+        };
+        let before = rows().await;
+        assert_eq!((before.0.len(), before.1.len()), (6, 7));
+
+        if by_maintain {
+            let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+            let tick = async || {
+                let writers = db.store().free_stopped_writers(now).await.unwrap();
+                writers.into_iter().map(|(_, n)| n.unwrap()).sum::<u64>()
+            };
+            let sync = async || db.store().disk().sync(db.store().disk().since()).await;
+            let copies = "SELECT count() FROM events";
+            assert_eq!(tick().await, 0);
+            let once = ch_count(&db, copies).await;
+            assert_eq!((tick().await, ch_count(&db, copies).await), (0, once));
+            bad();
+            assert!(sync().await.is_err());
+            assert_eq!(tick().await, 0);
+            assert!(ch_count(&db, copies).await > once);
+            good();
+            sync().await.unwrap();
+            assert_eq!(tick().await, 1);
+        } else {
+            good();
+            import(&db, db.store()).await;
+        }
+        assert_eq!(open_rows(&db).await, []);
+        for (table, part) in lost {
+            let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        assert_eq!(rows().await, before, "{by_maintain}");
+        assert_eq!(ch_count(&db, day).await, first_day);
+    }
+}
+
+async fn parts_of(db: &TempDb) -> Vec<(String, String)> {
+    db.clickhouse()
+        .query(
+            "SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active \
+             AND table IN ('events', 'by_arrival') ORDER BY table, name",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
 // Property: the checkpoint of a block is made from what the block wrote, and holds it when the block is acknowledged; the
 // keys of `note` stay beside it. Bodies of new ids are counted by level, and one that replaces a poorer row is richer.
 // Each richer row of a kind whose table was rebuilt after a level raise adds 1 to `late` of that mark, in the
