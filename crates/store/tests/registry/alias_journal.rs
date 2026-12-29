@@ -11,6 +11,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{CensusEpoch, Families, Round, RoundRow, Writer};
 use tokio_postgres::Client;
 
+use crate::lost_answer::losing_an_answer;
 use crate::{T0_MS, session, terminate, until_waiting, url};
 
 /// The test of `wss://h<n>.test/x` against the relay `n`, `s` seconds after `T0_MS`.
@@ -391,7 +392,7 @@ async fn ten_thousand_a_round() {
 async fn a_lost_answer_makes_no_test_twice() {
     let db = TempDb::new().await;
     let pg = session(&db).await;
-    let (addr, armed) = db.losing_an_answer("alias_tests").await;
+    let (addr, armed) = losing_an_answer(&db, "alias_tests").await;
     let census = db.store_through("census", addr).await;
     let lock = census.census_lock().await.unwrap();
     let mut writer = census.writer().await.unwrap();

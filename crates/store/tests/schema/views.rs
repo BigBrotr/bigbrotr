@@ -1901,7 +1901,7 @@ async fn relay_removal_month_one_pass() {
     );
 }
 
-// Property: a `transitions` key written twice reads as one row of bb.transition; the rows of an alias address name its
+// Property: a row of `transitions` or of `retention` written twice reads as one row of its view; the rows of an alias address name its
 // canonical relay in bb.transition, bb.retention and bb.presence; bb.delay_first and bb.relay_lag give their tables
 // summed over the insert days up to the checkpoint, each bucket by its two bounds, with the arrivals before created_at
 // under NULL. Source of truth: the rows written here, mapped and summed by hand; docs/spec/data.md#views.
@@ -1924,13 +1924,16 @@ async fn v05_scan_views_canonical() {
             "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
              VALUES (1600000000, unhex('{id}'), 2, 'req', 0, 1, '2026-12-01 00:00:00.000', {INS})"
         ),
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])"
-            .to_owned(),
     ] {
         run(&db, &sql).await;
     }
     for _ in 0..2 {
+        run(
+            &db,
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])",
+        )
+        .await;
         run(
             &db,
             &format!(

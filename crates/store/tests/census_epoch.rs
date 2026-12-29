@@ -21,6 +21,9 @@ use bigbrotr_store::writer::{
     Verify,
 };
 
+mod lost_answer;
+use lost_answer::losing_an_answer;
+
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
 const T0: i64 = 1_796_854_400_000;
 
@@ -355,7 +358,7 @@ async fn no_row_is_missing_after_a_lost_answer() {
     for table in ["checks", "relay_state_log", "rounds"] {
         for kept in [true, false] {
             let db = TempDb::new().await;
-            let (addr, armed) = db.losing_an_answer(table).await;
+            let (addr, armed) = losing_an_answer(&db, table).await;
             let mut w = db
                 .store_through("census", addr)
                 .await

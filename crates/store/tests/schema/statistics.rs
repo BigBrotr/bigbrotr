@@ -222,33 +222,12 @@ async fn each_merge_is_synced() {
     }
 }
 
-// Property: a horizon whose insert goes twice is there twice and is one row of bb.retention, and that of another session is
-// a row of its own; a statistics table drops no repeated insert, so the mark of its step is what keeps a sum right.
-// Source of truth: docs/spec/data.md#equal-rows, docs/spec/statistics.md#sum-once, and the rows written here.
+// Property: a statistics table drops no repeated insert, so the mark of its step is what keeps a sum right. Source of
+// truth: docs/spec/statistics.md#sum-once, and the rows written here.
 #[tokio::test]
 async fn a_repeated_insert_is_stored() {
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    ch.query("INSERT INTO relays (id, url) VALUES (7, 'wss://seven.example')")
-        .execute()
-        .await
-        .unwrap();
-    for session in [9, 9, 10] {
-        ch.query(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             VALUES (7, toDateTime64('2026-12-21 10:00:00.000', 3, 'UTC'), {session}, 'anon', 1700000000, 1710000000, 3)"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-    let rows: (u64, u64) = ch
-        .query("SELECT (SELECT count() FROM retention) AS stored, (SELECT count() FROM bb.retention) AS shown")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, (3, 2));
-
     for _ in 0..2 {
         ch.query("INSERT INTO author_kind VALUES (unhex(repeat('ab', 32)), 1, 5, 100, 200, 20808)")
             .execute()

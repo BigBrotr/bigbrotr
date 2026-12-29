@@ -12,7 +12,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,8 +20,6 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -503,45 +501,6 @@ impl TempDb {
     pub fn clickhouse_addr(&self) -> &str {
         let origin = &self.ch_admin.origin;
         origin.strip_prefix("http://").unwrap_or(origin)
-    }
-
-    /// ClickHouse behind a socket that cuts one connection (`store_through`): while the flag is set, the first answer to an
-    /// `INSERT` into `table` is taken from ClickHouse and not handed on, so the rows are there and the writer reads an
-    /// error.
-    pub async fn losing_an_answer(&self, table: &'static str) -> (SocketAddr, Arc<AtomicBool>) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
-        let addr = listener.local_addr().expect("its address");
-        let armed = Arc::new(AtomicBool::new(false));
-        let (to, arm) = (self.clickhouse_addr().to_owned(), Arc::clone(&armed));
-        tokio::spawn(async move {
-            while let Ok((mut from, _)) = listener.accept().await {
-                let (to, arm) = (to.clone(), Arc::clone(&arm));
-                tokio::spawn(async move {
-                    let mut engine = TcpStream::connect(to).await?;
-                    let (mut asked, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
-                    let mut cut = false;
-                    loop {
-                        tokio::select! {
-                            n = from.read(&mut asked) => match asked.get(..n?) {
-                                Some(bytes) if !bytes.is_empty() => {
-                                    let text = String::from_utf8_lossy(bytes);
-                                    if text.contains("INSERT") && text.contains(table) {
-                                        cut = arm.swap(false, Ordering::SeqCst);
-                                    }
-                                    engine.write_all(bytes).await?;
-                                }
-                                _ => return Ok(()),
-                            },
-                            n = engine.read(&mut answer) => match answer.get(..n?) {
-                                Some(bytes) if !bytes.is_empty() && !cut => from.write_all(bytes).await?,
-                                _ => return std::io::Result::Ok(()),
-                            },
-                        }
-                    }
-                });
-            }
-        });
-        (addr, armed)
     }
 
     async fn store_at(&self, ch: ClickHouseUrl, pg_url: &str) -> Store {

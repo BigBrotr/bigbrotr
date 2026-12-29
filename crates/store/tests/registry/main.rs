@@ -9,6 +9,8 @@
 mod alias_journal;
 mod census_writes;
 mod log_copies;
+#[path = "../lost_answer/mod.rs"]
+mod lost_answer;
 mod url_lock;
 mod user_transitions;
 
