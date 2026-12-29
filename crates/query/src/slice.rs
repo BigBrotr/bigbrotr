@@ -174,13 +174,18 @@ impl Slicer {
         }
     }
 
-    /// A longer slice from the top of `s`: down to the start of the month where `s` starts, whose parts are open. From there
-    /// down to that of the month where the next length starts, only with `opens_months`. `None` when there is none.
+    /// A longer slice from the top of `s`. One inside a month goes down to the start of it, whose parts are open. Any other,
+    /// only with `opens_months`, down to that of the month where the next length starts: its parts are estimated once more.
+    /// `None` when there is none.
     pub(crate) fn longer(&self, s: &Slice, opens_months: bool) -> Option<Slice> {
-        let down_to = |from: u64| self.slice_from(s.to, start_of_partition(from));
-        let longer = match down_to(s.from) {
-            month if month.from < s.from || !opens_months => month,
-            _ => down_to(self.slice(s.to, s.len.saturating_mul(self.growth)).from),
+        let month = self.month(s.to);
+        let longer = if month.from < s.from {
+            month
+        } else if opens_months {
+            let next = self.slice(s.to, s.len.saturating_mul(self.growth));
+            self.slice_from(s.to, start_of_partition(next.from))
+        } else {
+            return None;
         };
         (longer.from < s.from).then_some(longer)
     }
@@ -462,6 +467,9 @@ mod tests {
         assert_eq!(s.longer(&month, false), None);
         let longer = s.longer(&month, true).unwrap();
         assert_eq!((longer.from, longer.to), (may, Some(NOW)));
+        // of many months: no step to the start of the last one
+        let days = s.slice(Some(NOW), 100 * 86_400);
+        assert_eq!(s.longer(&days, false), None);
         // 16 times 259 days are before 2020, which is one partition
         let all = s.longer(&longer, true).unwrap();
         assert_eq!((all.from, s.longer(&all, true)), (0, None));
