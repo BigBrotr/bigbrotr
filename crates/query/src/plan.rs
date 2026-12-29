@@ -374,15 +374,16 @@ mod tests {
             of(tags, &[(t, popular), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
+        // 16,384 bodies cost 4.2 M rows, more than the 3 M of the popular tag; 8,192 cost 2.1 M
         assert_eq!(
-            of(tags, &[(t, 8_192), (p, popular)]),
+            of(tags, &[(t, 16_384), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
         assert_eq!(
-            of(tags, &[(t, popular), (p, 8_192)]),
+            of(tags, &[(t, popular), (p, 16_384)]),
             "Tags('t') with Tags('p')"
         );
-        // the bodies of a few rows cost less than a table of 200 M
+        assert_eq!(of(tags, &[(t, 8_192), (p, popular)]), "Tags('t')");
         assert_eq!(of(tags, &[(t, 8_192), (p, 200_000_000)]), "Tags('t')");
         let kinds = r##"{"kinds": [1], "#t": ["x"]}"##;
         assert_eq!(
