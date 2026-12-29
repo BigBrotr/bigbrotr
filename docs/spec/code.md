@@ -450,7 +450,7 @@ impl Epoch {
 pub struct CursorMove { pub relay: RelayId, pub pos: Change, pub pinned: Change }  // Keep keeps the stored value
 pub enum Change { Keep, Set(i64), Clear }           // a change of one column of a cursor (collect.md#live)
 impl Writer {
-    /// relays -> events -> (sightings, transitions, retention, id_index, tags, by_time, by_author in parallel)
+    /// relays -> (events, by_arrival, transitions in parallel) -> (sightings, retention, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
@@ -1153,16 +1153,17 @@ Release: v0.2 (exit criterion: epochs, and every locator gap inside a marked day
 <a id="power-cut"></a>
 ### The power-cut test
 
-[One `syncfs` for all the rows of an epoch](flow.md#one-sync) holds only if the file system and the kernel keep what they say when the power goes. LazyFS cannot show that: it takes the place of the file system. So `tests/load/power-cut/run` starts a scratch virtual machine (QEMU in a container, no root on the host, no privilege) with a kernel of its own, and in it the ClickHouse of `compose.yaml` on ext4 and on XFS over `dm-log-writes`. That device keeps each write with its data, in the order in which it became durable: what no flush covered is not there. ClickHouse takes epochs, each with 200 events in 4 months, one of them in 160 months, by the inserts of the chain in its order and the tables of the schema file; the caller of `syncfs` runs as a role does: another user, no capability, the folder mounted read-only. The log gets a mark at each acknowledgement. A cut is the disk made again from the log up to one point: at each mark, and at points between them. A fresh ClickHouse starts on it, every row of every acknowledged epoch has to be there, in the record, in the locators and in the tables of the views, and `CHECK TABLE` has to pass.
+[`syncfs` in place of a sync of each insert](flow.md#one-sync) holds only if the file system and the kernel keep what they say when the power goes. LazyFS cannot show that: it takes the place of the file system. So `tests/load/power-cut/run` starts a scratch virtual machine (QEMU in a container, no root on the host, no privilege) with a kernel of its own, and in it the ClickHouse of `compose.yaml` on ext4 and on XFS over `dm-log-writes`. That device keeps each write with its data, in the order in which it became durable: what no flush covered is not there. ClickHouse takes epochs, each with 200 events in 4 months, one of them in 160 months, by the inserts of the chain in its order and the tables of the schema file; the caller of `syncfs` runs as a role does: another user, no capability, the folder mounted read-only. The log gets a mark at each acknowledgement. A cut is the disk made again from the log up to one point: at each mark, and at points between them. A fresh ClickHouse starts on it, every row of every acknowledged epoch has to be there, in the record, in the locators and in the tables of the views, and `CHECK TABLE` has to pass.
 
 | Form | What it is |
 |---|---|
-| `once` | one `syncfs` before each acknowledgement: the last call of history |
+| `history` | one `syncfs` after the bodies of an epoch and their arrivals, and one before its acknowledgement. Each cut is asked for the order too: no sighting and no session of any epoch stands without its bodies |
+| `once` | the second one alone: a control. A cut in the middle of it must keep a session and take its bodies |
 | `live` | the epoch whole in PostgreSQL on the same disk, its inserts with no sync, and one `syncfs` beside them now and then, which frees the journal: live. After the cut each epoch of the journal is sent again |
 | `each` | ClickHouse syncs each insert into the record and into `by_arrival`. Only those are judged: the locators and the tables of the views have no sync then, and a new boot of the host marks their last days ([data.md#unclean-stop](data.md#unclean-stop)) |
 | `none` | no sync at all: a control. It must lose rows, else the cut cuts nothing |
-| `replace` | `once`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
-| `merges` | `once`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |
+| `replace` | `history`, and half of the rows of each partition go by `REPLACE PARTITION`, as in a prune |
+| `merges` | `history`, and after a row of merges no `syncfs` at all until ClickHouse has removed the parts that they replaced, after 8 s in place of 480: as with no role running. Only ClickHouse syncs a merged part |
 | `merges-bare` | the same with `min_rows_to_fsync_after_merge = 0`: the control of `merges`. It must lose rows |
 
 `errors` shows what the design of a failed call rests on: a write that fails is told once to each folder that was open before it, never to one that was opened later, and the call waits for a disk that hangs (`dm-flakey`, a suspended device).
@@ -1171,7 +1172,7 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 
 | Form | ext4 | XFS |
 |---|---|---|
-| `once` | 52, 0 | 52, 0 |
+| `once`, asked for the acknowledged rows alone | 52, 0 | 52, 0 |
 | `live` | 42, 0 (in 36 before the journal was sent again) | 42, 0 (36) |
 | `replace` | 35, 0 | 35, 0 |
 | `merges` | 28, 0 | 28, 0 |
@@ -1179,14 +1180,17 @@ Measured on 28 December 2026 with ClickHouse 26.8.73 and Linux 6.12, each form i
 | `none` | 13, 11 | 13, 13 |
 | `each`, before ClickHouse synced its merges | 22, 9: the locators and the tables of the views | 22, 6 |
 
-The same day `tests/load/power-cut/run` itself, with the schema file as it is now, 10 epochs for each form:
+`tests/load/power-cut/run` itself, with the schema file as it is now and 10 epochs for each form (28 December, the first two rows 29 December):
 
 | Form | ext4 | XFS |
 |---|---|---|
-| `once` | 20, 0 | 20, 0 |
+| `history` | 38, 0 | 38, 0 |
+| `once` | 38, 4 | 38, 4 |
 | `live` | 30, 0 (24 before the journal was sent again) | 30, 0 (20) |
 | `merges` | 22, 0 | 22, 0 |
 | `merges-bare` | 22, 7 | 22, 6 |
+
+In each cut that `once` lost, the session of the epoch of 160 months was on the disk and 60 to 170 of its 200 bodies were not.
 
 <a id="acceptance"></a>
 ### Acceptance checks

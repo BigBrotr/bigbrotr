@@ -390,45 +390,47 @@ async fn rows_and_batches() {
 }
 
 // Property: a block that a failed call can have taken rows of goes out again in the same run, whole, with the copies of its
-// relays and under its number, before it is acknowledged; its bodies count as new. Source of truth: the raw copies in
-// ClickHouse, `batch` by SQL, and the calls that this test answers.
+// relays and under its number, before it is acknowledged; its bodies count as new. The first of its two calls stands
+// before its sightings, so when that one fails they are written once. Source of truth: the raw copies in ClickHouse,
+// `batch` by SQL, and the calls that this test answers.
 #[tokio::test]
 async fn a_failed_sync_sends_the_block_again() {
-    let mut db = TempDb::without_fsync().await;
-    let relay = relays(&db, 1).await[0];
-    let mut answers = [Err("a test disk that fails".to_owned()), Ok(())].into_iter();
-    db.sync_with(move || answers.next().unwrap());
-    let written = [
-        "events",
-        "by_arrival",
-        "sightings",
-        "id_index",
-        "by_time",
-        "by_author",
-    ];
-    for table in written.iter().chain(&["relays"]) {
-        let stop = format!("SYSTEM STOP MERGES {table}");
-        db.clickhouse().query(&stop).execute().await.unwrap();
+    for failed in [1, 2] {
+        let mut db = TempDb::without_fsync().await;
+        let relay = relays(&db, 1).await[0];
+        let mut call = 0;
+        db.sync_with(move || {
+            call += 1;
+            if call == failed {
+                return Err("a test disk that fails".to_owned());
+            }
+            Ok(())
+        });
+        let bodies = ["events", "by_arrival"];
+        let speak = ["sightings", "id_index", "by_time", "by_author"];
+        for table in bodies.iter().chain(&speak).chain(&["relays"]) {
+            let stop = format!("SYSTEM STOP MERGES {table}");
+            db.clickhouse().query(&stop).execute().await.unwrap();
+        }
+        let run = import(&db, db.store()).await;
+        let ack = run.block(block(&synthetic(5), relay), |_| Checkpoint::new());
+        let ack = ack.await.unwrap();
+        assert_eq!((ack.new, ack.known), (5, 0), "call {failed}");
+        let rows = async |table: &str| ch_count(&db, &format!("SELECT count() FROM {table}")).await;
+        for table in bodies {
+            assert_eq!(rows(table).await, 10, "call {failed}: {table}");
+        }
+        for table in speak {
+            assert_eq!(rows(table).await, 5 * failed, "call {failed}: {table}");
+        }
+        let copies = format!("SELECT count() FROM relays WHERE id = {}", relay.0);
+        assert_eq!(ch_count(&db, &copies).await, 2, "call {failed}");
+        let one = "SELECT uniqExact(epoch) FROM by_arrival";
+        assert_eq!(ch_count(&db, one).await, 1, "call {failed}");
+        let batches = "SELECT count(*) FROM batch";
+        let batches = db.postgres().query_one(batches, &[]).await.unwrap();
+        assert_eq!(batches.get::<_, i64>(0), 1, "call {failed}");
     }
-    let run = import(&db, db.store()).await;
-    let ack = run.block(block(&synthetic(5), relay), |_| Checkpoint::new());
-    let ack = ack.await.unwrap();
-    assert_eq!((ack.new, ack.known), (5, 0));
-    for table in written {
-        let copies = ch_count(&db, &format!("SELECT count() FROM {table}")).await;
-        assert_eq!(copies, 10, "{table}");
-    }
-    let copies = format!("SELECT count() FROM relays WHERE id = {}", relay.0);
-    assert_eq!(ch_count(&db, &copies).await, 2);
-    let one = "SELECT uniqExact(epoch) FROM by_arrival";
-    assert_eq!(ch_count(&db, one).await, 1);
-    let batches: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM batch", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(batches, 1);
 }
 
 // Property: an import that ends between a failed call and the next good one leaves a block that nobody acknowledged and

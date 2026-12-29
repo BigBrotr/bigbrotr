@@ -472,6 +472,10 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(session(&db, s.open_id).await.0, "open");
 
     refuse_journal_delete(&db, false).await;
+    // The first start wrote the sessions in doubt again (docs/spec/flow.md#doubt). A merge ends the doubt, so this one
+    // writes no session before the close.
+    let merge = "OPTIMIZE TABLE sessions FINAL";
+    db.clickhouse().query(merge).execute().await.unwrap();
     db.revoke_insert("sessions").await;
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
     assert_eq!(status.code(), Some(2), "log:\n{log}");

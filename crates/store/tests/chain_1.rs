@@ -351,19 +351,23 @@ async fn epoch_retry_is_idempotent() {
     assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
 }
 
-// Property: an epoch is acknowledged only after a sync of the disk that comes after its last row: with a failed one all
-// its rows are in ClickHouse, and no batch row, no cursor and no acknowledgement; the epoch is then sent again whole, as
-// the disk can have lost any of them, and one good sync acknowledges it. Source of truth: the rows in both engines, and
-// the calls counted here.
+// Property: an epoch that is in no journal is acknowledged only after two good syncs of the disk, one after its bodies and
+// one after its last row: when the second one fails all its rows are in ClickHouse, and no batch row, no cursor and no
+// acknowledgement. An epoch of live waits for none, and after each failed one it is sent again whole from its journal, as
+// the disk can have lost any of its rows. Source of truth: the rows in both engines, and the calls counted here.
 #[tokio::test]
 async fn an_epoch_waits_for_the_disk() {
     let mut db = TempDb::without_fsync().await;
     let calls = Arc::new(AtomicU32::new(0));
-    let (called, fails) = (Arc::clone(&calls), 3);
+    let called = Arc::clone(&calls);
     db.sync_with(move || match called.fetch_add(1, Ordering::SeqCst) {
-        n if n < fails => Err("a test disk that fails".to_owned()),
+        1..=3 => Err("a test disk that fails".to_owned()),
         _ => Ok(()),
     });
+    for table in ["events", "sightings"] {
+        let stop = format!("SYSTEM STOP MERGES {table}");
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
     let relays = relays(&db, 2).await;
     let epoch = walk(1, &synthetic(60), &relays, 1_000);
     let raw = "SELECT count() FROM sightings";
@@ -387,12 +391,14 @@ async fn an_epoch_waits_for_the_disk() {
     tx.send(Item::Copy(a, seen, permit())).await.unwrap();
     drop(tx);
     chain.await.unwrap().unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), fails + 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 5);
     assert!(ack.borrow().is_some());
     assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
-    // each failed attempt of the epoch and the good one
-    let one = format!("{raw} WHERE id = unhex('{}')", hex::encode(event.id.0));
-    assert_eq!(ch_count(&db, &one).await, u64::from(fails));
+    let id = format!("WHERE id = unhex('{}')", hex::encode(event.id.0));
+    let bodies = format!("SELECT count() FROM events {id}");
+    assert_eq!(ch_count(&db, &bodies).await, 3);
+    let one = format!("{raw} {id}");
+    assert_eq!(ch_count(&db, &one).await, 3);
     assert_eq!(
         ch_count(&db, &format!("SELECT count() FROM ({one} GROUP BY ALL)")).await,
         1

@@ -1,8 +1,9 @@
-//! One `syncfs` on the disk of ClickHouse for all the rows of an epoch, in place of a sync of each file of each part
-//! (docs/spec/flow.md#one-sync). A writer waits for it before its PostgreSQL commit (`sync`); live does not, as its
-//! journal holds the epoch until a call has covered it (`ended`, `rows`). That holds only when a folder that this process
-//! sees is on the disk that ClickHouse writes, under the same kernel: `prove` finds out. Else ClickHouse syncs each
-//! insert itself, as the schema file says, no call is made, and `sync` asks whether it still does.
+//! One `syncfs` on the disk of ClickHouse for all the rows written before it, in place of a sync of each file of each part
+//! (docs/spec/flow.md#one-sync). A writer waits for it before a row that speaks for others, and before its PostgreSQL
+//! commit (`sync`); live does not, as its journal holds the epoch until a call has covered it (`ended`, `rows`). That
+//! holds only when a folder that this process sees is on the disk that ClickHouse writes, under the same kernel: `prove`
+//! finds out. Else ClickHouse syncs each insert itself, as the schema file says, no call is made, and `sync` asks whether
+//! it still does.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
