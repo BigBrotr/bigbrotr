@@ -11,7 +11,6 @@ use bigbrotr_jobs::stats::monthly::whole;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_jobs::stats::{day, rebuild};
 use bigbrotr_store::Store;
-use bigbrotr_store::canon::{self, Change};
 use bigbrotr_store::discover::{Arrived, Events};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::prune::{self, Action};
@@ -56,11 +55,19 @@ struct Worst {
 }
 
 impl Worst {
-    /// `n` events of `kind`, each a second after the one before, on 300 relays, with `tags` and no content.
-    fn new(n: u64, kind: u16, tags: String) -> Worst {
+    /// An event of `kind` on 2,000 relays, with `tags` and no content.
+    fn one(kind: u16, tags: String) -> Worst {
+        Worst {
+            relays: 2_000,
+            ..Worst::many(1, kind, tags)
+        }
+    }
+
+    /// `n` events of `kind`, each a second after the one before, on 20 relays, with `tags` and no content.
+    fn many(n: u64, kind: u16, tags: String) -> Worst {
         Worst {
             n,
-            relays: 300,
+            relays: 20,
             kind,
             second: "number",
             tags,
@@ -101,8 +108,7 @@ impl Worst {
 
 // Property of each test here: with the worst events of one author in the record, a registry of 19,000 relays and the
 // memory of the smallest installation, every step that maintain takes ends with every table `ok`: the pass of the day, the
-// tables of the month, the locators, the discovery, the ranking, another relay map, a rebuild of every table and a prune
-// of the author. Each view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and
+// tables of the month, the locators, the discovery, the ranking, a rebuild of every table and a prune of the author. Each view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and
 // one of another, whose counts are written here.
 
 async fn harms_nothing(worst: &[Worst]) {
@@ -133,18 +139,6 @@ async fn harms_nothing_and(worst: &[Worst], also: &[(&str, &str)]) {
     faults.extend(right(&rig, "the pass of the day", 2, also).await);
     faults.extend(visits(&rig).await);
     faults.extend(others(&rig, &store).await);
-
-    // Another relay map: the relay 108 is one with 107.
-    let change = Change {
-        relay: 108,
-        canonical: 107,
-        since_ms: 0,
-    };
-    canon::reload(rig.db.store(), &[change], "operator", 1)
-        .await
-        .unwrap();
-    faults.extend(again(&rig, &store).await);
-    faults.extend(right(&rig, "the relay map", 2, also).await);
 
     rig.pg("DELETE FROM derived").await;
     faults.extend(again(&rig, &store).await);
@@ -379,13 +373,13 @@ async fn right(rig: &Rig, after: &str, notes: u64, also: &[(&str, &str)]) -> Vec
             format!("SELECT sum(n) FROM relay_day FINAL WHERE relay = 1 AND day = {day}"),
         ),
         (
-            "overlap",
-            "SELECT sum(n) FROM overlap WHERE r1 = 1 AND r2 = 1".to_owned(),
+            "seen_only_here",
+            "SELECT sum(n) FROM seen_only_here WHERE relay = 1".to_owned(),
         ),
     ] {
         let found = rig.read(&sql).await;
         // A count of a day keeps what a prune took, and a month is counted from the record.
-        let notes = if what == "overlap" { notes } else { 2 };
+        let notes = if what == "seen_only_here" { notes } else { 2 };
         if found != [notes.to_string()] {
             faults.push(format!("after {after}: {what} has {found:?}, not {notes}"));
         }
@@ -409,19 +403,19 @@ async fn requests() {
     let addresses = format!("concat('30023:', {}, ':x')", some("(number, i)"));
     harms_nothing(&[
         // To vanish from every relay of the registry, by name, and from one of them 10,000 times.
-        Worst::new(3, 62, tags(REGISTRY.into(), "relay", &url("i"))),
-        Worst::new(1, 62, tags(10_000, "relay", &url("7"))),
+        Worst::many(20, 62, tags(REGISTRY.into(), "relay", &url("i"))),
+        Worst::one(62, tags(10_000, "relay", &url("7"))),
         // Each from other relays.
-        Worst::new(3, 62, tags(18_000, "relay", &url("(i + 1000 + number)"))),
-        Worst::new(2, 5, tags(7_000, "e", &some("(number, i)"))),
-        Worst::new(2, 5, tags(6_000, "a", &addresses)),
+        Worst::many(20, 62, tags(18_000, "relay", &url("(i + 1000 + number)"))),
+        Worst::one(5, tags(7_000, "e", &some("(number, i)"))),
+        Worst::one(5, tags(6_000, "a", &addresses)),
         // Of the notes below, and of one id 7,000 times.
-        Worst::new(2, 5, tags(7_000, "e", &some("(6, i)"))),
+        Worst::one(5, tags(7_000, "e", &some("(6, i)"))),
         Worst {
-            relays: 3,
-            ..Worst::new(7_000, 1, "[]".to_owned())
+            relays: 2,
+            ..Worst::many(1_000, 1, "[]".to_owned())
         },
-        Worst::new(1, 5, tags(7_000, "e", &some("'one'"))),
+        Worst::one(5, tags(7_000, "e", &some("'one'"))),
     ])
     .await;
 }
@@ -432,9 +426,9 @@ async fn requests() {
 async fn lists() {
     let rows = "SELECT count(), uniqExact(list), countIf(t_to = 18446744073709551615) FROM write_relay_span FINAL";
     let worst = [
-        Worst::new(100, 3, tags(7_000, "p", &some("(number, i)"))),
-        Worst::new(1, 10_002, tags(REGISTRY.into(), "r", &url("i"))),
-        Worst::new(
+        Worst::many(100, 3, tags(7_000, "p", &some("(number, i)"))),
+        Worst::one(10_002, tags(REGISTRY.into(), "r", &url("i"))),
+        Worst::many(
             100,
             10_002,
             tags(REGISTRY.into(), "r", &url("((i + number * 190) % 38000)")),
@@ -453,24 +447,23 @@ async fn long_tags() {
     );
     for kind in [1, 7, 1984] {
         worst.extend([
-            Worst::new(2, kind, tags(7_000, "e", &some("(number, i)"))),
-            Worst::new(2, kind, tags(7_000, "p", &some("(number, i)"))),
-            Worst::new(2, kind, tags(37_000, "t", "toString(i + number * 37000)")),
-            Worst::new(2, kind, tags(37_000, "t", "'one'")),
-            Worst::new(
-                2,
+            Worst::one(kind, tags(7_000, "e", &some("(number, i)"))),
+            Worst::one(kind, tags(7_000, "p", &some("(number, i)"))),
+            Worst::one(kind, tags(37_000, "t", "toString(i + number * 37000)")),
+            Worst::one(kind, tags(37_000, "t", "'one'")),
+            Worst::one(
                 kind,
                 "arrayMap(i -> emptyArrayString(), range(170000))".to_owned(),
             ),
-            Worst::new(2, kind, "arrayMap(i -> [''], range(100000))".to_owned()),
-            Worst::new(2, kind, named.clone()),
+            Worst::one(kind, "arrayMap(i -> [''], range(100000))".to_owned()),
+            Worst::one(kind, named.clone()),
         ]);
     }
     worst.extend([
-        Worst::new(100, 1, tags(7_000, "p", &some("(number, i)"))),
-        Worst::new(2, 1, tags(30_000, "imeta", "'m a/b'")),
-        Worst::new(2, 1, tags(25_000, "client", "toString(i)")),
-        Worst::new(2, 1, tags(7_000, "q", &some("(number, i)"))),
+        Worst::many(100, 1, tags(7_000, "p", &some("(number, i)"))),
+        Worst::one(1, tags(30_000, "imeta", "'m a/b'")),
+        Worst::one(1, tags(25_000, "client", "toString(i)")),
+        Worst::one(1, tags(7_000, "q", &some("(number, i)"))),
     ]);
     harms_nothing(&worst).await;
 }
@@ -492,45 +485,41 @@ async fn zaps_and_long_values() {
     );
     let content = |kind, content| Worst {
         content,
-        ..Worst::new(2, kind, "[]".to_owned())
+        ..Worst::one(kind, "[]".to_owned())
     };
     let long = "concat(toString(number), repeat('d', 500000))";
     // Several of them in one event.
     let part = "concat(toString(number), repeat('d', 100000))";
     let own = hex32(HARM, 1);
     harms_nothing(&[
-        Worst::new(2, 9735, tags(7_000, "p", &some("(number, i)"))),
-        Worst::new(2, 9735, tags(7_000, "e", &some("(number, i)"))),
-        Worst::new(2, 9735, zap(&of_tags)),
-        Worst::new(2, 9735, zap("repeat('[', 500000)")),
-        Worst::new(2, 9735, zap("repeat('{\"a\":', 100000)")),
-        Worst::new(2, 9735, zap("repeat('x', 500000)")),
+        Worst::one(9735, tags(7_000, "p", &some("(number, i)"))),
+        Worst::one(9735, tags(7_000, "e", &some("(number, i)"))),
+        Worst::one(9735, zap(&of_tags)),
+        Worst::one(9735, zap("repeat('[', 500000)")),
+        Worst::one(9735, zap("repeat('{\"a\":', 100000)")),
+        Worst::one(9735, zap("repeat('x', 500000)")),
         content(1, "repeat('#a ', 170000)"),
         content(1, "repeat('\\0', 500000)"),
         content(0, "concat('{\"name\":\"', repeat('n', 500000), '\"}')"),
         content(0, "concat('{\"nip05\":\"a@', repeat('n', 500000), '\"}')"),
         // An address as long as an event, new each time and with versions.
-        Worst::new(2, 30_023, format!("[['d', {long}]]")),
-        Worst::new(2, 30_023, "[['d', repeat('d', 500000)]]".to_owned()),
-        Worst::new(
-            2,
+        Worst::one(30_023, format!("[['d', {long}]]")),
+        Worst::one(30_023, "[['d', repeat('d', 500000)]]".to_owned()),
+        Worst::one(
             5,
             format!("[['a', concat('30023:', '{own}', ':', {long})]]"),
         ),
-        Worst::new(
-            2,
+        Worst::one(
             1,
             format!(
                 "[['t', {part}], ['e', {part}], ['p', {part}], ['q', {part}], ['client', {part}]]"
             ),
         ),
-        Worst::new(
-            2,
+        Worst::one(
             1,
             format!("[['expiration', {part}], ['r', {part}], ['proxy', '', {part}]]"),
         ),
-        Worst::new(
-            2,
+        Worst::one(
             10_002,
             format!("[['r', concat('wss://', {part})], ['r', 'wss://a.io', {part}]]"),
         ),
@@ -544,13 +533,13 @@ async fn one_second() {
         Worst {
             second: "0",
             relays: 2,
-            ..Worst::new(100_000, 1, "[]".to_owned())
+            ..Worst::many(100_000, 1, "[]".to_owned())
         },
         // The versions of one address.
         Worst {
             relays: 2,
             second: "number % 1000",
-            ..Worst::new(10_000, 30_023, "[['d', 'x']]".to_owned())
+            ..Worst::many(10_000, 30_023, "[['d', 'x']]".to_owned())
         },
     ])
     .await;

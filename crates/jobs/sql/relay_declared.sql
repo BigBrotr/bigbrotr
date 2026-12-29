@@ -20,7 +20,7 @@ WITH
     WHERE url = '' AND ins <= {d2:UInt16} AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
       AND ({d0:UInt16} = 0 OR toFixedString(substring(pubkey, 1, 8), 8) IN (SELECT pk8 FROM authors))
     GROUP BY pubkey),
-  -- their relays: an author can have more lists than the memory holds, so no other one is held
+  -- their relays. An author can have more lists than the memory holds, so the others only pass by
   lists AS (
     SELECT toFixedString(substring(w.pubkey, 1, 8), 8) AS pk8,
            dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
@@ -29,7 +29,7 @@ WITH
     INNER JOIN both AS b ON b.pubkey = w.pubkey
     INNER JOIN relays AS r ON r.url = w.url
     WHERE w.url != '' AND w.pubkey BETWEEN unhex({p:String}) AND unhex({q:String})
-      AND (w.pubkey, w.list) IN (SELECT pubkey, arrayJoin([list_then, list_now]) FROM both)
+      AND (w.list = b.list_then OR w.list = b.list_now)
     GROUP BY pk8, relay),
   pairs AS (
     SELECT pk8, relay, toInt64(sumIf(n, ins <= {d0:UInt16})) AS n_then, toInt64(sum(n)) AS n_now

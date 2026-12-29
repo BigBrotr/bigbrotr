@@ -16,11 +16,11 @@ WITH
       if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
          [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', d), pubkey)], [])) AS ref),
   -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
-  -- to vanish names an author in the way of its scope, and `last` is the id of that request. A scope can be as long as an
-  -- event, so its hash is there for it; '' is every relay
+  -- to vanish names an author in the way of its scope, and `last` is the id of that request. A scope and a target can be
+  -- as long as an event, and many relays give a request, so from here on a hash stands for each; the way '' is every relay
   hit AS (
-    SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, t.target AS target, t.author AS author,
-           d.way AS way, d.until_ca AS until_ca, d.last AS last
+    SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, sipHash128(t.target) AS target,
+           t.author AS author, d.way AS way, d.until_ca AS until_ca, d.last AS last
     FROM refs AS t
     INNER JOIN (SELECT toString(s.tk) AS tk, s.target AS target, s.author AS author,
                        if(s.scope = '', '', hex(sipHash128(s.scope))) AS way, max(s.del_ca) AS until_ca, max(s.last).2 AS last
@@ -31,18 +31,19 @@ WITH
                 SETTINGS optimize_move_to_prewhere = 0) AS d
       ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
     WHERE t.tk = 'e' OR d.until_ca >= t.created_at),
-  -- those requests, a row for each target that one names
+  -- those requests, a row for each target of the slice that one names
   requests AS (
     SELECT DISTINCT author, way, until_ca AS created_at, last AS id, tk, target FROM hit WHERE tk = 'v'
     UNION ALL
-    SELECT pubkey, '', created_at, id, ref.1, ref.2
+    SELECT pubkey, '', created_at, id, ref.1, sipHash128(ref.2)
     FROM (SELECT pubkey, created_at, id, argMax(e.tags, e.ver) AS tags
           FROM events AS e
           WHERE e.kind = 5 AND (pubkey, created_at) IN (SELECT author, until_ca FROM hit WHERE tk != 'v')
             AND ins <= {d:UInt16}
           GROUP BY pubkey, created_at, id)
     ARRAY JOIN arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
-                        arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags)) AS ref),
+                        arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags)) AS ref
+    WHERE (ref.1, sipHash128(ref.2)) IN (SELECT tk, sipHash128(target) FROM refs)),
   -- the first time that each relay gave each of them
   given AS (
     SELECT q.author AS author, q.way AS way, q.created_at AS created_at, q.tk AS tk, q.target AS target, s.r AS r, s.at AS at
