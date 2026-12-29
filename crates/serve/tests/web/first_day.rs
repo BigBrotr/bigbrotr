@@ -231,6 +231,11 @@ async fn kinds_so_far(addr: SocketAddr) {
     let text = words(&page);
     assert!(text.contains("The largest kinds so far"), "{text}");
     assert!(text.contains("not yet"), "{text}");
+    // the numbers are of a time, and of a view that a reader can ask
+    assert!(
+        text.contains("data as of") && text.contains("bb.event"),
+        "{text}"
+    );
     let seen = crate::questions::rows(&page, "list");
     let row = |row: &Vec<String>| {
         let kind: Vec<&str> = row[0].split_whitespace().take(2).collect();
@@ -256,6 +261,39 @@ async fn kinds_so_far(addr: SocketAddr) {
     // no event of it is stored
     let machine = words(&tags(get(addr, "/kinds?family=machine").await.text()));
     assert!(!machine.contains("The largest kinds so far"), "{machine}");
+}
+
+// Property (docs/spec/web.md#kinds): before the first counted month `/kinds` has its 35 largest kinds also where the record has
+// more kinds than one question can name (1,000), as a whole network has them, and a family has its own ones. Source of
+// truth: the rows written here, with two events of kind 1 and one of each other kind.
+#[tokio::test]
+async fn kinds_so_far_of_a_whole_network() {
+    let db = first_hour().await;
+    let many = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT toUInt16(40000 + number), unhex('{AUTHOR}'), {at}, unhex(leftPad(hex(number + 1000), 64, '0')), \
+                unhex(repeat('00', 64)), [], '', 0, 'full', {D} FROM numbers(1100)",
+        at = ago(1),
+    );
+    ch(&db, &many).await;
+    let addr = serve(&db).await;
+    let home = get(addr, "/").await;
+    assert_eq!(home.status, 200, "{}", home.text());
+    let page = get(addr, "/kinds").await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let rows = crate::questions::rows(&tags(page.text()), "list");
+    assert_eq!(rows.len(), 35, "{rows:?}");
+    assert!(
+        rows[0][0].starts_with("kind 1 ") && rows[0][4] == "2",
+        "{rows:?}"
+    );
+    let notes = get(addr, "/kinds?family=note").await;
+    assert_eq!(notes.status, 200, "{}", notes.text());
+    let notes = crate::questions::rows(&tags(notes.text()), "list");
+    assert!(
+        !notes.is_empty() && notes.iter().all(|row| row[2] == "note"),
+        "{notes:?}"
+    );
 }
 
 // Property (`web::home_in_the_first_hour`): with no closed day the home has the new events by hour, those of the document of

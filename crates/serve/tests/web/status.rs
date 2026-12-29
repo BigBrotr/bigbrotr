@@ -228,6 +228,22 @@ async fn status_from_the_first_minute() {
         assert!(block(&page, "free-disk").contains("903.4 GB"));
     }
 
+    // a collect that was stopped gives no sample any more, and its last minute says nothing of now
+    let mut row = tick();
+    let mut part = collect(bigbrotr_core::unix_ms(row.at));
+    part["stopped"] = json!(true);
+    part["lag"]["live_p95_s"] = json!(0.0);
+    row.stages["collect"] = part;
+    governor::upsert(db.postgres(), &row).await.unwrap();
+    let page = tags(asked(addr, "/status", OPS).await.text());
+    let text = words(&page);
+    assert!(!text.contains("no event in the last minute"), "{text}");
+    for id in ["live-delay", "collect-memory"] {
+        let text = block(&page, id);
+        assert!(text.contains("not recorded"), "{id}: {text}");
+        assert!(!text.contains("not measured yet"), "{id}: {text}");
+    }
+
     // the first sample, in a minute with no live event
     hour.memory = Some(620_000_000);
     c.fill_hour(&hour).await.unwrap();

@@ -6,13 +6,13 @@ use std::time::SystemTime;
 
 use askama::Template;
 use axum::extract::RawQuery;
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindItem, MissingWord, MonthCoverage, Period,
-    StatsEventsDoc,
+    AuthorVolumeDoc, By, Compare, EventsPerPeriod, KindCount, KindItem, MissingWord, MonthCoverage,
+    Period, StatsEventsDoc,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When,
@@ -155,6 +155,10 @@ async fn so_far(
         Err(ReadError::QueryTooBroad { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
+    let is_asked = |kind: u16| families.is_empty() || families.contains(&Kind(kind).family());
+    let found = found.into_iter().filter(|of| is_asked(of.kind));
+    // a question names 1,000 kinds at most, and a stranger can make more
+    let found: Vec<KindCount> = found.take(usize::from(ROWS)).collect();
     // a question with no kind asks for every one
     if found.is_empty() {
         return Ok(None);
@@ -166,12 +170,11 @@ async fn so_far(
     let registry = q.kinds(&asks, unix_ms(SystemTime::now()))?.items;
     let rows = found.iter().filter_map(|found| {
         let of = registry.iter().find(|of| of.kind_min == found.kind)?;
-        let is_asked = families.is_empty() || families.contains(&of.family);
         let mut row = facts(own, of);
         row.push(Cell::from(fmt::rounded(found.count)));
-        is_asked.then_some(row)
+        Some(row)
     });
-    let rows: Vec<Vec<Cell>> = rows.take(usize::from(ROWS)).collect();
+    let rows: Vec<Vec<Cell>> = rows.collect();
     Ok((!rows.is_empty()).then_some(Table {
         what: "The largest kinds so far",
         heads: &HEADS,
@@ -345,6 +348,11 @@ fn shown(
         Err((notice, so_far)) => {
             page.notices.push(notice);
             page.head = "The largest kinds so far".to_owned();
+            if so_far.is_some() {
+                let now_ms = unix_ms(SystemTime::now());
+                page.page.as_of_ms = Some(now_ms);
+                page.page.sources = vec![Source::new(&["bb.event"], now_ms)];
+            }
             page.table = so_far.map(Html::from);
             return Html::of(&page);
         }

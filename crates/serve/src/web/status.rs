@@ -105,11 +105,10 @@ pub fn page(
             prunes: false,
         }
     };
-    let movement = shown.hours.map(|hours| {
-        movement(hours, r.collect.is_some(), |last| {
-            shown.to(last, shown.refresh)
-        })
-    });
+    let collects = r.collect.as_ref().is_some_and(|c| c.state.runs());
+    let movement = shown
+        .hours
+        .map(|hours| movement(hours, collects, |last| shown.to(last, shown.refresh)));
     let last = shown
         .hours
         .map_or("day".to_owned(), |hours| word(&hours.last));
