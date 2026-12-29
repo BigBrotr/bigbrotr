@@ -182,7 +182,7 @@ async fn search_over_budget() {
     let operator = Box::pin(query(&db, &reader)).await;
     let about = Box::pin(installation(&db.postgres_url())).await;
     let small = Budget {
-        max_rows_to_read: 12_000,
+        max_rows_to_read: 4_000,
         ..ANSWER
     };
     let limits = http::Limits {
