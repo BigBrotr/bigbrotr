@@ -186,6 +186,34 @@ async fn stats_tables_sync() {
     assert_eq!(default, "0");
 }
 
+// Property: ClickHouse syncs each part that a merge or a mutation makes, whatever its size, in every table, the ledger
+// and the copies that a job makes too. Source of truth: docs/spec/flow.md#one-sync, and the settings as `system.tables`
+// shows them.
+#[tokio::test]
+async fn each_merge_is_synced() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    for copy in [
+        "CREATE TABLE events_next AS events",
+        "CREATE TABLE tags_next AS tags SETTINGS min_free_disk_bytes_to_perform_insert = 0",
+    ] {
+        ch.query(copy).execute().await.unwrap();
+    }
+    let tables: Vec<(String, bool)> = ch
+        .query(
+            "SELECT name, match(engine_full, 'min_rows_to_fsync_after_merge = 1(,|$)') FROM system.tables \
+             WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let without: Vec<&String> = tables.iter().filter(|t| !t.1).map(|t| &t.0).collect();
+    assert_eq!(without, [""; 0]);
+    for table in ["schema_migrations", "events_next", "tags_next", "day_pairs"] {
+        assert!(tables.iter().any(|t| t.0 == table), "{table}");
+    }
+}
+
 // Property: an epoch sent again adds no second retention row, and another epoch adds its own; a statistics table
 // drops no repeated insert, so the mark of its step is what keeps a sum right. Source of truth:
 // docs/spec/data.md#transitions ("two inserts with one token gave one row"), docs/spec/statistics.md#sum-once, and the

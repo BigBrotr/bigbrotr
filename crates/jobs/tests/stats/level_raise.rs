@@ -1,6 +1,7 @@
 //! The marks of a level raise and the rebuild that each brings (docs/spec/statistics.md#level-raise).
 
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::stats::rebuild;
@@ -9,7 +10,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit;
 
 use crate::overlap::monthly_rows;
-use crate::rig::{D, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{A, D, Ev, ONE, Rig, T, after, hex32};
 
 /// The rows of `level_raise` of the table `of`: table, kind, state, late, the raise in Unix seconds, and whether it was
 /// rebuilt.
@@ -588,6 +589,10 @@ async fn richer_unsure_copy_is_not_new() {
     let rig = Rig::new().await;
     let mut ev = synthetic(20);
     ev.retain(|e| e.kind.0 == 1);
+    // The writer copies the relay of an epoch from the registry.
+    let relay = canonical(A).unwrap();
+    let relay = rig.db.store().relay_id(&relay, "operator").await.unwrap();
+    assert_eq!(relay, RelayId(1));
     let mut writer = rig.db.writer().await;
     let days = [
         (D, vec![(&ev[0], Level::Lean, Seen::New)]),

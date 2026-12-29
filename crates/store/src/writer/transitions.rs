@@ -4,7 +4,7 @@
 
 use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::{Access, EventId, RelayId, SessionId};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// One `transitions` row of a session: `relay` no longer has the event, or has it again. Collect sends none for a kind
 /// of the restricted set (docs/spec/collect.md#restricted).
@@ -36,7 +36,7 @@ pub struct Retention {
     pub skipped: Vec<(u16, u16)>,
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+#[derive(Clone, Debug, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct TransitionRecord {
     pub(super) created_at: u64,
     id: [u8; 32],
@@ -65,7 +65,7 @@ impl From<Transition> for TransitionRecord {
     }
 }
 
-#[derive(Clone, Debug, clickhouse::Row, Serialize)]
+#[derive(Clone, Debug, clickhouse::Row, Serialize, Deserialize)]
 pub(super) struct RetentionRecord {
     pub(super) relay: u32,
     at: i64,

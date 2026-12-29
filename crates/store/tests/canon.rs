@@ -1088,9 +1088,10 @@ async fn chain_after_decision() {
 }
 
 // Property: a cycle of 2 and a chain of 9 steps, written as import decisions, map each of their broken addresses to
-// itself in the dictionary, and `check_chains` names exactly those addresses with their URLs; the addresses 8 steps or
-// less from the end of the chain resolve. After the user's `unalias` of one address of the cycle, `check_chains` names
-// only the start of the chain. Source of truth: the rule of docs/spec/data.md#canonical ("at most 8 steps; a longer
+// itself in the dictionary, and `Chains` names exactly those addresses with their URLs; the addresses 8 steps or less from
+// the end of the chain resolve. While no alias changes it reads none again: a URL that this test changes under it stays
+// as it was read. After the user's `unalias` of one address of the cycle it names only the start of the chain, with the
+// URL of now; after another target of one alias, which leaves their number, none. Source of truth: the rule of docs/spec/data.md#canonical ("at most 8 steps; a longer
 // chain or a cycle maps the address to itself"), the URLs written here.
 #[tokio::test]
 async fn cycle_maps_to_self() {
@@ -1122,23 +1123,30 @@ async fn cycle_maps_to_self() {
         want[2 + i].1 = c[9].0;
     }
     assert_eq!(through_dictionary(&db, &ids).await, want);
-    assert_eq!(
-        canon::check_chains(store).await.unwrap(),
-        [
-            (x.0, refs[0].to_owned()),
-            (y.0, refs[1].to_owned()),
-            (c[0].0, refs[2].to_owned())
-        ]
-    );
+    let mut chains = canon::Chains::default();
+    let want = [
+        (x.0, refs[0].to_owned()),
+        (y.0, refs[1].to_owned()),
+        (c[0].0, refs[2].to_owned()),
+    ];
+    assert_eq!(chains.broken(store).await.unwrap(), want);
+    let moved = "wss://h.example.com/moved".to_owned();
+    db.postgres()
+        .execute(
+            "UPDATE relay SET url = $1 WHERE id = $2",
+            &[&moved, &pg_id(c[0])],
+        )
+        .await
+        .unwrap();
+    assert_eq!(chains.broken(store).await.unwrap(), want);
     let clock = Manual::new(T0 + DAY_MS);
     assert!(matches!(
         canon::unalias(&co, &url(refs[0]), &clock).await.unwrap(),
         Decision::Written { .. }
     ));
-    assert_eq!(
-        canon::check_chains(store).await.unwrap(),
-        [(c[0].0, refs[2].to_owned())]
-    );
+    assert_eq!(chains.broken(store).await.unwrap(), [(c[0].0, moved)]);
+    alias(&db, c[1], c[9], T0 - DAY_MS).await;
+    assert_eq!(chains.broken(store).await.unwrap(), []);
 }
 
 // Property: a decision of the user that the loaded version does not hold reloads at the next `daily` also when that

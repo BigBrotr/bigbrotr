@@ -30,7 +30,7 @@ use crate::pg::rows::relay_status;
 use crate::pg::{Again, Ended, relay_key};
 use crate::reading::Reading;
 use crate::registry::{self, Validation};
-use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow};
+use crate::writer::{COLLECT_METHOD, ChainIds, Families, Form, RoundRow, doubt};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
 
 /// The URLs of one seed transaction: each holds its URL lock until the commit, and PostgreSQL holds 3,200 locks of all
@@ -50,6 +50,12 @@ pub struct CensusLock {
 }
 
 impl CensusLock {
+    /// The documents, certificates and addresses that an earlier census left in doubt, onto the disk with the call of
+    /// `store` (docs/spec/flow.md#doubt): before the census reads which of them it has.
+    pub async fn on_disk(&self, store: &Store) -> Result<(), Error> {
+        doubt::whole(store.clickhouse(), store.disk(), &doubt::OF_CENSUS).await
+    }
+
     /// The session of the lock, for a write of `alias`.
     pub(crate) async fn session(&self) -> tokio::sync::MutexGuard<'_, Client> {
         self.pg.lock().await

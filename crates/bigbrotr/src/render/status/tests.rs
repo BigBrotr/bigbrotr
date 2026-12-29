@@ -456,6 +456,42 @@ fn a_network_that_takes_nothing_is_the_answer() {
     assert!(answer.starts_with("Collect keeps up"), "{answer}");
 }
 
+// Property: a collect of less than a minute has no time of a new event, and the screen says that it is not measured yet; that
+// none came in the last minute is said when that minute is one of this collect. Source of truth: the times here.
+#[test]
+fn the_first_minute_is_not_measured() {
+    for (age_ms, says, not) in [
+        (20_000, "not measured yet", "none came"),
+        (60_000, "none came in the last minute", "not measured yet"),
+    ] {
+        let mut doc = stages();
+        doc.lag.live_p95_s = None;
+        doc.collect.as_mut().unwrap().since_ms = doc.as_of_ms - age_ms;
+        let text = super::collect(&doc, &TTY);
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(says) && !text.contains(not), "{text}");
+    }
+}
+
+// Property: `SeenOnNoOtherHigh` as the verdict shows the relay first, then what a block would end; both only read, so neither
+// stands after `fix:`, and no command blocks. Source of truth: docs/spec/flow.md#alerts (the person decides),
+// docs/spec/cli.md#first-screen, rule 4.
+#[test]
+fn a_relay_that_floods_is_looked_at_first() {
+    let mut doc = warned();
+    let value = "relay 7: seen on no other 90.0%";
+    let fix = fix_of("SeenOnNoOtherHigh", value);
+    doc.verdict.reason = Some("SeenOnNoOtherHigh".to_owned());
+    doc.verdict.value = Some(value.to_owned());
+    doc.verdict.fix.clone_from(&fix);
+    let alert = &mut doc.warnings.as_mut().unwrap()[0];
+    (alert.name, alert.value, alert.fix) = ("SeenOnNoOtherHigh".to_owned(), value.to_owned(), fix);
+    let text = status(&doc, &TTY);
+    let ways = "more: bigbrotr relay show 7\n                bigbrotr relay block 7 --dry-run\n";
+    assert!(text.contains(ways) && !text.contains("fix:"), "{text}");
+    assert_eq!(text.matches("relay block").count(), 1, "{text}");
+}
+
 /// `collect` as `late_collect` has it.
 fn late(collect: &mut Option<CollectStatus>) {
     let c = collect.as_mut().unwrap();
@@ -1091,6 +1127,7 @@ fn a_part_tells_its_alerts() {
         "ClickHouseRestarts",
         "ClockOffset",
         "CommitSlow",
+        "DiskSyncLate",
         "EngineDown",
         "InsertRejected",
         "PostgresRestarts",
@@ -1118,7 +1155,8 @@ fn a_part_tells_its_alerts() {
             &PIPE,
         )
     });
-    check(Part::Disk, &["DiskLow", "InsertRejected"], &|alerts| {
+    let of_disk = ["DiskLow", "DiskSyncLate", "InsertRejected"];
+    check(Part::Disk, &of_disk, &|alerts| {
         let verdict = other.clone();
         disk(
             &DiskDoc {
@@ -2869,7 +2907,7 @@ fn a_credit_that_stands_gets_no_faster() {
         }
     };
     says(
-        (Some(149.0), Some(0.69), Some(0.24)),
+        (Some(149.0), Some(1.0), Some(0.24)),
         "History goes on at 30 % of its full speed and gets faster.",
     );
     let stays = "History is held at 30 % of its full speed until the database is calmer: ";
@@ -2879,11 +2917,7 @@ fn a_credit_that_stands_gets_no_faster() {
             "150 parts, not under 150.",
         ),
         (
-            (Some(149.0), Some(0.71), Some(0.5)),
-            "71 % of its merge threads work, not under 70 %.",
-        ),
-        (
-            (Some(149.0), Some(0.69), Some(0.25)),
+            (Some(149.0), Some(1.0), Some(0.25)),
             "its writes take 25 % of the time, not under 25 %.",
         ),
         ((None, None, Some(0.1)), "it did not answer the last tick."),

@@ -21,5 +21,6 @@ $ bigbrotr doctor
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
+              one sync for all inserts
 ✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC
   more        bigbrotr doctor -v

@@ -7,4 +7,6 @@ census:                           # v0.3
   command: census
   mem_limit: ${BIGBROTR_MEM_CENSUS:?run bigbrotr config env}
   secrets: [ch_census, pg_bigbrotr]
+  volumes: [*disk]
+  environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
   healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "census"]}

@@ -40,6 +40,18 @@ fn reader_secrets(db: &TempDb) -> PathBuf {
     secret_folder(&format!("{}\n", db.clickhouse_password()), 0o600)
 }
 
+/// The user `canon_loader` of docs/spec/security.md#secrets, which the dictionary `canon` logs in as: an installation has it
+/// from the generated `deploy/clickhouse/users.d`, and the shared test engine has no such file. The plan of a statement on
+/// `bb_sighting` loads the dictionary, also where the relay map is empty, as in these tests.
+async fn canon_loader(db: &TempDb) {
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+}
+
 /// `bigbrotr sql <args>` as the binary parses it, run with the secret files of `secrets`.
 async fn sql(db: &TempDb, secrets: &Path, args: &[&str]) -> Result<SqlAnswer, Error> {
     let mut cmd = Cli::try_parse_from(
@@ -1813,6 +1825,7 @@ async fn dry_run_reads_no_row() {
 #[tokio::test]
 async fn dry_run_marks_a_scan() {
     let db = TempDb::new().await;
+    canon_loader(&db).await;
     let secrets = reader_secrets(&db);
     assert_eq!(
         dry_run(&db, &secrets, "SELECT count() FROM bb_event")

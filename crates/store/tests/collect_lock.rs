@@ -600,7 +600,7 @@ async fn chain_ends_on_a_new_fence() {
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     drop(tx);
-    let ended = within("the chain ends", testkit::one_lane(rx, w, acks)).await;
+    let ended = within("the chain ends", Box::pin(testkit::one_lane(rx, w, acks))).await;
     assert!(fenced(ended));
     assert!(ack.borrow().is_none());
     assert_eq!(epochs(&db).await, 0);

@@ -83,11 +83,32 @@ fn open(relay: u32, at_ms: i64, status: CheckStatus, ip: Option<Ipv4Addr>, cdn: 
     c
 }
 
+/// The rows of `relay` and its host in the registry, from which the writer of collect makes their copies.
+async fn register(db: &TempDb, relay: u32) {
+    let (host, relay) = copies(relay);
+    let (id, host_id) = (relay.id.0, host.id);
+    let network = if host.id == ONION_HOST {
+        "tor"
+    } else {
+        "clearnet"
+    };
+    let sql = format!(
+        "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({host_id}, '{}', '{network}') \
+           ON CONFLICT DO NOTHING; \
+         INSERT INTO relay (id, url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+           OVERRIDING SYSTEM VALUE VALUES ({id}, '{}', 1, {host_id}, '{network}', 'active', now(), now(), 'seed') \
+           ON CONFLICT DO NOTHING",
+        host.name, relay.url
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+}
+
 /// Writes `checks` through the census writer as one epoch of round `round`, with the copies they cite.
 async fn census(db: &TempDb, round: u32, checks: Vec<CheckRow>) {
     let mut e = CensusEpoch::new();
     let r = Round::open(round, 1);
     for c in checks {
+        register(db, c.relay).await;
         let (host, relay) = copies(c.relay);
         e.push_host_copy(host).unwrap();
         e.push_relay_copy(relay).unwrap();
