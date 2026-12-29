@@ -122,6 +122,7 @@ async fn estimate(
         last: None,
         over: None,
         first: None,
+        failed: None,
     })?;
     let need = run.need_bytes(1);
     if need > bound {

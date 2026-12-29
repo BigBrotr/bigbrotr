@@ -782,7 +782,7 @@ fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
 }
 
 /// The last run of a table failed: the numbers are those of the runs before it.
-fn failure(of: &FailedTable, complete_to: &str) -> Html {
+pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
     let numbers = match of.months.is_empty() {
         true => format!("The numbers here are complete to {}.", said(complete_to)),
         false => "The numbers of the other months are right.".to_owned(),

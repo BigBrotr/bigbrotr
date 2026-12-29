@@ -10,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{FailedTable, NextJob, VerdictState};
+use bigbrotr_core::doc::{FailedTable, NextJob, RankStatus, RankSurface, VerdictState};
 use bigbrotr_core::num::whole;
 use bigbrotr_core::url::canonical;
+use bigbrotr_jobs::graph;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_jobs::stats::failed::{self, Standing};
 use bigbrotr_query::search::TEXT_INDEX;
@@ -819,10 +820,14 @@ impl Maintain<'_> {
         fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
+        let mut rank = self.jobs.ranking();
         match failed::standing(&self.coordination, now).await {
             Ok(failed) => {
-                let failed: Vec<FailedTable> =
+                let mut failed: Vec<FailedTable> =
                     failed.into_iter().map(|f| tried_at(f, &next)).collect();
+                // with no seeds no run is wanted, whatever the last one was
+                failed.retain(|f| f.table != graph::RANK || self.jobs.ranks());
+                rank = rank.map(|rank| ranked(rank, &failed));
                 fields.insert(FAILED.into(), serde_json::json!(failed));
             }
             Err(e) => {
@@ -830,7 +835,7 @@ impl Maintain<'_> {
             }
         }
         fields.insert(REFETCH.into(), serde_json::json!(self.jobs.refetches()));
-        fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
+        fields.insert(RANK.into(), serde_json::json!(rank));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         let index = self.jobs.text_index().flatten();
@@ -859,6 +864,18 @@ fn tried_at(failed: Standing, next: &[NextJob]) -> FailedTable {
     FailedTable {
         next_ms: next.map(|next| next.at_ms),
         ..failed.table
+    }
+}
+
+/// `rank` as the surfaces have it: with no run that has its keys, a run that failed is why.
+fn ranked(rank: RankStatus, failed: &[FailedTable]) -> RankStatus {
+    let is_failed = failed.iter().any(|f| f.table == graph::RANK);
+    if !is_failed || rank.state == RankSurface::Ready {
+        return rank;
+    }
+    RankStatus {
+        state: RankSurface::Failed,
+        ..rank
     }
 }
 

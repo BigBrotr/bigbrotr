@@ -275,6 +275,10 @@ fn v010_words() {
         ),
         ("no_converged_run", "no converged run yet"),
         (
+            "failed",
+            "no ranking: the count of it failed, and it is tried again",
+        ),
+        (
             "over_memory_bound",
             "the follow graph is over the memory bound",
         ),
@@ -497,6 +501,7 @@ pub(crate) fn references() -> Vec<Reference> {
         last: None,
         over: None,
         first: Some(Box::new(count.clone())),
+        failed: None,
     };
     let no_rank = no_rank.problem().detail;
     let index: StatsIndexDoc = golden("stats");
@@ -608,6 +613,9 @@ pub(crate) fn references() -> Vec<Reference> {
             "tries": 3, "tried_ms": 1_796_792_820_000_i64, "next_ms": 1_796_796_420_000_i64
         })
     };
+    let rank_failed: RankDoc = changed("rank", |doc| {
+        doc["failed"] = failure("rank", Value::Null);
+    });
     let failed: ReplicationDoc = changed("stats.replication", |doc| {
         doc["failed"] = failure("replication_month", "overlap".into());
     });
@@ -726,6 +734,7 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     vec![
         Reference::new("rank/rank", "bigbrotr rank", &golden("rank"), of_rank),
+        Reference::new("rank/failed", "bigbrotr rank", &rank_failed, of_rank),
         Reference::new(
             "rank/from",
             format!("bigbrotr rank --from {from}"),

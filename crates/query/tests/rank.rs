@@ -178,7 +178,7 @@ async fn list_document() {
     let seed = nip19::encode(&nip19::Input::Author(PubKey(key(1))));
     let expected = json!({
         "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "seed_names": [null],
-        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "algorithm": 1, "nodes": 12,
+        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "failed": null, "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
         "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });
@@ -771,4 +771,72 @@ async fn estimate_document() {
     assert!(matches!(e, ReadError::NotInTheGraph { run: 7 }), "{e:?}");
     let e = query(&db).await.walked(ANSWER).await.unwrap_err();
     assert_eq!((e.problem().status, e.exit_code()), (404, 4));
+}
+
+/// The row of maintain with a run of the ranking that failed three times, or waits for the table `waits_for`.
+async fn maintain_says_failed(db: &TempDb, waits_for: Value) -> Value {
+    maintain_says(
+        db,
+        &json!({"state": "failed", "in_force": null, "last": null, "over": null}),
+    )
+    .await;
+    let failed = json!([{ "table": "rank", "waits_for": waits_for, "why": "memory", "reason": "there was not enough memory for it",
+        "months": [], "since_ms": 1_796_785_200_000_i64, "tries": 3, "tried_ms": 1_796_792_820_000_i64,
+        "next_ms": 4_076_008_200_000_i64 }]);
+    let sql = format!(
+        "UPDATE role_status SET fields = fields || jsonb_build_object('failed', '{failed}'::jsonb)"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    failed[0].clone()
+}
+
+// Property: with no run that has its keys a run that failed is why there is no ranking, before a last run that did not
+// converge, with its reason, its tries and the next one, for the problem and for the page of a key; a table that the
+// ranking waits for is named. With a run in force its keys stay, and the document has the failure beside them. Source of
+// truth: docs/spec/statistics.md#failed, docs/spec/api.md#res-rank, the failure written here.
+#[tokio::test]
+async fn a_run_that_failed() {
+    let db = database().await;
+    let q = query(&db).await.ranking(true);
+    let all = RankAsk::default();
+    let not_converged = "INSERT INTO rank_runs (run, as_of, passes, converged) VALUES (2, toUInt16(toDate('2026-12-09')), 500, 0)";
+    run(&db, not_converged).await;
+    for (waits_for, says) in [
+        (
+            Value::Null,
+            "rank failed: there was not enough memory for it; 3 tries since 2026-12-09 03:00 UTC",
+        ),
+        (
+            json!("author_kind"),
+            "rank waits for author_kind, which failed: there was not enough memory for it",
+        ),
+    ] {
+        let failed = maintain_says_failed(&db, waits_for).await;
+        let (status, exit, problem) = refusal(&q, &all, None).await;
+        assert_eq!((status, exit), (503, 1));
+        assert_eq!(
+            (&problem["state"], &problem["failed"]),
+            (&json!("failed"), &failed),
+            "{problem}"
+        );
+        assert_eq!(
+            (&problem["title"], &problem["last"]["run"]),
+            (&json!("The count of the ranking failed"), &json!(2))
+        );
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(
+            detail.starts_with(says)
+                && detail.contains("; the next try is at 2099-03-01 00:30 UTC"),
+            "{detail}"
+        );
+    }
+    small(4).write(&db).await;
+    let doc = page(&q, &all, 5, None).await;
+    assert_eq!((doc.run, doc.failed.unwrap().table.as_str()), (4, "rank"));
+    maintain_says(
+        &db,
+        &json!({"state": "ready", "in_force": 4, "last": null, "over": null}),
+    )
+    .await;
+    assert_eq!(page(&q, &all, 5, None).await.failed, None);
 }

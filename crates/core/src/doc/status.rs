@@ -829,8 +829,8 @@ pub struct RankStatus {
     pub last: Option<RankRun>,
     /// The graph that did not fit in the memory bound, when no run came after it; else null.
     pub over: Option<RankOver>,
-    /// With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it
-    /// reads is rebuilt, whose end is not known, and with every other state.
+    /// With `computed_anew`, and with `failed` after it: from when the new run is due, in Unix milliseconds. Null while a
+    /// statistics table that it reads is rebuilt, whose end is not known, and with every other state.
     pub due_ms: Option<i64>,
 }
 

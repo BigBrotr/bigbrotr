@@ -294,6 +294,12 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
                 "no_converged_run",
                 "no ranking yet: no run has converged",
             ),
+            RankSurface::Failed => surface(
+                "rank",
+                false,
+                "failed",
+                "no ranking: the count of it failed, and it is tried again",
+            ),
             RankSurface::OverTheMemoryBound => surface(
                 "rank",
                 false,

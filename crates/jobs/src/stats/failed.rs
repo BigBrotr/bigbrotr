@@ -11,6 +11,7 @@ use bigbrotr_store::coordination::Coordination;
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
+use crate::graph;
 use crate::stats::day::step::STEPS;
 use crate::stats::monthly::whole;
 use crate::stats::run::Session;
@@ -18,7 +19,7 @@ use crate::stats::{deletion_log, headline, health, rebuild};
 
 /// What of a table failed: each is made, and tried again, by a job of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Piece {
+pub(crate) enum Piece {
     /// The next insert day.
     Day,
     /// A month, as a partition value.
@@ -29,6 +30,8 @@ pub(super) enum Piece {
     Rebuild,
     /// What a new version of the relay map moves in it.
     Map,
+    /// A run of the ranking, which is no table of rows by day.
+    Run,
 }
 
 impl Piece {
@@ -39,6 +42,7 @@ impl Piece {
             Piece::MonthEnd => "month_end".to_owned(),
             Piece::Rebuild => "rebuild".to_owned(),
             Piece::Map => "map".to_owned(),
+            Piece::Run => "run".to_owned(),
         }
     }
 
@@ -48,6 +52,7 @@ impl Piece {
             "month_end" => Some(Piece::MonthEnd),
             "rebuild" => Some(Piece::Rebuild),
             "map" => Some(Piece::Map),
+            "run" => Some(Piece::Run),
             month => month.parse().ok().map(Piece::Month),
         }
     }
@@ -58,6 +63,7 @@ impl Piece {
             Piece::Day => "statistics",
             Piece::Month(_) | Piece::MonthEnd => "monthly",
             Piece::Rebuild | Piece::Map => "rebuilds",
+            Piece::Run => "rank",
         }
     }
 }
@@ -97,7 +103,7 @@ async fn put(session: &Session, table: &str, pieces: &Pieces) -> Result<(), Erro
 
 /// `piece` of `table` failed with `error`. The end of a run at the history guard is no failure. With PostgreSQL gone this
 /// write fails too, and the first error says what happened.
-pub(super) async fn note(session: &Session, table: &str, piece: Piece, error: &Error) {
+pub(crate) async fn note(session: &Session, table: &str, piece: Piece, error: &Error) {
     if matches!(error, Error::HistoryGuard) {
         return;
     }
@@ -139,7 +145,7 @@ pub(super) async fn settle(session: &Session, table: &str, piece: Piece) -> Resu
 }
 
 /// Every piece of `table` is made.
-pub(super) async fn settle_all(session: &Session, table: &str) -> Result<(), Error> {
+pub(crate) async fn settle_all(session: &Session, table: &str) -> Result<(), Error> {
     if !pieces(session, table).await?.is_empty() {
         put(session, table, &Pieces::new()).await?;
     }
@@ -175,7 +181,12 @@ pub async fn standing(
         return Ok(Vec::new());
     }
     let mut known = rebuild::names()?;
-    known.extend([health::TABLE, deletion_log::TABLE, headline::TABLE]);
+    known.extend([
+        health::TABLE,
+        deletion_log::TABLE,
+        headline::TABLE,
+        graph::RANK,
+    ]);
     let mut failed = Vec::new();
     for (table, pieces) in rows {
         let pieces: Pieces = serde_json::from_value(pieces).map_err(Error::Json)?;
@@ -297,6 +308,7 @@ fn reads(table: &str) -> Vec<&'static str> {
     }
     match table {
         deletion_log::TABLE => vec![deletion_log::REQUESTS],
+        graph::RANK => graph::READS.to_vec(),
         _ => Vec::new(),
     }
 }

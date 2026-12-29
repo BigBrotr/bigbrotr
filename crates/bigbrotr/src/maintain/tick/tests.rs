@@ -1566,6 +1566,39 @@ fn the_next_try_is_that_of_the_job() {
     assert_eq!(tried_at(failed(), &jobs[..1]).next_ms, None);
 }
 
+// Property: with no run that has its keys, a run of the ranking that failed is the state of the ranking, with the time from
+// which the new one is due; a ranking in force stays `ready`. Source of truth: docs/spec/statistics.md#failed.
+#[test]
+fn a_failed_run_is_the_state_of_no_ranking() {
+    let failed = |table: &str| -> FailedTable {
+        serde_json::from_value(serde_json::json!({
+            "table": table, "waits_for": null, "why": "time", "reason": "it took longer than it may",
+            "months": [], "since_ms": NOW, "tries": 1, "tried_ms": NOW, "next_ms": null
+        }))
+        .unwrap()
+    };
+    let state = |state: RankSurface, table: &str| {
+        let rank = RankStatus {
+            state,
+            in_force: None,
+            last: None,
+            over: None,
+            due_ms: Some(NOW),
+        };
+        let rank = ranked(rank, &[failed(table)]);
+        (rank.state, rank.due_ms)
+    };
+    for none in [
+        RankSurface::NoConvergedRun,
+        RankSurface::ComputedAnew,
+        RankSurface::OverTheMemoryBound,
+    ] {
+        assert_eq!(state(none, "rank"), (RankSurface::Failed, Some(NOW)));
+        assert_eq!(state(none, "overlap").0, none);
+    }
+    assert_eq!(state(RankSurface::Ready, "rank").0, RankSurface::Ready);
+}
+
 // alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run
 // with no clean stop, maintain itself fires `RoleDown` at its first tick (one that dies within 10 s of each start has
 // no second tick), posts it once and sends no heartbeat, as `status` says `fail` on the same rows; the next maintain

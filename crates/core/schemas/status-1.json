@@ -2200,7 +2200,7 @@
       "properties": {
         "due_ms": {
           "title": "Due",
-          "description": "With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
+          "description": "With `computed_anew`, and with `failed` after it: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
           "type": [
             "integer",
             "null"
@@ -2274,6 +2274,11 @@
           "description": "Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.",
           "type": "string",
           "const": "unknown"
+        },
+        {
+          "description": "No run has its keys here, and the last try failed, or a table that it reads did: it is tried again.",
+          "type": "string",
+          "const": "failed"
         },
         {
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
