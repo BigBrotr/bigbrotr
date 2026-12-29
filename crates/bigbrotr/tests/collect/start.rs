@@ -426,9 +426,8 @@ async fn as_of_goes_on_with_history_off() {
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
-// same sightings again, deletes the row, marks the day of its stored bodies for each locator and logs the epoch, moves
-// the cursor, and exits 2, as for every missing grant,
-// with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
+// same sightings again, deletes the row and logs the epoch, moves the cursor, and exits 2, as for every missing grant,
+// with the `open` row still there. Each start gives the locators the rows of the stored bodies before the sightings. The last start completes nothing, moves no cursor a second time, and closes the
 // `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
 // step 3.0 goes first; the exit of an engine that refuses a statement, 1, and of `store-privilege`, 2,
@@ -456,6 +455,7 @@ async fn repair_stopped_midway_runs_again() {
     let ins = today();
     put_journal(&db, 2, ins, &entries).await;
     let cut = journal(&db).await;
+    assert_eq!(unlocated(&db).await, [10; 3]);
     let want = sighting_rows(&entries[..10], ins);
     let net = replay(1, Vec::new(), Rate::off()).await;
 
@@ -464,7 +464,7 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(status.code(), Some(1), "log:\n{log}");
     assert!(completed(&log).is_empty(), "log:\n{log}");
     assert_eq!(journal(&db).await, cut);
-    assert_eq!(marks(&db).await, BTreeSet::new());
+    assert_eq!(unlocated(&db).await, [0; 3]);
     assert_eq!(sightings_final(&db).await, want);
     assert_eq!(moved_back(&log), None, "log:\n{log}");
     let at = async || positions(&db, &[s.ahead]).await[&s.ahead];
@@ -481,12 +481,7 @@ async fn repair_stopped_midway_runs_again() {
     assert_eq!(status.code(), Some(2), "log:\n{log}");
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
-    // Of the locators no row of the ten bodies is known to be there.
-    let locators = ["id_index", "tags", "by_time", "by_author"];
-    assert_eq!(
-        marks(&db).await,
-        locators.map(|t| (t.to_owned(), ins)).into()
-    );
+    assert_eq!(unlocated(&db).await, [0; 3]);
     assert_eq!(sightings_final(&db).await, want);
     assert_eq!(moved_back(&log), Some(1), "log:\n{log}");
     assert_eq!(at().await, Some(s.w_ms), "log:\n{log}");
@@ -1124,55 +1119,16 @@ async fn known_after_restart() {
     }
 }
 
-/// The rows of `marked_day`: (table, insert day).
-async fn marks(db: &TempDb) -> BTreeSet<(String, i32)> {
-    let rows = db
-        .postgres()
-        .query("SELECT tbl::text, ins FROM marked_day", &[])
-        .await;
-    rows.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect()
-}
-
-// Property: after `kill -9` the next start closes the `open` session and marks no day for a rebuild when every epoch was
-// acknowledged, for the locator rows of such an epoch are on the disk; nor does a start after a clean stop. Source of
-// truth: docs/spec/data.md#unclean-stop; the rows read with SQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_kill_marks_no_day_of_an_acknowledged_epoch() {
-    let db = TempDb::new().await;
-    let net = replay(1, Vec::new(), Rate::off()).await;
-    // A mark of a locator insert that the writer skipped on a busy host stays as it is.
-    let mut marked = BTreeSet::new();
-    let mut was_killed = false;
-    for (n, is_killed) in [(3, false), (6, true), (9, false)] {
-        let c = live_only(&db, &urls(&net));
-        if was_killed {
-            repaired_and_live(&db, &c).await;
-        } else {
-            live_open(&db, &c, 1).await;
-        }
-        was_killed = is_killed;
-        assert_eq!(
-            marks(&db).await,
-            marked,
-            "the start before the copies up to {n}"
+/// The bodies with no row in `id_index`, in `by_time` and in `by_author`.
+async fn unlocated(db: &TempDb) -> [u64; 3] {
+    let mut n = [0; 3];
+    for (n, table) in n.iter_mut().zip(["id_index", "by_time", "by_author"]) {
+        let sql = format!(
+            "SELECT count() FROM events WHERE left(id, 8) NOT IN (SELECT id8 FROM {table})"
         );
-        let now_s = u64::try_from(now_ms() / 1000).unwrap();
-        for e in synthetic_at(3, now_s - 5) {
-            net.publish(0, e);
-        }
-        let copies = "SELECT count() FROM sightings";
-        wait_until("the copies are acknowledged", &c, || async {
-            count(&db, copies).await >= n && journal(&db).await.is_empty()
-        })
-        .await;
-        marked = marks(&db).await;
-        if is_killed {
-            c.kill();
-        } else {
-            let (status, log) = c.term().await;
-            assert_eq!(status.code(), Some(0), "log:\n{log}");
-        }
+        *n = count(db, &sql).await;
     }
+    n
 }
 
 /// The replay relay of `sigterm_closes_history_at_w` with its own corpus and mode, on `RELAYS_AT`.

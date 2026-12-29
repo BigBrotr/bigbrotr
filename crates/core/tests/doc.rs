@@ -5977,7 +5977,7 @@ mod problem {
             "query-too-broad" => &["budget", "estimate", "fits"],
             "token-scope" => &["needs"],
             "rate-limited" => &["quota", "retry_after_s"],
-            "index-incomplete" => &["insert_days", "progress", "retry_after_s"],
+            "index-incomplete" => &["progress", "retry_after_s"],
             "search-building" => &["progress", "retry_after_s"],
             // `over` is there with the state `over_memory_bound` only
             "rank-unavailable" => &["state", "last", "retry_after_s"],

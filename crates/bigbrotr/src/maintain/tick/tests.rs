@@ -1062,13 +1062,11 @@ async fn record_part_broken() {
 
 // alerts::derived_lag. Property: a read index that is not whole for more than 24 h fires `DerivedLag`, severity `warn`,
 // after its 60 minutes and not before; the time counts from the first failure, also over a try in between, so a table
-// that failed two hours ago is not named. A marked day of a read index that waits longer than 24 h is named beside it.
-// Both ways end it: the rebuild that writes `ok` and the mark that goes. Source of truth: docs/spec/flow.md#alerts
+// that failed two hours ago is not named. The rebuild that writes `ok` ends it. Source of truth: docs/spec/flow.md#alerts
 // (`DerivedLag`), the rows and times written here.
 #[tokio::test]
 async fn derived_lag() {
     let db = TempDb::new().await;
-    let pg = db.postgres();
     let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
         let row = checkpoint::Derived {
             tbl: tbl.to_owned(),
@@ -1087,8 +1085,6 @@ async fn derived_lag() {
     put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
     put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
     put("id_index", checkpoint::State::Failed, NOW - 2 * HOUR).await;
-    let mark = "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_time', 20000, $1)";
-    pg.execute(mark, &[&at(NOW - 72 * HOUR)]).await.unwrap();
 
     let url = db.postgres_url();
     let mut m = maintain(&db, &url, courier(None, None)).await;
@@ -1106,21 +1102,11 @@ async fn derived_lag() {
     assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
     let r = stored_row(&db, "DerivedLag").await;
     assert_eq!(r.severity, alert_state::Severity::Warn);
-    assert_eq!(
-        r.value.as_deref(),
-        Some("tags not whole for 26 h, marked days of a read index wait for 3 d 1 h")
-    );
+    assert_eq!(r.value.as_deref(), Some("tags not whole for 26 h"));
 
     put("tags", checkpoint::State::Ok, from + HOUR).await;
-    assert_eq!(tick(from + HOUR + 10_000).await, ["DerivedLag"]);
-    assert_eq!(
-        tick(from + HOUR + 20_000).await,
-        ["DerivedLag"],
-        "the marked day waits"
-    );
-    pg.execute("DELETE FROM marked_day", &[]).await.unwrap();
-    tick(from + HOUR + 30_000).await;
-    assert_eq!(tick(from + HOUR + 40_000).await, none);
+    tick(from + HOUR + 10_000).await;
+    assert_eq!(tick(from + HOUR + 20_000).await, none);
     unlock(m).await;
 }
 
@@ -1670,8 +1656,7 @@ async fn migrate_under(replaced: bool) {
         let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
                    UNION ALL SELECT 'status_hour ' || t::text FROM status_hour t \
                    UNION ALL SELECT 'job ' || t::text FROM job t \
-                   UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t \
-                   UNION ALL SELECT 'marked_day ' || t::text FROM marked_day t ORDER BY 1";
+                   UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t ORDER BY 1";
         let rows = pg.query(sql, &[]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect()
     };

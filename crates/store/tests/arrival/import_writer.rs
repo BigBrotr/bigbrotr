@@ -1146,7 +1146,7 @@ async fn failed_release_hides_no_other() {
     assert_eq!(open_rows(&db).await, [(12, "import:4".to_owned())]);
 }
 
-// Property (fault injection, #2604): a block whose locator inserts are refused ends after its bodies: a new one, and the
+// Property (fault injection, #2604): a block whose locator inserts, all or one, are refused ends after its bodies: a new one, and the
 // full body of an event stored at `meta` the day before, which keeps that insert day. The release of its number, by the
 // run that goes on or by maintain before it, writes the rows of both in each locator first, so each locator has the rows
 // of a run whose block was not refused, and a lookup finds the new event. The same block again finds both bodies known.
@@ -1185,10 +1185,13 @@ async fn cut_block_gets_its_locators() {
     let whole = locators(&db).await;
 
     let new = Input::Hex(events[1].id);
-    for tick_before in [false, true] {
+    let cuts = [&LOCATORS[..], &LOCATORS[..]].into_iter();
+    let cuts = cuts.chain(LOCATORS.each_ref().map(std::slice::from_ref));
+    for (n, refused) in cuts.enumerate() {
+        let tick_before = n % 2 == 1;
         let (db, role, relay) = start().await;
         let run = import(&db, &role).await;
-        for locator in LOCATORS {
+        for locator in refused {
             refuse(&db, locator.as_str()).await;
         }
         let cut = run

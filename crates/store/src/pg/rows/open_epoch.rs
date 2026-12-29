@@ -72,8 +72,8 @@ const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, days) \
 /// it that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs
 /// on the connection that holds the lock of the lane.
 ///
-/// `days`: the insert days of the bodies of an import block, which `release` marks; none for collect, whose journal
-/// and marks keep its locators whole.
+/// `days`: the insert days of the bodies of an import block, the read that gives them their locator rows
+/// when the block was cut looks at no other day; none for collect, whose journal has its bodies.
 ///
 /// After an error the transaction can be open or committed: the caller closes the connection, or ends.
 pub async fn take(

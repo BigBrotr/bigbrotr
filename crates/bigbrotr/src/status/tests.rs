@@ -1260,7 +1260,7 @@ async fn seen_days() {
 }
 
 // Property: a read while collect commits tick after tick sees one tick whole: every number of the view comes from the
-// same commit, the governor row, the newest epoch, the chain times of the newest 30 epochs and the marked days alike.
+// same commit, the governor row, the newest epoch and the chain times of the newest 30 epochs alike.
 // Source of truth: the version written into each row of one transaction here, and the nearest-rank p95 of the chain
 // times `start..=v` of the epochs that a reader of version `v` sees, worked out by hand (docs/spec/flow.md#status).
 #[tokio::test]

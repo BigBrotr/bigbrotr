@@ -22,8 +22,12 @@ mod chain {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use bigbrotr_core::EventId;
+    use bigbrotr_core::nip19::Input;
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
+    use bigbrotr_store::locator::Locator;
+    use bigbrotr_store::lookup::{self, LookupError};
     use bigbrotr_store::ops::LOCATORS;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::testkit::Manual;
@@ -311,7 +315,7 @@ mod chain {
         assert_eq!(sightings_final(&db).await, want);
     }
 
-    // Property: each body that an epoch stored before a kill (its `by_arrival` rows refused, then the writer dropped)
+    // Property: each body that an epoch stored before a kill (its `id_index` rows refused, then the writer dropped)
     // arrives above every number that a walk by arrival has passed: under the number of the epoch while it is open, and
     // under a new one once maintain released it and a later epoch was acknowledged. A completion that stops at
     // `by_arrival` keeps the journal row under an open number, so the next one ends the work. The same with provenance
@@ -344,8 +348,9 @@ mod chain {
                 epoch.push(known_copy_at(e, relays[0], 1, Level::Full), Seen::New);
             }
             testkit::seal(&mut epoch, SEAL_MS, W_MS);
-            refuse(&db, "by_arrival").await;
+            refuse(&db, "id_index").await;
             assert!(db.writer().await.commit(&epoch).await.is_err());
+            allow(&db, "id_index").await;
             if released {
                 open_epoch::release(db.postgres(), live).await.unwrap();
                 let mut later = testkit::epoch(number + 5);
@@ -356,6 +361,7 @@ mod chain {
             assert_eq!(passed.unwrap_or(0) > number, released, "{case}");
 
             let cut = "SELECT count(*) FROM epoch_journal JOIN open_epoch USING (epoch)";
+            refuse(&db, "by_arrival").await;
             assert!(start().await.complete_journal().await.is_err(), "{case}");
             assert_eq!(
                 pg_count(&db, cut).await,
@@ -398,9 +404,85 @@ mod chain {
             let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
             assert_eq!(end, Some(next), "{case}");
         }
-        for table in ["events", "by_arrival"] {
+        // A body of a released number arrived under it, and arrives again under the new one.
+        for (table, times) in [("events", 4), ("by_arrival", 6)] {
             let rows = format!("SELECT count() FROM {table} FINAL");
-            assert_eq!(ch_count(&db, &rows).await, 4 * 10, "{table}");
+            assert_eq!(ch_count(&db, &rows).await, times * 10, "{table}");
+        }
+    }
+
+    // Property: a kill between `events` and any of the four locators, in either lane, leaves no body without its locator
+    // rows once the next start has completed the epoch, and no row of a body that is not stored: each locator equals that of
+    // a second installation whose epochs were never cut. The epochs have new bodies, a body at a higher level than the
+    // stored one, which brings tags, and one of a stored id. Between the kill and the start an id of the epoch is answered
+    // "index incomplete", never "not found", when `id_index` lacks it, and an id that nobody sent is not found. Source of
+    // truth: the rows of the second installation, read by SQL.
+    #[tokio::test]
+    async fn a_cut_epoch_gets_its_locators() {
+        const EACH: usize = 4;
+        const DAY_MS: i64 = 86_400_000;
+        let (db, uncut) = (
+            TempDb::without_fsync().await,
+            TempDb::without_fsync().await,
+        );
+        let mut relay = Vec::new();
+        for db in [&db, &uncut] {
+            relay.push(relays(db, 1).await[0]);
+        }
+        let answer = async |e: &Event| {
+            let got = lookup::event(db.store(), &Input::Event(e.id), None, SEAL_MS).await;
+            got.map(|_| ())
+        };
+        let mut unknown = synthetic(1).remove(0);
+        unknown.id = EventId([0xab; 32]);
+        let cuts = Lane::ALL
+            .into_iter()
+            .flat_map(|lane| LOCATORS.map(|table| (lane, table)));
+        let events = synthetic(8 * EACH);
+        for ((lane, table), bodies) in cuts.zip(events.chunks(EACH)) {
+            let case = format!("{lane:?} {table:?}");
+            let [raised, stored, new @ ..] = bodies else {
+                panic!("{case}")
+            };
+            for (db, relay, cut) in [(&db, relay[0], true), (&uncut, relay[1], false)] {
+                let mut w = db.writers().await;
+                let w = if lane == Lane::Live { &mut w.live } else { &mut w.bulk };
+                let mut first = testkit::epoch(0);
+                first.push(known_copy_at(raised, relay, 1, Level::Meta), Seen::New);
+                first.push(known_copy_at(stored, relay, 1, Level::Full), Seen::New);
+                testkit::seal(&mut first, SEAL_MS - DAY_MS, W_MS - DAY_MS);
+                testkit::commit(w, &mut first).await.unwrap();
+                let mut epoch = testkit::epoch(0);
+                epoch.push(known_copy_at(raised, relay, 1, Level::Full), Seen::Unsure);
+                epoch.push(known_copy_at(stored, relay, 1, Level::Full), Seen::Unsure);
+                for e in new {
+                    epoch.push(known_copy_at(e, relay, 1, Level::Full), Seen::New);
+                }
+                testkit::seal(&mut epoch, SEAL_MS, W_MS);
+                if cut {
+                    refuse(db, table.as_str()).await;
+                }
+                assert_eq!(testkit::commit(w, &mut epoch).await.is_err(), cut, "{case}");
+            }
+            allow(&db, table.as_str()).await;
+            let lacks = ch_count(&db, "SELECT uniqExact(id) FROM events").await
+                - ch_count(&db, "SELECT uniqExact(id8) FROM id_index").await;
+            assert_eq!(lacks > 0, table == Locator::IdIndex, "{case}");
+            for e in bodies {
+                let got = answer(e).await;
+                let waits = matches!(&got, Err(LookupError::IndexIncomplete(gap)) if gap.progress.is_none());
+                assert!(got.is_ok() || (lacks > 0 && waits), "{case}: {got:?}");
+            }
+            let got = answer(&unknown).await;
+            assert!(matches!(got, Err(LookupError::NotFound)), "{case}: {got:?}");
+
+            let mut start = db.writers().await;
+            let w = if lane == Lane::Live { &mut start.live } else { &mut start.bulk };
+            assert_eq!(w.complete_journal().await.unwrap().len(), 1, "{case}");
+            assert_eq!(locators(&db).await, locators(&uncut).await, "{case}");
+            for e in bodies {
+                answer(e).await.unwrap();
+            }
         }
     }
 
