@@ -133,7 +133,7 @@ fn every_five_minutes(n: u32, from: u64, count: u32) -> Vec<Round> {
 // outage that collect alone saw, in the middle of a slice; a change by hand, with no outcome; a relay with a check of the
 // day and no judgement yet. A relay that is first judged after the day has no row, and an alias address has its own. A
 // check of collect, of an `unknown` round, of a later day or of another type is not in the row. A second run and a
-// rebuild write the same rows. Source of truth: the count of `seconds` over the changes written here, and the checks
+// rebuild write the same rows, also when each row of the census is there twice, as after a failed call for the disk. Source of truth: the count of `seconds` over the changes written here, and the checks
 // written here.
 #[tokio::test]
 async fn relay_reach_equals_direct() {
@@ -226,6 +226,11 @@ async fn relay_reach_equals_direct() {
     assert_eq!(rig.read(ROWS).await, expected);
     // Relay 6 is down in every judged second: the two hours of the gap and the unknown round are left.
     assert_eq!(expected[4], format!("6 {D} 0 78900 7500 0 0 [] []"));
+    for table in ["checks", "rounds", "relay_state_log"] {
+        rig.ch(&format!("INSERT INTO {table} SELECT * FROM {table}"))
+            .await;
+    }
+    assert_eq!(rig.read("SELECT count() FROM checks").await, ["30"]);
     rig.checkpoint("relay_reach", D - 1, "ok").await;
     rig.run(D).await;
     assert_eq!(rig.read(ROWS).await, expected);
