@@ -1194,7 +1194,7 @@ fn the_first_minute_is_not_the_end_of_history() {
     for (asks, says) in [
         (
             true,
-            "History has asked no relay yet: each one waits for its first probe",
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
         ),
         (
             false,
@@ -2738,16 +2738,17 @@ fn each_hold_has_its_fix() {
     }
 }
 
-// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
-// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
-// docs/spec/cli.md#status, the first minute.
+// Property: `status history` with no relay to ask gives the reason it knows: a relay is asked after its first probe, and
+// only one that gives its past, or the file asks for no history, and then nothing is to come. Neither says that a relay
+// has no history, or that one waits: collect counts one of class `live` as it does one with no probe yet. Source of
+// truth: docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {
     let mut doc = no_relay_asked();
     for (asks, sentence) in [
         (
             true,
-            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
         ),
         (
             false,

@@ -31,14 +31,15 @@ main() {
   own='unset DOCKER_HOST DOCKER_CONTEXT; docker context use default'
   host=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2> /dev/null) || host= # a call that failed names no host
   case $host in '' | unix://*) ;; *) no "Docker is on another host here ($host), and would make the folder there" "$own" ;; esac
-  server=$(docker info --format '{{.ServerVersion}} {{.SecurityOptions}}' 2> /dev/null)
+  server=$(docker info --format '{{.ServerVersion}} {{.SecurityOptions}}' 2> /dev/null) || server= # nor a version
   docker=${server%% *}
   if [ -z "$docker" ]; then
     why=$(docker info --format '{{.ServerVersion}}' 2>&1 > /dev/null | tail -n 1)
     is=$(docker --version 2>&1 | tr -s '\r\n' ' ')
-    case $is in
-      podman*) no "docker is podman on this host, and BigBrotr needs Docker" "$packages" ;;
-      'Docker version '*) ;;
+    is=${is# } # such a hint can begin with an empty line
+    case $is in # a warning can stand before the version
+      *'podman version '*) no "docker is podman on this host, and BigBrotr needs Docker" "$packages" ;;
+      *'Docker version '*) ;;
       *) no "docker is not Docker on this host, and says: ${is% }" "what it says, or Docker itself: https://docs.docker.com/engine/install/" ;;
     esac
     # shellcheck disable=SC2016 # the shell of the reader fills it in

@@ -177,12 +177,12 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
     }
 }
 
-/// Why history has no relay to ask, as in the first minute; `None` while it has one. `asks`: the file has a history to
-/// ask for.
+/// Why history has no relay to ask, as in the first minute, and for as long as no relay gives its past; `None` while it
+/// has one. `asks`: the file has a history to ask for.
 pub(super) fn asks_nobody(c: &CollectStatus, asks: bool) -> Option<&'static str> {
     (c.relays.history == 0).then_some(match asks {
         true => {
-            "History has asked no relay yet: each one waits for its first probe, and joins by itself."
+            "History asks no relay yet: one that gives its past joins by itself after its first probe."
         }
         false => "There is no history to fetch: the file asks for none.",
     })

@@ -18,10 +18,13 @@ const LINE: &str = "curl -fsSL https://bigbrotr.com/install | sh";
 const PAGE: &str = "https://docs.docker.com/engine/install/";
 
 /// Docker as the variables of a case say, by default one that fits. It writes the words of each call into `calls`, and
-/// those of `docker run`, one a line, into `run`; then `T_INIT` does in the mounted folder what `init` would do.
+/// those of `docker run`, one a line, into `run`; then `T_INIT` does in the mounted folder what `init` would do. `T_HINT` is
+/// all that a `docker` that is no client prints, whatever it is asked; `T_WARNS` is what a client prints before each answer.
 const DOCKER: &str = r#"#!/bin/sh
 at=${0%/*}/..
 echo "$1 $2" >> "$at/calls"
+if [ "$T_HINT" ]; then echo "$T_HINT"; exit 1; fi
+if [ "$T_WARNS" ]; then echo "$T_WARNS" >&2; fi
 case "$1 $2" in
   'context inspect') echo "${T_HOST-unix:///var/run/docker.sock}"; exit "${T_LOST-0}" ;;
   '--version ') echo "${T_IS-Docker version 29.10.1, build 1}" ;;
@@ -298,7 +301,9 @@ fn each_refusal_names_its_repair() {
         format!("Docker does not answer: {lost}"),
     );
     let either = format!("start the Docker of that address, or take the one of this host: {local}");
-    let hint = "The command 'docker' could not be found in this WSL 2 distro.\r\nWe recommend to activate the WSL integration.\r";
+    let hint = "\nThe command 'docker' could not be found in this WSL 2 distro.\r\nWe recommend to activate the WSL integration.\r";
+    let unread = "WARNING: Error loading config file: open .docker/config.json: permission denied";
+    let emulates = "Emulate Docker CLI using podman. Create /etc/containers/nodocker to quiet msg.";
     let only_a_hint = "docker is not Docker on this host, and says: The command 'docker' could not be found in this WSL 2 distro. We recommend to activate the WSL integration.";
     let itself = format!("what it says, or Docker itself: {PAGE}");
     let maps = "init cannot write your files in a rootless Docker, or in one with userns-remap";
@@ -345,17 +350,14 @@ fn each_refusal_names_its_repair() {
                 &no_context,
                 local,
             ),
-            // A `docker` that is no client: each call prints the same words and fails.
+            // A `docker` that is no client: each call prints the same words, as an answer, and fails.
+            (&[("T_HINT", hint)], yes, only_a_hint, &itself),
+            // A Docker that warns before each answer, here of a file that a `docker` under sudo left, is still Docker.
             (
-                &[
-                    ("T_IS", hint),
-                    ("T_HOST", hint),
-                    ("T_LOST", "1"),
-                    ("T_SAYS", hint),
-                ],
+                &[("T_WARNS", unread), ("T_SAYS", denied)],
                 yes,
-                only_a_hint,
-                &itself,
+                "you may not use Docker",
+                rights,
             ),
             (
                 &[(
@@ -381,9 +383,21 @@ fn each_refusal_names_its_repair() {
                 maps,
                 &ordinary,
             ),
-            // What podman 6.2.1 says under the name `docker` (the package podman-docker).
+            // What podman 6.2.1 says under the name `docker` (the package podman-docker), also with the line that its script
+            // prints first until /etc/containers/nodocker is there.
             (
                 &[
+                    ("T_IS", "podman version 6.2.1"),
+                    ("T_HOST", ""),
+                    ("T_SAYS", podman),
+                ],
+                yes,
+                "docker is podman on this host, and BigBrotr needs Docker",
+                &packages,
+            ),
+            (
+                &[
+                    ("T_WARNS", emulates),
                     ("T_IS", "podman version 6.2.1"),
                     ("T_HOST", ""),
                     ("T_SAYS", podman),

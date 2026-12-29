@@ -1,6 +1,6 @@
 $ bigbrotr status collect
-Collect keeps up: a new event is stored 1.9 s after it arrives. History has
-asked no relay yet: each one waits for its first probe, and joins by itself.
+Collect keeps up: a new event is stored 1.9 s after it arrives. History asks no
+relay yet: one that gives its past joins by itself after its first probe.
 Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
