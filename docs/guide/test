@@ -1202,5 +1202,12 @@ class Front(unittest.TestCase):
         self.assertRegex(errors[0], r"^landing\.md:\d+: no block run:<name> of the guide holds the command: docker compose up$")
 
 
+def names(suite):
+    return [name for test in suite for name in names(test)] if isinstance(suite, unittest.TestSuite) else [suite.id().partition(".")[2]]
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--list"]:  # each test, for a caller that gives them to several runs
+        print("\n".join(names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules["__main__"]))))
+    else:
+        unittest.main()

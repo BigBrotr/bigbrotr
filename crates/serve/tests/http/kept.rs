@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use bigbrotr_serve::http::{self, Pages};
@@ -31,6 +32,15 @@ async fn document(addr: SocketAddr, target: &str) -> Value {
     doc
 }
 
+/// The text of a statement of a read in the seconds `during`, with `now` in the place of such a second: an open session
+/// has no end, so its statement has the time of the read.
+fn at_now(sql: &str, during: &RangeInclusive<i64>) -> String {
+    let seconds = during.clone();
+    seconds.fold(sql.to_owned(), |sql, at| {
+        sql.replace(&at.to_string(), "now")
+    })
+}
+
 // Property (`http::equal_questions_are_one_read`): four equal questions at one time and one after them send the
 // statements of one, beside the look at the state of the tables, and each gets the same document. Source of truth: the
 // statements that ClickHouse logged for the same question to a serve that keeps nothing, and its document.
@@ -56,7 +66,10 @@ async fn equal_questions_are_one_read() {
     }
     let mark = "SELECT 'the next serve'";
     let next = async || db.clickhouse().query(mark).execute().await.unwrap();
+    let second = || Wall.now_ms() / 1_000;
+    let mut spans = Vec::new();
     for (target, kept) in targets.into_iter().zip(serves) {
+        let from = second();
         next().await;
         let one = document(plain, target).await;
         next().await;
@@ -66,6 +79,7 @@ async fn equal_questions_are_one_read() {
         for doc in [four.0, four.1, four.2, four.3, after] {
             assert_eq!(doc, one, "{target}");
         }
+        spans.push(from..=second());
     }
     next().await;
     let sent: Vec<String> = db
@@ -76,20 +90,17 @@ async fn equal_questions_are_one_read() {
         )
         .await;
     let of_the_answer = |sql: &&String| !sql.contains("sipHash64");
-    let runs: Vec<BTreeMap<&String, usize>> = sent
-        .split(|sql| sql.starts_with(mark))
-        .skip(1)
-        .map(|sent| {
-            let mut times = BTreeMap::new();
-            for sql in sent.iter().filter(of_the_answer) {
-                *times.entry(sql).or_default() += 1;
-            }
-            times
-        })
-        .collect();
+    let runs: Vec<&[String]> = sent.split(|sql| sql.starts_with(mark)).skip(1).collect();
     let (pairs, _) = runs.as_chunks::<2>();
     assert_eq!(pairs.len(), targets.len());
-    for (target, [plain, kept]) in targets.iter().zip(pairs) {
+    for ((target, during), pair) in targets.iter().zip(&spans).zip(pairs) {
+        let [plain, kept] = pair.map(|sent| {
+            let mut times: BTreeMap<String, usize> = BTreeMap::new();
+            for sql in sent.iter().filter(of_the_answer) {
+                *times.entry(at_now(sql, during)).or_default() += 1;
+            }
+            times
+        });
         assert!(!plain.is_empty(), "{target}");
         assert_eq!(kept, plain, "{target}");
     }
