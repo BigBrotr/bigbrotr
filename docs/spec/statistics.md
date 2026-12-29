@@ -1533,14 +1533,16 @@ GROUP BY relay ORDER BY sum(n) DESC, relay LIMIT {top_relays};      -- 1,000 (#m
 -- month M (monthly job): the events that two relays of the stored set share, each pair both ways, and one row per relay
 -- of the set with r1 = r2 and n = its events
 INSERT INTO bigbrotr.overlap_next
-SELECT p.1 AS r1, {M} AS month, p.2 AS r2, count() AS n, {d} AS as_of
-FROM (SELECT arrayJoin(arrayFlatten(arrayMap(a -> arrayMap(b -> (a, b), rs), rs))) AS p   -- each pair both ways, and (r, r)
-      FROM (SELECT arrayFilter(r -> r IN {top}, copies.relay) AS rs FROM bigbrotr.month_events))
+SELECT r1, {M} AS month, r2, count() AS n, {d} AS as_of
+FROM (SELECT rs, r1                           -- each pair both ways, and (r, r)
+      FROM (SELECT arrayFilter(r -> r IN {top}, copies.relay) AS rs FROM bigbrotr.month_events)
+      ARRAY JOIN rs AS r1)
+ARRAY JOIN rs AS r2
 GROUP BY r1, r2
-SETTINGS max_block_size = 8192;               -- an event on k relays makes k x k rows: small blocks bound them
+SETTINGS max_block_size = 8192;               -- an event on k relays has k x k pairs: a block holds 8,192 of them at most
 ```
 
-The pairs come from one array per event, not from a join of the pairs with themselves: the join holds every pair of the month in memory (12.8 GB for the densest test corpus month, measured), and the array form holds the cells of the result ([#monthly](#monthly)). Both forms gave the same cells and sums on one eighth of a synthetic month (1,000,000 cells, sum 68,546,438, measured).
+The pairs come from the relays of each event, not from a join of the pairs with themselves: the join holds every pair of the month in memory (12.8 GB for the densest test corpus month, measured), and this form holds the cells of the result ([#monthly](#monthly)), at most 1,000,000. The two gave the same rows (test `overlap::overlap_equals_pair_join`). A block carries the relays of its events, at most 8,192 lists of 1,000 ids. One array of all pairs of an event has no such bound: 8,192 events on 120 relays are 118 M pairs at once, and the statement ended there for memory on a large installation (2.58 GiB). With the two joins 65,536 events on 200 relays each take 28 MiB, and 8,192 events on 400 relays 73 MiB (ClickHouse 26.8.73, measured; test `overlap::events_on_many_relays_fit`).
 
 **Content groups.** Groups are not stored: the grouping is a parameter of the read. Two relays join one group only when each holds at least 0.99 of the other's events of the month (containment in both directions) and they share at least 10,000 events (start values); the groups are the connected components of these pairs, and a relay in no such pair is a group of one. The number of groups is "distinct content groups", and every answer states the parameters it used. One-way containment joins nothing: it is published per pair as "the events of R are also on X" (containment of R in X at least 0.99). Why: a small relay whose users' clients also write to a large relay, the normal case under the outbox model (NIP-65), is contained in that relay without any copy between the two; and one aggregator that contains many relays would join them all into one group through itself. Partial history coverage also makes a relay look contained, so a pair is read with the coverage of both relays. A read for a relay outside the 1,000 of the month runs the direct pair count for that relay and says so ([#monthly](#monthly)). Open: the default thresholds are set on the first months of live data. Questions: q-71, q-72. Needs: provenance `all`. Measured: top 1,000 over all months 27.6 MB one way; top 200 1.5 MB; equal to the bitmap method in every pair; a read is milliseconds. `overlap` keeps only its latest state per month (`as_of`), so a request with `as_of` gets `422 cut-not-kept` ([api.md#cut](api.md#cut)).
 
