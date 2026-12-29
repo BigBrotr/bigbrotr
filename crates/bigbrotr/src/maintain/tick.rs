@@ -78,6 +78,8 @@ pub(crate) struct Maintain<'a> {
     /// `previous` holds what `alert_state` held at the start. Before a tick read it no rule is evaluated, so no blank
     /// state is ever written over it.
     pub(crate) loaded: bool,
+    /// The rows of `alert_state` as this process last read or wrote them.
+    pub(crate) stored: Vec<Alert>,
     /// The changes of an earlier process that no post delivered: they go out with the first evaluation.
     pub(crate) undelivered: Vec<Change>,
     /// The UTC hour, in hours since 1970, whose row is written (docs/spec/flow.md#hours).
@@ -95,6 +97,8 @@ pub(crate) struct Maintain<'a> {
     /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
     /// over ticks, so the time that maintain itself was held is no silence of the engine.
     pub(crate) silent_ms: Option<i64>,
+    /// The aliases whose chain has no end, by the last look at them.
+    pub(crate) chains: canon::Chains,
     /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
     pub(crate) evaluated_ms: Option<i64>,
     pub(crate) lag: Lag,
@@ -464,9 +468,9 @@ impl Maintain<'_> {
         }
     }
 
-    /// Writes the state of the rules and the last heartbeat request into `alert_state`. A write that fails is written
-    /// whole at the next tick.
-    async fn write_alerts(&self) {
+    /// Writes what changed of the state of the rules and of the last heartbeat request into `alert_state`. A write that
+    /// fails is made at the next tick. That the rules were evaluated is in the status row (`evaluated_ms`), not here.
+    async fn write_alerts(&mut self) {
         if !self.loaded {
             return;
         }
@@ -476,9 +480,20 @@ impl Maintain<'_> {
             .into_iter()
             .cloned()
             .chain(self.courier.heartbeat_row())
+            .filter(|row| !self.stored.contains(row))
             .collect();
-        if let Err(e) = self.coordination.put_alerts(&rows).await {
-            tracing::warn!(error = %e, "the alert state was not written; the next tick writes it");
+        if rows.is_empty() {
+            return;
+        }
+        match self.coordination.put_alerts(&rows).await {
+            Ok(()) => {
+                self.stored
+                    .retain(|old| rows.iter().all(|row| row.alert != old.alert));
+                self.stored.extend(rows);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the alert state was not written; the next tick writes it")
+            }
         }
     }
 
@@ -487,6 +502,7 @@ impl Maintain<'_> {
         if !self.loaded {
             let stored = self.coordination.alerts().await?;
             self.courier.restore(&stored);
+            self.stored.clone_from(&stored);
             self.previous = Previous::restore(stored);
             // The first evaluation can wait: until then the series say what `status` reads.
             self.courier.metrics.firing.set(&self.previous.firing());
@@ -580,6 +596,8 @@ impl Maintain<'_> {
         let rows = status::read(&mut self.coordination, now)
             .await
             .map_err(|e| e.to_string())?;
+        // A row that is gone or that another hand changed is written again.
+        self.stored.clone_from(&rows.alerts);
         let relays = self
             .coordination
             .relay_statuses_of_rules(now)
@@ -635,13 +653,14 @@ impl Maintain<'_> {
         // An engine that does not give its start is no error of the tick: the rules of the others go on.
         let postgres_started_ms = self.coordination.postgres_started_ms().await;
         let clickhouse_started_ms = engine.of(self.store.clickhouse_started_ms()).await;
-        let broken = canon::check_chains(self.store).await;
+        let broken = self.chains.broken(self.store).await;
         let broken = broken.map_err(|e| e.to_string())?;
         hosts.extend(
             broken
                 .iter()
                 .filter_map(|(relay, url)| Some((*relay, host(url)?))),
         );
+        let map_broken = broken.iter().map(|(relay, _)| *relay).collect();
         let beside = Beside {
             engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             postgres_started_ms: postgres_started_ms.ok().flatten(),
@@ -650,7 +669,7 @@ impl Maintain<'_> {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
-            map_broken: broken.into_iter().map(|(relay, _)| relay).collect(),
+            map_broken,
             hosts,
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match engine.of(doctor::broken_parts(self.store)).await {

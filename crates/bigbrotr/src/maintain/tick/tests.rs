@@ -82,6 +82,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         previous: Previous::default(),
         courier,
         loaded: false,
+        stored: Vec::new(),
         undelivered: Vec::new(),
         hour: None,
         lock: None,
@@ -91,6 +92,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         answer_wait: Duration::from_secs(86_400),
         waits: false,
         silent_ms: None,
+        chains: Default::default(),
         evaluated_ms: None,
         lag: Lag::default(),
         engines: LastLook::default(),
@@ -2139,6 +2141,59 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
     });
     let log = String::from_utf8(LOG.take()).unwrap();
     log.lines().map(str::to_owned).collect()
+}
+
+// Property: a tick in which no alert changes writes no row of `alert_state`, also the first one of another maintain, while
+// `evaluated_ms` of the status row goes on, by which a reader knows that the rules were looked at. A change writes the row
+// of its rule alone, and a row that is gone comes back whole. Source of truth: docs/spec/flow.md#alerts ("The alert
+// state"); `xmin` of each row, which names the transaction that wrote it.
+#[tokio::test]
+async fn a_tick_writes_only_the_alerts_that_change() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let tick = async |m: &mut Maintain<'_>, n: i64, p: f32| {
+        let now = NOW + n * 10_000;
+        let mut g = collect(now, now);
+        g.p = Some(p);
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(now)).await;
+        let sql =
+            "SELECT (fields->>'evaluated_ms')::bigint FROM role_status WHERE role = 'maintain'";
+        let evaluated: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
+        assert_eq!(evaluated, now);
+        let sql = "SELECT alert, xmin::text || ' ' || a::text FROM alert_state AS a";
+        let rows = db.postgres().query(sql, &[]).await.unwrap();
+        rows.iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect::<BTreeMap<String, String>>()
+    };
+    let changed = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| -> Vec<String> {
+        let names = b.iter().filter(|(name, row)| a.get(*name) != Some(row));
+        names.map(|(name, _)| name.clone()).collect()
+    };
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let first = tick(&mut m, 0, 87.0).await;
+    assert!(first.len() > 20, "{first:?}");
+    assert_eq!(tick(&mut m, 1, 87.0).await, first);
+    unlock(m).await;
+
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    assert_eq!(tick(&mut m, 2, 87.0).await, first);
+    // `PartsHigh` fires after 10 min of it.
+    assert_eq!(tick(&mut m, 3, 400.0).await, first);
+    let fires = tick(&mut m, 63, 400.0).await;
+    assert_eq!(changed(&first, &fires), ["PartsHigh"]);
+    assert_eq!(firing(&db).await, ["PartsHigh"]);
+    assert_eq!(tick(&mut m, 64, 400.0).await, fires);
+
+    db.postgres()
+        .execute("DELETE FROM alert_state WHERE alert = 'PartsHigh'", &[])
+        .await
+        .unwrap();
+    let back = tick(&mut m, 65, 400.0).await;
+    assert_eq!(changed(&fires, &back), ["PartsHigh"]);
+    assert_eq!(back.len(), fires.len());
+    unlock(m).await;
 }
 
 // Property: a tick reads no URL of the registry, though the rules judge each active relay: it asks for ids. Source of
