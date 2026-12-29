@@ -234,6 +234,10 @@ async fn recovery_never_holds_the_live_pool() {
         count(&db, "SELECT uniqExact(id) FROM events").await == 5
     })
     .await;
-    assert_eq!(pool.in_use(PoolKind::Live), 0);
+    // The bodies can be read before the epoch has all its tables: the bytes come back with its end.
+    run.until("the bytes given back", async || {
+        pool.in_use(PoolKind::Live) == 0
+    })
+    .await;
     gate.add_permits(Semaphore::MAX_PERMITS);
 }

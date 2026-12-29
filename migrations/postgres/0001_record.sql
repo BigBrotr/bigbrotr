@@ -39,6 +39,7 @@ CREATE TABLE relay (
   discovered_from   bytea,                     -- id of the first source event; NULL for seed, operator, directory
   last_mentioned_at timestamptz
 );
+CREATE INDEX relay_host ON relay (host);  -- each session, pause and new connection asks for the relays of one host: without it, a read of the whole registry
 
 CREATE TABLE cursor (                    -- live: what history has of a relay is in sessions
   relay  integer PRIMARY KEY REFERENCES relay(id),

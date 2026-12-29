@@ -1192,7 +1192,8 @@ fn asked(net: &Handle, i: usize) -> usize {
 // the list with the most answered `read` checks, not a relay outside the list with more of them, and not the relays with
 // none. The URLs of a stored event, a live event and a kind 30166 become candidates, that of an event with a wrong
 // signature does not, and `events` stays empty. When a relay closes its subscription, the next relay of the order takes
-// its place, and the closed one gets no second `REQ` within the hour. The tick writes each `REQ` and the refusal of the
+// its place, and the closed one gets no second `REQ` within the hour. A `REQ` asks for 500 stored events, or for the
+// `max_limit` of the relay when that is less; 0 is no limit. The tick writes each `REQ` and the refusal of the
 // `CLOSED` into the day counters of the relay. Source of truth: docs/spec/census.md#sources (own small subscription)
 // and #scope; docs/spec/collect.md#limits (the refusal measure); the `REQ`s that the replay relays counted and SQL.
 #[tokio::test]
@@ -1233,6 +1234,25 @@ async fn own_subscription() {
         .execute()
         .await
         .unwrap();
+    // What three relays state; `register` gives the relay `i` and its host the id `i + 1`.
+    for (i, max_limit) in [(5, 30), (6, 0), (7, 1_000)] {
+        let facts = format!(r#"{{"limitation":{{"max_limit":{max_limit}}}}}"#);
+        let doc = format!("toFixedString(repeat(char({i}), 32), 32)");
+        for sql in [
+            format!(
+                "INSERT INTO docs (sha256, body, first_at, facts, rule_version) \
+                 VALUES ({doc}, 'body {i}', now64(3), '{facts}', 1)"
+            ),
+            format!(
+                "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc, doc_norm) \
+                 SELECT 'nip11', {0}, {0}, fromUnixTimestamp64Milli({1}), 1, 1, 1, 'ok', {doc}, {doc}",
+                i + 1,
+                T0 - DAY
+            ),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
     let options = Options {
         subscribe: true,
         ..Options::default()
@@ -1240,6 +1260,18 @@ async fn own_subscription() {
     let run = Run::start(&db, hosts, options, every[..24].to_vec()).await;
     let opened = |of: std::ops::Range<usize>| of.map(|i| asked(&net, i)).sum::<usize>();
     until("20 subscriptions are open", async || opened(4..24) == 20).await;
+    // Those of the subscription alone, as in `asked`: the census checks its relays too.
+    let limits = |i: usize| -> Vec<Option<usize>> {
+        let kinds = [Kind(10_002), Kind(30_166)];
+        let reqs = net.counters(i).reqs;
+        let filters = reqs.iter().flat_map(|r| &r.filters);
+        let own = filters.filter(|f| f.kinds.as_deref() == Some(kinds.as_slice()));
+        own.map(|f| f.limit).collect()
+    };
+    for i in 4..24 {
+        let want = if i == 5 { 30 } else { 500 };
+        assert_eq!(limits(i), [Some(want)], "relay {i}");
+    }
     // At one time of the clock: the counters start again at midnight.
     until("each REQ is in the day of its relay", async || {
         run.tick_at(T0).await;

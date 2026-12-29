@@ -10,11 +10,15 @@ use bigbrotr_store::coverage::{Given, GivenBefore, is_old, place};
 
 use super::scheduler::samples::SAMPLE;
 
-/// The new requests of a relay that wait for a session, at most (start value): some name nothing that the relay held, and some
-/// are repeats, so more than the targets of a check.
+/// The new requests of a relay that wait for a session, at most (start value): some name nothing that the relay held, and
+/// some are repeats, so more than the targets of a check.
 pub(super) const NEW: usize = SAMPLE + SAMPLE / 2;
 /// Its old ones (`is_old`), at most (start value).
 const OLD: usize = SAMPLE / 2;
+
+/// The place of a request in its sample. True goes last: a request of now that names no event whose body is stored, so a
+/// relay that sends thousands of them leaves the others their room.
+type Place = (bool, u64);
 
 /// The deletion requests of every relay whose targets no session asked.
 pub(super) struct Requests {
@@ -45,14 +49,15 @@ impl Requests {
         self.seed
     }
 
-    /// `relay` gave the request `given`, for the first time or again.
-    pub(super) fn gave(&mut self, relay: RelayId, given: Given) {
+    /// `relay` gave the request `given`, for the first time or again. `names_none`: no event that it names is stored, as far as
+    /// the RAM says. An old one takes no other place for that: what it names comes after it in a walk down the past.
+    pub(super) fn gave(&mut self, relay: RelayId, given: Given, names_none: bool) {
         let place = place(self.seed, &given.id);
         let old = is_old(given.created_at, given.at_ms);
-        self.offer((relay, old), place, given);
+        self.offer((relay, old), (names_none && !old, place), given);
     }
 
-    fn offer(&mut self, of: (RelayId, bool), place: u64, given: Given) {
+    fn offer(&mut self, of: (RelayId, bool), place: Place, given: Given) {
         let most = if of.1 { OLD } else { NEW };
         self.relays.entry(of).or_default().offer(most, place, given);
     }
@@ -70,9 +75,9 @@ impl Requests {
         for (of, requests) in before.requests {
             let last = requests.last().filter(|_| requests.len() >= most);
             // The read left out every one with a higher place, and says not when the last of them came.
-            let cut = last.map(|given| place(self.seed, &given.id));
+            let cut = last.map(|given| (false, place(self.seed, &given.id)));
             for given in requests {
-                self.offer(of, place(self.seed, &given.id), given);
+                self.offer(of, (false, place(self.seed, &given.id)), given);
             }
             if let Some(place) = cut {
                 self.relays.entry(of).or_default().cut(place, read_ms);
@@ -110,14 +115,14 @@ impl Requests {
 /// second one, and the lowest places of any span of time are an even sample of it too.
 #[derive(Default)]
 struct Waiting {
-    held: BTreeMap<u64, Given>,
+    held: BTreeMap<Place, Given>,
     /// The requests that found no room, as their arrival and their place: only those that no later one with a lower place
     /// makes useless, so some few.
-    cuts: Vec<(i64, u64)>,
+    cuts: Vec<(i64, Place)>,
 }
 
 impl Waiting {
-    fn offer(&mut self, most: usize, place: u64, given: Given) {
+    fn offer(&mut self, most: usize, place: Place, given: Given) {
         let held = self.held.entry(place).or_insert(given);
         held.at_ms = held.at_ms.min(given.at_ms);
         if self.held.len() > most
@@ -127,7 +132,7 @@ impl Waiting {
         }
     }
 
-    fn cut(&mut self, place: u64, at_ms: i64) {
+    fn cut(&mut self, place: Place, at_ms: i64) {
         if self.cuts.iter().all(|c| c.0 < at_ms || c.1 > place) {
             self.cuts.retain(|c| c.0 > at_ms || c.1 < place);
             self.cuts.push((at_ms, place));
@@ -198,9 +203,9 @@ mod tests {
     fn a_request_waits_for_one_session() {
         let mut r = requests(1);
         for (n, at) in [(1, 10), (2, 20), (3, 30), (1, 29)] {
-            r.gave(A, given(n, at * MINUTE));
+            r.gave(A, given(n, at * MINUTE), false);
         }
-        r.gave(B, given(1, 15 * MINUTE));
+        r.gave(B, given(1, 15 * MINUTE), false);
         assert_eq!(due(&r, A, 9 * MINUTE), (0, BTreeSet::new()));
         let first = (0, BTreeSet::from([1, 2]));
         assert_eq!(due(&r, A, 20 * MINUTE), first);
@@ -229,13 +234,13 @@ mod tests {
             let mut r = requests(seed);
             // 160 in the first minute, then 40 over an hour: the first session asks up to the middle of the hour.
             for n in 0..160 {
-                r.gave(A, given(n, MINUTE));
+                r.gave(A, given(n, MINUTE), false);
             }
             for n in 160..200 {
-                r.gave(A, given(n, MINUTE + i64::from(n - 159) * 90_000));
+                r.gave(A, given(n, MINUTE + i64::from(n - 159) * 90_000), false);
             }
             for _ in 0..5 {
-                r.gave(A, given(80, 2 * MINUTE));
+                r.gave(A, given(80, 2 * MINUTE), false);
             }
             let (_, got) = due(&r, A, i64::MAX);
             assert_eq!(got.len(), NEW);
@@ -252,7 +257,7 @@ mod tests {
 
         let mut r = requests(9);
         for n in 0..100_000 {
-            r.gave(A, given(n, i64::from(n)));
+            r.gave(A, given(n, i64::from(n)), false);
         }
         let waiting = &r.relays[&(A, false)];
         assert_eq!(waiting.held.len(), NEW);
@@ -267,10 +272,10 @@ mod tests {
     fn a_burst_gives_the_next_ones_no_better_chance() {
         let mut r = requests(5);
         for n in 0..4_000 {
-            r.gave(A, given(n, 3 * MINUTE));
+            r.gave(A, given(n, 3 * MINUTE), false);
         }
         for n in 5_000..5_400 {
-            r.gave(A, given(n, 6 * MINUTE));
+            r.gave(A, given(n, 6 * MINUTE), false);
         }
         let mut burst: Vec<u32> = (0..4_000).collect();
         burst.sort_by_key(|n| place(5, &given(*n, 0).id));
@@ -279,7 +284,7 @@ mod tests {
         assert_eq!(got, burst[..got.len()].iter().copied().collect());
         r.asked(A, 5 * MINUTE);
         for n in 5_400..5_800 {
-            r.gave(A, given(n, 7 * MINUTE));
+            r.gave(A, given(n, 7 * MINUTE), false);
         }
         let (_, got) = due(&r, A, 8 * MINUTE);
         assert!(!got.is_empty());
@@ -288,7 +293,7 @@ mod tests {
         assert_eq!(got, span[..got.len()].iter().copied().collect());
         r.asked(A, 8 * MINUTE);
         for n in 6_000..6_010 {
-            r.gave(A, given(n, 9 * MINUTE));
+            r.gave(A, given(n, 9 * MINUTE), false);
         }
         assert_eq!(due(&r, A, i64::MAX).1, (6_000..6_010).collect());
     }
@@ -305,10 +310,10 @@ mod tests {
             ..given(n, now)
         };
         for n in 1_000..11_000 {
-            r.gave(A, given(n, now));
+            r.gave(A, given(n, now), false);
         }
         for n in 0..30 {
-            r.gave(A, of_now(n));
+            r.gave(A, of_now(n), false);
         }
         let second_more = of_now(0).created_at - 1;
         assert!(is_old(second_more, now) && !is_old(second_more + 1, now));
@@ -328,6 +333,37 @@ mod tests {
         assert!(r.relays.is_empty());
     }
 
+    // Property: of the requests of now those that name no stored event come last. 1,000 of them leave all of 20 others in and
+    // take the 10 places left, those with the lowest places first; 40 others leave them none. An old one has the place that
+    // it had. Source of truth: the lists, by hand, and a sort of the places.
+    #[test]
+    fn requests_that_name_nothing_stored_come_last() {
+        let lowest = |of: std::ops::Range<u32>, n: usize| {
+            let mut all: Vec<u32> = of.collect();
+            all.sort_by_key(|n| place(6, &given(*n, 0).id));
+            all.truncate(n);
+            all
+        };
+        for (others, of_others, of_none) in [(20, 20, 10), (40, 30, 0)] {
+            let mut r = requests(6);
+            for n in 1_000..2_000 {
+                r.gave(A, given(n, MINUTE), true);
+                if n % 25 == 0 && n / 25 - 40 < others {
+                    r.gave(A, given(n / 25 - 40, MINUTE), false);
+                }
+            }
+            let want = lowest(0..others, of_others).into_iter();
+            let want = want.chain(lowest(1_000..2_000, of_none));
+            assert_eq!(due(&r, A, MINUTE), (0, want.collect()), "{others}");
+        }
+        let mut r = requests(6);
+        for n in 0..100 {
+            r.gave(A, given(n, 100 * DAY), n % 2 == 0);
+        }
+        let want = lowest(0..100, OLD).into_iter().collect();
+        assert_eq!(due(&r, A, i64::MAX), (0, want));
+    }
+
     // Property: until the record is read nobody asks a target, and nothing that came in the meantime is lost: a request of
     // this process and those of the record are asked together, one that both have once and with its first time; a relay
     // starts at the time that the record gives for it, any other at the oldest one of the read. When the read left some
@@ -338,8 +374,8 @@ mod tests {
             seed: 3,
             ..Requests::default()
         };
-        r.gave(A, given(1, 50));
-        r.gave(A, given(2, 60));
+        r.gave(A, given(1, 50), false);
+        r.gave(A, given(2, 60), false);
         assert_eq!(r.due(A, i64::MAX), None);
         assert_eq!(r.due(B, i64::MAX), None);
         let mut many: Vec<u32> = (100..1_000).collect();
@@ -358,7 +394,7 @@ mod tests {
         assert_eq!(due(&r, A, i64::MAX), (20, BTreeSet::from([1, 2, 3])));
         assert_eq!(due(&r, A, 45), (20, BTreeSet::from([2, 3])));
         for n in 2_000..2_020 {
-            r.gave(B, given(n, 65));
+            r.gave(B, given(n, 65), false);
         }
         let mut span: Vec<u32> = (100..1_000).chain(2_000..2_020).collect();
         span.sort_by_key(|n| place(3, &given(*n, 0).id));

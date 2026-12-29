@@ -512,10 +512,10 @@ async fn spent_budgets_leave_the_refetch_to_the_others() {
 
 // Property: with fewer history sockets than relays, history leaves each relay the 6 connections of its live part: a live
 // socket that drops in minute 35 comes back, and history goes on. Source of truth: docs/spec/collect.md#limits (12 to a
-// relay, one back each 5 min, and history opens while more than 6 are left), the upgrades and the live subscriptions that the replay relays count, on
-// the clock of the plan: step 1 is 00:00 UTC and 120 steps are an hour. That live is back in the same hour is
-// `history_dial::live_comes_back_beside_history` of net, on a clock that waits for the sockets. Restricted: 6 relays with
-// work at each step and 2 sockets.
+// relay, one back each 5 min, and history opens while more than 6 are left), the upgrades and the live subscriptions
+// that the replay relays count, on the clock of the plan: step 1 is 00:00 UTC and 120 steps are an hour. That live is
+// back in the same hour is `history_dial::live_comes_back_beside_history` of net, on a clock that waits for the sockets.
+// Restricted: 6 relays that refuse a range longer than a month, so that each has work at each step, and 2 sockets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_leaves_live_its_connections() {
     const SINCE: u64 = 1_577_836_800; // 2020-01-01
@@ -526,7 +526,28 @@ async fn history_leaves_live_its_connections() {
         .flat_map(|at| synthetic_at(3, at + 3_600))
         .collect();
     let net = replay(6, events, ReplayClass::Paged).await;
-    let relays = relays(&db, &net).await;
+    let mut relays = Vec::new();
+    for i in 0..6 {
+        let port = front(net.addr(i), |text| {
+            let number = |key| -> Option<u64> {
+                let after = text.split_once(key)?.1;
+                after.split([',', '}']).next()?.parse().ok()
+            };
+            let (since, until) = (number(r#""since":"#), number(r#""until":"#));
+            match since.zip(until) {
+                Some((since, until))
+                    if text.starts_with(r#"["REQ""#) && until - since > 31 * 86_400 =>
+                {
+                    closed(text, "restricted: one month at most")
+                }
+                _ => Up::Pass(text.to_owned()),
+            }
+        })
+        .await;
+        let url = canonical(&format!("ws://r{i}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        relays.push((relay, url));
+    }
     let wiring = Wiring {
         step_s: 30,
         plan_net: true,
@@ -549,6 +570,8 @@ async fn history_leaves_live_its_connections() {
         step() > 100 && net.live_subscriptions(DROPS) == 1 && last() > 100
     })
     .await;
+    let covered = &written(&db).await[&relays[DROPS].0.0];
+    assert!(covered[0].0 > SINCE, "no month is left: {covered:?}");
     // Two steps a minute; a connection comes back each 5 min.
     let back = usize::try_from(step() / 10).unwrap() + 1;
     for i in 0..relays.len() {

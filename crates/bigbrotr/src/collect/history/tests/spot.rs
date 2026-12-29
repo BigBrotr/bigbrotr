@@ -952,7 +952,7 @@ fn known_reads_are_bounded() {
 
 // spot::known_set_of_wide_window. Property: the known ids of a relay in the window before 2020, which holds 18,262
 // days, come from 32 reads of `sightings`, not from one read for each day, and they are the relay's own ids of the
-// window, in `created_at` then id order. The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
+// window, in `created_at` then id order; what the relay lost there is one read of each of its two tables (#2655). The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
 // window; of X: 4 events of 2010. Oracles: `system.query_log` of ClickHouse for the reads, and the events that the
 // test wrote; docs/spec/collect.md#dedupe-map (the local set of a relay: the ids it served to this installation).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -994,6 +994,19 @@ async fn known_set_of_wide_window() {
         )
         .await;
     assert_eq!(reads.len(), 32, "one read for each span, not for each day");
+    for table in ["retention", "transitions"] {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND query_kind = 'Select' AND has(tables, '{}.{table}')",
+            db.name()
+        );
+        let reads: Vec<String> = db.query_log(&sql, 1).await;
+        assert_eq!(
+            reads.len(),
+            1,
+            "{table}: one read for the window, not for each span"
+        );
+    }
 }
 
 // spot::absent_elsewhere_served_is_inconsistent. Property: a relay that leaves an id out of its answers and serves it
@@ -1660,7 +1673,7 @@ async fn targets_wait_for_the_read_of_the_start() {
         id: e.id,
         at_ms: now_ms() - minutes * 60_000,
     };
-    checker.hub.gave(r, given(&repeated, 90));
+    checker.hub.gave(r, given(&repeated, 90), false);
     let due = checker.due(&check).await.unwrap();
     assert!(due.ids.is_empty(), "a repeat names nothing");
 
@@ -1711,6 +1724,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     for e in &requests {
@@ -1722,6 +1736,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     let due = checker

@@ -975,9 +975,10 @@ async fn denominators_at_cut() {
          (50, 9, 'anon', 'req', '{{\"since\":{MARCH}}}', {MARCH}, {APRIL}, {T}, {next}, 'ok')"
     ))
     .await;
+    // The audit began on the day before: the end of that day does not know its horizon.
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-         (1, {next}, 1, 'anon', {MARCH}, {APRIL}, 5)"
+        "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) VALUES \
+         (1, {next} - 60, {next}, 1, 'anon', {MARCH}, {APRIL}, 5)"
     ))
     .await;
     rig.ch(&format!(
