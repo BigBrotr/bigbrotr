@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_net::actor::Fit;
+use bigbrotr_store::coverage::Refused;
 
 use super::plan::{Inputs, Relay, left, merged, next};
 use super::range::{End, Range, Ranges};
@@ -28,6 +29,8 @@ struct Made {
     months: u64,
     answer_s: u64,
     dead: bool,
+    /// It refuses each window whose top is so many days old, or older, and gives nothing of it (`refused_age`).
+    refuses: Option<u64>,
 }
 
 impl Made {
@@ -36,6 +39,10 @@ impl Made {
         let born = NOW - self.months * 30 * DAY;
         let seconds = w.t_to.saturating_sub(w.t_from.max(born));
         (seconds * self.month).div_ceil(30 * DAY)
+    }
+
+    fn refuses(&self, w: Window) -> bool {
+        self.refuses.is_some_and(|days| w.t_to <= NOW - days * DAY)
     }
 }
 
@@ -123,10 +130,8 @@ fn end(net: &[Made], places: usize, bandwidth: u64, every: u64, again: bool) -> 
             has_ended = false;
         }
         room = (room + bandwidth).min(bandwidth.max(PAGE * EVENT_BYTES));
-        for s in sessions
-            .iter()
-            .filter(|s| s.ready == t && !net[s.relay].dead)
-        {
+        let gives = |s: &Session| !net[s.relay].dead && !net[s.relay].refuses(s.asked);
+        for s in sessions.iter().filter(|s| s.ready == t && gives(s)) {
             link.push_back(s.relay);
         }
         let bytes_of =
@@ -145,14 +150,25 @@ fn end(net: &[Made], places: usize, bandwidth: u64, every: u64, again: bool) -> 
         }
         sessions.retain(|s| {
             let dead = net[s.relay].dead;
-            if s.pages > 0 && !(dead && s.ready == t) {
+            if s.pages > 0 && (gives(s) || s.ready != t) {
                 return true;
             }
             has_ended = true;
             let r = &mut relays[s.relay];
-            let (status, covered) = match dead {
-                true => (Status::Interrupted, Window::EMPTY),
-                false => (Status::Ok, s.asked),
+            let (status, covered) = if dead {
+                (Status::Interrupted, Window::EMPTY)
+            } else if gives(s) {
+                (Status::Ok, s.asked)
+            } else {
+                // The refusal of a longer range says nothing of the relay: its newest month is asked next.
+                if !s.asked.spans_months() {
+                    r.refused.push(Refused {
+                        status: Status::RefusedAge,
+                        top: s.asked.t_to,
+                        started_ms: 0,
+                    });
+                }
+                (Status::RefusedAge, Window::EMPTY)
             };
             if dead {
                 away[s.relay] = t + AWAY_S;
@@ -185,6 +201,7 @@ fn mixed(n: u64) -> Vec<Made> {
             months: 6 + (n * 7) % 19,
             answer_s: if n % 10 == 3 { 5 } else { 0 },
             dead: n % 10 == 8,
+            refuses: None,
         })
         .collect()
 }
@@ -201,4 +218,27 @@ fn fewer_sockets_same_end() {
     assert!(ten > most * 11 / 10, "{ten} s, {most} s");
     let steps_alone = end(&net, 400, 5_000_000, 30, false);
     assert!(steps_alone > most * 11 / 10, "{steps_alone} s, {most} s");
+}
+
+// plan::refusals_hold_no_place. Property: relays that refuse hold nothing that the others can use: beside 200 of them,
+// half refusing from the first window and half below their newest 60 days, 300 relays end as soon as alone, to a tenth,
+// with 10 places as with 100; and those that refuse are done too. Source of truth: the seconds that the relays and the
+// link of this file take.
+#[test]
+fn refusals_hold_no_place() {
+    let alone = mixed(300);
+    let refuses = |(n, made): (u64, Made)| Made {
+        refuses: Some(n % 2 * 60),
+        dead: false,
+        ..made
+    };
+    let beside: Vec<Made> = (0..).zip(mixed(200)).map(refuses).collect();
+    let both = [alone.clone(), beside].concat();
+    for places in [10, 100] {
+        let [alone, both] = [&alone, &both].map(|net| end(net, places, 5_000_000, 30, true));
+        assert!(
+            both * 10 <= alone * 11,
+            "{places} places: {both} s, {alone} s"
+        );
+    }
 }

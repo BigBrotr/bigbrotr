@@ -80,7 +80,7 @@ impl Install {
     }
 
     /// `bigbrotr.toml` with `line` in `[census]`.
-    fn census(&self, line: &str) {
+    pub(super) fn census(&self, line: &str) {
         self.memory("11GB");
         let toml = self.read("bigbrotr.toml");
         self.write("bigbrotr.toml", &format!("{toml}[census]\n{line}\n"));

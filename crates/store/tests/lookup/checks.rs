@@ -771,7 +771,11 @@ async fn certificate_expiring() {
     let listed = Collect {
         runs: true,
         own_hosts: Default::default(),
-        relays: Relays::List(vec![url(PLAIN)]),
+        relays: Relays::List(
+            std::iter::once(url(PLAIN))
+                .chain((0..9).map(|n| url(&format!("wss://quiet{n}.example"))))
+                .collect(),
+        ),
     };
     let rules = [
         (

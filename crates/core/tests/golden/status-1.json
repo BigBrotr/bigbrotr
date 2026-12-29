@@ -51,7 +51,8 @@
         "paused": 9,
         "refusing": 3,
         "history": 1812,
-        "history_done": 1211
+        "history_done": 1211,
+        "history_begun": 598
       },
       "ingest": {
         "events_per_s": 0.0,
@@ -81,7 +82,9 @@
           "memory": 0,
           "sockets": 0,
           "credit": 433,
-          "own_fault": 0
+          "own_fault": 0,
+          "own_fault_clock": 0,
+          "own_fault_path": 0
         },
         "days_left": null,
         "end": null,
@@ -173,6 +176,14 @@
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,
     "cap_reached": false
+  },
+  "network": {
+    "broken": null,
+    "connections_per_s": 2,
+    "connections_per_s_max": 20,
+    "broke_per_s": 20,
+    "broke_ms": 1810098000000,
+    "holds": null
   },
   "lag": {
     "admit_s": null,

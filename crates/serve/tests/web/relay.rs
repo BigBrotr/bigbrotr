@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::time::created_month;
 use bigbrotr_core::url::canonical;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::chain::Wall;
@@ -153,7 +154,7 @@ async fn relay_page_blocks() {
         format!("Gone with no cause, {month}: {gone} of {audited} ids"),
         format!("Events seen, 30 d: {events}"),
         format!("On no other relay, {month}: {alone_share}"),
-        "History covered: ".to_owned(),
+        "History: ".to_owned(),
     ] {
         assert!(sheet.contains(&fact), "{fact}: {sheet}");
     }
@@ -303,7 +304,7 @@ async fn relay_page_blocks() {
     let methods = coverage["items"][0]["methods"].as_array().unwrap();
     assert_eq!(history.len(), methods.len());
     for (row, item) in history.iter().zip(methods) {
-        let covered = percent(item["covered_share"].as_f64().unwrap());
+        let covered = percent(item["covered_of_asked"].as_f64().unwrap());
         assert!(
             row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
             "{row}"
@@ -746,9 +747,9 @@ async fn relay_page_before_the_first_closed_day() {
     let tab = shown("?view=collection").await;
     assert!(!words(within(&tab, "removals")).contains("declares"));
     let history = words(within(&tab, "history"));
-    let says = match doc["collection"]["history"]["covered_share"].as_f64() {
+    let says = match doc["collection"]["history"]["t_from"].as_u64() {
         None => "The past of this relay: not asked.".to_owned(),
-        Some(share) => format!("The past of this relay: {} from", percent(share)),
+        Some(from) => format!("The past of this relay: back to {}", created_month(from)),
     };
     assert!(history.contains(&says), "{says}: {history}");
     let both = format!("/relays/compare?r={url}&r=wss://r1.example");

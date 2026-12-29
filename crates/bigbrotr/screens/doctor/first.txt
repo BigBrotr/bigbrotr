@@ -7,12 +7,6 @@ The record is whole: 11 checks passed.
   data        0 events · 0 sightings so far, at 07:39 UTC
               on 0 relays
 ✓ invariants  every insert day checked now
-              sightings without event 0
-              events without sighting 0
-              sessions beyond data 0 · cursors beyond acknowledged 0
-              relays missing in clickhouse 0
-              identity sequences behind data 0
-✓ detached    broken or unexpected parts of record tables 0
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
@@ -20,3 +14,4 @@ The record is whole: 11 checks passed.
   setup       backup none · notify off · heartbeat off
               ranking off: set [rank] seeds, for example your own key
               how: https://bigbrotr.com/docs/0.1/setup
+  more        bigbrotr doctor -v

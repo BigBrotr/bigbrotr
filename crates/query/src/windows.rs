@@ -1,9 +1,6 @@
 //! What the sessions of a relay covered of the `created_at` axis (docs/spec/statistics.md#coverage). One rule for the
 //! coverage and for the `history` of a relay, so that both give the same numbers for the same sessions.
 
-use bigbrotr_core::doc::share;
-use bigbrotr_store::coverage::SYNC;
-
 /// `[from, to)` on the `created_at` axis.
 pub(crate) type Range = (u64, u64);
 
@@ -16,35 +13,14 @@ pub(crate) fn covered(of: impl IntoIterator<Item = (Vec<Range>, Vec<u64>)>) -> V
     }))
 }
 
-/// The share of `range` that `covered`, a union, holds. The time starts at `since` of `[collect]`; with `"all"`, 0, at
-/// `oldest`, the first second that the history of the relay asked or covered. `None`: there is no such time.
-pub(crate) fn covered_share(
-    covered: &[Range],
-    since: u64,
-    oldest: u64,
-    (from, to): Range,
-) -> Option<f64> {
-    let since = if since == 0 { oldest } else { since };
-    let from = from.max(since);
-    let covered = cut(covered, (from, to));
-    let covered = covered.iter().map(|(a, b)| b - a).sum();
-    share(covered, to.saturating_sub(from))
+/// The seconds of `ranges`, a union.
+pub(crate) fn seconds(ranges: &[Range]) -> u64 {
+    ranges.iter().map(|(from, to)| to - from).sum()
 }
 
-/// The two columns of a group of sessions that say where their history starts: `first`, the oldest second that one of
-/// them covered, and `failed`, the oldest that one asked and did not cover, each `u64::MAX` for none. A window that the
-/// operator asked (docs/spec/collect.md#relay-sync) can lie anywhere, so it says neither. `f` is the `since` and the
-/// `until` of the filter.
-pub(crate) fn starts() -> String {
-    let none = u64::MAX;
-    let own = format!("JSONHas(filter, 'until') AND NOT {SYNC}");
-    format!(
-        "min(if({own} AND t_from < t_to, t_from, {none})) AS first, \
-         min(if({own} AND (f.since < t_from OR t_to <= f.until), f.since, {none})) AS failed"
-    )
-}
-
-/// How far back `covered`, a union, goes with no gap from `first` (`starts`). `None`: history covered nothing.
+/// How far back `covered`, a union, goes with no gap from `first`, the oldest second that a session of history covered,
+/// `u64::MAX` with none: then `None`. A window that the operator asked (docs/spec/collect.md#relay-sync) can lie anywhere,
+/// so it is no such session.
 pub(crate) fn bottom(covered: &[Range], first: u64) -> Option<u64> {
     let run = covered.iter().find(|(_, to)| *to > first);
     run.map(|(from, _)| *from)

@@ -921,7 +921,6 @@ impl Role {
             wanted,
             wake_tx,
             Arc::clone(&actors),
-            Shares::default(),
             Quota::new(config::COLD_PER_RELAY),
         ));
         let tasks = vec![forward, tap, finals_task];

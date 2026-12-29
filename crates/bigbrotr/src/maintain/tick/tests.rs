@@ -1778,6 +1778,14 @@ async fn no_governor_row_waits() {
     unlock(m).await;
 }
 
+/// Ten relays more that collect asks and that give nothing: `SeenOnNoOtherHigh` exists from ten on.
+async fn others(db: &TempDb) {
+    for n in 0..10 {
+        let url = canonical(&format!("wss://quiet{n}.example.org")).unwrap();
+        db.store().relay_id(&url, "operator").await.unwrap();
+    }
+}
+
 // alerts::an_old_share_starts_nothing. Property: the share of before a `relay block` starts no `SeenOnNoOtherHigh` when
 // the relay is `active` again and its new actor has written no row yet: with a collect that ran through the block, while
 // a collect that stopped before the block is still down, and with one that started after the block. The first share of
@@ -1788,6 +1796,7 @@ async fn no_governor_row_waits() {
 async fn an_old_share_starts_nothing() {
     let db = TempDb::new().await;
     let pg = db.postgres();
+    others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let flood = canonical("wss://flood.example.net").unwrap();
     let id = async |url| db.store().relay_id(url, "operator").await.unwrap().0;
@@ -1870,6 +1879,7 @@ async fn an_old_share_starts_nothing() {
 async fn a_block_ends_it_whatever_collect_does() {
     let db = TempDb::new().await;
     let pg = db.postgres();
+    others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let flood = canonical("wss://flood.example.net").unwrap();
     let other = canonical("wss://other.example.org").unwrap();
@@ -1942,6 +1952,7 @@ async fn a_block_ends_it_whatever_collect_does() {
 async fn seen_on_no_other_ends() {
     let db = TempDb::new().await;
     let pg = db.postgres();
+    others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut ids = Vec::new();
     for url in ["wss://flood.example.net", "wss://other.example.org"] {
@@ -1987,7 +1998,8 @@ async fn seen_on_no_other_ends() {
     assert_eq!(tick(&mut m, Some(0.25), 30, true).await.0, resolved);
 
     assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, firing);
-    m.listed = Some(BTreeSet::from([other.as_str().to_owned()]));
+    let quiet = (0..10).map(|n| format!("wss://quiet{n}.example.org/"));
+    m.listed = Some(quiet.chain([other.as_str().to_owned()]).collect());
     assert_eq!(tick(&mut m, Some(0.61), 30, true).await.0, resolved);
     m.listed = None;
 
@@ -2012,6 +2024,7 @@ async fn two_relays_above() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
+    others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://one.example.net", "wss://two.example.org"] {
@@ -2075,6 +2088,7 @@ async fn no_actor_ends_the_alert() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
+    others(&db).await;
     let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://flood.example.net", "wss://other.example.org"] {
@@ -2171,7 +2185,7 @@ async fn a_tick_reads_no_registry() {
              INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                discovered_source) OVERRIDING SYSTEM VALUE \
              SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
-             FROM (VALUES (1, 'active'), (2, 'dormant')) AS r (n, state); \
+             FROM (SELECT n, CASE n WHEN 11 THEN 'dormant' ELSE 'active' END FROM generate_series(1, 11) n) AS r (n, state); \
              INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
         )
         .await
@@ -2185,7 +2199,7 @@ async fn a_tick_reads_no_registry() {
     };
     reads();
     db.store().census_relays().await.unwrap();
-    assert_eq!(reads(), 2);
+    assert_eq!(reads(), 11);
     let mut m = maintain(&db, &url, courier(None, None)).await;
     for n in 0..2 {
         let now = NOW + n * 10_000;

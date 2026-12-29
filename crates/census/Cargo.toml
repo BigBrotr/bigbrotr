@@ -33,7 +33,7 @@ x509-cert.workspace = true
 
 [dev-dependencies]
 # Test builds only: the loopback allow list of the dial guard, and replay relays (docs/spec/code.md#replay).
-bigbrotr-net = { workspace = true, features = ["test-dial"] }
+bigbrotr-net = { workspace = true, features = ["test-dial", "testkit"] }
 bigbrotr-replay.workspace = true
 # TempDb and the census writer as the user census (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }

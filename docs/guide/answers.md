@@ -11,7 +11,7 @@ What to ask an installation that has just started. Each command reads and change
 
 It prints the link that opens the pages on this host, and the `ssh` line for a browser on another machine. The link holds a
 secret: give it to nobody. Right after the start it can say `serve does not run`: type it again after some seconds. The rest
-of this page is the command line; [The pages](operate.md#pages) says how others get to read.
+of this page is the command line; [Open it to others](public.md) says how others get to read.
 
 ## Which relays are there, and are they up?
 
@@ -67,4 +67,4 @@ work, and `./bigbrotr export` writes Parquet or JSONL. An AI agent can ask too:
 [Ask with an AI agent](mcp.md).
 
 For a program, each command prints one JSON document with `--json` ([JSON documents](reference/schemas.md)). What
-the pages show, the HTTP API gives as JSON at `http://127.0.0.1:7070/v1`, to a program that has [a token](operate.md#pages).
+the pages show, the HTTP API gives as JSON at `http://127.0.0.1:7070/v1`, to a program that has a token: [Ask over HTTP](http.md).

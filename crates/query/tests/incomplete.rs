@@ -128,7 +128,7 @@ fn walks() -> [(Locator, String, &'static str); 6] {
         (Locator::ByTime, profile.to_owned(), "kind = 0"),
         (Locator::ByTime, format!(r#"{{"since": {OLD}}}"#), "1"),
         (Locator::ByAuthor, author, "1"),
-        (Locator::IdIndex, format!(r#"{{"relay": "{RELAY}"}}"#), "1"),
+        (Locator::ByTime, format!(r#"{{"relay": "{RELAY}"}}"#), "1"),
     ]
 }
 
@@ -401,8 +401,13 @@ async fn rebuild_during_a_request() {
             (Locator::IdIndex, list(new), 1),
             (Locator::IdIndex, list(MISSING), 2),
         ];
-        let walks =
-            walks().map(|(of, json, _)| (of, json, if of == Locator::IdIndex { 1 } else { 2 }));
+        let walks = walks().map(|(of, json, _)| {
+            (
+                of,
+                json.clone(),
+                if counts_sightings(&json) { 1 } else { 2 },
+            )
+        });
         for (of, json, n) in walks.into_iter().chain(lists) {
             let gap = || Err((of.as_str().to_owned(), Vec::new()));
             let want = if is_rebuilt && n == 2 { gap() } else { Ok(()) };

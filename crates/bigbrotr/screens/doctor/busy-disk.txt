@@ -16,13 +16,7 @@ No check found a problem: 15 passed, with 1 warning.
               on 1,688 relays
               received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
-              sightings without event 0
-              events without sighting 0
-              sessions beyond data 0 · cursors beyond acknowledged 0
-              relays missing in clickhouse 0
-              identity sequences behind data 0
-✓ detached    broken or unexpected parts of record tables 0
-✓ parts       snapshot of 2027-05-18 03:00 UTC · block ranges in no part 0
+✓ parts       snapshot of 2027-05-18 03:00 UTC
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
@@ -32,3 +26,4 @@ No check found a problem: 15 passed, with 1 warning.
               memory 64.0 GB (8.6 GB needed)
               not measured: the network: see bigbrotr status while collect runs
 ✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC
+  more        bigbrotr doctor -v

@@ -2,8 +2,6 @@
 //! docs/spec/flow.md#permits). Pure functions of their inputs, so a case table can give them any rate of events, also
 //! one that the file cannot name.
 
-use std::time::Duration;
-
 use super::estimate::index_need;
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
@@ -31,24 +29,6 @@ const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 pub(super) const COPY_BYTES: u64 = 2_500;
 pub(super) const DAYS_A_MONTH_X10: u64 = 304;
-
-/// The gap between two opens of collect over all its addresses: 3/4 of `[resources] new_connections_per_second`
-/// (docs/spec/config.md#resources).
-pub(crate) fn collect_gap(per_second: usize) -> Duration {
-    gap(per_second, 3)
-}
-
-/// The gap between two opens of the census, and of a `relay add` of more than one URL: 1/4 of the key.
-pub(crate) fn census_gap(per_second: usize) -> Duration {
-    gap(per_second, 1)
-}
-
-/// ⌈4,000 / (`quarters` × `per_second`)⌉ ms. Whole milliseconds, rounded up: 66.67 ms cut to whole nanoseconds lets
-/// 16 opens into one second where the part is 15. The load check keeps `per_second` from 1 to 1,000.
-fn gap(per_second: usize, quarters: u64) -> Duration {
-    let per_second = u64::try_from(per_second).unwrap_or(u64::MAX);
-    Duration::from_millis(4_000_u64.div_ceil(quarters.saturating_mul(per_second)))
-}
 
 /// How the sockets are counted: one live socket per listed relay first, then the history pool, or a cap.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1097,28 +1077,5 @@ mod tests {
         let rate = |url: &str| Load::listed(&seeds, [url]).events_per_day;
         assert_eq!(rate("wss://a.example.com"), 7_000);
         assert_eq!(rate("wss://other.example.com"), 178_000);
-    }
-
-    // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
-    // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
-    // unpaced (`Table::pace` reads a zero gap as no pace). Source of truth: the formula of
-    // docs/spec/config.md#resources, checked by the definition of the ceiling: the smallest whole m with m × parts >=
-    // 4,000.
-    #[test]
-    fn gaps_never_zero() {
-        let ceiling = |m: u128, parts: u128| m * parts >= 4_000 && (m - 1) * parts < 4_000;
-        for value in 1..=1_000_u128 {
-            let per_second = usize::try_from(value).unwrap_or(usize::MAX);
-            let census = census_gap(per_second).as_millis();
-            let collect = collect_gap(per_second).as_millis();
-            assert!(census > 0 && ceiling(census, value), "{value}: {census} ms");
-            assert!(
-                collect > 0 && ceiling(collect, 3 * value),
-                "{value}: {collect} ms"
-            );
-        }
-        assert_eq!(census_gap(1), Duration::from_secs(4));
-        assert_eq!(census_gap(5), Duration::from_millis(800));
-        assert_eq!(census_gap(1_000), Duration::from_millis(4));
     }
 }

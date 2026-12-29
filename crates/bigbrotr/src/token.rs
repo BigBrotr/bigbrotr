@@ -287,6 +287,9 @@ fn list(tokens: &[Token]) -> ListDoc {
 }
 
 fn new_text(doc: &NewDoc, style: &Style) -> String {
+    if style.quiet {
+        return format!("{}\n", doc.secret);
+    }
     let mut s = format!(
         "{} {}{DOT}scope {}{DOT}{} rows a minute\nsecret  {}\nheader  {}\nlogin   {}\n",
         style.ok(),

@@ -235,7 +235,7 @@ impl Reads<'_> {
                 pace = (n >= TIMED).then(|| (n, start.elapsed())).or(pace);
             }
             slicer.take(&slice, 0);
-            left = match slicer.below(&slice) {
+            left = match slicer.below(&slice, false) {
                 Some(top) => {
                     let next = if by_words && n > 0 {
                         slicer.month(Some(top))

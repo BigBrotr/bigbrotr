@@ -282,6 +282,7 @@ pub const ROWS: [Row; 8] = [
             // "credit 0": a name, judged by the measure after it.
             Item::Setup(0.0),
             pass(&["credit_zero_ticks"], None, Op::AtMost, 2.0),
+            check(&["live_lost_at_history"], Op::Equal, 0.0),
             check(&["live_held_at_guard"], Op::Equal, 0.0),
             pass(&["inserts_rejected"], None, Op::Equal, 0.0),
             // "frees space": at least one byte.

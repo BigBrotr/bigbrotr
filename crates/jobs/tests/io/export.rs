@@ -4088,6 +4088,26 @@ async fn edge_tables() {
         let expected = [run(40, OLD, true), run(41, CUT, true), run(42, CUT, false)];
         assert_eq!(rows(&folder, runs), expected);
     }
+    // the three questions of docs/guide/graph.md, as they are printed
+    let page = crate::recipes::page("graph.md");
+    let asked = |followed: &str, at: &str| {
+        let sql = page["1"].replace("1793491200", at);
+        let key = "74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742";
+        fixture::duckdb(&dir.join("few"), &sql.replace(key, followed))
+    };
+    let first = format!("{key_1},100,200");
+    let both = format!("{key_2},150,NULL");
+    assert_eq!(asked(&key_3, "150"), [first, both.clone()]);
+    assert_eq!(asked(&key_3, "200"), [both]);
+    assert_eq!(asked(&"04".repeat(32), "150"), Vec::<String>::new());
+    fixture::duckdb(&dir.join("few"), &page["2"]);
+    let edges = std::fs::read_to_string(dir.join("few/edges.csv")).unwrap();
+    assert_eq!(
+        edges,
+        format!("source,target\n{key_2},{key_1}\n{key_2},{key_3}\n")
+    );
+    assert_eq!(fixture::duckdb(&dir.join("few"), &page["3"]), ["0"]);
+    assert_eq!(page.len(), 3);
 }
 
 // Property: a folder whose cut is not the day of the follow lists has no follows, says why, and has the rest; so has one

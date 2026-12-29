@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use askama::Template;
+use bigbrotr_core::num;
 
 use super::{Cell, Chart, Frame, Head, figure, no_rows, table};
 use crate::web::fmt;
@@ -117,7 +118,7 @@ fn whole_percent(share: f64) -> String {
     let percent = share * 100.0;
     match fmt::whole(percent.round()) {
         0 if share > 0.0 => "<1".to_owned(),
-        100 if share < 1.0 => ">99".to_owned(),
+        100 if num::is_part(share) => ">99".to_owned(),
         percent => percent.to_string(),
     }
 }
@@ -146,6 +147,7 @@ mod tests {
             (0.6, 3, "60"),
             (0.8, 4, "80"),
             (0.996, 4, ">99"),
+            (0.999_999_999_999_999_9, 4, "100"),
             (1.0, 4, "100"),
         ] {
             assert_eq!(

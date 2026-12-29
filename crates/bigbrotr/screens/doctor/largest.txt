@@ -48,3 +48,4 @@ $ bigbrotr doctor
 ✗ backup      file · last 2027-05-18 07:10 UTC
               4,000 of 4,000 partitions not proven
               last failed proof 2027-05-18 07:10 UTC
+  more        bigbrotr doctor -v

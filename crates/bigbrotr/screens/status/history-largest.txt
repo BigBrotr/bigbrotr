@@ -3,7 +3,7 @@ History waits: live alone uses what transfer_per_month leaves, at this pace
 until 2027-05-14 08:54 UTC. A higher transfer_per_month in bigbrotr.toml gives
 it more, once the file is applied.
 fix: bigbrotr config env && docker compose up -d
-history   1,211 of 1,812 relays done
+history   1,211 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2024-03-01
 end       about 11,758,980 years left
@@ -15,6 +15,8 @@ relays    4,294,967,295 asked now · 4,294,967,295 held by the pace of the host
           4,294,967,295 failed, asked again later · 4,294,967,295 without memory
           4,294,967,295 without a free place
           4,294,967,295 held until history goes on
-          4,294,967,295 held by a fault of this host
+          1,431,655,765 held by the Tor proxy
+          1,431,655,765 held by the clock of this host
+          1,431,655,765 held by the network of this host
 speed     0 % for 41 min
 more      bigbrotr status history -v

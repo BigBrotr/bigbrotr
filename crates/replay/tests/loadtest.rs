@@ -1536,6 +1536,7 @@ fn row7_fails_on_a_rejected_insert() {
             collection: Some((2, 3_900_000_000)),
             credit_zero_tick: Some(3),
             credit_zero_ticks: Some(1),
+            live_lost_at_history: Some(0),
             live_held_at_guard: Some(0),
             live_before: 10,
         },

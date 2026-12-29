@@ -52,6 +52,8 @@ const BESIDE_BYTES: u64 = 117;
 const PACKED: u64 = 3;
 /// A source of so many bytes is read in some seconds: a line says so before the plan.
 const READS: u64 = 1_000_000_000;
+/// The phase that looks for the events with no sighting: each gets one on the relay of the import.
+const NO_RELAY: &str = "no relay";
 /// The time between two lines of progress.
 const PROGRESS: Duration = Duration::from_secs(10);
 
@@ -126,6 +128,8 @@ pub enum Said<'a> {
     },
     /// The disk of ClickHouse has not taken a block since then: it hangs, or it refuses, and the block goes out again.
     WaitsForDisk(SystemTime),
+    /// The count of the sightings that the record holds of this import, the last phase: it has no progress to tell.
+    Counts,
     /// A person stops the command while it writes a block.
     Stops,
     /// The source is imported: this run read nothing.
@@ -654,6 +658,7 @@ impl<'s> Work<'s> {
                 let relay = self.placeholder(pg, &url).await?;
                 self.row(source, None).await?;
                 self.file(dump, relay, said).await?;
+                said(Said::Counts);
                 self.progress.sightings.written = self.in_record(&url).await?.0;
             }
         }
@@ -737,7 +742,7 @@ impl<'s> Work<'s> {
         let relays = registry::enter(pg, number, found, &open, now_ms, &mut entered).await?;
         let placeholder = export.manifest.placeholder();
         self.tell("relays", addresses, addresses, said);
-        let (mut read, mut seen) = (0, 0);
+        let (mut read, mut seen, mut looked) = (0, 0, 0);
         for (n, step) in (1..).zip(steps(export)) {
             let todo = n > self.progress.done;
             match step {
@@ -757,12 +762,15 @@ impl<'s> Work<'s> {
                     self.tell("sightings", seen, export.rows("sightings"), said);
                 }
                 Step::Unseen(file) => {
+                    looked += file.rows.unwrap_or(0);
                     if todo {
                         self.unseen(export, file, pg, &placeholder, n, said).await?;
                     }
+                    self.tell(NO_RELAY, looked, export.events_rows(), said);
                 }
             }
         }
+        said(Said::Counts);
         let (all, on_placeholder) = self.in_record(&placeholder).await?;
         let sightings = &mut self.progress.sightings;
         sightings.placeholder = on_placeholder.saturating_sub(self.progress.stated_on_placeholder);
@@ -1052,6 +1060,14 @@ impl fmt::Display for Said<'_> {
                 ),
             },
             Said::Plan(plan) => plan.fmt(f),
+            Said::Progress {
+                phase: NO_RELAY,
+                done,
+                of: Some(of),
+            } if of == done => {
+                writeln!(f, "{NO_RELAY:<9} {} looked at", counted(*done, "event"))
+            }
+            Said::Counts => writeln!(f, "counts    the sightings of this import"),
             Said::Progress { phase, done, of } => match of {
                 Some(of) if of == done => {
                     writeln!(f, "{phase:<9} {}", counted(*done, "row"))

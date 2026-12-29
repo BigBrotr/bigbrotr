@@ -1,7 +1,7 @@
 $ bigbrotr status history
 History is as fast as the relays answer. No setting makes it faster. Nothing to
 do.
-history   1,800 of 1,812 relays done
+history   1,800 of 1,812 relays done, 12 begun
           since 2026-11-13 · 12,684 of 12,684 months done
 end       the notes since 2026-11-13 are done; the newest profiles and lists
           from before still come from 12 relays
