@@ -502,7 +502,8 @@ async fn closed_days(db: &TempDb, author: &str) {
 
     let ended = now - 2 * DAY;
     let audited = record::ch_ms(ended + HOUR);
-    let (from, to) = (seconds(month - DAY), seconds(month + 8 * DAY));
+    // a window of an audit lies in one month
+    let (from, to) = (seconds(month), seconds(month + 8 * DAY));
     for (id, relay) in [(101, 1), (102, 3)] {
         record::session(db, id, relay, (from, to), ended).await;
         for row in [
