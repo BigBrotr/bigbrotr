@@ -2553,6 +2553,23 @@ async fn empty_backup_waits_for_the_rebuild() {
     clean(&target).await;
 }
 
+// Property: a restore is done only after a good call of the disk: when the disk refuses it, the restore ends with that
+// error and keeps its mark, so `migrate` refuses these engines and no role starts on them. Source of truth:
+// docs/spec/flow.md#one-sync ("Every other writer"), docs/spec/deploy.md#restore.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_is_not_done_before_its_call() {
+    let a = TempDb::new().await;
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let mut b = TempDb::unmigrated().await;
+    b.sync_with(|| Err("a test disk that fails".to_owned()));
+    let failed = onto(&b, &target, &backup.id).await.unwrap_err();
+    assert!(matches!(failed, Error::DiskSync { .. }), "{failed}");
+    let refused = restore::whole(b.store()).await.unwrap_err().to_string();
+    assert!(refused.contains("stopped here"), "{refused}");
+    clean(&target).await;
+}
+
 // Property: Ctrl-C ends a restore with exit 130 and says what is left. Before its first row the engines are still
 // empty, and the same command restores the backup whole; once rows of the backup are there the text is that of the next
 // restore: `a restore of <id> stopped here`. The plan comes first, before any table exists. Source of truth:

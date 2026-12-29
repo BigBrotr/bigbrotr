@@ -107,9 +107,39 @@ struct Checkpoint {
     /// The parts that this repair took out of a table, `<table>/<part>` (`take_out`): ClickHouse gives no reason for them.
     #[serde(default)]
     taken: Vec<String>,
-    /// The time of the last error of ClickHouse that `take_out` looked into, Unix seconds.
     #[serde(default)]
-    looked: u32,
+    looks: Looks,
+}
+
+/// What `take_out` keeps from one tick to the next.
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct Looks {
+    /// The time of the last error of ClickHouse that a tick read, Unix seconds.
+    read_to: u32,
+    /// The last look, Unix ms, and the wait after it: 0 after one that took a part.
+    at_ms: i64,
+    wait_ms: i64,
+}
+
+impl Looks {
+    /// The wait after a look that took nothing, and the longest one: each such look in a row doubles it (start values). A
+    /// damaged part that stays for a person gives an error at each read and each merge, and a look reads every part in
+    /// doubt.
+    const FIRST_MS: i64 = 10_000;
+    const LONGEST_MS: i64 = 600_000;
+
+    /// A clock that was set back ends the wait.
+    fn waits(&self, now_ms: i64) -> bool {
+        (0..self.wait_ms).contains(&(now_ms - self.at_ms))
+    }
+
+    fn done(&mut self, took: usize, now_ms: i64) {
+        self.at_ms = now_ms;
+        self.wait_ms = match took {
+            0 => (2 * self.wait_ms).clamp(Looks::FIRST_MS, Looks::LONGEST_MS),
+            _ => 0,
+        };
+    }
 }
 
 impl Checkpoint {
@@ -221,10 +251,6 @@ pub(super) async fn lost_of_record(store: &Store) -> Result<u64, Error> {
     Ok(count(lost.iter().filter(|part| part.record).count()))
 }
 
-/// The errors that ClickHouse keeps are looked at for so long after they came: some ticks, so that one that is late misses
-/// none.
-const ERRORS_S: u32 = 60;
-
 /// The codes of ClickHouse for a file that it cannot read: too short, or with a wrong size, sum, codec or mark.
 const UNREADABLE: [i32; 8] = [32, 33, 39, 40, 228, 246, 271, 432];
 
@@ -237,7 +263,8 @@ fn says_no_part(e: &clickhouse::error::Error) -> bool {
 /// fails for ever. A new error of ClickHouse starts the look: one of `UNREADABLE`, or one that names such a part. Then
 /// `CHECK TABLE` reads all of them, as ClickHouse keeps the message of most errors with no name of a file (a wrong size, a
 /// file cut short), and a disk that refused one write refused more. The names go into the checkpoint first, so a part
-/// that is out is always counted. A damaged part that was on the disk stays for a person: it is a fault of the disk.
+/// that is out is always counted. A damaged part that was on the disk stays for a person: it is a fault of the disk. After
+/// a look that takes nothing no error is read for a while (`Looks`), so one that comes meanwhile is read then.
 async fn take_out(
     store: &Store,
     stored: &mut Checkpoint,
@@ -256,23 +283,25 @@ async fn take_out(
         path: String,
     }
     const OF_A_FILE: &str = "/store/";
+    if stored.looks.waits(unix_ms(now)) {
+        return Ok(Vec::new());
+    }
     let ch = store.clickhouse();
     let said: Vec<Said> = ch
         .query(
             "SELECT toUnixTimestamp(last_error_time) AS at, has(?, code) AS is_unreadable, last_error_message AS message \
-             FROM system.errors WHERE at > ? AND last_error_time > now() - ? \
-               AND (is_unreadable OR position(message, ?) > 0)",
+             FROM system.errors WHERE at > ? AND (is_unreadable OR position(message, ?) > 0)",
         )
         .bind(UNREADABLE.as_slice())
-        .bind(stored.looked)
-        .bind(ERRORS_S)
+        .bind(stored.looks.read_to)
         .bind(OF_A_FILE)
         .fetch_all()
         .await
         .map_err(ch_error("read the last errors of ClickHouse"))?;
-    if said.is_empty() {
+    let Some(last) = said.iter().map(|e| e.at).max() else {
         return Ok(Vec::new());
-    }
+    };
+    stored.looks.read_to = last;
     // Not a statistics table, whose inserts ClickHouse syncs, nor a table of a step, also of a prune: what went out of it
     // would be missing in the table that takes its rows.
     let doubted: Vec<Doubted> = ch
@@ -294,13 +323,13 @@ async fn take_out(
         .fetch_all()
         .await
         .map_err(ch_error("read the parts in doubt"))?;
-    let is_of_them = |e: &&Said| match e.message.contains(OF_A_FILE) {
+    let is_of_them = |e: &Said| match e.message.contains(OF_A_FILE) {
         true => doubted.iter().any(|p| e.message.contains(&p.path)),
         false => e.is_unreadable,
     };
-    let Some(last) = said.iter().filter(is_of_them).map(|e| e.at).max() else {
+    if !said.iter().any(is_of_them) {
         return Ok(Vec::new());
-    };
+    }
     let mut damaged = Vec::new();
     for part in &doubted {
         let good = ch
@@ -321,7 +350,7 @@ async fn take_out(
         .iter()
         .map(|p| format!("{}/{}", p.table, p.name))
         .collect();
-    stored.looked = last;
+    stored.looks.done(took.len(), unix_ms(now));
     for part in &took {
         // A run that stopped before it took the part out has it there already.
         if !stored.taken.contains(part) {
@@ -428,9 +457,9 @@ pub async fn run(
     };
     let at_boot = stored.as_ref().and_then(|c| c.before_the_cut(&now_seen));
     let at_boot = at_boot.cloned();
-    let (taken, looked) = stored
+    let (taken, looks) = stored
         .as_ref()
-        .map(|c| (c.taken.clone(), c.looked))
+        .map(|c| (c.taken.clone(), c.looks.clone()))
         .unwrap_or_default();
     let (lost, cut) = set_aside(store, at_boot.as_ref(), &taken).await?;
     for part in &cut {
@@ -497,7 +526,7 @@ pub async fn run(
         on_disk: on_disk.or(kept),
         at_boot,
         taken,
-        looked,
+        looks,
     };
     let checkpoint = json(&checkpoint);
     let at = "write the repair after a start";
@@ -645,7 +674,31 @@ async fn rebuild_day(
 
 #[cfg(test)]
 mod tests {
-    use super::{Blocks, Broken, Seen};
+    use super::{Blocks, Broken, Looks, Seen};
+
+    // Property: the wait after a look that takes nothing is 10 s, doubles with each such look in a row up to 10 min, and
+    // is gone after one that takes a part; a clock that was set back does not make it longer. Source of truth:
+    // docs/spec/data.md#unclean-stop, the seconds by hand.
+    #[test]
+    fn a_look_that_takes_nothing_doubles_the_wait() {
+        let mut looks = Looks::default();
+        assert!(!looks.waits(0));
+        let mut now_ms = 1_000_000;
+        for wait_s in [10, 20, 40, 80, 160, 320, 600, 600] {
+            looks.done(0, now_ms);
+            let end = now_ms + wait_s * 1_000;
+            let of = |ms| looks.waits(ms);
+            assert_eq!(
+                [now_ms - 1, now_ms, end - 1, end].map(of),
+                [false, true, true, false]
+            );
+            now_ms = end;
+        }
+        looks.done(1, now_ms);
+        assert!(!looks.waits(now_ms));
+        looks.done(0, now_ms);
+        assert!(looks.waits(now_ms + 9_999) && !looks.waits(now_ms + 10_000));
+    }
 
     // Property: ClickHouse started again when its start is more than 1 s after the stored one (the error of two reads)
     // or the kernel booted; the kernel booted when the boot id of this host is another one, when the kernel under
