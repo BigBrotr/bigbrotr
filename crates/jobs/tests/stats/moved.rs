@@ -908,8 +908,9 @@ async fn drawn_days_with_removals() {
 }
 
 // Property: another relay map finds the requests to vanish that name a changed address in the memory of a statement of the
-// smallest installation, whatever strangers asked for: 1,000 of them that name 19,000 relays each, 400 MB of text. Source of
-// truth: the tables of the relay with the address, which count its one note under the relay of the new map.
+// smallest installation, whatever strangers asked for: 1,000 of them that name 19,000 relays each, 400 MB of text. Each one
+// names the changed address too, so a condition on their text keeps them all. Source of truth: the tables of the relay with
+// the address, which count its one note under the relay of the new map.
 #[tokio::test]
 async fn long_requests_fit_another_map() {
     let rig = rig().await;
@@ -920,8 +921,8 @@ async fn long_requests_fit_another_map() {
     rig.ch(&format!(
         "INSERT INTO deletion (tk, target, author, scope, del_ca) \
          SELECT 'v', substring({author}, 1, 32), {author}, \
-                arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
-                                           arrayFilter(i -> i != number, range(19000))), ' '), {T} \
+                concat('{A} ', arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
+                                           arrayFilter(i -> i != number, range(19000))), ' ')), {T} \
          FROM numbers(1000) SETTINGS max_block_size = 64"
     ))
     .await;

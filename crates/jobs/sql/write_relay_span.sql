@@ -9,7 +9,7 @@ INSERT INTO write_relay_span_slice
 WITH changed AS (
   SELECT author, created_at, t_to, id, tags_known, ins FROM list_versions
   WHERE kind = 10002 AND now = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String})
-    AND (created_at, id) BETWEEN ({a:UInt64}, unhex({i:String})) AND ({b:UInt64}, unhex({j:String}))
+    AND (created_at, id) BETWEEN ({a:UInt64}, toFixedString(unhex({i:String}), 32)) AND ({b:UInt64}, toFixedString(unhex({j:String}), 32))
     AND (author, id, t_to) NOT IN (
       SELECT author, id, t_to FROM list_versions
       WHERE kind = 10002 AND now = 0 AND author BETWEEN unhex({p:String}) AND unhex({q:String})))

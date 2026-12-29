@@ -27,7 +27,7 @@ WITH
                 FROM deletion AS s
                 WHERE (s.tk, s.target) IN (SELECT tk, target FROM refs) AND s.scope != 'none'
                 GROUP BY tk, target, author, way
-                -- else a read whose rows all go away takes 1,024 scopes at once
+                -- a scope can be as long as an event: a condition on it after the read holds fewer of them at once
                 SETTINGS optimize_move_to_prewhere = 0) AS d
       ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
     WHERE t.tk = 'e' OR d.until_ca >= t.created_at),

@@ -6,19 +6,7 @@
 -- kind that one-time keys sign: such a key declares no relay, and the created_at of a gift wrap is a random time by its
 -- NIP. {canon}: as in day_pairs.sql.
 INSERT INTO relay_first_slice
-SELECT relay,
-       multiIf(created_at < 1577836800, toDate('1970-01-01'), created_at >= 2208988800, toDate('2040-01-01'),
-               toStartOfMonth(toDateTime(created_at, 'UTC'))) AS month,
-       multiIf(known = 0 OR created_at = 18446744073709551615, 'unknown', (list, relay) IN (
-         SELECT w.list, dictGetOrDefault({canon:String}, 'canonical', toUInt64(r.id), r.id)
-         FROM write_relay_span AS w INNER JOIN relays AS r ON r.url = w.url
-         WHERE w.marker IN ('', 'write') AND w.pubkey IN (
-           SELECT pubkey FROM day_events
-           WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-             AND x BETWEEN {d1:UInt16} AND {d2:UInt16} AND k_before = 0 AND kind NOT IN one_time_kinds
-             AND fl IS NOT NULL)), 'yes', 'no') AS declared,
-       x AS ins, countIf(fl_relay = relay), count()
-FROM (
+WITH counted AS (
   SELECT e.created_at AS created_at, e.x AS x, e.fl_relay AS fl_relay, e.lr AS lr, l.list AS list, l.known AS known
   FROM (
     SELECT created_at, pubkey, x, fl_relay, lr FROM day_events
@@ -42,5 +30,20 @@ FROM (
           AND fl IS NOT NULL)
     GROUP BY pubkey, day, t_from
   ) AS l ON l.pubkey = e.pubkey AND l.day = e.x AND l.t_from <= e.created_at)
+SELECT relay,
+       multiIf(created_at < 1577836800, toDate('1970-01-01'), created_at >= 2208988800, toDate('2040-01-01'),
+               toStartOfMonth(toDateTime(created_at, 'UTC'))) AS month,
+       multiIf(known = 0 OR created_at = 18446744073709551615, 'unknown', (list, relay) IN (
+         SELECT w.list, dictGetOrDefault({canon:String}, 'canonical', toUInt64(r.id), r.id)
+         FROM write_relay_span AS w INNER JOIN relays AS r ON r.url = w.url
+         WHERE w.marker IN ('', 'write') AND w.pubkey IN (
+           SELECT pubkey FROM day_events
+           WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+             AND x BETWEEN {d1:UInt16} AND {d2:UInt16} AND k_before = 0 AND kind NOT IN one_time_kinds
+             AND fl IS NOT NULL)
+           -- an author can have more lists than the memory holds, and an event asks for one
+           AND w.list IN (SELECT list FROM counted)), 'yes', 'no') AS declared,
+       x AS ins, countIf(fl_relay = relay), count()
+FROM counted
 ARRAY JOIN lr AS relay
 GROUP BY relay, month, declared, ins

@@ -90,7 +90,7 @@ impl Worst {
         .await;
         rig.ch(&format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT {from} + {second}, toFixedString(unhex({}), 32), 100 + relay, 'req', 0, \
+             SELECT {from} + {second}, toFixedString(unhex({}), 32), 100 + relay, if(relay % 2 = 0, 'live', 'req'), 0, \
                     toDateTime64({T} + 60 + relay, 3, 'UTC'), {D}, {kind} \
              FROM numbers({n}) ARRAY JOIN range({relays}) AS relay",
             some(&format!("({nth}, number)")),
