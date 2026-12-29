@@ -424,7 +424,7 @@ fn description(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> String {
         ));
     }
     if let Some(events) = doc.collection.as_ref().and_then(|c| c.events_30d) {
-        parts.push(format!("{} events seen in 30 days", fmt::count(events)));
+        parts.push(format!("{} seen in 30 days", fmt::counted(events, "event")));
     }
     let as_of = fmt::day_of(doc.as_of_ms);
     format!("{}. As of {as_of}.", parts.join(" · "))
@@ -586,7 +586,7 @@ pub(super) fn why(word: MissingWord) -> missing::Reason {
     let text = match word {
         MissingWord::NotCollected => {
             "this installation does not collect from this relay: it is not active, the list of relays to collect does \
-             not name it, or collect is off"
+             not name it, its network is off, or collect is off"
         }
         MissingWord::NotMeasured => "no census round checks this relay from here",
         MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
@@ -686,6 +686,8 @@ fn events_of_days(days: &[DayEvents], to: &str) -> Chart {
 struct Operator<'a> {
     /// The refusal in force and the end of its pause.
     refused: Option<(Html, Option<Html>)>,
+    /// Why it gets no live connection before its next probe.
+    no_live: Option<Html>,
     agent: &'a str,
     /// What went on in the last 24 h, and what was asked today.
     day: Html,
@@ -734,8 +736,15 @@ impl<'a> Operator<'a> {
             }));
             cells::dotted(&parts)
         });
+        let no_live = doc.live.as_ref().and_then(|live| live.refuses());
+        let no_live = no_live.map(|why| {
+            fmt::said(&format!(
+                "No live connection: this relay {why}. The next probe asks again."
+            ))
+        });
         Operator {
             refused,
+            no_live,
             agent,
             day: fmt::said(&format!("In the last 24 h: {}", day.join(" · "))),
             today,

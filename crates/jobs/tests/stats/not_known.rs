@@ -70,6 +70,7 @@ async fn query(rig: &Rig, level: Level) -> Query {
     let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };

@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::relay_state::IMPORTED;
 use bigbrotr_core::url::{self, HIDDEN_PATH, RelayUrl};
 use bigbrotr_store::pg::rows::registry::{self as rows, Brought};
 use bigbrotr_store::{Store, canon};
@@ -344,7 +345,7 @@ pub(super) async fn reload(
 
 /// `relay.discovered_source` of the addresses of `run`, and the reason of their first log row.
 fn source_of(run: NonZeroU16) -> String {
-    format!("import:{run}")
+    format!("{IMPORTED}{run}")
 }
 
 fn relay_id(id: i32) -> RelayId {

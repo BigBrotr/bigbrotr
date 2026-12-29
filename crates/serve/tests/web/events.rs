@@ -151,4 +151,26 @@ async fn a_filter_over_the_budget() {
         page.iter()
             .any(|t| t.get("id") == Some("f-kinds") && t.get("value") == Some("1"))
     );
+
+    // with no end the budget is over in the empty time after the newest event: no refusal, and no end of the list either
+    let doc = asked(addr, "/v1/events?kinds=1", OPS).await.ok();
+    assert_eq!(
+        (ids(&doc).len(), doc["next"].is_string()),
+        (0, true),
+        "{doc}"
+    );
+    let fix: Vec<&str> = doc["fix"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let page = asked(addr, "/events?kinds=1", OPS).await;
+    let words = said(&tags(page.text()));
+    let says = format!(
+        "the list is not complete: one request reads only so much. The next page goes on from there; to get to \
+                        an event in fewer pages: {}.",
+        fix.join(", ")
+    );
+    assert!(words.contains(&says), "{says}: {words}");
 }

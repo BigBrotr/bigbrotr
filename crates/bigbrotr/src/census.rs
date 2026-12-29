@@ -18,7 +18,7 @@ use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Verdict;
 use bigbrotr_core::path::census_gap;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
@@ -314,11 +314,11 @@ pub(crate) async fn document(
     pg: &str,
     pools: &mut Pools,
     outward: status::Outward,
-    measured: &lookup::Relays,
+    (measured, networks): (&lookup::Relays, &[Network]),
 ) -> Result<impl FnOnce(Option<Verdict>) -> status::CensusStatusDoc, LookupError> {
     let store = Store::connect_now(ch, pg).await?;
     let read = store
-        .census_status(measured, SystemTime::now(), false)
+        .census_status(measured, networks, SystemTime::now(), false)
         .await?;
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, (&outward, measured), as_of).await?;

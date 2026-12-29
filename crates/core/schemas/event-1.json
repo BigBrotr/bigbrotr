@@ -339,7 +339,7 @@
         },
         "relays": {
           "title": "Relays",
-          "description": "The collected relays at `at`.",
+          "description": "The relays that collect had read by `at`, and each other one with a sighting of the event, as an import brings it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

@@ -1067,7 +1067,7 @@ async fn list_all_pages() {
     let shown = on_a_terminal(&args);
     let lines: Vec<&str> = shown.lines().collect();
     // The header, the rows, and the footer: no relay waits, refuses, is a candidate or an alias.
-    assert_eq!(lines.len(), 253, "{shown}");
+    assert_eq!(lines.len(), 254, "{shown}");
     assert!(lines[0].starts_with("RELAY "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")
@@ -1075,7 +1075,11 @@ async fn list_all_pages() {
     );
     assert_eq!(
         lines[251..],
-        ["250 matching", "collected 250 · known 250"],
+        [
+            "250 matching",
+            "collected 250 · known 250",
+            "more: bigbrotr relay list -v"
+        ],
         "{shown}"
     );
     // With `-v` the counts of 0 and the addresses too: no check of these relays has ended.

@@ -158,6 +158,7 @@ pub(crate) async fn query_of(
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: kinds != KindPolicy::all(Level::Skip),
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
@@ -199,6 +200,7 @@ pub(crate) fn shown() -> Shown {
         rules: &[],
         disk: || None,
         relays: Relays::Discovered,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
     };
     let loaded = loaded();
     Shown { limits, loaded }

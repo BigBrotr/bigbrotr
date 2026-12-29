@@ -5,8 +5,8 @@
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, Broken, CollectStatus, Delivery, HistoryWaits, Imported, Missing,
-    MissingWord, NetworkPace, NextJob, OpenPrune, Pending, PresentLeft, RefetchEnded, RefetchOpen,
-    Refetches, RoleState, Sightings, StatusDoc,
+    MissingWord, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending, PresentLeft, RefetchEnded,
+    RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -56,7 +56,7 @@ fn first_start() -> StatusDoc {
     }
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
-        "live": 412, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
+        "live": 412, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
         "history": 1812, "history_done": 0, "history_begun": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
@@ -762,11 +762,16 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(), "alerts": [],
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
-        "relays": { "live": 1804, "beyond_live_budget": 2, "beyond_traffic": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
+        "relays": { "live": 1664, "beyond_live_budget": 2, "beyond_traffic": 0, "no_live": { "auth_required": 104, "blocked": 1, "broad_filters_refused": 35 }, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
                     "history": 1812, "history_done": 1211, "history_begun": 598 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
             { "relay": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
+        ],
+        "no_live": [
+            { "relay": "wss://members.example.org", "relay_id": 61, "reason": "auth_required" },
+            { "relay": "wss://narrow.example.org", "relay_id": 207, "reason": "broad_filters_refused" },
+            { "relay": "wss://moody.example.org", "relay_id": 958, "reason": "blocked" }
         ],
         "paused": [
             {
@@ -811,6 +816,14 @@ fn a_spent_budget_is_no_fault_of_this_host() {
         let text = said(spent, connecting, backoff);
         assert!(text.contains("Look at the network"), "{text}");
     }
+    // A relay that lets only a known key read has answered.
+    let mut doc = all_live(false);
+    let of = doc.relays.as_mut().unwrap();
+    (of.live, of.no_live.auth_required) = (0, 1);
+    let text = relays_part(&doc, &PIPE);
+    let start = "answer\tNo relay is read live now, of 1 relay: 1 lets only a known key read. ";
+    assert!(text.contains(start), "{text}");
+    assert!(!text.contains("network"), "{text}");
     // Before the first connections nothing has failed.
     let mut doc = all_live(false);
     let of = doc.relays.as_mut().unwrap();
@@ -824,10 +837,10 @@ fn a_spent_budget_is_no_fault_of_this_host() {
 /// Every relay is read live, and the first hour: no tick yet.
 fn all_live(first: bool) -> RelaysDoc {
     let mut doc = out_of_live();
-    (doc.revisit, doc.paused) = (Vec::new(), Vec::new());
+    (doc.revisit, doc.no_live, doc.paused) = (Vec::new(), Vec::new(), Vec::new());
     (doc.spent, doc.backoff) = (Vec::new(), Vec::new());
     let of = doc.relays.as_mut().unwrap();
-    (of.live, of.beyond_live_budget) = (1812, 0);
+    (of.live, of.beyond_live_budget, of.no_live) = (1812, 0, NoLiveRelays::default());
     (of.spent, of.backoff, of.paused, of.refusing) = (0, 0, 0, 0);
     if first {
         (doc.collect, doc.heartbeat_age_s, doc.relays) = (None, None, None);
@@ -998,6 +1011,18 @@ fn slow_commits() -> CollectDoc {
     doc
 }
 
+/// The first minute: relays are read live, and none has had its probe, so history has none to ask.
+fn before_probes() -> CollectDoc {
+    let mut doc = stages();
+    let c = doc.collect.as_mut().unwrap();
+    (c.relays.history, c.relays.history_done, c.history.held_by) = (0, 0, None);
+    c.bottleneck = "none".to_owned();
+    let sockets = &mut doc.stages.as_mut().unwrap().sockets;
+    (sockets.history, sockets.history_requests) = (0, 0);
+    (sockets.history_bytes_per_s, sockets.history_bytes_60s) = (0.0, 0);
+    doc
+}
+
 /// Every threshold is far, and the growth reaches the first in ten days.
 fn filling_disk() -> DiskDoc {
     let mut doc = room(false);
@@ -1147,6 +1172,58 @@ fn tables_of_the_disk() {
         fills.days_to_history_guard = days;
         let text = disk(&fills, &PIPE);
         assert!(text.contains(&format!("answer\t{says}")), "{text}");
+    }
+}
+
+// Property: a growth that reaches the history guard in less than 14 days fills the disk also while no rule is evaluated,
+// as with maintain stopped, and then no row says that the alert fires; at 14 days the disk has room. Source of truth:
+// docs/spec/flow.md#alerts, `DiskLow`, the days by hand.
+#[test]
+fn a_disk_fills_with_no_evaluator() {
+    let with = |days: u32| {
+        let mut doc = room(false);
+        (doc.alerts, doc.days_to_history_guard) = (None, Some(days));
+        disk(&doc, &TTY)
+    };
+    let text = with(13);
+    let says = "The disk fills up: at this growth history stops in about 13 days.";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        text.contains("ways forward") && !text.contains("firing"),
+        "{text}"
+    );
+    let text = with(14);
+    assert!(
+        text.starts_with("The disk has room, for about 14 days at this growth."),
+        "{text}"
+    );
+}
+
+// Property: before the first probe `status collect` says of history what `status history` says, and with no history in
+// the file too: not that nothing is left. Source of truth: docs/spec/flow.md#history-progress, both sentences by hand.
+#[test]
+fn the_first_minute_is_not_the_end_of_history() {
+    let mut doc = before_probes();
+    for (asks, says) in [
+        (
+            true,
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        let text = collect(&doc, &PIPE);
+        let answer = text
+            .lines()
+            .find_map(|l| l.strip_prefix("answer\t"))
+            .unwrap();
+        assert!(
+            answer.contains(says) && !answer.contains("is left"),
+            "{answer}"
+        );
     }
 }
 
@@ -1331,6 +1408,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
             slow_network(Some(Broken::All), Some(320)),
         ),
         ("status/collect-commits", part, slow_commits()),
+        ("status/collect-no-relay", part, before_probes()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
@@ -1927,6 +2005,7 @@ fn largest_relays() -> RelaysDoc {
         "collect status row 9999999999999 s old",
     );
     doc.revisit[0].url.clone_from(&far);
+    doc.no_live[0].url.clone_from(&far);
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);
     paused.reasons = vec!["rate-limited".to_owned(); 8];
@@ -1965,14 +2044,17 @@ fn largest_backup() -> BackupDoc {
 fn long_groups_are_cut() {
     let mut doc = out_of_live();
     let one = doc.backoff[0].clone();
-    (doc.revisit, doc.paused, doc.spent) = (Vec::new(), Vec::new(), Vec::new());
+    (doc.revisit, doc.no_live) = (Vec::new(), Vec::new());
+    (doc.paused, doc.spent) = (Vec::new(), Vec::new());
     for (n, more) in [(10, false), (1_011, true)] {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(!tty.contains("none"), "{tty}");
         let detail = relays_part(&doc, &detailed(TTY));
         assert!(
-            detail.contains("\nnot live  none\nwaiting   none\nspent     none\nbackoff   1"),
+            detail.contains(
+                "\nnot live  none\nrefuse    none\nwaiting   none\nspent     none\nbackoff   1"
+            ),
             "{detail}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
@@ -2674,16 +2756,17 @@ fn each_hold_has_its_fix() {
     }
 }
 
-// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
-// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
-// docs/spec/cli.md#status, the first minute.
+// Property: `status history` with no relay to ask gives the reason it knows: a relay is asked after its first probe, and
+// only one that gives its past, or the file asks for no history, and then nothing is to come. Neither says that a relay
+// has no history, or that one waits: collect counts one of class `live` as it does one with no probe yet. Source of
+// truth: docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {
     let mut doc = no_relay_asked();
     for (asks, sentence) in [
         (
             true,
-            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
         ),
         (
             false,

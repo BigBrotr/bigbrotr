@@ -113,7 +113,7 @@ pub(crate) struct EventArgs {
     /// Print the signed event as one JSON line
     #[arg(long, conflicts_with = "relays")]
     pub(crate) raw: bool,
-    /// List the collected relays, each with its presence word, its sightings and the proof of an absence
+    /// List its relays, each with its presence word, its sightings and the proof of an absence
     #[arg(long, conflicts_with = "scan")]
     pub(crate) relays: bool,
     /// With --relays: the presence words to list, comma-separated; default: served,announced
@@ -385,6 +385,7 @@ pub(crate) enum Sort {
     // snake_case would write `events30d`.
     #[value(name = "events_30d")]
     Events30d,
+    Events,
     Relay,
     OpenP50Ms,
     LastCheckMs,

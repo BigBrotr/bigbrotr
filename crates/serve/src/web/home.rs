@@ -56,15 +56,7 @@ pub(super) async fn home(
     let roles = q.collection().await?.roles;
     let collects = roles.contains(&CollectionRole::Collect);
     let only_checks = !collects && roles.contains(&CollectionRole::Census);
-    let relays = RelayFilter {
-        // with no collect the relays are those that the census checks
-        scope: if only_checks {
-            RelayScope::Known
-        } else {
-            RelayScope::Collected
-        },
-        ..RelayFilter::default()
-    };
+    let relays = RelayFilter::default();
     let up = q.relay_counts(&relays, RelaysBy::Health, budget);
     let months = async {
         let names = [Headline::EventsMonth, Headline::AuthorsMonth];

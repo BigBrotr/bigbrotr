@@ -473,6 +473,30 @@ async fn relay_unblocked() {
     assert!(row.starts_with(refuses), "{row}");
 }
 
+// Property (#2749): a dormant relay that an import brought, and that nothing has checked, is "not asked by this
+// installation" on its page and in the list, and no page says that it is down or checked once a day. Source of truth:
+// docs/spec/census.md#sentence; the row of the log is that of an import.
+#[tokio::test]
+async fn relay_of_an_import() {
+    let db = watched().await;
+    let brought = "DELETE FROM relay_state_log WHERE relay = 19; \
+                   INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES (19, now(), 'dormant', 'import:1')";
+    crate::world::pg(&db, brought).await;
+    let addr = serve(&db).await;
+    let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
+    let said = "dormantnot asked by this installation";
+    let page = of("/relays/wss/r19.example").await;
+    assert!(page.contains(said), "{page}");
+    assert!(
+        !page.contains("once a day") && !page.contains("(down)"),
+        "{page}"
+    );
+    // a state that is never collected needs no scope
+    let list = of("/relays?view=directory&state=dormant&limit=100").await;
+    let row = list.rsplit("r19.example").next().unwrap();
+    assert!(row.starts_with(said), "{row}");
+}
+
 // Property (`web::relay_summary_reads`): the summary names the document of the relay and that of its statistics, and no
 // other one, and sends to ClickHouse no more statements than these two documents do. Source of truth: the source lines of
 // the page, and the statements that ClickHouse logged for the page and for the documents.

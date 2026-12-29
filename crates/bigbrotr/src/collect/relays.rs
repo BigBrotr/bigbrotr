@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
+use bigbrotr_net::actor::status::NoLive;
 
 use crate::config::Demand;
 
@@ -32,6 +33,8 @@ pub(super) struct Candidate {
     pub(super) alone: f64,
     /// Its line in the seed list.
     pub(super) seed: Option<usize>,
+    /// What it refuses of what live asks: a live place would stay empty (docs/spec/collect.md#no-live).
+    pub(super) refuses: Option<NoLive>,
 }
 
 /// Why a relay has socket state `revisit`.
@@ -43,6 +46,8 @@ pub(super) enum Reason {
     AddressCap,
     /// `transfer_per_month` has no bytes for its live traffic: it gives its socket back.
     TrafficLimit,
+    /// It refuses what live asks: it gives its place back until a probe says otherwise.
+    Refuses(NoLive),
 }
 
 impl Reason {
@@ -52,6 +57,9 @@ impl Reason {
             Reason::LiveBudget => "live budget",
             Reason::AddressCap => "address cap",
             Reason::TrafficLimit => "traffic limit",
+            Reason::Refuses(NoLive::AuthRequired) => "auth required",
+            Reason::Refuses(NoLive::Blocked) => "blocked",
+            Reason::Refuses(NoLive::BroadFiltersRefused) => "broad filters refused",
         }
     }
 }
@@ -64,10 +72,10 @@ pub(super) struct Placement {
 }
 
 /// The placement of `candidates` with at most `budget` live sockets in all and `per_address` on one address. A relay that
-/// the traffic limit takes out (`is_out`) has no place. Any other one that holds a place keeps it, whatever comes, also
-/// past a budget that a new start made smaller. A free place goes to the highest `alone`, then in the order of the seed
-/// list, relays outside it last, then by relay id. A relay whose addresses are all full takes none, so the next one gets
-/// it.
+/// refuses what live asks, or that the traffic limit takes out (`is_out`), has no place. Any other one that holds a place
+/// keeps it, whatever comes, also past a budget that a new start made smaller. A free place goes to the highest `alone`,
+/// then in the order of the seed list, relays outside it last, then by relay id. A relay whose addresses are all full takes
+/// none, so the next one gets it.
 pub(super) fn place(
     candidates: &[Candidate],
     is_out: impl Fn(RelayId) -> bool,
@@ -78,8 +86,9 @@ pub(super) fn place(
     let mut on: HashMap<IpAddr, usize> = HashMap::new();
     let mut waits = Vec::new();
     for c in candidates {
-        if is_out(c.relay) {
-            placed.revisit.insert(c.relay, Reason::TrafficLimit);
+        let of_traffic = || is_out(c.relay).then_some(Reason::TrafficLimit);
+        if let Some(why) = c.refuses.map(Reason::Refuses).or_else(of_traffic) {
+            placed.revisit.insert(c.relay, why);
             continue;
         }
         match &c.standing {
@@ -124,8 +133,8 @@ pub(super) fn place(
 }
 
 /// What the connections are for: the relays of `candidates` that would have a live place under a budget with no end, those
-/// that have one, and every one for history. A relay out for the traffic limit, or whose addresses are full, takes no
-/// place, so history has it.
+/// that have one, and every one for history. A relay that refuses what live asks, that is out for the traffic limit, or
+/// whose addresses are full, takes no place, so history has it.
 pub(super) fn demand(
     candidates: &[Candidate],
     is_out: impl Fn(RelayId) -> bool,
@@ -177,6 +186,7 @@ mod tests {
             standing,
             alone,
             seed,
+            refuses: None,
         }
     }
 
@@ -270,6 +280,29 @@ mod tests {
                 budget: 1,
                 live: &[1, 2],
                 revisit: &[(3, LiveBudget)],
+            },
+            Case {
+                name: "one that refuses what live asks gives its place to the next",
+                candidates: vec![
+                    Candidate {
+                        refuses: Some(NoLive::AuthRequired),
+                        ..relay(1, Standing::Live(Some(A)), 1.0, Some(1))
+                    },
+                    relay(2, Standing::Live(None), 0.0, None),
+                    free(3, 0.0, Some(3)),
+                    free(4, 0.0, None),
+                    Candidate {
+                        refuses: Some(NoLive::BroadFiltersRefused),
+                        ..free(5, 1.0, Some(2))
+                    },
+                ],
+                budget: 2,
+                live: &[2, 3],
+                revisit: &[
+                    (1, Reason::Refuses(NoLive::AuthRequired)),
+                    (4, LiveBudget),
+                    (5, Reason::Refuses(NoLive::BroadFiltersRefused)),
+                ],
             },
             Case {
                 name: "full addresses take no place, so the next relay gets it",

@@ -965,9 +965,7 @@ impl Flow {
         gauges
             .live_lag_seconds
             .set(self.summary.tally.live_lag_s(unix_ms(at)));
-        gauges
-            .relays_without_live
-            .set((part.relays.beyond_live_budget + part.relays.beyond_traffic).into());
+        gauges.set_without_live(&part.relays);
         gauges.dedupe_hit_ratio.set(part.ingest.dedupe_hit_share);
         match serde_json::to_value(&part) {
             Ok(v) => {

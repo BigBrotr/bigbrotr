@@ -15,6 +15,7 @@ use super::{
     LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, fires, last_tick, late, runs,
     state_mark, told,
 };
+use crate::alerts::DISK_DAYS;
 use crate::cli::Style;
 use crate::site::docs;
 use crate::status::parts::{DiskDoc, Fires, Months};
@@ -119,9 +120,15 @@ fn is_low(doc: &DiskDoc) -> bool {
     doc.alerts.iter().flatten().any(|a| a.name == LOW)
 }
 
+/// The growth reaches the history guard as soon as the alert says, also while no maintain evaluates it.
+fn fills(doc: &DiskDoc) -> bool {
+    let days = doc.days_to_history_guard;
+    is_low(doc) || days.is_some_and(|days| u64::from(days) < DISK_DAYS)
+}
+
 /// No threshold is reached, none holds, and none is near.
 fn has_room(doc: &DiskDoc) -> bool {
-    doc.free_bytes >= doc.alert_bytes && !history_stops(doc) && !is_low(doc)
+    doc.free_bytes >= doc.alert_bytes && !history_stops(doc) && !fills(doc)
 }
 
 /// What each table holds, the largest first; without `-v` a terminal names the first ones and sums the others.
@@ -216,7 +223,7 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
             disk_size(doc.history_guard_bytes)
         );
         (text, Next::Said)
-    } else if is_low(doc) {
+    } else if fills(doc) {
         let when = match doc.days_to_history_guard {
             None => ".".to_owned(),
             Some(0) => ": at this growth history stops within a day.".to_owned(),
@@ -230,7 +237,6 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
     } else {
         let left = doc
             .days_to_history_guard
-            .filter(|days| *days > 0)
             .map(|days| format!(", for about {} at this growth", days_words(days)));
         let text = format!("The disk has room{}.", left.unwrap_or_default());
         (text, Next::Nothing)

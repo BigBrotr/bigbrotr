@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     Collection, DayEvents, History, HistoryReach, HistoryState, Missing, MissingWord, RelayDoc,
-    RelayItem,
+    RelayItem, RelayState,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::session::Status;
@@ -252,7 +252,7 @@ async fn installation() -> TempDb {
 
 fn known() -> RelayFilter {
     RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         ..RelayFilter::default()
     }
 }
@@ -336,9 +336,74 @@ async fn relay_list_by_events() {
     assert_eq!(only, want.map(|(url, n)| (url.to_owned(), n)));
 }
 
+// Property (#2749): where collect does not run, as with `relays = []` over an imported record, a list that names no scope
+// and no order holds every relay of the registry, the one with the most events of the record first, up to the last closed
+// day and whatever their dates; the dormant relays are found by their state, and the page is cut after the sort. An
+// alias has no number of its own. Where collect runs, the same filter gives what collect reads, a relay has that number
+// with `sort=events` alone, and `state=dormant` finds a relay there too. Source of truth: the rows of `installation`.
+#[tokio::test]
+async fn list_of_an_imported_record() {
+    let db = installation().await;
+    let off = query_of(&db, listed(&[], false)).await;
+    let of = async |q: &Query, filter: &RelayFilter, after: Option<&str>| {
+        q.relays(filter, 2, after, ANSWER).await.unwrap()
+    };
+    let every = RelayFilter::default();
+    let shown = |items: &[RelayItem]| -> Vec<(String, Option<u64>)> {
+        items
+            .iter()
+            .map(|i| (i.url.clone(), i.events.flatten()))
+            .collect()
+    };
+    let owned = |rows: &[(&str, Option<u64>)]| -> Vec<(String, Option<u64>)> {
+        rows.iter().map(|(u, n)| ((*u).to_owned(), *n)).collect()
+    };
+    let first = of(&off, &every, None).await;
+    assert_eq!((first.scope, first.matching), (Scope::Known, 5));
+    let largest = [(B, Some(205)), (A, Some(101))];
+    assert_eq!(shown(&first.items), owned(&largest));
+    let second = of(&off, &every, first.next.as_deref()).await;
+    assert_eq!(
+        shown(&second.items),
+        owned(&[(DORMANT, Some(70)), (C, Some(9))])
+    );
+    let last = of(&off, &every, second.next.as_deref()).await;
+    assert_eq!(shown(&last.items), owned(&[(OLD_C, None)]));
+
+    let on = query(&db).await;
+    let live = of(&on, &every, None).await;
+    assert_eq!((live.scope, live.matching), (Scope::Collected, 3));
+    assert_eq!(shown(&live.items), owned(&[(C, None), (B, None)]));
+    assert!(
+        live.items.iter().all(|i| i.events.is_none()),
+        "counted for no reader"
+    );
+    let by_events = RelayFilter {
+        sort: Some(Sort::Events),
+        ..RelayFilter::default()
+    };
+    assert_eq!(
+        shown(&of(&on, &by_events, None).await.items),
+        owned(&largest)
+    );
+    let dormant = RelayFilter {
+        state: vec![RelayState::Dormant],
+        ..RelayFilter::default()
+    };
+    for q in [&off, &on] {
+        let found = of(q, &dormant, None).await;
+        assert_eq!(
+            (found.scope, urls(&found.items)),
+            (Scope::Known, vec![DORMANT])
+        );
+        assert!(!found.links.self_.unwrap().contains("scope"));
+    }
+}
+
 fn listed(relays: &[&str], runs: bool) -> Collect {
     Collect {
         runs,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::List(relays.iter().map(|u| url(u)).collect()),
     }
@@ -962,7 +1027,8 @@ async fn collection_over_the_budget() {
 }
 
 // Property: the list and the document of each relay answer over a record of any age: they read of `relay_day` the days
-// that the values are of, and not the years before them, so a table over the budget of the request is no error. The
+// that the values are of, and not the years before them, so a table over the budget of the request is no error, also
+// where collect does not run and the list counts the events of all days. The
 // document of a relay that collect does not read, a dormant one or an old address, reads nothing of the record: it
 // answers also where that of a collected relay needs all its days, as `relay_span` has no row of it. Source of truth: a
 // table of six times the rows of the budget.
@@ -996,6 +1062,16 @@ async fn collection_of_an_old_record() {
     assert_eq!(of, (Some(1), Some(2)));
     let doc = q.relay(&url(C), small).await.unwrap();
     assert_eq!(doc.collection.unwrap().seen_on_no_other, c.seen_on_no_other);
+    // `events` is the one value that reads every day, so where it does not fit the list says so and has the rest
+    let off = query_of(&db, listed(&[], false)).await;
+    let every = RelayFilter::default();
+    let list = off.relays(&every, 100, None, small).await.unwrap();
+    assert_eq!((list.matching, &*list.items[0].url), (5, A));
+    let over =
+        |i: &RelayItem| value(&i.missing)["events"] == "over_budget" && i.events == Some(None);
+    assert!(over(&list.items[0]), "{:?}", list.items[0]);
+    let list = off.relays(&every, 100, None, ANSWER).await.unwrap();
+    assert!(list.items[0].events.flatten() > Some(75_000));
 
     run(&db, "TRUNCATE TABLE relay_span").await;
     too_broad(&q.relay(&url(C), small).await.unwrap_err());
@@ -1044,7 +1120,7 @@ async fn reach_in_the_list() {
     let ask = RelayReachAsk::default();
     let reach = value(&stats::relay_reach(&q, &ask, page, ANSWER).await.unwrap());
     let sorted = RelayFilter {
-        sort: Sort::ReachableShare,
+        sort: Some(Sort::ReachableShare),
         ..known()
     };
     let items = q.relays(&sorted, 100, None, ANSWER).await.unwrap().items;
@@ -1325,7 +1401,7 @@ async fn facts_of_a_choice() {
     assert_eq!((first(C).await, first(B).await), (want, Value::Null));
 
     let sorted = RelayFilter {
-        sort: Sort::UnexplainedShare,
+        sort: Some(Sort::UnexplainedShare),
         ..known()
     };
     let page = q.relays(&sorted, 100, None, ANSWER).await.unwrap();

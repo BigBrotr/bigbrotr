@@ -75,7 +75,7 @@ async fn items(store: &Store, filter: RelayFilter) -> Vec<(u32, RelayItem)> {
 
 fn known() -> RelayFilter {
     RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         ..RelayFilter::default()
     }
 }
@@ -654,7 +654,7 @@ async fn the_count_of_each_filter_is_its_list() {
     } = known();
     let cases = [
         RelayFilter {
-            scope: Scope::Collected,
+            scope: Some(Scope::Collected),
             ..known()
         },
         RelayFilter {

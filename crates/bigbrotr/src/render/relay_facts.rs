@@ -10,7 +10,7 @@ use crate::cli::Style;
 use crate::render::checked;
 use crate::render::form::{DASH, DOT, count, counted, day, minute, percent, word};
 use crate::render::inert::{inert_field, inert_line};
-use crate::render::screen::{WIDTH, wrap};
+use crate::render::screen::{WIDTH, words, wrap};
 
 /// A label and the groups of its facts.
 type Line = (&'static str, Vec<Vec<String>>);
@@ -57,7 +57,7 @@ pub(crate) fn of_item(style: &Style, item: &RelayItem) -> [String; 4] {
     ]
 }
 
-/// The lines that `relay list -v` prints under a relay.
+/// The lines that `relay list -v` prints under a relay, why nothing asks it first.
 pub(crate) fn under_row(style: &Style, item: &RelayItem) -> Vec<String> {
     let [access, writes, keeps, _] = of_item(style, item);
     let mut facts = vec![
@@ -70,7 +70,11 @@ pub(crate) fn under_row(style: &Style, item: &RelayItem) -> Vec<String> {
         .extend(authors.map(|n| format!("declared by {}", counted(style, n, "author", "authors"))));
     let dm = item.dm_without_auth.as_ref();
     facts.extend(dm.map(|_| DmWithoutAuth::LABEL.to_owned()));
-    wrap(&facts, DOT, WIDTH - 2)
+    let not_asked = item.not_asked.map(|word| word.says(item.network));
+    let not_asked = not_asked
+        .into_iter()
+        .flat_map(|says| words(says, WIDTH - 2));
+    not_asked.chain(wrap(&facts, DOT, WIDTH - 2)).collect()
 }
 
 fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {

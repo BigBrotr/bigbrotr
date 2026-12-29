@@ -2461,6 +2461,25 @@ fn the_connections_follow_the_registry() {
         "{live}: {short:?}"
     );
 
+    // 900 refuse what live asks: 100 sockets of live and 400 of history are the need, 0.24 GB beside the fixed 0.77 GB
+    // of collect. One that a limit keeps out of live can be live, so it counts.
+    let refuse = "INSERT INTO relay_status (relay, at, socket, attempts, no_live) \
+                  SELECT id, now(), 'revisit', 0, \
+                    CASE n WHEN 1 THEN 'live_budget' WHEN 101 THEN 'blocked' WHEN 102 THEN 'auth_required' \
+                      ELSE 'broad_filters_refused' END \
+                  FROM (SELECT id, substring(url FROM '[0-9]+')::integer AS n FROM relay) AS r \
+                  WHERE n = 1 OR n > 100";
+    let sql = |text: &str| runtime.block_on(db.postgres().batch_execute(text)).unwrap();
+    sql(refuse);
+    let ([active, live, history], short) = check("memory = \"3GB\"", 20, url.clone());
+    assert_eq!((active, live), (1_000, 100));
+    let says = "write memory = \"4GB\" for the full speed of history";
+    assert!(history < 400 && short.len() == 1, "{history}: {short:?}");
+    assert!(short[0].contains(says), "{short:?}");
+    let after = check("memory = \"4GB\"", 20, url.clone());
+    assert_eq!(after, ([1_000, 100, 400], Vec::new()));
+    sql("DELETE FROM relay_status");
+
     // Their 100,400 sockets need 48.5 GB, above the most of collect: the warning names the part by hand, and the memory
     // that holds it beside the 2.08 GB of the other services.
     grow(1_001, 100_000);

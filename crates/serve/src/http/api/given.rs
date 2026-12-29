@@ -140,8 +140,8 @@ sets! {
     ];
     /// Which relays, for a list and for a count.
     Matching = [
-        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `relay` every known \
-            one.", one_of(words::<RelayScope>())),
+        query("scope", "Scope", "The part of the registry. Without it: the collected relays; every known one where collect \
+            does not run, with `relay`, and with a `state` other than `active`.", one_of(words::<RelayScope>())),
         query("state", "State", "The states in the registry.", list(one_of(words::<RelayState>()))),
         query("health", "Health", "The verdicts of the census.", list(one_of(words::<Health>()))),
         query("socket", "Socket", "What the live socket of collect to the relay does.", list(one_of(words::<Socket>()))),
@@ -156,7 +156,7 @@ sets! {
         query("q", "Host", "A part of the host, in any case.", text()),
     ];
     RelayOrder = [query("sort", "Sort", "The field that orders the list, with its one direction. Without it: \
-        `events_30d`.", one_of(words::<Sort>()))];
+        `events_30d`, and `events` where collect does not run.", one_of(words::<Sort>()))];
     CountedPer = [query("by", "Per", "What one number counts. Without it: `state`.", one_of(words::<RelaysBy>()))];
     CheckKind = [query("type", "Type", "The type of the check.", one_of(words::<CheckType>()))];
     SessionMethod = [query("method", "Method", "How collect read the relay.", one_of(words::<Method>()))];

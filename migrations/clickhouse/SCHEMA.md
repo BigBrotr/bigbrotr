@@ -1007,7 +1007,7 @@ SELECT relay_b, shared, jaccard, a_in_b FROM bb.overlap WHERE month = '2026-11-0
 
 Lookup view. Parameters: relay String, id String, at DateTime64(3).
 
-Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '' gives every relay that collect read up to {at}: bb.presence_of.
+Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '' gives every relay of bb.presence_of.
 
 Answers: Did this relay have this event at this instant, and what proves it?
 
@@ -1031,9 +1031,9 @@ SELECT presence, reason, absent_as_of FROM bb.presence(relay = 'wss://relay.damu
 
 Lookup view. Parameters: id String, at DateTime64(3).
 
-The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.
+The presence of the event {id} at the instant {at} on every relay that collect read up to then or that has a sighting of it, also an imported one, one row per canonical relay: the summary of an event counts these rows.
 
-Answers: On which of the relays that collect read was this event at this instant?
+Answers: On which relays was this event at this instant?
 
 Cost: ms: the sightings of one event; its sessions grow with the relays.
 

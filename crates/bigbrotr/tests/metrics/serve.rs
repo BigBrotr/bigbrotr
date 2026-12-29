@@ -369,7 +369,9 @@ fn handles_reach_the_role() {
 
     use crate::alerts::metrics::AlertMetrics;
     use crate::collect::metrics::AdmitMetrics;
-    use crate::metrics::{CollectMetrics, Handles, SpotKind, SpotLabel, SpotResult};
+    use crate::metrics::{
+        CollectMetrics, Handles, OutOfLive, OutOfLiveLabel, SpotKind, SpotLabel, SpotResult,
+    };
 
     let (listener, addr) = loopback();
     let code = beside(listener, Role::Collect, move |handles: Handles| {
@@ -470,7 +472,10 @@ fn handles_reach_the_role() {
                 result: SpotResult::Failed,
             })
             .inc_by(31);
-        relays_without_live.set(32);
+        let of = OutOfLiveLabel {
+            reason: OutOfLive::Blocked,
+        };
+        relays_without_live.get_or_create(&of).set(32);
         dedupe_hit_ratio.set(0.375);
         let AdmitMetrics {
             admitted: _, // `count` below is its one writer
@@ -553,7 +558,7 @@ fn handles_reach_the_role() {
                 "bb_collect_spot_checks_total{kind=\"walk\",result=\"failed\"}",
                 31.0,
             ),
-            ("bb_collect_relays_without_live", 32.0),
+            ("bb_collect_relays_without_live{reason=\"blocked\"}", 32.0),
             ("bb_collect_dedupe_hit_ratio", 0.375),
             ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
             ("bb_collect_known_queue", 36.0),

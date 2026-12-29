@@ -66,6 +66,12 @@ pub struct EventsDoc {
     /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
     /// `next` is, and on a page by arrival.
     pub read_to: Option<u64>,
+    /// Only on a page by `created_at` with no item and a `next`: the budget of the request ended before the walk met an
+    /// event, so the list is not complete. What to change to get there in fewer requests, in the words of a
+    /// `422 query-too-broad`; or go on with `next`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<String>")]
+    pub fix: Option<Vec<String>>,
     /// Only on a page by arrival with a `next`: the milliseconds from `next` to the newest acknowledged epoch. 0: the
     /// walk has all that is stored now.
     #[serde(default, skip_serializing_if = "Option::is_none")]

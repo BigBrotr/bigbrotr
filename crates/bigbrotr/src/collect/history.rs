@@ -71,7 +71,7 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Access, Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_jobs::io::keep::{self, Keep};
-use bigbrotr_net::actor::status::{Outcome, Socket};
+use bigbrotr_net::actor::status::{NoLive, Outcome, Socket};
 use bigbrotr_net::actor::{
     self, HistoryAsks, Ids, LocalSet, OwnFault, Report, Retry, SessionEnd, Stop, Stored,
 };
@@ -385,6 +385,9 @@ pub(super) struct Runner {
     /// an actor is a change, with a line of its own.
     started: bool,
     full: HashMap<RelayId, Full>,
+    /// What each relay refuses of what live asks (docs/spec/collect.md#no-live), by its last actor of this run, and
+    /// before one by its last probe.
+    refuses: HashMap<RelayId, Option<NoLive>>,
     ending: HashMap<RelayId, Ending>,
     ended_tx: mpsc::UnboundedSender<RelayId>,
     ended_rx: mpsc::UnboundedReceiver<RelayId>,
@@ -480,6 +483,7 @@ impl Runner {
             live_cap: None,
             started: false,
             full: HashMap::new(),
+            refuses: HashMap::new(),
             ending: HashMap::new(),
             ended_tx,
             ended_rx,
@@ -818,6 +822,7 @@ impl Runner {
             e.next = None;
         }
         self.full.retain(|r, _| collected.contains_key(r));
+        self.refusals(&collected).await?;
         self.choose_live(&collected).await?;
         let placed = self.place(&collected);
         self.say(&placed);
@@ -889,7 +894,46 @@ impl Runner {
             || self.runs.values().any(|r| r.relay == relay)
     }
 
+    /// Reads what each of `collected` refuses of what live asks: from its actor; from the last probe for one that had no
+    /// actor in this run. With a key such a one is asked again, as the user can have changed what the relay grants it.
+    async fn refusals(
+        &mut self,
+        collected: &BTreeMap<RelayId, (RelayUrl, u32)>,
+    ) -> Result<(), bigbrotr_store::Error> {
+        self.refuses.retain(|r, _| collected.contains_key(r));
+        let mut new = Vec::new();
+        for &relay in collected.keys() {
+            let actor = read_actors(&self.parts.actors)
+                .get(&relay)
+                .map(|a| a.status().no_live);
+            if let Some(why) = actor {
+                self.refuses.insert(relay, why);
+            } else if !self.refuses.contains_key(&relay) {
+                new.push(relay);
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        let probes = self.parts.store.probes(&new).await?;
+        self.refuses.extend(new.into_iter().map(|r| (r, None)));
+        for p in probes {
+            let login = !self.setup.auth && p.probe.auth_required == Some(true);
+            let broad = p.probe.broad_filters_refused == Some(true);
+            let why = login.then_some(NoLive::AuthRequired);
+            let why = why.or(broad.then_some(NoLive::BroadFiltersRefused));
+            self.refuses.insert(p.relay, why);
+        }
+        Ok(())
+    }
+
+    /// What `relay` refuses of what live asks.
+    fn refused_by(&self, relay: RelayId) -> Option<NoLive> {
+        self.refuses.get(&relay).copied().flatten()
+    }
+
     /// Chooses which of `collected` are live under `transfer_per_month`, when a choice is due (docs/spec/flow.md#live-cap).
+    /// One that refuses what live asks costs nothing live, so it is in no choice.
     async fn choose_live(
         &mut self,
         collected: &BTreeMap<RelayId, (RelayUrl, u32)>,
@@ -898,6 +942,11 @@ impl Runner {
         if cap == 0 {
             return Ok(());
         }
+        let collected: BTreeMap<RelayId, &RelayUrl> = collected
+            .iter()
+            .filter(|(relay, _)| self.refused_by(**relay).is_none())
+            .map(|(relay, (url, _))| (*relay, url))
+            .collect();
         let (store, now) = (&self.parts.store, self.now);
         let count = governor::month(store, now).await?;
         let left = count.day_part(cap, now);
@@ -918,11 +967,11 @@ impl Runner {
         let measured = store.live_day_bytes().await?;
         let shares = self.parts.shares.week(unix_ms(now)).unwrap_or_default();
         let seed = |url: &RelayUrl| self.setup.seeds.get(url.as_str()).copied();
-        let seeds: Vec<Option<usize>> = collected.values().map(|(url, _)| seed(url)).collect();
+        let seeds: Vec<Option<usize>> = collected.values().map(|url| seed(url)).collect();
         let days = self.setup.traffic.days(&seeds);
         let said: Vec<(RelayId, u64)> = collected.keys().copied().zip(days).collect();
         let days = live_cap::day_bytes(&said, &measured);
-        let relays = collected.iter().filter_map(|(relay, (url, _))| {
+        let relays = collected.iter().filter_map(|(relay, url)| {
             let (day, is_measured) = *days.get(relay)?;
             Some(Priced {
                 relay: *relay,
@@ -982,6 +1031,7 @@ impl Runner {
                 standing,
                 alone: shares.get(&relay).copied().unwrap_or(0.0),
                 seed: self.setup.seeds.get(url.as_str()).copied(),
+                refuses: self.refused_by(relay),
             });
         }
         let is_out = |relay| self.live_cap.as_ref().is_some_and(|c| c.is_out(relay));
@@ -1050,7 +1100,14 @@ impl Runner {
     /// One log line for each reason, when the number of the relays with no live place for it changes.
     fn say(&self, placed: &Placement) {
         let count = |p: &Placement, why| p.revisit.values().filter(|r| **r == why).count();
-        for why in [Reason::LiveBudget, Reason::AddressCap, Reason::TrafficLimit] {
+        for why in [
+            Reason::LiveBudget,
+            Reason::AddressCap,
+            Reason::TrafficLimit,
+            Reason::Refuses(NoLive::AuthRequired),
+            Reason::Refuses(NoLive::Blocked),
+            Reason::Refuses(NoLive::BroadFiltersRefused),
+        ] {
             let relays = count(placed, why);
             if relays != count(&self.placed, why) {
                 tracing::info!(
@@ -1065,8 +1122,7 @@ impl Runner {
 
     /// Starts the actor of each of `new`, with a live part or without. The live part starts from the start of the
     /// relay's gap: the one that its last actor of this run reported, else its live `pos`
-    /// (docs/spec/collect.md#live, "Recovery after a gap"); and with the flag of its last probe: a relay flagged
-    /// `broad filters refused` gets no live subscription until a probe clears it (docs/spec/collect.md#class).
+    /// (docs/spec/collect.md#live, "Recovery after a gap"); and with what the relay refuses of what live asks (`refusals`).
     async fn start_actors(
         &mut self,
         new: Vec<(RelayId, RelayUrl, bool)>,
@@ -1082,11 +1138,7 @@ impl Runner {
             let probed = probes.get(&relay);
             let mut stored = Stored {
                 gap_from_ms: None,
-                broad_filters_refused: probed
-                    .is_some_and(|p| p.probe.broad_filters_refused == Some(true)),
-                // With a key each start of the actor asks once: the user can have changed what the relay grants it.
-                shut: !self.setup.auth
-                    && probed.is_some_and(|p| p.probe.auth_required == Some(true)),
+                no_live: self.refused_by(relay),
                 history_filter: probed
                     .and_then(|p| p.probe.history_filter)
                     .map(probe::filter_of),
@@ -1200,7 +1252,13 @@ impl Runner {
         };
         if let Err(e) = self.start_actors(vec![(relay, url, live)]).await {
             tracing::warn!(error = %e, relay_id = relay.0, "actor not started; the next read of the registry starts it");
+            return;
         }
+        // A step that ran while the relay had no actor read no probe fields of it, and planned nothing for it.
+        if !self.probes.contains_key(&relay) {
+            self.read_probe(relay).await;
+        }
+        self.soon();
     }
 
     /// The actor of `stop` stops, and its open sessions end `interrupted` at the instant read.
@@ -1357,13 +1415,7 @@ impl Runner {
             .probes(&relays)
             .await?
             .into_iter()
-            .map(|mut p| {
-                // The tick of the relay status rows writes what `judge` found: until then the row has the old values.
-                if let Some(after) = self.parts.board.judged_of(p.relay) {
-                    apply(after, &mut p);
-                }
-                (p.relay, p)
-            })
+            .map(|p| (p.relay, self.judged(p)))
             .collect();
         self.unprobed.clear();
         for relay in relays {
@@ -1377,7 +1429,7 @@ impl Runner {
             let lasts = first.is_some_and(|at| unix_s(now) >= at.saturating_add(LOGIN_LASTS_S));
             let closed = class == Some(Class::Nip77) && lasts && since(LOGIN_AGAIN);
             // A class that says that the relay gives no history can come from a run with no key, or from before the
-            // relay let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
+            // relay let the key read: with one it holds for a run, as the answer to live (`refusals`).
             let unasked =
                 self.setup.auth && class == Some(Class::Live) && !self.classed.contains(&relay);
             if class.is_some() && !unasked {
@@ -1530,17 +1582,33 @@ impl Runner {
                 self.ranges.probed(relay);
                 tracing::debug!(relay_id = relay.0, class = ?p.probe.class, "relay probed");
                 // Its new class holds from the next plan on, and that plan comes soon.
-                match self.parts.store.probes(&[relay]).await {
-                    Ok(read) => self.probes.extend(read.into_iter().map(|p| (p.relay, p))),
-                    Err(e) => {
-                        self.probes.remove(&relay);
-                        tracing::warn!(error = %e, relay_id = relay.0, "probe fields not read; read again at the next step");
-                    }
-                }
+                self.read_probe(relay).await;
                 self.soon();
             }
             Err(e) => {
                 tracing::warn!(error = %e, relay_id = relay.0, "probe not written; probed again")
+            }
+        }
+    }
+
+    /// `p` with what `judge` found: the tick of the relay status rows writes it, and until then the row has the old values.
+    fn judged(&self, mut p: pg::Probed) -> pg::Probed {
+        if let Some(after) = self.parts.board.judged_of(p.relay) {
+            apply(after, &mut p);
+        }
+        p
+    }
+
+    /// The probe fields of `relay` for the plans until the next step reads those of every one.
+    async fn read_probe(&mut self, relay: RelayId) {
+        match self.parts.store.probes(&[relay]).await {
+            Ok(read) => {
+                let read = read.into_iter().map(|p| (p.relay, self.judged(p)));
+                self.probes.extend(read.collect::<Vec<_>>());
+            }
+            Err(e) => {
+                self.probes.remove(&relay);
+                tracing::warn!(error = %e, relay_id = relay.0, "probe fields not read; read again at the next step");
             }
         }
     }

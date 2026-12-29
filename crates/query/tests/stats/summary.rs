@@ -431,6 +431,7 @@ async fn summary_names_what_is_to_come() {
 
     let census = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };

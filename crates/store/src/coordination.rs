@@ -22,7 +22,7 @@ use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::pace::Pace;
 use bigbrotr_core::path::{Kept, Opens};
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
@@ -249,14 +249,16 @@ impl Coordination {
         Ok(ids.map(RelayId).collect())
     }
 
-    /// The relays that the census measures, by their word at `at` (`health::words`); `None` when no census runs.
+    /// The relays that a census of `relays` on `networks` measures, by their word at `at` (`health::words`); `None` when no
+    /// census runs.
     pub async fn relay_words(
         &self,
         relays: &Relays,
+        networks: &[Network],
         at: SystemTime,
     ) -> Result<Option<Words>, Error> {
         self.run(Again::Always, |c| async move {
-            let words = health::words(&c, relays.urls().as_deref(), at).await;
+            let words = health::words(&c, relays.urls().as_deref(), networks, at).await;
             (c, words)
         })
         .await

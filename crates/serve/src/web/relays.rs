@@ -34,12 +34,11 @@ const SIZES: [u16; 3] = [50, 100, 500];
 const OWN: [&str; 1] = ["view"];
 
 /// A ready filter: its words, and the parameter that it is.
-const PRESETS: [(&str, &str, &str); 5] = [
+const PRESETS: [(&str, &str, &str); 4] = [
     ("Tor", "network", "tor"),
     ("NIP-77 tested", "nip", "77"),
     ("Search (NIP-50)", "nip", "50"),
     ("Paid", "requires", "payment"),
-    ("Largest", "sort", "events_30d"),
 ];
 const NETWORKS: [&str; 4] = ["clearnet", "tor", "i2p", "loki"];
 const HEALTH: [&str; 3] = ["up", "down", "unknown"];
@@ -90,11 +89,6 @@ pub(super) async fn relays(
         Reader::Token { .. } => View::Collection,
         Reader::Visitor | Reader::Stranger => View::Directory,
     });
-    let collects = here.roles.contains(&CollectionRole::Collect);
-    if !collects && !address.has("scope") {
-        // the scope of what is collected holds no relay here
-        filter.scope = RelayScope::Known;
-    }
     let limit = if address.has("limit") {
         asked.limit
     } else {
@@ -102,17 +96,14 @@ pub(super) async fn relays(
     };
     let read = async |filter: &RelayFilter| q.relays(filter, limit, asked.after(), budget).await;
     let by_reach = view == View::Directory && sort.is_none() && asked.after().is_none();
-    filter.sort = sort.unwrap_or(if by_reach {
-        Sort::ReachableShare
-    } else {
-        Sort::Events30d
-    });
+    filter.sort = sort.or(by_reach.then_some(Sort::ReachableShare));
     let mut doc = read(&filter).await?;
     // the relays with a reach come first: with none here, no relay has one
     if by_reach && doc.items.first().is_some_and(|item| item.reach.is_none()) {
-        filter.sort = Sort::Events30d;
+        filter.sort = None;
         doc = read(&filter).await?;
     }
+    let filter = q.started(&filter);
     let asked = Asked {
         view,
         limit,
@@ -139,16 +130,22 @@ struct Asked {
 }
 
 impl Asked {
+    fn is_known(&self) -> bool {
+        self.filter.scope == Some(RelayScope::Known)
+    }
+
     fn scope(&self) -> &'static str {
-        match self.filter.scope {
-            RelayScope::Collected => "collected",
-            RelayScope::Known => "known",
+        if self.is_known() {
+            "known"
+        } else {
+            "collected"
         }
     }
 
     fn sort(&self) -> &'static str {
-        match self.filter.sort {
+        match self.filter.sort.unwrap_or_default() {
             Sort::Events30d => "events_30d",
+            Sort::Events => "events",
             Sort::Relay => "relay",
             Sort::OpenP50Ms => "open_p50_ms",
             Sort::LastCheckMs => "last_check_ms",
@@ -309,7 +306,7 @@ fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns
     let checks = asked.runs(CollectionRole::Census);
     let collects = asked.runs(CollectionRole::Collect);
     let is_directory = asked.view == View::Directory;
-    if asked.filter.scope == RelayScope::Known || !asked.filter.state.is_empty() {
+    if asked.is_known() || !asked.filter.state.is_empty() {
         let about = "State: active, or dormant after 7 days without an answer or 30 days of refusals; an alias is \
                      another address of a relay; the operator of this installation blocks a relay.";
         let column = ("state", one_line("State"), "nowrap", about);
@@ -366,6 +363,15 @@ fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns
             Some("events_30d"),
             |item| item.events_30d.map(fmt::rounded),
         );
+    }
+    // nothing new comes: what the record has of each relay is all that it will have
+    if !collects {
+        let about = "Events seen: the events of the record that were seen on the relay, those that an import says included, \
+                     up to the last closed day.";
+        let column = ("events seen", one_line("Events seen"), "num", about);
+        c.push("events", column, Some("events"), |item| {
+            item.events.flatten().map(fmt::rounded)
+        });
     }
     if !is_directory && collects {
         record(&mut c);
@@ -535,8 +541,11 @@ fn refused_since(item: &RelayItem) -> Option<i64> {
 }
 
 /// The health word, or in its place that the relay refuses this installation, from the seventh day of a run on
-/// (docs/spec/census.md#refusals), or that it was unblocked and waits for its check.
+/// (docs/spec/census.md#refusals), that it was unblocked and waits for its check, or why nothing asks it.
 fn health(item: &RelayItem, now_ms: i64) -> Option<Html> {
+    if let Some(not_asked) = item.not_asked {
+        return Some(state::unknown(not_asked.says(item.network)));
+    }
     let health = item.health?;
     let refused = refused_since(item);
     if let Some(since) = refused.filter(|since| relay_state::refuses(*since, now_ms)) {
@@ -666,10 +675,14 @@ impl ListPage {
             head: match (is_directory, asked.runs(CollectionRole::Collect)) {
                 (true, _) => "What each relay offers",
                 (false, true) => "What this installation has from each relay",
-                (false, false) => "The relays that the census checks",
+                (false, false) if asked.runs(CollectionRole::Census) => {
+                    "The relays that the census checks"
+                }
+                (false, false) => "The relays that the record names",
             },
-            order: match asked.filter.sort {
+            order: match asked.filter.sort.unwrap_or_default() {
                 Sort::Events30d => "events seen, 30 d",
+                Sort::Events => "events seen",
                 Sort::Relay => "address",
                 Sort::OpenP50Ms => "open time, the shortest first",
                 Sort::LastCheckMs => "last check",
@@ -698,9 +711,9 @@ impl ListPage {
                 share: Some(Share {
                     path: PATH.to_owned(),
                     description: format!(
-                        "{} relays collected and {} known: does each answer, how fast from here, and what this \
+                        "{} collected and {} known: does each answer, how fast from here, and what this \
                          installation has from it.",
-                        fmt::count(doc.counts.collected),
+                        fmt::counted(doc.counts.collected, "relay"),
                         fmt::count(doc.counts.known)
                     ),
                 }),
@@ -870,8 +883,14 @@ fn notices(asked: &Asked) -> Vec<Html> {
 fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
     let view = asked.address.values("view");
     let view = Address(view.map(|v| ("view".to_owned(), v.to_owned())).collect());
+    // with no collect nothing new comes, and the list has another number of the events of a relay
+    let largest = match asked.runs(CollectionRole::Collect) {
+        true => "events_30d",
+        false => "events",
+    };
     PRESETS
         .iter()
+        .chain([&("Largest", "sort", largest)])
         .map(|(words, name, value)| (*words, view.to(PATH, &[], &[(name, value)])))
         .collect()
 }
@@ -920,7 +939,7 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     if !asked.filter.socket.is_empty() {
         f.named("socket", "socket", &[]);
     }
-    if asked.filter.scope == RelayScope::Known || asked.address.has("state") {
+    if asked.is_known() || asked.address.has("state") {
         f.several("state", &STATES);
     }
     f.one("requires", &["auth", "payment"]);
@@ -978,7 +997,7 @@ fn sql(asked: &Asked) -> Option<String> {
             || requires.is_some()
             || url.is_some()
             || q.is_some();
-    let collected = *scope == RelayScope::Collected;
+    let collected = *scope != Some(RelayScope::Known);
     // the view has no word on `[collect] relays`, and none on a role that is off
     let is_registry = asked.here.scope == CollectionOf::Registry;
     if has_other || collected && !(is_registry && asked.runs(CollectionRole::Collect)) {

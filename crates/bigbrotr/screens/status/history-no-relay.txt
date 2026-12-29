@@ -1,6 +1,6 @@
 $ bigbrotr status history
-History has asked no relay yet: each one waits for its first probe, and joins by
-itself. Nothing to do.
+History asks no relay yet: one that gives its past joins by itself after its
+first probe. Nothing to do.
 history   no relay is asked for its past so far
           since all
 received  0 events · 0.0 MB/s in the last hour

@@ -543,7 +543,7 @@ fn no_empty_row() {
 // what a disk with room does not need. Source of truth: docs/spec/cli.md#first-screen, rules 5 and 6; the words by hand.
 #[test]
 fn what_moved_is_under_v() {
-    let moved: [(&str, &[&str]); 4] = [
+    let moved: [(&str, &[&str]); 3] = [
         (
             "doctor/doctor",
             &[
@@ -552,10 +552,6 @@ fn what_moved_is_under_v() {
                 "relays missing in clickhouse 0",
                 "broken or unexpected parts of record tables 0",
             ],
-        ),
-        (
-            "reconcile/nothing",
-            &["cursors ", "0 copied to clickhouse", "numbers "],
         ),
         (
             "status/disk-room",
@@ -1069,6 +1065,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/next",
     ),
     (
+        "bigbrotr.relays/1",
+        "the footer has the collected relays and the known ones beside those that match, and the command a scope of its own",
+        "/scope",
+    ),
+    (
         "bigbrotr.candidates/1",
         "the row has what comes next, `--json` what was",
         "/items/*/discovered_ms /items/*/last_mentioned_ms",
@@ -1308,8 +1309,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/present \
          /collect/history/reached \
          /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
-         /collect/relays/history /collect/relays/history_done \
-         /collect/relays/history_begun",
+         /collect/relays/history_done /collect/relays/history_begun",
     ),
     (
         "bigbrotr.coverage/1",
@@ -1420,7 +1420,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
+        "/backoff/*/relay_id /no_live/*/relay_id /paused/*/relays /revisit/*/relay_id /spent/*/relay_id",
     ),
 ];
 

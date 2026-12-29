@@ -482,7 +482,7 @@ Every surface reads the word through one expression (`store::pg::rows::health`),
 
 | The word | When |
 |---|---|
-| `null`, "not measured by this installation" | no census runs (no `role_status` row of it, or one that is `stopped`), or the relay is outside the list of `[collect] relays` |
+| `null`, "not measured by this installation" | no census runs (no `role_status` row of it, or one that is `stopped`), or the relay is outside the list of `[collect] relays` or on a network that `[collect] networks` does not hold |
 | `unknown`, "not checked yet" | the last heartbeat of the census is older than 3 ticks (30 s), or `health_until` is over or was never written: a relay that only collect has reached has no word yet. Also a relay that has refused this installation for 7 days ([refusals](#refusals)), whose own words stand in the place of this one |
 | `up`, `down` | else, the stored word |
 
@@ -492,10 +492,12 @@ So `up`, `down` and `unknown` add up to the `active` relays that the census meas
 **One failure is a fact, not a word.** In the test corpus 95.3% of single failures recover (measured), so a failed round changes no health until it is the third in a row. The surfaces say it beside the word: `failing` of the relay document has the census `open` + `read` checks of the last 24 h from the first failed one on. `since_ms` is the time of that one, `checks` counts those that the relay answered or failed, and `failed` the failed ones: "2 of 3 checks failed since 14:05". A refused, a skipped and an `unknown` check are not among them. It is `null` with no failed check in 24 h, and for a relay that is not `up`.
 
 <a id="sentence"></a>
-**One sentence.** What a relay is to this installation now is one sentence. One function makes it (`core::relay_state::sentence`), and each surface that says it prints that text, with the times in UTC. The first row that applies holds:
+**One sentence.** What a relay is to this installation now is one sentence. One function makes it (`core::relay_state::sentence`), and each surface that says it prints that text, with the times in UTC. The first row that applies holds; the documents have the word of the first two as `not_asked` (`network_off`, `imported`). A relay whose network is off is not measured, so no surface has a word on its health and no count by health has it:
 
 | Relay | Sentence |
 |---|---|
+| its network is not in `[collect] networks`, `active` or `dormant` | "its network is off: this installation does not ask it; [collect] networks turns it on", or "this release asks no relay of its network" of `i2p` and `loki` |
+| `dormant` since an import brought it, with no failed and no refused round | "not asked by this installation" |
 | `alias` | "it is a copy of wss://relay.example.com" |
 | `blocked` | "you blocked it" |
 | in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |

@@ -64,7 +64,7 @@ use history::{Check, History, Work};
 use live::Actor;
 use own::Own;
 pub use own::OwnFault;
-use status::{Fault, Outcome, ReqFilter};
+use status::{Fault, NoLive, Outcome, ReqFilter};
 
 /// The 1% rule: a session ends `violation` when its bad ids and signatures are more than `Limits::invalid_permille`
 /// of the copies it received and at least this many.
@@ -1082,12 +1082,9 @@ pub struct Stored {
     /// The start of the relay's oldest live gap that no recovery answered (its live `pos` after a restart): the first
     /// live subscription asks the gap from there (docs/spec/collect.md#live, "Recovery after a gap").
     pub gap_from_ms: Option<i64>,
-    /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
-    /// (docs/spec/collect.md#class).
-    pub broad_filters_refused: bool,
-    /// The relay refuses to be read by this installation (`relay_status.auth_required`, with no key to answer with):
-    /// the actor keeps no live socket until step 1 of a probe passes (docs/spec/collect.md#backoff, rule 8).
-    pub shut: bool,
+    /// What the relay refuses of what live asks, by its last probe or its last actor of this run: the actor opens no live
+    /// socket until a probe takes it back (docs/spec/collect.md#no-live).
+    pub no_live: Option<NoLive>,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,
     pub ladder: Ladder,
@@ -1153,11 +1150,12 @@ fn start<R: Resolve + Send + Sync + 'static>(
     ));
     let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
-    let broad = live.is_some() && stored.broad_filters_refused;
-    if broad {
-        first.broad_filters_refused = Some(true);
+    first.no_live = stored.no_live;
+    match stored.no_live {
+        Some(NoLive::AuthRequired) => first.auth_required = Some(true),
+        Some(NoLive::BroadFiltersRefused) => first.broad_filters_refused = Some(true),
+        Some(NoLive::Blocked) | None => {}
     }
-    first.auth_required = stored.shut.then_some(true);
     first.attempts = stored.ladder.failures;
     first.page = stored.page;
     let status = Arc::new(watch::channel(first).0);
@@ -1176,8 +1174,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         shared,
         pool,
         sink,
-        broad: Arc::new(watch::channel(broad).0),
-        shut: Arc::new(watch::channel(stored.shut).0),
+        no_live: Arc::new(watch::channel(stored.no_live).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
@@ -1235,13 +1232,9 @@ struct Ctx<R> {
     shared: Shared<R>,
     pool: Pool,
     sink: Sink,
-    /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
-    /// no live subscription while it holds (docs/spec/collect.md#class).
-    broad: Arc<watch::Sender<bool>>,
-    /// The relay refused every live `REQ` for AUTH, and the answer of this installation when it has one
-    /// (docs/spec/collect.md#backoff, rule 8): the live part sets it, and keeps no live socket until a probe whose step
-    /// 1 passes clears it.
-    shut: Arc<watch::Sender<bool>>,
+    /// What the relay refuses of what live asks (docs/spec/collect.md#no-live): the live part keeps no socket while it
+    /// holds. The live part sets it at a fixed refusal of its `REQ`, a probe sets and clears it (`refuses`).
+    no_live: Arc<watch::Sender<Option<NoLive>>>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1272,8 +1265,7 @@ impl<R> Clone for Ctx<R> {
             shared: self.shared.clone(),
             pool: self.pool.clone(),
             sink: self.sink.clone(),
-            broad: Arc::clone(&self.broad),
-            shut: Arc::clone(&self.shut),
+            no_live: Arc::clone(&self.no_live),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
@@ -1765,6 +1757,12 @@ impl<R> Ctx<R> {
         };
         let left = pause.until_ms.saturating_sub(self.shared.clock.unix_ms());
         Duration::from_millis(u64::try_from(left).unwrap_or(0))
+    }
+
+    /// Sets `no_live`, for the live part and for the status.
+    fn refuses(&self, why: Option<NoLive>) {
+        self.note(|s| s.no_live = why);
+        self.no_live.send_replace(why);
     }
 
     /// Changes the status snapshot in place; at a new UTC day its day counters start again first.

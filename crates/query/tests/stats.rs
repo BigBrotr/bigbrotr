@@ -3398,6 +3398,7 @@ async fn empty_says_why() {
 
     let census = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
@@ -3593,6 +3594,7 @@ async fn the_first_month() {
     // also where collect does not run and an import brought the events
     let collect = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
