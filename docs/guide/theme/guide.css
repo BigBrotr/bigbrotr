@@ -1,7 +1,7 @@
 /* The documents site of docs/guide/: what mdBook writes that the product stylesheet has no class for.
    Tokens only, as in design/study/system/docs.css. */
 .docs .dbody h1 a.header, .docs .dbody h2 a.header, .docs .dbody h3 a.header, .docs .dbody h4 a.header { color: inherit; text-decoration: none; }
-.docs .dbody > pre:not(.code) { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); overflow-x: auto; }
+.docs .dbody > pre:not(.code), .docs .dbody li > pre:not(.code) { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); overflow-x: auto; }
 .docs .dbody .to-right { text-align: right; }
 
 /* ---------- one column: a text, a code block, a table and the line over a head end at the same edge ---------- */
@@ -11,6 +11,9 @@
 .docs .dbody :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
 .docs .dbody :is(th, td) code { overflow-wrap: break-word; }   /* a column is as wide as its longest name */
 .docs .dbody > table, .docs .dbody > .table-wrapper { display: block; max-width: 100%; overflow-x: auto; }
+.docs .dbody > .table-wrapper table { border-collapse: collapse; }
+.docs .dbody > .table-wrapper :is(th, td):not([class]) { text-align: left; }
+.docs .dbody > .table-wrapper :is(th, td) { vertical-align: top; padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
 .docs .dsite { grid-template-columns: 224px minmax(0, 800px); grid-template-areas: "nav body"; grid-template-rows: auto; column-gap: 64px; }
 @media (max-width: 860px) {
   .docs .dsite { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "body"; }
@@ -40,9 +43,6 @@
 .docs .front .when { color: var(--muted); font-size: var(--text-md); margin-top: var(--s-2); }
 .docs .dbody blockquote { margin-left: 0; margin-right: 0; padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
 .docs .dbody blockquote > p { margin: 0; }
-.docs .front table { border-collapse: collapse; }
-.docs .front .dbody > .table-wrapper :is(th, td):not([class]) { text-align: left; }
-.docs .front .dbody > .table-wrapper :is(th, td) { vertical-align: top; padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
 
 /* a list of posts */
 .docs .posts { list-style: none; }

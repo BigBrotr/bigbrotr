@@ -171,25 +171,23 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
                  VALUES ({from}, {address}, 'anon', 'neg', '', {START}, {T}, {from}, {to}, 'ok', 1)"
             );
-            // The row that collect writes has both times of its session.
-            let back = format!(
-                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
-                 ({ca}, unhex('{id}'), {address}, {}, {}, 'back', {from})",
-                time(from),
-                time(to)
-            );
-            let (row, table) = match what {
-                "gone" => (change("gone", from), "transitions"),
-                "horizon" => (horizon("anon", "[]", from), "retention"),
-                "back" => return write(rig, &[audit, back]).await,
-                _ => return write(rig, &[audit]).await,
+            // The rows that collect writes have both times of their session.
+            let (at, ended) = (time(from), time(to));
+            let change = |state: &str| {
+                format!(
+                    "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
+                     ({ca}, unhex('{id}'), {address}, {at}, {ended}, '{state}', {from})"
+                )
             };
-            let to = format!(
-                "ALTER TABLE {table} UPDATE ended = {} WHERE relay = {address} AND session = {from} \
-                 SETTINGS mutations_sync = 1",
-                time(to)
-            );
-            vec![row, to]
+            match what {
+                "gone" => vec![change("gone")],
+                "horizon" => vec![format!(
+                    "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES \
+                     ({address}, {at}, {ended}, {from}, 'anon', 0, {ca} + 1, 1, [])"
+                )],
+                "back" => vec![audit, change("back")],
+                _ => vec![audit],
+            }
         }
         Audit(filter, at) => vec![session("neg", at, filter)],
         Given(method, at) => vec![format!(
@@ -199,12 +197,8 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
             of.kind
         )],
     };
-    write(rig, &rows).await;
-}
-
-async fn write(rig: &Rig, rows: &[String]) {
     for sql in rows {
-        rig.ch(sql).await;
+        rig.ch(&sql).await;
     }
 }
 

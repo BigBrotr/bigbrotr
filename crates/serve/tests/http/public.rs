@@ -923,23 +923,32 @@ async fn no_statement_costs_a_visitor_more() {
         let unknown = format!("{next:08x}{}", &hidden[8..32]).repeat(2);
         ids.extend([hidden, unknown]);
     }
-    for id in &ids {
-        let answers = answers(addr, &of_id(id), None).await;
-        assert_eq!(answers[0].status, 404, "{id}");
-    }
     let firsts: Vec<String> = ids.iter().map(|id| format!("'{}'", &id[..8])).collect();
-    let sql = format!(
-        "SELECT arrayJoin([{}]) AS first, count(), sum(ProfileEvents['SelectedMarks']), sum(read_rows) \
-         FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? AND user = '{visitor}' \
-           AND type = 'QueryFinish' AND position(query, first) > 0 GROUP BY first ORDER BY first",
-        firsts.join(", ")
-    );
-    // in the order of the ids: a hidden one, then the unknown one beside it
-    let costs: Vec<(String, u64, u64, u64)> = db.query_log(&sql, ids.len()).await;
-    assert_eq!(costs.len(), ids.len(), "{costs:?}");
-    for pair in costs.chunks(2) {
-        let of = |n: usize| (pair[n].1, pair[n].2, pair[n].3);
-        assert!(of(1).0 > 15, "the reads of an id: {pair:?}");
-        assert_eq!(of(0), of(1), "{pair:?}");
+    // The page of a list has the number of its events beside its rows. It sends that read only when it gets to it before
+    // the rows are there, so on a slow host. So this page comes last, and then each different statement counts once: a read
+    // of another form or of another cost shows. Its rows are the read of `/v1/events?ids=`, which counts run by run.
+    let is_list = |request: &Request| request.target.starts_with("/events?ids=");
+    for (of_list, each, status) in [(false, "", 404), (true, "DISTINCT", 200)] {
+        for id in &ids {
+            let mut requests = of_id(id);
+            requests.retain(|request| is_list(request) == of_list);
+            let answers = answers(addr, &requests, None).await;
+            assert_eq!(answers[0].status, status, "{id}");
+        }
+        let sql = format!(
+            "SELECT arrayJoin([{}]) AS first, count(), sum(marks), sum(read_rows) FROM \
+             (SELECT {each} query, ProfileEvents['SelectedMarks'] AS marks, read_rows FROM system.query_log \
+              WHERE event_date >= today() - 1 AND current_database = ? AND user = '{visitor}' AND type = 'QueryFinish') \
+             WHERE position(query, first) > 0 GROUP BY first ORDER BY first",
+            firsts.join(", ")
+        );
+        // in the order of the ids: a hidden one, then the unknown one beside it
+        let costs: Vec<(String, u64, u64, u64)> = db.query_log(&sql, ids.len()).await;
+        assert_eq!(costs.len(), ids.len(), "{costs:?}");
+        for pair in costs.chunks(2) {
+            let of = |n: usize| (pair[n].1, pair[n].2, pair[n].3);
+            assert!(of_list || of(1).0 > 15, "the reads of an id: {pair:?}");
+            assert_eq!(of(0), of(1), "{pair:?}");
+        }
     }
 }
