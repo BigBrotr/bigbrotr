@@ -806,6 +806,8 @@ struct Documents {
     declared: Vec<(Html, Html)>,
     text: Option<String>,
     is_cut: bool,
+    /// The whole document, where this serve answers it.
+    json: Option<String>,
     /// The fields that changed with the current version, and the last day of the one before: a document that comes
     /// back has its first day before that.
     changed: Option<(String, First<Change>)>,
@@ -926,24 +928,21 @@ fn of_documents(
     });
     let document = of.document(Some("nip11"));
     let format = "bigbrotr.nip11_doc/1";
+    let whole = |version: &Nip11VersionDoc| format!("{document}/{}", version.sha256);
     let mut sources: Vec<Source> = vec![of.source(
         "bigbrotr.nip11/1",
         versions.as_of_ms,
         list_json(of, "nip11", &[]),
     )];
-    sources.extend(newest.iter().map(|version| {
-        of.source(
-            format,
-            versions.as_of_ms,
-            format!("{document}/{}", version.sha256),
-        )
-    }));
+    let of_version = |version| of.source(format, versions.as_of_ms, whole(version));
+    sources.extend(newest.iter().map(of_version));
     let html = Html::of(&Documents {
         none,
         fetched: current.map(|version| fmt::instant(version.fetched_ms, To::Second)),
         declared,
         text: shown,
         is_cut: is_cut.unwrap_or(false),
+        json: current.and_then(|version| of.visit.context().json(whole(version))),
         changed: since.zip(changed).filter(|(_, fields)| !fields.is_empty()),
         versions: versions
             .items
@@ -1135,6 +1134,7 @@ mod tests {
             declared: vec![(Html::text("declares NIPs"), nips)],
             text: Some(shown),
             is_cut,
+            json: Some("/v1/relays/wss/r.example/-/nip11/ab".to_owned()),
             changed: Some(("2026-12-09".to_owned(), changed)),
             versions: (0..i64::from(DEFAULT_LIMIT)).map(version).collect(),
             is_first: true,
@@ -1146,5 +1146,6 @@ mod tests {
             let more = format!("{} more", fmt::number(more));
             assert!(page.contains(&more), "{more}: {page}");
         }
+        assert_eq!(page.matches("nip11/ab\">the JSON</a>").count(), 2);
     }
 }

@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
     self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, PartOf,
-    Period, Plot, Rank, Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
+    Period, Plot, Rank, Ranking, Rest, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
     sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
@@ -42,7 +42,12 @@ with_numbers! {
     series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
     small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
     stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
-    timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]);
+}
+
+/// The timeline of a page that read every sighting, with its numbers.
+fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> String {
+    let drawn = chart::timeline(frame, created_at, sightings, Rest::default());
+    format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
 }
 
 /// What a drawing says in its attributes.
@@ -1948,6 +1953,7 @@ async fn tables_open() {
                 &frame("h"),
                 1_795_874_591,
                 &[arrival("wss://a.example", Method::Live, 3_100)],
+                Rest::default(),
             ),
             chart::bands(
                 &frame("i"),

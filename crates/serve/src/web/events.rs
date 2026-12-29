@@ -826,7 +826,6 @@ impl<'a> EventsPage<'a> {
     }
 }
 
-/// The frame of the list and of its refusal.
 /// The address of the document that has the rows of the page.
 fn json_of(own: &Address, filter: &Filter) -> String {
     let limit = filter.limit.to_string();
@@ -834,6 +833,7 @@ fn json_of(own: &Address, filter: &Filter) -> String {
     own.to(JSON, &[], if own.has("limit") { &[] } else { &with })
 }
 
+/// The frame of the list and of its refusal.
 fn page(
     base: Page,
     address: &Address,

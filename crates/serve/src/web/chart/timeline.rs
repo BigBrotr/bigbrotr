@@ -9,7 +9,7 @@ use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
 use super::{Cell, Chart, Frame, Head, both, figure, message, no_rows, single, table};
-use crate::web::blocks::First;
+use crate::web::blocks::{First, more_in};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
@@ -32,9 +32,23 @@ pub struct Arrival<'a> {
     pub delay_ms: Option<i64>,
 }
 
+/// The sightings of the event that the page does not have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rest<'a> {
+    /// The page did not read them all, so nobody counted them.
+    pub is_unread: bool,
+    /// The document that has every one.
+    pub json: Option<&'a str>,
+}
+
 /// One mark for each live sighting. A history sighting has no mark: its time says when this installation asked, not
 /// when the event came, and the numbers say how it was found.
-pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> Chart {
+pub fn timeline(
+    frame: &Frame<'_>,
+    created_at: u64,
+    sightings: &[Arrival<'_>],
+    rest: Rest<'_>,
+) -> Chart {
     if sightings.is_empty() {
         return no_rows(frame);
     }
@@ -53,12 +67,13 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
             let above = Html::text(
                 "live sightings; under 2 s is one value: the date of an event has whole seconds",
             );
-            single(frame, above, draw(&live, narrow))
+            single(frame, above, draw(&live, rest.is_unread, narrow))
         });
         both(frame, forms, &below(created_at))
     };
     let shown = First::of(sightings.iter(), ROWS, |s| s.relay.len());
-    let more = shown.line(&["sighting", "sightings"], None);
+    let things = ["sighting", "sightings"];
+    let more = more_in(shown.more, rest.is_unread, &things, rest.json);
     #[derive(askama::Template)]
     #[template(source = "{{ table }}{{ more }}", ext = "html")]
     struct Numbered {
@@ -145,7 +160,7 @@ fn figures(delay_ms: i64) -> Vec<Part> {
     parts
 }
 
-fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
+fn draw(live: &[(&Arrival<'_>, i64)], is_unread: bool, narrow: bool) -> Drawing {
     // one sighting more needs no shared row
     let own = if live.len() > ROWS + 1 {
         ROWS
@@ -156,7 +171,10 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
     let log = Log::over(live.iter().map(|(_, delay)| *delay).max().unwrap_or(0));
     let names: Vec<String> = own.iter().map(|(s, _)| host(s.relay)).collect();
     let more = u64::try_from(later.len()).unwrap_or(u64::MAX);
-    let more = format!("{} more sightings", fmt::count(more));
+    let more = match is_unread {
+        true => format!("at least {} more", fmt::count(more)),
+        false => format!("{} more sightings", fmt::count(more)),
+    };
     let longest = |names: &[String]| {
         let name = |name: &String| width(&[("lab", name.clone())]);
         names.iter().map(name).fold(0.0, f64::max)

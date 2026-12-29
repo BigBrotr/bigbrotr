@@ -322,24 +322,38 @@ impl<T> First<T> {
 
     /// The line under the rows (`more_in`).
     pub fn line(&self, words: &[&str; 2], json: Option<&str>) -> Html {
-        more_in(self.more, words, json)
+        more_in(self.more, false, words, json)
     }
 }
 
 /// "1,080 more relays in the JSON.", with a link to the document that has them all; nothing where the page has them all.
-pub(super) fn more_in(more: usize, [one, many]: &[&str; 2], json: Option<&str>) -> Html {
+/// `is_least`: the page did not read how many there are, so it says "At least".
+pub(super) fn more_in(
+    more: usize,
+    is_least: bool,
+    [one, many]: &[&str; 2],
+    json: Option<&str>,
+) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<p class="cap">{{ fmt::number(more) }} more {{ things }} in {% if let Some(json) = json %}<a href="{{ json }}">the JSON</a>{% else %}the JSON{% endif %}.</p>"#,
+        source = r#"<p class="cap">{% if is_least %}At least {% endif %}{{ fmt::number(more) }} more {{ things }} in {% if let Some(json) = json %}<a href="{{ json }}">the JSON</a>{% else %}the JSON{% endif %}.</p>"#,
         ext = "html"
     )]
     struct More<'a> {
         more: usize,
+        is_least: bool,
         things: &'a str,
         json: Option<&'a str>,
     }
     let things = if more == 1 { one } else { many };
-    let line = (more > 0).then(|| Html::of(&More { more, things, json }));
+    let line = (more > 0).then(|| {
+        Html::of(&More {
+            more,
+            is_least,
+            things,
+            json,
+        })
+    });
     line.unwrap_or_default()
 }
 

@@ -9,7 +9,7 @@
 {%- if let Some(write) = doc.write_relays %}
 <p>On {{ fmt::number(write.served) }} of the author’s {{ fmt::number(write.declared) }} write relays <span class="aside-w">(the list of <span class="d nowrap">{{ self.list_day() }}</span>)</span>
 {%- for relay in self.off() %}&nbsp;· {{ relay.said }} on {{ relay.relay }}{% endfor -%}
-{%- if more_writes > 0 %}&nbsp;· and {{ fmt::number(more_writes) }} more{% endif %}</p>
+{%- if self.more_off() > 0 %}&nbsp;· and {{ fmt::number(self.more_off()) }} more{% endif %}</p>
 {%- else %}
 <p>{{ crate::web::state::unknown("The author’s relay list of that time is not stored here") }}</p>
 {%- endif %}

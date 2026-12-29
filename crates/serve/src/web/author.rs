@@ -221,7 +221,7 @@ impl<'a> AuthorPage<'a> {
         let seeds = seeds.unwrap_or_default();
         let asked: Vec<Asked> = doc.deletions.iter().flat_map(asked).collect();
         let of_months = activity.iter().flat_map(|activity| {
-            let older = more_in(activity.older, &["month", "months"], json.as_deref());
+            let older = more_in(activity.older, false, &["month", "months"], json.as_deref());
             [activity.chart.numbers.clone(), older]
         });
         let numbers = of_months

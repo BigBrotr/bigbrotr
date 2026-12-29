@@ -133,7 +133,7 @@ clickhouse = [
   "TRUNCATE TABLE sightings",
   "INSERT INTO sightings SELECT * REPLACE ('import' AS method, 1 AS src) FROM kept",
   "DROP TABLE kept",
-  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings) SELECT 1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, (SELECT count() FROM events), (SELECT count() FROM sightings)",
+  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings, meta_kinds) SELECT 1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, (SELECT count() FROM events), (SELECT count() FROM sightings), []",
 ]
 postgres = [
   "DELETE FROM role_status WHERE role = 'census'",
@@ -463,7 +463,7 @@ ask = "/stats/deletions"
 document = "stats.deletions"
 [page.on]
 "every kind meta" = { missing = ["not_measured"] }
-"imported" = { missing = ["not_collected", "not_measured"] }
+"imported" = { missing = ["not_collected"] }
 "monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
@@ -487,8 +487,8 @@ routes = ["/stats/cited", "/v1/stats/cited"]
 ask = "/stats/cited"
 document = "stats.cited"
 [page.on]
-"every kind meta" = { missing = ["not_measured"] }
-"imported" = { missing = ["not_measured"], says = ["an import does not say whether it brought every event that this needs"] }
+"every kind meta" = { missing = ["not_measured"], says = ["a kind that it needs is stored without its tags, at the level meta"] }
+"imported" = { missing = ["not_collected"] }
 "monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
@@ -499,7 +499,7 @@ document = "stats.deletion_compliance"
 [page.on]
 "provenance off" = { says = ["not recorded"] }
 "every kind meta" = { missing = ["not_measured"] }
-"imported" = { missing = ["not_measured"], says = ["an import does not say whether it brought every event that this needs"] }
+"imported" = { missing = ["not_collected"] }
 "monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 

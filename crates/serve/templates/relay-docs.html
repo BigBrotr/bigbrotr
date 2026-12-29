@@ -13,7 +13,7 @@
 <section class="block {% if changed.is_some() %}c-7{% else %}c-12{% endif %}" id="doc" aria-labelledby="h-doc">
   <div class="head"><h2 id="h-doc">The current document</h2></div>
   <pre class="code" tabindex="0"><code lang="">{{ text }}</code></pre>
-  {%- if is_cut %}<p class="cap">The first part of a long document; the JSON has it whole.</p>{% endif %}
+  {%- if is_cut %}<p class="cap">The first part of a long document; {% if let Some(json) = json %}<a href="{{ json }}">the JSON</a>{% else %}the JSON{% endif %} has it whole.</p>{% endif %}
 </section>
 {%- endif %}
 {%- if let Some((since, fields)) = changed %}
@@ -24,7 +24,7 @@
   <tr><td class="lead"><code class="any">{{ f.name }}</code></td>{% for (key, value) in f.values %}<td class="w" data-k="{{ key }}"><span class="say">{% if let Some(value) = value %}<code class="any" lang="">{{ value }}</code>{% else %}<span class="muted">not in the document</span>{% endif %}</span></td>{% endfor %}</tr>
   {%- endfor -%}
   </tbody></table>
-  {{ fields.line(["field", "fields"], None) }}
+  {{ fields.line(["field", "fields"], json.as_deref()) }}
 </section>
 {%- endif %}
 </div>

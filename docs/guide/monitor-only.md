@@ -37,10 +37,14 @@ no zero.
 
 ## Store events later
 
-Change two lines under `[collect]` in `bigbrotr.toml`, the level of the kinds and that of the encrypted ones:
+Change two lines of `bigbrotr.toml`, the level of the kinds and that of the encrypted ones. They are there already, with
+`"skip"`:
 
 ```toml
+[collect]
 default = "full"
+
+[collect.kinds]
 encrypted = "lean"
 ```
 
