@@ -3100,14 +3100,13 @@ fn a_failed_statistic_on_the_maintain_line() {
     );
 
     let maintain = doc.roles.maintain.as_mut().unwrap();
-    let one = maintain.failed.remove(0);
-    maintain.failed = (0..5)
-        .map(|n| {
-            let mut one = one.clone();
-            one.table = format!("t\u{1b}{n}");
-            one
-        })
-        .collect();
+    let one = maintain.failed.take().unwrap().remove(0);
+    let five = (0..5).map(|n| {
+        let mut one = one.clone();
+        one.table = format!("t\u{1b}{n}");
+        one
+    });
+    maintain.failed = Some(five.collect());
     let text = words(&doc);
     assert!(
         !text.contains("t\u{1b}") && text.contains("failed too: "),
