@@ -1030,10 +1030,6 @@ impl<'a> EventPage<'a> {
         u64::try_from(self.gone.rows.len()).is_ok_and(|shown| shown < self.gone_count)
     }
 
-    fn has_relays(&self) -> bool {
-        with_relays(self.doc).is_some()
-    }
-
     fn is_valid(&self) -> bool {
         self.doc.level == Stored::Full
     }

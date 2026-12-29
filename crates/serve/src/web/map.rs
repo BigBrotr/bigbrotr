@@ -468,7 +468,7 @@ mod tests {
         let (base, tables) = (Page::default(), Tables::Closed);
         let per_day = PerDay::default();
         let page = MapPage::new(
-            base, &address, &networks, countries, per_day, has_geo, tables,
+            base, &address, &networks, countries, per_day, has_geo, true, tables,
         );
         let html = Html::of(&page).to_string();
         words(html.split("<main").nth(1).unwrap())
