@@ -694,28 +694,47 @@ fn it_leaves_no_empty_folder() {
 }
 
 /// Property: a script that was cut at any byte runs nothing: no program is called and no folder is made. The whole
-/// script, also without its last line end, does. Source of truth: the calls that the `docker` of the test got.
+/// script, also without its last line end, does. Dash reads a cut at each byte; the other two, which read the same
+/// language, one at each place where the reading itself can differ: around each line end and after each quote. Source of
+/// truth: the calls that the `docker` of the test got.
 #[test]
 fn a_script_that_was_cut_runs_nothing() {
+    // One start of the shell for each cut, four at a time: there are thousands of them.
+    const CUTS: &str = r#"cuts=$1; shift; n=0
+for cut; do
+  "$0" -s -- --yes < "$cuts/$cut" > /dev/null 2>&1 &
+  n=$((n + 1)); [ $((n % 4)) -gt 0 ] || wait
+done; wait; echo $n"#;
     let host = Host::new();
-    let script = host.at.join("install.sh");
-    let whole = fs::read(&script).unwrap();
+    let whole = fs::read(host.at.join("install.sh")).unwrap();
     assert!(whole.ends_with(b"\n"));
     let last = whole.len() - 1;
-    let each = "script=$1; n=0; while [ $n -lt $2 ]; do head -c $n \"$script\" | \"$0\" -s -- --yes > /dev/null 2>&1
-                n=$((n + 1)); done; echo $n";
-    let cut = host.at.join("cut").display().to_string();
-    fs::write(&cut, &whole[..last]).unwrap();
+    let cuts = host.at.join("cuts");
+    fs::create_dir(&cuts).unwrap();
+    for n in 0..=last {
+        fs::write(cuts.join(n.to_string()), &whole[..n]).unwrap();
+    }
+    let differs = |n: &usize| {
+        let is_end = |at: usize| whole.get(at) == Some(&b'\n');
+        let after = n.checked_sub(1).map(|at| whole[at]);
+        let is_after_an_end = n.checked_sub(2).is_some_and(is_end);
+        is_end(*n) || is_after_an_end || matches!(after, Some(b'\n' | b'\'' | b'"'))
+    };
     for shell in SHELLS {
         let here = host.here();
-        let args = [script.to_str().unwrap(), &last.to_string()];
-        let cuts = text(&host.shell(shell, &here, &[], each, &args), "the cuts");
-        assert_eq!(cuts.trim_end(), last.to_string(), "{shell:?}");
+        let read = |places: &[usize]| {
+            let places: Vec<String> = places.iter().map(usize::to_string).collect();
+            let args = [cuts.to_str().unwrap()].into_iter();
+            let args: Vec<&str> = args.chain(places.iter().map(String::as_str)).collect();
+            let count = text(&host.shell(shell, &here, &[], CUTS, &args), "the cuts");
+            assert_eq!(count.trim_end(), places.len().to_string(), "{shell:?}");
+        };
+        let places = (0..last).filter(|n| shell == Shell::Dash || differs(n));
+        read(&places.collect::<Vec<_>>());
         assert!(!host.at.join("calls").exists(), "{shell:?}");
         assert_eq!(held(&here), Vec::<PathBuf>::new(), "{shell:?}");
 
-        let out = host.shell(shell, &here, &[], FED, &[&cut, "--yes"]);
-        text(&out, "the script without its last line end");
+        read(&[last]);
         assert!(here.join("bigbrotr/compose.yaml").is_file(), "{shell:?}");
     }
 }
