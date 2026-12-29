@@ -187,7 +187,7 @@ The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memo
 | lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 536 MB |
 | lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 1072 MB |
 
-The deletion requests that wait for a session ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets") are in the working memory: 40 a relay at most, of 56 B each in a tree, so at most about 4 KB a relay and 6 MB with 1,560 relays.
+The deletion requests that wait for a session ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets") are in the working memory: 40 a relay at most, of 64 B each in a tree, so at most about 4 KB a relay and 6 MB with 1,560 relays.
 
 R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` up to the most of collect, and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
 

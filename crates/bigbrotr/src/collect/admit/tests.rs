@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::super::Resolver;
 use super::super::flow::changed;
 use super::super::metrics::Verdict;
+use super::super::requests;
 use super::super::scheduler::samples::Known;
 use super::*;
 use crate::date::now_ms;
@@ -482,6 +483,62 @@ async fn a_deletion_request_waits_from_its_arrival() {
     }
 }
 
+// Property: of the deletion requests that a relay sends now, those that name by id alone events that are not stored come last,
+// so 100 of them take no place of the others: one that names a stored event, first or after one that is not stored, one
+// that names a version and one for every event of an author. Source of truth:
+// docs/spec/collect.md#spot-checks ("Deleted targets") and the events of this test.
+#[tokio::test]
+async fn requests_for_stored_events_go_first() {
+    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    hub.requests_before(GivenBefore::default(), 81, (0, 0));
+    let key = fixtures::keys().remove(0);
+    let request = |n: u64, kind, tags: &[(&str, &str)]| {
+        let tags = tags
+            .iter()
+            .map(|(name, v)| vec![(*name).to_owned(), (*v).to_owned()]);
+        fixtures::signed(
+            &key,
+            SYNTHETIC_BASE + n,
+            Kind(kind),
+            tags.collect(),
+            String::new(),
+        )
+    };
+    let (a, at) = (RelayId(1), i64::try_from(SYNTHETIC_BASE).unwrap() * 1_000);
+    let note = synthetic(1).remove(0);
+    let stored = hex::encode(note.id.0);
+    let not_stored = |n: u64| format!("{n:064x}");
+    let mut sent = vec![note];
+    for n in 0..100 {
+        sent.push(request(
+            n,
+            5,
+            &[("e", &not_stored(n)), ("e", "no id"), ("k", "1")],
+        ));
+    }
+    let first = [
+        request(200, 5, &[("e", &stored)]),
+        request(201, 5, &[("e", &not_stored(201)), ("e", &stored)]),
+        request(202, 5, &[("a", "30023:aa:post")]),
+        request(203, 62, &[("relay", "ALL_RELAYS")]),
+    ];
+    sent.extend(first.iter().cloned());
+    for e in &sent {
+        assert!(s.take(copy(e, a, 1, Method::Live, at)).await.is_ok());
+    }
+    let due: HashSet<EventId> = hub
+        .requests_due(a, at)
+        .unwrap()
+        .1
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    assert_eq!(due.len(), requests::NEW);
+    for (n, e) in first.iter().enumerate() {
+        assert!(due.contains(&e.id), "case {n}");
+    }
+}
+
 // Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets
 // no final row that takes what the session proves. Source of truth: the fields of the hub.
 #[tokio::test]
@@ -526,7 +583,7 @@ async fn a_target_that_is_back_is_asked_until_an_ok_end() {
             id: request.1,
             at_ms: 6_000,
         };
-        hub.gave(relay, given);
+        hub.gave(relay, given, false);
     }
     let asked = async |s: &mut Stage, n: u64, relay: RelayId, lost: bool, status: Status| {
         neg_session(s, &hub, n, relay, false).await;

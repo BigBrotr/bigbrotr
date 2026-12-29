@@ -594,8 +594,8 @@ impl Hub {
     }
 
     /// `relay` gave the deletion request `given` (`Requests::gave`).
-    pub(super) fn gave(&self, relay: RelayId, given: Given) {
-        self.state().requests.gave(relay, given);
+    pub(super) fn gave(&self, relay: RelayId, given: Given, names_none: bool) {
+        self.state().requests.gave(relay, given, names_none);
     }
 
     /// The deletion requests of `relay` up to `to_ms` whose targets no session asked (`Requests::due`).
@@ -2497,12 +2497,30 @@ impl Stage {
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let request = match &item {
             Item::Copy(a, ..) | Item::Raised(a, ..) => {
-                let (e, at_ms) = (a.event(), a.recv_ms());
-                Some((a.relay(), e.kind, e.created_at, e.id, at_ms))
+                let e = a.event();
+                let given = Given {
+                    created_at: e.created_at,
+                    id: e.id,
+                    at_ms: a.recv_ms(),
+                };
+                let names_none = || names_none(&read_map(&self.map), e);
+                REQUESTS
+                    .contains(&e.kind.0)
+                    .then(|| (a.relay(), given, names_none()))
             }
             Item::Announced {
                 id, relay, recv_ms, ..
-            } => Some((*relay, id.kind(), id.created_at(), id.id(), *recv_ms)),
+            } => {
+                let given = Given {
+                    created_at: id.created_at(),
+                    id: id.id(),
+                    at_ms: *recv_ms,
+                };
+                // Its tags are not at hand.
+                REQUESTS
+                    .contains(&id.kind().0)
+                    .then_some((*relay, given, false))
+            }
             _ => None,
         };
         let linked = matches!(
@@ -2513,16 +2531,10 @@ impl Stage {
             self.chains.send(item).map_err(|_| Closed)?;
         }
         // Without provenance nobody asks what a relay did with a deleted event.
-        if let (Some((relay, kind, created_at, id, at_ms)), Some(hub)) = (request, &self.hub)
+        if let (Some((relay, given, names_none)), Some(hub)) = (request, &self.hub)
             && self.provenance
-            && REQUESTS.contains(&kind.0)
         {
-            let given = Given {
-                created_at,
-                id,
-                at_ms,
-            };
-            hub.gave(relay, given);
+            hub.gave(relay, given, names_none);
         }
         Ok(())
     }
@@ -2621,6 +2633,25 @@ impl Stage {
             self.metrics.count(result, u64::from(n));
         }
     }
+}
+
+/// Whether the deletion request `e` names events by id alone and the map has none of them, so that asking its targets would
+/// most likely ask nothing. One that names an author (kind 62) or a version (`a`) can name a stored event that the map cannot
+/// tell from here.
+fn names_none(map: &Recent, e: &Event) -> bool {
+    let named = |name| {
+        let of_name = e
+            .tags
+            .iter()
+            .filter(move |t| t.first().is_some_and(|n| n == name));
+        of_name.filter_map(|t| t.get(1))
+    };
+    let stored = |hex: &String| {
+        let mut id = EventId([0; 32]);
+        hex::decode_to_slice(hex, &mut id.0).is_ok()
+            && matches!(map.lookup(&id), Seen::Known { .. })
+    };
+    e.kind.0 == 5 && named("a").next().is_none() && !named("e").any(stored)
 }
 
 /// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that

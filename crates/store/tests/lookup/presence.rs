@@ -776,7 +776,7 @@ async fn presence_words_match_bb_presence() {
 // Property: kinds 4, 78, 1059 and 30078 under an ok session that covers their created_at, with no sighting, are
 // unknown with restricted_kind, for an anonymous and an authenticated session alike; kind 1 under the same sessions is
 // absent. The mark is read from the table kinds: with no row there, which only a damaged table has, kind 1 is unknown
-// too, never absent. Source of truth: docs/spec/data.md#presence ("Absence holds for one access class only") and
+// too, never absent. The absence is as of the start of its session. Source of truth: docs/spec/data.md#presence ("Absence holds for one access class only") and
 // #kind-registry.
 #[tokio::test]
 async fn restricted_is_unknown() {
@@ -799,13 +799,14 @@ async fn restricted_is_unknown() {
     let mut auth = Ss::ok(1_002, 2, "neg", C0 - 100, C0 + 100, end);
     auth.access = "auth";
     rec.sessions.push(auth);
+    let as_of = rec.sessions[0].started;
     rec.write(&db).await;
     let store = db.store_as(&db.reader().await).await;
     let at = S0 + DAY;
     for e in &rec.events {
         let id = event_id(&e.id);
         let want = if e.kind == 1 {
-            answer("absent", "", Some(end))
+            answer("absent", "", Some(as_of))
         } else {
             answer("unknown", "restricted_kind", None)
         };

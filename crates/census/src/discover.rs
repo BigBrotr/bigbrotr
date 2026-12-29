@@ -67,7 +67,7 @@ pub const SUBSCRIPTIONS: usize = 20;
 /// The kinds of the own subscription: a relay list, and what a monitor says of a relay.
 const RELAY_LIST: u16 = 10_002;
 const MONITORED: u16 = 30_166;
-/// The stored events that a subscription asks for before the live ones: enough to start from.
+/// The stored events that a subscription asks for before the live ones, at most: enough to start from.
 const STORED_LIMIT: u32 = 500;
 /// The answered checks of this long rank the relays of the subscription.
 const RANK_MS: i64 = 7 * DAY_MS;
@@ -764,11 +764,11 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 let taken = |id: RelayId| busy.contains(&id) || rest.contains_key(&id);
                 match self.chosen(taken, SUBSCRIPTIONS - open.len(), now).await {
                     Ok(relays) => {
-                        for r in relays {
+                        for (r, limit) in relays {
                             busy.insert(r.id);
                             open.push(async move {
                                 // On the heap: the future of a dial is large.
-                                let why = Box::pin(self.listen(&r, heard)).await;
+                                let why = Box::pin(self.listen(&r, limit, heard)).await;
                                 tracing::info!(
                                     relay_id = r.id.0,
                                     why,
@@ -797,14 +797,14 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         }
     }
 
-    /// The first `n` relays for the subscription that are not `taken`: `active` and in the scope of the census, those
-    /// with the most answered rounds first.
+    /// The first `n` relays for the subscription that are not `taken`, each with the stored events to ask it for: `active`
+    /// and in the scope of the census, those with the most answered rounds first.
     async fn chosen(
         &self,
         taken: impl Fn(RelayId) -> bool,
         n: usize,
         now: i64,
-    ) -> Result<Vec<CensusRelay>, Error> {
+    ) -> Result<Vec<(CensusRelay, u32)>, Error> {
         let registry = self.store.census_relays().await.map_err(Error::Store)?;
         let since = system_time(now.saturating_sub(RANK_MS));
         let ranked = self
@@ -826,11 +826,20 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             .collect();
         relays.sort_by_key(|r| (rank.get(&r.id).copied().unwrap_or(usize::MAX), r.id));
         relays.truncate(n);
-        Ok(relays)
+        let keys: Vec<(RelayId, u32)> = relays.iter().map(|r| (r.id, r.host)).collect();
+        let facts = self.store.nip11_facts(&keys).await;
+        let facts = facts.map_err(Error::Store)?.into_iter();
+        let stated: HashMap<RelayId, u32> = facts.map(|(r, f)| (r, stored_limit(&f))).collect();
+        let limit = |r: &CensusRelay| stated.get(&r.id).copied().unwrap_or(STORED_LIMIT);
+        Ok(relays
+            .into_iter()
+            .map(|r| (limit(&r), r))
+            .map(|(n, r)| (r, n))
+            .collect())
     }
 
-    /// The subscription on `r`, to its end; returns why it ended.
-    async fn listen(&self, r: &CensusRelay, heard: &Mutex<Heard>) -> &'static str {
+    /// The subscription on `r`, from its newest `limit` stored events to its end; returns why it ended.
+    async fn listen(&self, r: &CensusRelay, limit: u32, heard: &Mutex<Heard>) -> &'static str {
         let net = self.net;
         let turn = net.turn(&r.url).await;
         let at_ms = net.clock.unix_ms();
@@ -868,7 +877,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 return "it did not open";
             }
         };
-        if !self.ask(r, &mut socket).await {
+        if !self.ask(r, limit, &mut socket).await {
             return "it did not take the request";
         }
         loop {
@@ -906,7 +915,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 
     /// Sends the `REQ` of the subscription, in a request slot of the host; false when it did not go out.
-    async fn ask(&self, r: &CensusRelay, socket: &mut Socket) -> bool {
+    async fn ask(&self, r: &CensusRelay, limit: u32, socket: &mut Socket) -> bool {
         let Ok(slot) = self.net.table.request(&r.url).await else {
             return false;
         };
@@ -914,7 +923,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             sub: SUB.to_owned(),
             filter: Filter {
                 kinds: Some(Arc::new([EventKind(RELAY_LIST), EventKind(MONITORED)])),
-                limit: Some(STORED_LIMIT),
+                limit: Some(limit),
                 ..Filter::default()
             },
         };
@@ -981,6 +990,17 @@ fn note(heard: &mut Heard, event: &Event) {
 
 fn lock(heard: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
     heard.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The stored events that the subscription asks of a relay with these NIP-11 `facts` (`docs.facts`): no more than the
+/// `max_limit` that it states (docs/spec/collect.md#stated-limits). 0 is no limit of a relay that serves.
+fn stored_limit(facts: &str) -> u32 {
+    let facts: Value = serde_json::from_str(facts).unwrap_or_default();
+    let stated = facts["limitation"]["max_limit"].as_u64();
+    let stated = stated
+        .filter(|n| *n > 0)
+        .and_then(|n| u32::try_from(n).ok());
+    stated.map_or(STORED_LIMIT, |n| n.min(STORED_LIMIT))
 }
 
 #[cfg(test)]

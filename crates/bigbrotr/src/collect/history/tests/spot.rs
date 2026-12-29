@@ -1673,7 +1673,7 @@ async fn targets_wait_for_the_read_of_the_start() {
         id: e.id,
         at_ms: now_ms() - minutes * 60_000,
     };
-    checker.hub.gave(r, given(&repeated, 90));
+    checker.hub.gave(r, given(&repeated, 90), false);
     let due = checker.due(&check).await.unwrap();
     assert!(due.ids.is_empty(), "a repeat names nothing");
 
@@ -1724,6 +1724,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     for e in &requests {
@@ -1735,6 +1736,7 @@ async fn old_requests_leave_room_for_live_ones() {
                 id,
                 at_ms,
             },
+            false,
         );
     }
     let due = checker
