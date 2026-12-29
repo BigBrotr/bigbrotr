@@ -1,8 +1,8 @@
 //! `/stats/replication`: on how many relays the events of a month were seen (`bigbrotr.stats.replication/1`).
 
 use bigbrotr_core::doc::{
-    Compare, CountBy, MonthKindCoverage, Period, RelaysBucket, Replication, ReplicationDoc,
-    ReplicationThen,
+    CollectionScope, Compare, CountBy, MonthKindCoverage, Period, RelaysBucket, Replication,
+    ReplicationDoc, ReplicationThen,
 };
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::time::Date;
@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
 use super::kinds::{Kinds, listed};
-use super::one_month::both_if_counted;
+use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State, ended_by};
@@ -60,6 +60,7 @@ pub(super) struct Read {
     month: Option<OfMonth>,
     /// The last insert day of the months that are counted.
     counted_to: String,
+    scope: CollectionScope,
 }
 
 /// The month of the answer.
@@ -101,6 +102,7 @@ impl Asks for OnRelays {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
+        let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
         let over_time = stats::replication(q, &self.ask, paging, budget).await?;
         let months = if over_time.page.next.is_some() {
@@ -125,6 +127,7 @@ impl Asks for OnRelays {
                 over_time,
                 month: None,
                 counted_to,
+                scope,
             });
         };
         let total = ReplicationAsk {
@@ -153,6 +156,7 @@ impl Asks for OnRelays {
                 parts,
             }),
             counted_to,
+            scope,
         })
     }
 
@@ -222,6 +226,7 @@ impl Asks for OnRelays {
         if question.silent.is_none() {
             let (over_time, next) = self.over_time(doc, &read.counted_to);
             question.draw(over_time, &counted, next);
+            question.under.extend(of_list(&read.scope));
         }
         if let Some(of) = &read.month {
             let total = of.total.as_ref().ok();

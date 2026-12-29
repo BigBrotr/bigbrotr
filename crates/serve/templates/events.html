@@ -33,6 +33,9 @@
   {%- endfor %}
   {%- if *rows == 0 %}
   <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No {% if list.searched_from.is_some() %}event of the months searched so far{% else if is_search %}event that the search reads{% else %}stored event{% endif %}{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
+  {%- if let Some(why) = uncollected %}
+  {{ why }}
+  {%- endif %}
   {%- else %}
   {{ table }}
   {%- endif %}

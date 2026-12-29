@@ -1,14 +1,16 @@
 //! `/stats/one-group`: the events of each month that were seen on the relays of one host, one country or one software alone
 //! (`bigbrotr.stats.one_group/1`). It says where they were seen, never that no other relay has them.
 
-use bigbrotr_core::doc::{Common, MissingWord, OneGroup, OneGroupDoc, OneGroupItem, Period};
+use bigbrotr_core::doc::{
+    CollectionScope, Common, MissingWord, OneGroup, OneGroupDoc, OneGroupItem, Period,
+};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, OneGroupAsk};
 
 use super::author_volume::rest_of;
 use super::count::Denominator;
-use super::one_month::{ByMonth, if_counted};
+use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::Periods;
@@ -46,6 +48,7 @@ pub(super) struct Read {
     /// Each month, by what the relays have in common.
     months: OneGroupDoc,
     month: Option<OfMonth>,
+    scope: CollectionScope,
 }
 
 /// The month of the answer.
@@ -81,6 +84,7 @@ impl Asks for Alone {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
+        let scope = q.collection().await?;
         let every = OneGroupAsk {
             by: None,
             ..self.ask.clone()
@@ -94,6 +98,7 @@ impl Asks for Alone {
             return Ok(Read {
                 months,
                 month: None,
+                scope,
             });
         };
         let of_month = OneGroupAsk { range, ..every };
@@ -120,6 +125,7 @@ impl Asks for Alone {
                 total,
                 groups,
             }),
+            scope,
         })
     }
 
@@ -170,6 +176,7 @@ impl Asks for Alone {
             let starts = doc.items.iter().flat_map(|items| items.iter());
             let (last, next) = self.own.cut(doc.page.next.as_deref(), starts.map(month_of));
             question.draw(self.over_time(doc, last), &counted, next);
+            question.under.extend(of_list(&read.scope));
             let line = "Seen on: a relay outside this installation can hold these events too";
             question.under.push(Html::text(line));
         }

@@ -100,7 +100,7 @@ clickhouse = [
 
 [[shape]]
 name = "census off"
-never = ["1 down", "health unknown"]
+never = ["1 down", "health unknown", "each relay in turn", "not checked yet"]
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE checks",
@@ -119,7 +119,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it", "0 relays had it", "served by 0", "saw it on no relay"]
+never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it", "0 relays had it", "served by 0", "each relay in turn", "not checked yet", "that the census checks", "saw it on no relay"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -315,6 +315,8 @@ document = "coverage"
 routes = ["/events", "/v1/events"]
 ask = "/events"
 document = "events"
+[page.on]
+"monitor only" = { says = ["Events: not collected"] }
 
 [[page]]
 routes = ["/events"]
@@ -440,6 +442,7 @@ routes = ["/stats/replication", "/v1/stats/replication"]
 ask = "/stats/replication"
 document = "stats.replication"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "provenance off, then on" = { says = ["not recorded"] }
 "provenance off" = { missing = ["not_recorded"] }
 "monitor only" = { missing = ["not_collected"] }
@@ -505,6 +508,7 @@ routes = ["/stats/no-holder-left", "/v1/stats/no-holder-left"]
 ask = "/stats/no-holder-left"
 document = "stats.no_holder_left"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "provenance off" = { says = ["not recorded"] }
 "monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
@@ -514,6 +518,7 @@ routes = ["/stats/one-group", "/v1/stats/one-group"]
 ask = "/stats/one-group"
 document = "stats.one_group"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "provenance off" = { says = ["not recorded"] }
 "census off" = { missing = ["not_measured"] }
 "monitor only" = { missing = ["not_collected"] }

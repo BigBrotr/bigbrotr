@@ -4,8 +4,8 @@
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, RelayItem, RelayScope,
-    RelayState, RelaysDoc,
+    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord, RelayItem,
+    RelayScope, RelayState, RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
 use bigbrotr_query::{RelayFilter, Sort, missing};
@@ -663,10 +663,14 @@ impl ListPage {
             presets: presets(asked),
             in_force: in_force(asked),
             filters: filters(asked, doc),
-            head: match (is_directory, asked.runs(CollectionRole::Collect)) {
-                (true, _) => "What each relay offers",
-                (false, true) => "What this installation has from each relay",
-                (false, false) => "The relays that the census checks",
+            head: if is_directory {
+                "What each relay offers"
+            } else if asked.runs(CollectionRole::Collect) {
+                "What this installation has from each relay"
+            } else if asked.runs(CollectionRole::Census) {
+                "The relays that the census checks"
+            } else {
+                "The relays that this installation knows"
             },
             order: match asked.filter.sort {
                 Sort::Events30d => "events seen, 30 d",
@@ -768,7 +772,10 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
     let on = |addresses: Option<u64>, cdn: Option<u64>| {
         let addresses = addresses.zip(cdn);
         addresses.map_or(
-            "on addresses that are not checked yet".to_owned(),
+            match asked.runs(CollectionRole::Census) {
+                true => "on addresses that are not checked yet".to_owned(),
+                false => format!("on addresses {}", MissingWord::NotMeasured.label()),
+            },
             |(n, cdn)| {
                 format!(
                     "on {} {} and {} CDN {}",

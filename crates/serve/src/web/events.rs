@@ -9,14 +9,15 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventBody, EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface,
-    quoted, thousands, without_tags,
+    CollectionRole, CollectionScope, EventBody, EventItem, EventsDoc, Marks, MissingWord,
+    ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
+use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, ReadError};
@@ -194,6 +195,10 @@ pub(super) async fn events(
         let (total, behind) = visit.both(count, q.behind(&read, few)).await;
         (Some(total?), Some(behind?.said(None)))
     };
+    let here = match shown {
+        0 => Some(q.collection().await?),
+        _ => None,
+    };
     let asked = Shown {
         own: &own,
         filter: &filter,
@@ -201,6 +206,7 @@ pub(super) async fn events(
         total,
         behind,
         later,
+        uncollected: here.as_ref().and_then(uncollected),
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
     Ok(Html::of(&page).into_response())
@@ -653,6 +659,16 @@ struct Shown<'a> {
     /// How complete `total` is, in the words of a count.
     behind: Option<String>,
     later: Option<Later>,
+    /// Why an empty list says nothing of the network.
+    uncollected: Option<Html>,
+}
+
+/// In an installation that reads no relay, no event comes: an empty list is not the absence of one.
+fn uncollected(here: &CollectionScope) -> Option<Html> {
+    let word = MissingWord::NotCollected;
+    let collects = here.roles.contains(&CollectionRole::Collect);
+    let why = missing::reason(word, Part::Record, here);
+    (!collects).then(|| state::block("Events", word, &why))
 }
 
 /// The page of a list.
@@ -672,6 +688,7 @@ struct EventsPage<'a> {
     total: &'a Option<Total>,
     behind: Option<&'a str>,
     later: &'a Option<Later>,
+    uncollected: &'a Option<Html>,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
     /// Those of an event that needs a token.
@@ -698,6 +715,7 @@ impl<'a> EventsPage<'a> {
             total,
             behind,
             later,
+            uncollected,
         } = asked;
         let json = base.context.json(json_of(own, filter));
         let is_by_arrival = form.is_by_arrival;
@@ -761,6 +779,7 @@ impl<'a> EventsPage<'a> {
             total,
             behind: behind.as_deref(),
             later,
+            uncollected,
         }
     }
 
@@ -1277,6 +1296,7 @@ mod tests {
             total,
             behind: Some("stored here so far; 1 of 3 relays read for this time".to_owned()),
             later: None,
+            uncollected: None,
         };
         Html::of(&EventsPage::new(Page::default(), &asked, form, &doc)).to_string()
     }

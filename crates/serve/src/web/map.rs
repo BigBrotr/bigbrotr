@@ -83,6 +83,7 @@ pub(super) async fn map(
         by: CensusFact::Network,
         ..RelayCensusAsk::default()
     };
+    let is_checked = here.roles.contains(&CollectionRole::Census);
     let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
     let base = visit.page(TITLE);
     let page = MapPage::new(
@@ -92,6 +93,7 @@ pub(super) async fn map(
         countries.as_ref(),
         per_day,
         app.installation.about.geo,
+        is_checked,
         tables,
     );
     Ok(Html::of(&page))
@@ -218,6 +220,7 @@ impl<'a> MapPage<'a> {
         countries: Result<&'a RelayCountsDoc, &ReadError>,
         per_day: PerDay,
         has_geo: bool,
+        is_checked: bool,
         tables: Tables,
     ) -> MapPage<'a> {
         let scope = match networks.scope {
@@ -272,7 +275,13 @@ impl<'a> MapPage<'a> {
                 ..Title::default()
             }
             .into(),
-            answer: answer(networks, shown.then_some(&placed[..]), cdn, scope),
+            answer: answer(
+                networks,
+                shown.then_some(&placed[..]),
+                cdn,
+                scope,
+                is_checked,
+            ),
             choices: Choices {
                 groups: vec![(
                     "Which relays",
@@ -314,6 +323,7 @@ fn answer(
     placed: Option<&[&RelayCount]>,
     cdn: Option<(u64, u64)>,
     scope: &str,
+    is_checked: bool,
 ) -> Html {
     let one = |n: u64, one, many| if n == 1 { one } else { many };
     let on_a_cdn = cdn.map(|(relays, edges)| {
@@ -349,11 +359,14 @@ fn answer(
                     let all = (fmt::number(n), one(n, "address", "addresses").to_owned());
                     std::iter::once(all).chain(on_a_cdn).collect()
                 }
-                None => vec![(
-                    state::unknown("not checked yet"),
-                    "on which addresses they are, and which are behind a CDN: the census checks each relay in turn"
-                        .to_owned(),
-                )],
+                None => {
+                    let (word, turn) = match is_checked {
+                        true => ("not checked yet", ": the census checks each relay in turn"),
+                        false => (MissingWord::NotMeasured.label(), ""),
+                    };
+                    let what = "on which addresses they are, and which are behind a CDN";
+                    vec![(state::unknown(word), format!("{what}{turn}"))]
+                }
             },
         ),
     };
