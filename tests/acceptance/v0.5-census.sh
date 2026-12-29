@@ -187,6 +187,16 @@ echo "$ACC_NAME: validations since RUN_START: $passed passes (relays, relay_stat
 check $((passed + failed)) ">=" 5000 "candidates validated since RUN_START (passes + failures)"
 
 # The alias test writes a verdict for every URL it tests.
+# Its rows wait in alias_journal (PostgreSQL, data.md) until the next round sends them to alias_tests: the check reads
+# alias_tests once no row of a test before now waits there, 20 minutes at most.
+now=$(($(date +%s) * 1000)) tries=0
+while :; do
+  left=$(pg "$d" "SELECT count(*) FROM alias_journal WHERE (test ->> 'at')::bigint < $now") || acc_fail "cannot read alias_journal"
+  [ "$left" != 0 ] || break
+  tries=$((tries + 1))
+  [ "$tries" -le 120 ] || acc_fail "$left rows of alias tests still wait in alias_journal after 20 min: does the census run?"
+  sleep 10
+done
 ch "$d" "SELECT relay, url, toString(verdict), ifNull(catch_all, 2), protocol(url), $CHHOST, $CHPORT,
                 match(url, '^wss?://[^/]*/bb-[0-9a-f]{16}\$')
          FROM bigbrotr.alias_tests WHERE at >= $since FORMAT TSV" > "$RUN/alias_tests.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
