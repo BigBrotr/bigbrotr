@@ -44,18 +44,24 @@ pub(crate) fn wait(period: Period, at: i64, now_ms: i64) -> FirstCount {
             _ => COUNTING_S,
         },
         meanwhile: MEANWHILE.to_owned(),
+        failed: None,
     }
 }
 
 impl Query {
-    /// For an installation with no day in its statistics.
-    pub(crate) async fn first_count(&self, rest: Rest) -> Result<FirstCount, LookupError> {
+    /// For an installation with no day in its statistics, or in one of `tables`; none of them named: in any.
+    pub(crate) async fn first_count(
+        &self,
+        tables: &[&str],
+        rest: Rest,
+    ) -> Result<FirstCount, LookupError> {
         // both have a row for each run, and only the sum of the two says when the first event could come
         let sql = "SELECT toUnixTimestamp64Milli(min(at)) FROM (SELECT at FROM bigbrotr.config_log \
                    UNION ALL SELECT started AS at FROM bigbrotr.imports) HAVING count() > 0";
         let began: Vec<i64> = self.read(sql, "start of the record", rest).await?;
         let now_ms = unix_ms(SystemTime::now());
-        Ok(first_count(began.first().copied(), now_ms))
+        let first = first_count(began.first().copied(), now_ms);
+        self.or_failed(first, tables).await
     }
 }
 

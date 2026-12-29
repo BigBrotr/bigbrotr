@@ -20,6 +20,7 @@ use bigbrotr_store::pg::rows::job;
 use serde_json::json;
 
 use crate::stats::deletion_log;
+use crate::stats::failed::{self, Piece};
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::rebuild::{is_pruned, loaded, moved};
@@ -255,7 +256,15 @@ pub(super) async fn days(
             let is_new = kept.is_none();
             cells = match kept {
                 Some(kept) => kept,
-                None => pass(job, session, &wanted, days, limits.k).await?,
+                None => match pass(job, session, &wanted, days, limits.k).await {
+                    Ok(cells) => cells,
+                    Err(error) => {
+                        for table in tables.of_pass(first) {
+                            failed::note(session, table, Piece::Day, &error).await;
+                        }
+                        return Err(error);
+                    }
+                },
             };
             if checks {
                 let found = pass::faults(job, days, &cells, limits.k).await?;
@@ -507,6 +516,15 @@ impl Tables {
         self.by_day()
             .filter(|(step, at)| at.next() == Some(first) && self.reaches(step.table, first))
             .flat_map(|(step, _)| step.pass.iter().copied())
+            .collect()
+    }
+
+    /// The tables that get the day `first` in this run and read the working tables.
+    fn of_pass(&self, first: Day) -> Vec<&'static str> {
+        self.by_day()
+            .filter(|(step, at)| at.next() == Some(first) && self.reaches(step.table, first))
+            .filter(|(step, _)| !step.pass.is_empty())
+            .map(|(step, _)| step.table)
             .collect()
     }
 

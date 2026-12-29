@@ -1,7 +1,7 @@
 //! The problem document and the exit code of each store error (docs/spec/api.md#errors, docs/spec/cli.md#errors): one
 //! answer for every command, role and check that meets it.
 
-use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
+use bigbrotr_core::doc::{FailedWhy, ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::service::Service;
 
 use crate::calendar::dates;
@@ -64,6 +64,42 @@ impl Error {
     /// ClickHouse refused the user or the password.
     pub fn refuses_login(&self) -> bool {
         matches!(self, Error::ClickHouse { source, .. } if login_refused(&source.to_string()))
+    }
+
+    /// Why a job failed on this error, in words for every reader: the text of an engine can quote a row, a path or a size
+    /// of the host, so only its name and its code are in them (docs/spec/statistics.md#failed).
+    pub fn why_failed(&self) -> (FailedWhy, String) {
+        let code = match self {
+            Error::Postgres { source, .. } => source.as_db_error().map(|db| db.code().code()),
+            _ => None,
+        };
+        let text = match self {
+            Error::ClickHouse { source, .. } => source.to_string(),
+            _ => String::new(),
+        };
+        let is = |names: &[&str]| names.iter().any(|name| text.contains(name));
+        let why = if self.is_over_memory()
+            || is(&["(MEMORY_LIMIT_EXCEEDED)"])
+            || code == Some("53200")
+        {
+            FailedWhy::Memory
+        } else if is(&["(NOT_ENOUGH_SPACE)", "No space left on device"]) || code == Some("53100") {
+            FailedWhy::Space
+        } else if is(&["(TIMEOUT_EXCEEDED)", "(TOO_SLOW)"]) || code == Some("57014") {
+            FailedWhy::Time
+        } else {
+            FailedWhy::Other
+        };
+        let reason = why.reason().map_or_else(
+            || {
+                let name = code.map(|code| format!("SQLSTATE {code}"));
+                let name = name.or_else(|| refusal(&text));
+                let name = name.map_or_else(String::new, |name| format!(" ({name})"));
+                format!("{}{name}", self.problem().title)
+            },
+            str::to_owned,
+        );
+        (why, reason)
     }
 
     /// The problem that a command prints for this error, with its ways forward, the most likely first.
@@ -408,6 +444,27 @@ fn engine_text(text: &str) -> String {
         }
         None => text.to_owned(),
     }
+}
+
+/// `ILLEGAL_COLUMN, code 44` of the error text of ClickHouse: what stands between its last brackets is a name of its own
+/// only when it has the form of one. `None`: the text has no code.
+fn refusal(text: &str) -> Option<String> {
+    let (_, rest) = text.split_once("Code: ")?;
+    let code: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let text = text
+        .rsplit_once(" (version ")
+        .map_or(text, |(says, _)| says);
+    let name = text
+        .trim_end()
+        .strip_suffix(')')
+        .and_then(|t| t.rsplit_once('('));
+    let is_name = |name: &&str| {
+        let of_a_name = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+        !name.is_empty() && name.len() <= 60 && name.chars().all(of_a_name)
+    };
+    let name = name.map(|(_, name)| name).filter(is_name);
+    let named = name.map_or_else(String::new, |name| format!("{name}, "));
+    (!code.is_empty()).then(|| format!("{named}code {code}"))
 }
 
 /// The grant that ClickHouse names in an `ACCESS_DENIED` (497) text: "it's necessary to have the grant <grant>.".
@@ -1062,5 +1119,46 @@ mod errors {
                 assert!(p.detail.starts_with("code 42P01: "), "{p:?}");
             }
         }
+    }
+
+    // Property: the reason of a failed job is memory, space or time by the name of the error, and of another error its name
+    // and its code, never the text of the engine, which can quote a row, a path or a size of the host. Source of truth:
+    // docs/spec/statistics.md#failed; the texts are of ClickHouse 26.8.
+    #[test]
+    fn the_cause_quotes_no_row() {
+        use FailedWhy::{Memory, Other, Space, Time};
+        let memory = "Code: 241. DB::Exception: Query memory limit exceeded: would use 2.58 GiB, maximum: 2.56 GiB. \
+                      (MEMORY_LIMIT_EXCEEDED) (version 26.8.59.11 (official build))";
+        let space = "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space in /var/lib. (NOT_ENOUGH_SPACE)";
+        let time = "Code: 159. DB::Exception: Timeout exceeded: elapsed 60 s. (TIMEOUT_EXCEEDED)";
+        let quotes = "Code: 6. DB::Exception: Cannot parse string 'a row (SECRET x)' as UInt8. (CANNOT_PARSE_TEXT) \
+                      (version 26.8.59.11 (official build))";
+        for (text, why, reason) in [
+            (memory, Memory, "there was not enough memory for it"),
+            ("Code: 241", Memory, "there was not enough memory for it"),
+            (space, Space, "the disk has no room for it"),
+            (time, Time, "it took longer than it may"),
+            (
+                quotes,
+                Other,
+                "ClickHouse refused a statement (CANNOT_PARSE_TEXT, code 6)",
+            ),
+            (
+                "Code: 6. DB::Exception: a text that is cut (and quotes a row)",
+                Other,
+                "ClickHouse refused a statement (code 6)",
+            ),
+        ] {
+            assert_eq!(
+                answered(text).why_failed(),
+                (why, reason.to_owned()),
+                "{text}"
+            );
+        }
+        let (why, reason) = unreachable(Engine::ClickHouse, 3, 5).why_failed();
+        assert_eq!(
+            (why, reason.as_str()),
+            (Other, "ClickHouse does not answer")
+        );
     }
 }

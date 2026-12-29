@@ -146,6 +146,9 @@
 {%- if let Some(w) = m.waits_for_space -%}
 <dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}
+{%- for f in m.failed -%}
+<dt>{% if f.waits_for.is_some() %}waits{% else %}failed{% endif %}</dt><dd class="w">{{ fmt::visible(f.says().as_str()) }}<span class="note">{{ f.tried() }}{% if let Some(next) = f.next_ms %}&nbsp;· next try {{ self.at(next) }}{% else %}&nbsp;· the next try runs or follows this run{% endif %}</span></dd>
+{%- endfor -%}
 {%- if m.statistics_held_by.is_some() -%}
 <dt>daily statistics</dt><dd class="w">wait for a prune</dd>
 {%- endif -%}

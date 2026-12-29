@@ -472,7 +472,7 @@ fn page(
         .map(|day| (day.days() + 1) * fmt::DAY_MS);
     let notice = doc.first_count.as_ref().map(|first| {
         let (text, fix) = (first.when(), None);
-        state::block("The statistics", MissingWord::NotYet, &Reason { text, fix })
+        state::block("The statistics", first.word(), &Reason { text, fix })
     });
     let facts = complete_to.map(|day| fmt::said(&format!("complete to {}", said(day))));
     Html::of(&Index {

@@ -11,6 +11,7 @@ use super::lists;
 use super::pass::{BODIES, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, Source, TAGS};
 use super::urls;
 use crate::Error;
+use crate::stats::failed::{self, Piece};
 use crate::stats::health;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
@@ -648,6 +649,12 @@ pub(super) async fn run(
     let Err(error) = in_place(job, session, step, days, cells, limits).await else {
         return Ok(());
     };
+    // A `sum` table that stopped with its rows going in place is failed already, and only a rebuild makes it again.
+    let row = derived::get(&session.pg, step.table).await;
+    let is_cut = step.place == Place::Once
+        && row.is_ok_and(|row| row.is_some_and(|row| row.state == State::Failed));
+    let piece = if is_cut { Piece::Rebuild } else { Piece::Day };
+    failed::note(session, step.table, piece, &error).await;
     if step.place != Place::Once && !matches!(error, Error::HistoryGuard) {
         // With an engine or the session gone this write fails too, and the first error says what happened: the table
         // keeps its checkpoint, and the step runs again.
@@ -702,6 +709,7 @@ async fn in_place(
             place::exchange(job.store, next, days.1.into()).await?;
         }
     }
+    failed::settle_all(session, step.table).await?;
     session
         .change(job, step.table, |row| {
             row.state = State::Ok;

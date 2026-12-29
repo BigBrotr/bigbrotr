@@ -11,11 +11,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
-    CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
-    NetworkPace, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
-    SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle,
+    CollectRelays, CollectStatus, Delivery, EndedAlert, FailedTable, Governor as GovernorDoc,
+    HistoryLeft, Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse,
+    MissingWord, NetworkPace, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap,
+    SetupId, SetupState, Sightings, StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict,
+    VerdictState, VerifyCycle, failed_first,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::path::Kept;
@@ -167,6 +167,8 @@ pub const MIGRATION: &str = "migration";
 pub const WAITING: &str = "waiting";
 /// The key of `roles.maintain.waits_for_space` in the fields of the status row of maintain.
 pub const WAITS_FOR_SPACE: &str = "waits_for_space";
+/// The key of `roles.maintain.failed` in the fields of the status row of maintain.
+pub const FAILED: &str = "failed";
 /// The field with the refetches.
 pub const REFETCH: &str = "refetch";
 /// The key of the removal that `keep` has announced, in the same `fields`.
@@ -318,6 +320,7 @@ fn maintain(
         migration: field(row, MIGRATION),
         waiting: field(row, WAITING).unwrap_or_default(),
         waits_for_space: field(row, WAITS_FOR_SPACE),
+        failed: field(row, FAILED).unwrap_or_default(),
         statistics_held_by: sessions
             .live
             .contains_key(REMOVAL)
@@ -516,7 +519,21 @@ fn judged(
                 fix: vec![Service::Collect.start()],
             };
         }
-        Some(r) if judged_now(r, now_ms) => return fired,
+        Some(r) if judged_now(r, now_ms) => {
+            let failed: Vec<FailedTable> = field(r, FAILED).unwrap_or_default();
+            return match failed_first(&failed) {
+                // The rule comes only when it lasts: until then a try can end it, but all is not well.
+                Some((named, first)) if fired.state == VerdictState::Ok => Verdict {
+                    value: Some(format!(
+                        "{named} failed: {}; {}",
+                        first.reason,
+                        first.next_try(now_ms)
+                    )),
+                    ..fired
+                },
+                _ => fired,
+            };
+        }
         Some(r) if field(r, WAITS) == Some(true) => (
             "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
             Service::Postgres.log(),

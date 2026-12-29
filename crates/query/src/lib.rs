@@ -12,6 +12,7 @@ pub mod cursor;
 pub mod denominator;
 mod doors;
 mod error;
+mod failed;
 pub mod filter;
 mod first_count;
 mod hidden;

@@ -269,7 +269,7 @@ impl Known {
         let missing: Vec<&(String, MissingWord)> = docs.flat_map(|doc| &doc.missing.0).collect();
         let is_to_come = |name: Headline| {
             let word = missing.iter().find(|(path, _)| path == name.as_str());
-            word.is_some_and(|(_, word)| *word == MissingWord::NotYet) && !self.of(name).is_empty()
+            word.is_some_and(|(_, word)| word.is_to_come()) && !self.of(name).is_empty()
         };
         [
             (Headline::EventsMonth, "the events of the months"),
@@ -919,8 +919,18 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             )],
         ));
     }
-    let at = known.first_count.as_ref().and_then(|first| first.at_ms);
-    let next = match at {
+    let first = known.first_count.as_ref();
+    let failed = first.is_some_and(|first| first.failed.is_some());
+    if let Some(first) = first.filter(|_| failed) {
+        return Some(note(
+            "The first count failed",
+            vec![fmt::said(&format!(
+                "The numbers on this page are what this installation has so far, not yet numbers of the network. {}.",
+                first.when()
+            ))],
+        ));
+    }
+    let next = match first.and_then(|first| first.at_ms) {
         Some(at) => format!(
             "A day is counted after midnight UTC: come back at {} UTC.",
             fmt::moment(at, To::Minute)

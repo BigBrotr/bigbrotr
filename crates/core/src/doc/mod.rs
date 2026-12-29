@@ -41,6 +41,7 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod failed;
 mod fields;
 mod hidden;
 mod index;
@@ -83,6 +84,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat, SeenOn};
+pub use failed::{FailedTable, FailedWhy, failed_first};
 pub use fields::labels;
 pub use hidden::NamesRelays;
 pub use index::{
@@ -474,6 +476,8 @@ pub enum MissingWord {
     /// The job counts it, and has not come to it: before the first closed insert day, what came after the last, and a
     /// month that has not ended.
     NotYet,
+    /// The job tried to count it, and failed: it tries again.
+    Failed,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
@@ -489,6 +493,11 @@ pub enum MissingWord {
 }
 
 impl MissingWord {
+    /// The number comes with a later count, by its own time or after a try that failed.
+    pub fn is_to_come(self) -> bool {
+        matches!(self, MissingWord::NotYet | MissingWord::Failed)
+    }
+
     /// The words of it on every surface (docs/spec/web.md#states).
     pub fn label(self) -> &'static str {
         match self {
@@ -498,6 +507,7 @@ impl MissingWord {
             MissingWord::NotTested => "not tested",
             MissingWord::NotMeasured => "not measured by this installation",
             MissingWord::NotYet => "not yet: after the next count",
+            MissingWord::Failed => "failed: the count is tried again",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "unknown: ClickHouse did not give it",

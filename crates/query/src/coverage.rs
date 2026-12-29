@@ -225,7 +225,7 @@ impl Query {
             let first_count = match complete_to {
                 Some(_) => None,
                 None => {
-                    let first = rest.within(self.first_count(rest)).await;
+                    let first = rest.within(self.first_count(&[], rest)).await;
                     let fix = vec![USE_SQL.to_owned()];
                     Some(first.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?)
                 }

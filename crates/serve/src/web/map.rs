@@ -123,7 +123,7 @@ impl PerDay {
             }
             Err(ReadError::NoStatistics(first)) => {
                 let (text, fix) = (first.when(), None);
-                (MissingWord::NotYet, Reason { text, fix })
+                (first.word(), Reason { text, fix })
             }
             Err(e) => return PerDay::missing(failed(ANSWERED, &e)),
         };

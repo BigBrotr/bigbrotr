@@ -18,6 +18,7 @@ use super::{
     selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
+use crate::failed;
 use crate::kept::Rests;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
@@ -37,7 +38,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
     // a question of a role that is off is complete to yesterday with no day counted
     if !doc.items.iter().any(|i| i.available) {
         // the wait is of now, so no kept answer has it
-        doc.first_count = Some(r.within(q.first_count(r.rest)).await?);
+        doc.first_count = Some(r.within(q.first_count(&[], r.rest)).await?);
     }
     Ok(doc)
 }
@@ -116,6 +117,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let why = r.uncounted((table, by), asked, state).await?;
         uncounted.extend(why.map(|why| (built.question.word(), why.word())));
     }
+    let failed = r.within(q.failed()).await?;
     let log = Log::read(r, u16::MAX).await?;
     let lacking: BTreeMap<_, _> = log.missing(r).await?.into_iter().collect();
 
@@ -127,6 +129,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let written = written.iter().filter(|_| of_sightings);
         let written: Vec<&str> = written.copied().collect();
         let mut needed = source.tables.needed.iter().chain(&written);
+        let all = |table: &str| source.tables.needed.contains(&table) || written.contains(&table);
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
@@ -134,7 +137,11 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let (cause_of_kinds, lacks) = (cause(source, source.kinds, wait), lacks(built.question));
         let has_items = with_items.contains(word) && !of_census;
         let why = match built.question {
-            _ if newest.is_none() => Some(MissingWord::NotYet),
+            _ if newest.is_none() => {
+                let lacks = |table: &str| all(table) && done(table) == 0;
+                let failed = failed::of(&failed, lacks, None);
+                Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
+            }
             Question::Cited | Question::Zaps if lacks.is_some() => lacks,
             _ if has_items => None,
             Question::ArrivalSpread => cause_of_kinds.or(lacks),
@@ -170,7 +177,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             views: built.views.iter().map(|view| (*view).to_owned()).collect(),
             available: why.is_none(),
             complete_to: newest
-                .filter(|_| why != Some(MissingWord::NotYet))
+                .filter(|_| !matches!(why, Some(MissingWord::NotYet | MissingWord::Failed)))
                 .map(|day| date(day.into())),
             first_day: of_week
                 .filter(|_| why == Some(MissingWord::NotYet))

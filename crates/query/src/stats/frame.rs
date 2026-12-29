@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link,
-    Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding,
-    Sought, StatsLinks, StatsPage,
+    AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, FailedTable,
+    KeptMonth, Link, Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField,
+    Question, Rebuilding, Sought, StatsLinks, StatsPage,
 };
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -27,6 +27,7 @@ use crate::complete::Ground;
 use crate::denominator::{self, Weights, month_kindless_weighed, month_name, month_weighed};
 use crate::doors::{USE_SQL, of_relay, refused, rows};
 use crate::error::date;
+use crate::failed;
 use crate::filter::invalid;
 use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
@@ -105,9 +106,9 @@ impl<'q> Reads<'q> {
         Ok(self.q.periods_of(rows).await?)
     }
 
-    /// The refusal of a question whose table has no insert day.
-    pub(super) async fn no_statistics(&self) -> ReadError {
-        match self.within(self.q.first_count(self.rest)).await {
+    /// The refusal of a question whose `tables` have no insert day.
+    pub(super) async fn no_statistics(&self, tables: &[&str]) -> ReadError {
+        match self.within(self.q.first_count(tables, self.rest)).await {
             Ok(first) => ReadError::NoStatistics(first),
             Err(e) => e,
         }
@@ -265,6 +266,8 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
+    /// The tables that failed, of any question.
+    failed: Vec<FailedTable>,
     /// `Tables::by_run`: why no month of the answer is counted.
     no_month: Option<NoMonth>,
     /// The role that gives the numbers is off and never gave one: there is no number at all.
@@ -301,17 +304,20 @@ impl<const N: usize> Frame<N> {
         let is_off = tables.origin.is_off(r).await?;
         let (states, holds_nothing) = states(r, &of, is_off).await?;
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
-        let mut needed = tables.needed.iter().chain(written);
-        if needed.any(|t| done(t) == 0) {
+        let needed = tables.needed.iter().chain(written).copied();
+        let lacking: Vec<&str> = needed.filter(|t| done(t) == 0).collect();
+        if !lacking.is_empty() {
             let of_months = tables.by_run.filter(|_| done(tables.needed[0]) == 0);
             return Err(match of_months {
                 Some(by) => {
-                    let state = states.get(tables.needed[0]);
-                    r.no_month(by, state.is_some_and(|s| s.is_rebuilding)).await
+                    let table = tables.needed[0];
+                    let is_rebuilding = states.get(table).is_some_and(|s| s.is_rebuilding);
+                    r.no_month((table, by), is_rebuilding).await
                 }
-                None => r.no_statistics().await,
+                None => r.no_statistics(&lacking).await,
             });
         }
+        let failed = r.within(r.q.failed()).await?;
         let newest = tables.newest(question, written, done);
         let range = |cut| filter.range.with_its_start(filter.period, cut);
 
@@ -341,7 +347,7 @@ impl<const N: usize> Frame<N> {
             .iter()
             .any(|t| newest_run.is_some_and(|run| run > done(t)))
         {
-            return Err(r.no_statistics().await);
+            return Err(r.no_statistics(written).await);
         }
         let cursor = cursor.map(|c| c.of::<N>(question, &filter.args(), &runs));
         let (key, page) = cursor.transpose()?.unzip();
@@ -397,6 +403,7 @@ impl<const N: usize> Frame<N> {
             limit,
             newest,
             states,
+            failed,
             no_month,
             holds_nothing,
             cut,
@@ -415,7 +422,10 @@ impl<const N: usize> Frame<N> {
     pub(super) fn not_yet(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
             _ if self.holds_nothing => Some(MissingWord::NotCollected),
-            None => Some(MissingWord::NotYet),
+            None => {
+                let failed = failed::of(&self.failed, |name| name == table, None);
+                Some(failed.map_or(MissingWord::NotYet, |_| MissingWord::Failed))
+            }
             Some(_) => None,
         }
     }
@@ -516,6 +526,13 @@ impl<const N: usize> Frame<N> {
         of.map(|(month, day)| (*month, *day)).collect()
     }
 
+    /// The failed table that the answer lacks rows of: one whose days are of an earlier cut are not missing in it.
+    fn failed_table(&self) -> Option<&FailedTable> {
+        let is_newest = self.day == self.newest || !self.question.per_insert_day();
+        let is_read = |table: &str| is_newest && self.states.contains_key(table);
+        failed::of(&self.failed, is_read, Some(self.months))
+    }
+
     pub(super) fn complete(&self) -> Complete {
         // a table with no complete day has no good state, and its part of the answer is null
         let rebuilding = self.states.values();
@@ -526,6 +543,7 @@ impl<const N: usize> Frame<N> {
                 since_ms: s.updated_ms,
                 good_as_of: date(s.done_ins.into()),
             }),
+            failed: self.failed_table().cloned(),
         }
     }
 

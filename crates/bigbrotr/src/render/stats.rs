@@ -240,6 +240,11 @@ fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
             inert_line(&r.good_as_of)
         ));
     }
+    if let Some(failed) = &complete.failed {
+        to.push(inert_line(&failed.says()));
+        to.push(failed.tried());
+        to.push(failed.next_at());
+    }
     facts.push((COMPLETE.into(), to));
     facts
 }

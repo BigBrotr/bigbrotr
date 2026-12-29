@@ -1397,6 +1397,24 @@ impl Coordination {
         .await
     }
 
+    /// The positions of the jobs `<prefix><name>` that are not empty, each with its `name`: maintain reads the failed
+    /// tables of the statistics at each tick.
+    pub async fn positions(&self, prefix: &str) -> Result<Vec<(String, serde_json::Value)>, Error> {
+        let at = "read the positions of jobs";
+        let sql = "SELECT substr(name, length($1) + 1), checkpoint FROM job \
+                   WHERE starts_with(name, $1) AND checkpoint IS NOT NULL AND checkpoint <> '{}' ORDER BY id";
+        self.run(Again::Always, |c| async move {
+            let read = async {
+                let rows = c.query(sql, &[&prefix]).await.map_err(pg_error(at))?;
+                let position = |row| Ok((get(row, 0, at)?, json(row, 1, at)?.unwrap_or_default()));
+                rows.iter().map(position).collect()
+            }
+            .await;
+            (c, read)
+        })
+        .await
+    }
+
     /// What `status` shows of the backups at `now`.
     pub async fn backup_status(&self, now: SystemTime) -> Result<BackupStatus, Error> {
         self.run(Again::Always, |mut c| async move {

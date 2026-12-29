@@ -20,6 +20,7 @@ use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
 use crate::error::date;
+use crate::failed;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
@@ -91,7 +92,7 @@ pub async fn summary(
         let (states, _) = states(r, &[&TABLES], !q.collect.runs).await?;
         let done = states.get("kind_day").map_or(0, |state| state.done_ins);
         if done == 0 {
-            return Err(r.no_statistics().await);
+            return Err(r.no_statistics(&["kind_day"]).await);
         }
         let (first, newest) = days(r).await?.unwrap_or((done, done));
         let day = match (page_day, ask.as_of) {
@@ -114,6 +115,7 @@ pub async fn summary(
             (None, day) => day.unwrap_or(newest),
         };
         let log = Log::read(r, day).await?;
+        let failed = r.within(q.failed()).await?;
 
         let range = ask.range.with_its_start(Period::Month, day);
         let (from, to) = range.days(day);
@@ -178,6 +180,7 @@ pub async fn summary(
             complete: Complete {
                 complete_to: date(newest.into()),
                 rebuilding: None,
+                failed: failed::of(&failed, |table| states.contains_key(table), None).cloned(),
             },
             citation: cite(
                 cut,

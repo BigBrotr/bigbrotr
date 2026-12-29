@@ -18,6 +18,7 @@ use crate::Error;
 use crate::stats::day::LOCK;
 use crate::stats::day::pass::{self, Source, Wanted};
 use crate::stats::day::step::{self, Step};
+use crate::stats::failed::{self, Piece};
 use crate::stats::monthly::{self, marks};
 use crate::stats::run::place::{self, Next, Target};
 use crate::stats::run::{
@@ -160,9 +161,21 @@ pub(super) async fn run(
             limits,
         };
         let ran = group.run(&tables, &mut done).await;
+        if let Err(error) = &ran {
+            for (table, _) in &tables {
+                let name = table.name();
+                let is_left = done.left.contains(&name);
+                if !is_left && done.ended.iter().all(|ended| ended.table != name) {
+                    failed::note(&session, name, Piece::Map, error).await;
+                }
+            }
+        }
         // The copies can be a large part of the disk, so they go after an error too, which is the one to report.
         let swept = sweep(job, &session).await;
         ran.and(swept)?;
+    }
+    for ended in &done.ended {
+        failed::settle(&session, ended.table, Piece::Map).await?;
     }
     for lock in &locks {
         session.unlock(lock).await?;

@@ -41,8 +41,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    self, Citation, Complete, Instead, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding,
-    Sought, StatsQuestion, Theme,
+    self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
+    Rebuilding, Sought, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -210,13 +210,13 @@ impl Question {
 /// In the place of the numbers `what`: when they are counted for the first time.
 fn not_yet(what: &str, first: &doc::FirstCount) -> Html {
     let (text, fix) = (first.when(), None);
-    state::block(what, MissingWord::NotYet, &Reason { text, fix })
+    state::block(what, first.word(), &Reason { text, fix })
 }
 
 /// Why a number of a document that gave none is not there: it is still to be counted, or the read failed.
 fn unread(e: &ReadError) -> MissingWord {
     match e {
-        ReadError::NoStatistics(_) => MissingWord::NotYet,
+        ReadError::NoStatistics(first) => first.word(),
         _ => MissingWord::NotRead,
     }
 }
@@ -491,7 +491,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(counted.complete.rebuilding.as_ref().map(rebuilt));
+        notices.extend(unfinished(&counted.complete));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
@@ -767,6 +767,36 @@ fn wrong(errors: &[ProblemField]) -> Html {
         tone: Tone::Error,
         lead: "The question has a value that cannot be read".to_owned(),
         lines: errors.iter().map(|e| Html::text(&line(e))).collect(),
+        ..Notice::default()
+    }
+    .into()
+}
+
+/// What a table of the answer does not have yet: it is built again, or its last run failed.
+fn unfinished(complete: &Complete) -> impl Iterator<Item = Html> {
+    let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
+    let failed = complete.failed.as_ref();
+    // the rebuild that failed is the one that the first notice tells of
+    let failed = failed.map(|of| failure(of, &complete.complete_to));
+    failed.or(rebuilt).into_iter()
+}
+
+/// The last run of a table failed: the numbers are those of the runs before it.
+fn failure(of: &FailedTable, complete_to: &str) -> Html {
+    let numbers = match of.months.is_empty() {
+        true => format!("The numbers here are complete to {}.", said(complete_to)),
+        false => "The numbers of the other months are right.".to_owned(),
+    };
+    Notice {
+        lead: "The last count of these numbers failed".to_owned(),
+        lines: vec![
+            fmt::said(&format!("{}.", of.says())),
+            fmt::said(&format!(
+                "{}; {}. {numbers}",
+                of.tried(),
+                of.next_try(unix_ms(SystemTime::now()))
+            )),
+        ],
         ..Notice::default()
     }
     .into()

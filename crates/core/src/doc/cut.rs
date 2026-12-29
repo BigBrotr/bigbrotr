@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
 use super::stats::Period;
+use super::{FailedTable, MissingWord};
 use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
@@ -364,6 +365,9 @@ pub struct FirstCount {
     pub in_s: u32,
     /// The command that counts what is stored now.
     pub meanwhile: String,
+    /// The table whose count failed: then `at_ms` is the next try, null while it is due or runs, and the first numbers
+    /// are there when a try ends well. Null while nothing failed.
+    pub failed: Option<FailedTable>,
 }
 
 impl FirstCount {
@@ -376,8 +380,20 @@ impl FirstCount {
         Some(format!("{at}, in {}", age(u64::from(self.in_s) * 1000)))
     }
 
+    /// Its word: `failed` is no other form of `not_yet`.
+    pub fn word(&self) -> MissingWord {
+        match self.failed {
+            Some(_) => MissingWord::Failed,
+            None => MissingWord::NotYet,
+        }
+    }
+
     /// The clause that every surface says.
     pub fn when(&self) -> String {
+        if let Some(failed) = &self.failed {
+            let now_ms = (self.at_ms).map_or(i64::MAX, |at| at - i64::from(self.in_s) * 1000);
+            return failed.clause(now_ms);
+        }
         match (self.period, self.at()) {
             (Period::Month, Some(at)) => {
                 format!("a month is counted after its end, at the earliest at {at}")
@@ -410,6 +426,9 @@ pub struct Complete {
     pub complete_to: String,
     /// Null unless a table of the answer is being rebuilt; then the answer is its last good state.
     pub rebuilding: Option<Rebuilding>,
+    /// Null unless the last run of a table of the answer failed, or waits for one that did; then the answer has the
+    /// numbers of the runs before, which are right, and lacks what the failed one was to add.
+    pub failed: Option<FailedTable>,
 }
 
 /// What to cite of a statistics answer (docs/spec/api.md#cut).

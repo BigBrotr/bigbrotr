@@ -297,8 +297,7 @@ fn shown(
     let month = month_said(&read.month);
     let state = periods.state_of_month(&read.month).words();
     page.head = format!("The kinds of {month}{state}");
-    page.notices
-        .extend(doc.complete.rebuilding.as_ref().map(super::rebuilt));
+    page.notices.extend(super::unfinished(&doc.complete));
     page.notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
@@ -541,7 +540,7 @@ fn sources(
     }
     // the address of a document that has no number yet answers an error
     let keys = read.of_kinds.as_ref().and_then(|of| of.keys.as_ref().err());
-    if keys.is_none_or(|e| unread(e) != MissingWord::NotYet) {
+    if keys.is_none_or(|e| !unread(e).is_to_come()) {
         sources.push(source(
             &["bb.author_volume_month", "bb.coverage_month"],
             format!("/v1/stats/author-volume?month={month}&kinds={kinds}&limit=500"),

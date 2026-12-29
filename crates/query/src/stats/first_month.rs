@@ -9,6 +9,7 @@ use super::ask::{first_day, next_month};
 use super::frame::{ByRun, Reads, State};
 use crate::ReadError;
 use crate::denominator::month_of;
+use crate::failed;
 use crate::first_count::{COUNTED_MS, DAY_MS, wait};
 
 /// The job of the months, as maintain names it (docs/spec/code.md#maintain-jobs).
@@ -31,7 +32,7 @@ impl NoMonth {
     /// The word of it for a part of a document that answers without it.
     pub(super) fn word(&self) -> MissingWord {
         match self {
-            NoMonth::Until(_) => MissingWord::NotYet,
+            NoMonth::Until(first) => first.word(),
             NoMonth::Never => MissingWord::NotMeasured,
         }
     }
@@ -78,10 +79,18 @@ impl FirstMonth {
 
 impl Reads<'_> {
     /// The refusal of a question whose table of `by` never ended a run; `is_rebuilding`: its months are computed now.
-    pub(super) async fn no_month(&self, by: ByRun, is_rebuilding: bool) -> ReadError {
-        match self.first_month(by, COUNTED, is_rebuilding).await {
-            Ok(Some(first)) => ReadError::NoStatistics(first),
-            Ok(None) => self.no_statistics().await,
+    pub(super) async fn no_month(
+        &self,
+        (table, by): (&str, ByRun),
+        is_rebuilding: bool,
+    ) -> ReadError {
+        let first = match self.first_month(by, COUNTED, is_rebuilding).await {
+            Ok(Some(first)) => first,
+            Ok(None) => return self.no_statistics(&[table, by.fed_by]).await,
+            Err(e) => return e,
+        };
+        match self.within(self.q.or_failed(first, &[table])).await {
+            Ok(first) => ReadError::NoStatistics(first),
             Err(e) => e,
         }
     }
@@ -108,7 +117,15 @@ impl Reads<'_> {
         let months = (asked.0.max(COUNTED.0), asked.1.min(COUNTED.1));
         if self.has_events(by, months, state.done_ins).await? {
             let first = self.first_month(by, months, state.is_rebuilding).await?;
-            return Ok(first.map(NoMonth::Until));
+            let failed = self.within(self.q.failed()).await?;
+            let of_these = failed::of(&failed, |name| name == table, Some(months));
+            return Ok(match (first, of_these) {
+                (Some(first), Some(_)) => {
+                    let first = self.within(self.q.or_failed(first, &[table])).await?;
+                    Some(NoMonth::Until(first))
+                }
+                (first, _) => first.map(NoMonth::Until),
+            });
         }
         let is_never = self.has_events(by, asked, state.done_ins).await?;
         Ok(is_never.then_some(NoMonth::Never))

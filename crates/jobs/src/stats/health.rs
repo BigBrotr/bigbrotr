@@ -18,6 +18,7 @@ use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
 use super::day::step;
+use super::failed::{self, Piece};
 use super::run::{self, Job, Session};
 use super::sql;
 use crate::Error;
@@ -47,12 +48,22 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     if !session.try_lock(REBUILD).await? {
         return Ok(None);
     }
+    let ran = days(job, &session, now).await;
+    if let Err(error) = &ran {
+        failed::note(&session, TABLE, Piece::Day, error).await;
+    }
+    session.unlock(REBUILD).await?;
+    ran.map(Some)
+}
+
+/// The work of `run`, under the lock of the table.
+async fn days(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Vec<Day>, Error> {
     let row = derived::get(&session.pg, TABLE).await?;
     let mut row = row.unwrap_or_else(|| Derived {
         epoch: 1,
         ..Derived::first(TABLE, State::Ok, now)
     });
-    if asked(&session).await? {
+    if asked(session).await? {
         let ids = job::take(&session.pg, REBUILD, now).await?;
         (row.done_ins, row.state) = (0, State::Rebuilding);
         row.epoch += 1;
@@ -61,7 +72,7 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     }
     let mut days = Vec::new();
     while let Some(day) = next(job, Some(row.done_ins), now).await? {
-        write(job, &session, day, row.done_ins + 1 != day).await?;
+        write(job, session, day, row.done_ins + 1 != day).await?;
         (row.done_ins, row.updated) = (day, SystemTime::now());
         session.checkpoint(job, &row).await?;
         days.push(day);
@@ -70,8 +81,8 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
         row.state = State::Ok;
         session.checkpoint(job, &row).await?;
     }
-    session.unlock(REBUILD).await?;
-    Ok(Some(days))
+    failed::settle_all(session, TABLE).await?;
+    Ok(days)
 }
 
 async fn asked(session: &Session) -> Result<bool, Error> {
