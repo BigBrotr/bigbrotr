@@ -12,7 +12,7 @@ use bigbrotr_net::actor::{self, Fit, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
-use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
+use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::chain;
 use bigbrotr_store::testkit::{self, Chains, Manual, TempDb};
@@ -382,6 +382,104 @@ fn hub_stage(map: &SharedMap) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedRece
         },
     );
     (s, chain, hub, toward)
+}
+
+// Property: the row of a session of the runner that ended `ok` and asked no target of a deletion request says so, and only
+// that one: not one that asked, nor one with another end, one that the runner does not run, or one with provenance `off`,
+// where nobody asks. The rest of the filter stays as it is. Each session goes the way of the product: the end of its
+// actor, `Hub::end` of the runner, then the final end. Source of truth: docs/spec/collect.md#sessions, the key
+// `targets_left`, by hand.
+#[tokio::test]
+async fn a_session_that_left_its_targets_says_so() {
+    let (plain, note) = (
+        r#"{"revisit":true}"#,
+        r#"{"revisit":true,"targets_left":true}"#,
+    );
+    let gaps = r#"{"skipped":[[7,7]],"saturated":[{"at":1}]}"#;
+    let gaps_note = r#"{"skipped":[[7,7]],"saturated":[{"at":1}],"targets_left":true}"#;
+    let ok = Status::Ok;
+    let cases = [
+        // The runner runs it, it asks its targets, provenance, its end, its filter, the filter of its row.
+        (true, false, true, ok, plain, note),
+        (true, false, true, ok, "{}", r#"{"targets_left":true}"#),
+        (true, false, true, ok, gaps, gaps_note),
+        (true, true, true, ok, plain, plain),
+        (true, false, true, Status::Interrupted, plain, plain),
+        (false, false, true, ok, plain, plain),
+        (true, false, false, ok, plain, plain),
+    ];
+    for (n, (runs, asks, provenance, status, filter, want)) in (1..).zip(cases) {
+        let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
+        s.provenance = provenance;
+        let (a, session, now) = (RelayId(1), SessionId(n), now_ms());
+        if runs {
+            hub.run(session);
+        }
+        assert!(s.take(open(n, a, Method::Req, filter, now)).await.is_ok());
+        if asks {
+            hub.targeted(session, a, 1);
+        }
+        let end = || {
+            let mut e = end_with(n, a, Method::Req, (now, now), 0, BTreeMap::new());
+            if let Report::SessionEnd(e) = &mut e {
+                (e.status, e.filter) = (status, filter.to_owned());
+            }
+            e
+        };
+        assert!(s.take(end()).await.is_ok());
+        if runs {
+            hub.end(session);
+            assert!(s.take(end()).await.is_ok());
+        }
+        let mut rows: Vec<SessionRow> = s.held.drain(..).map(|(row, _)| row).collect();
+        drop(s);
+        while let Some(item) = chain.recv().await {
+            if let Item::Session(row, ..) = item {
+                rows.push(row);
+            }
+        }
+        let filters: Vec<String> = rows
+            .into_iter()
+            .filter(|r| r.ended_ms != 0)
+            .map(|r| r.filter)
+            .collect();
+        assert_eq!(filters, [want], "case {n}");
+        assert!(hub.state().targeted.is_empty(), "case {n}");
+    }
+}
+
+// Property: the stage gives each deletion request that a relay sends to the sample of that relay, with the time of its
+// arrival, first copy or repeat, and nothing else: no event of another kind, and none with provenance `off`. Source of
+// truth: the copies that this test sends.
+#[tokio::test]
+async fn a_deletion_request_waits_from_its_arrival() {
+    for provenance in [true, false] {
+        let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+        s.provenance = provenance;
+        hub.requests_before(GivenBefore::default(), 81, (0, 0));
+        let key = fixtures::keys().remove(0);
+        let of_kind = |kind| {
+            let text = "a request".to_owned();
+            fixtures::signed(&key, SYNTHETIC_BASE, Kind(kind), Vec::new(), text)
+        };
+        let (request, vanish) = (of_kind(5), of_kind(62));
+        let (a, b) = (RelayId(1), RelayId(3));
+        let note = synthetic(1).remove(0);
+        for (e, relay, at) in [
+            (&request, a, 50),
+            (&note, a, 55),
+            (&request, a, 60),
+            (&vanish, b, 70),
+        ] {
+            assert!(s.take(copy(e, relay, 1, Method::Live, at)).await.is_ok());
+        }
+        let due = |relay, to| hub.requests_due(relay, to).unwrap().1;
+        let of = |e: &Event| Vec::from_iter(provenance.then_some((e.created_at, e.id)));
+        assert_eq!(due(a, 49), []);
+        assert_eq!(due(a, 50), of(&request));
+        assert_eq!(due(a, 100), of(&request));
+        assert_eq!(due(b, 100), of(&vanish));
+    }
 }
 
 // Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets

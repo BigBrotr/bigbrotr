@@ -1590,7 +1590,6 @@ async fn late_event_not_asked() {
 async fn checker(db: &TempDb) -> Checker {
     let store = Arc::new(db.store_as("collect").await);
     Checker {
-        since_ms: 0,
         targets: HashMap::new(),
         store: Arc::clone(&store),
         hub: Hub::new().0,
@@ -1619,6 +1618,61 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
         },
         of_neg: None,
     }
+}
+
+// spot::targets_wait_for_the_read_of_the_start. Property: with an engine that is slow at the start of collect a check
+// neither waits for the read of the requests that came before it nor loses them: a session whose check comes first asks no
+// target and does not count as one that asked, and the next one, after the read, asks the target. A session after that has
+// none left. A request that the relay gave again in this process, and first before the last session that asked, names
+// nothing. Source of truth: docs/spec/collect.md#spot-checks ("Deleted targets"), by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn targets_wait_for_the_read_of_the_start() {
+    let db = crate::record::database().await;
+    let r = registered(&db, "wss://r.example").await;
+    let (target, old) = (shown_at(NOV_1 + 86_400), shown_at(NOV_1 + 86_500));
+    let request = deletion(0, NOV_1 + 90_000, &[&target]);
+    let repeated = deletion(0, NOV_1 + 90_001, &[&old]);
+    let copies = [
+        (&target, r, 600),
+        (&old, r, 600),
+        (&repeated, r, 500),
+        (&request, r, 120),
+    ];
+    given_ago(&db, &copies).await;
+    let asked_ago = now_ms() - 240 * 60_000;
+    let last = bigbrotr_store::coverage::GivenBefore {
+        asked: HashMap::from([(r, asked_ago)]),
+        requests: HashMap::new(),
+    };
+    let checker = checker(&db).await;
+    let check = november(r, HashMap::new(), NOV_1);
+    let due = checker.due(&check).await.unwrap();
+    assert_eq!(
+        (due.ids.len(), due.to_ms),
+        (0, None),
+        "nothing is known yet"
+    );
+
+    checker.hub.requests_before(last, 81, (0, now_ms()));
+    let given = |e: &Event, minutes: i64| bigbrotr_store::coverage::Given {
+        created_at: e.created_at,
+        id: e.id,
+        at_ms: now_ms() - minutes * 60_000,
+    };
+    checker.hub.gave(r, given(&repeated, 90));
+    let due = checker.due(&check).await.unwrap();
+    assert!(due.ids.is_empty(), "a repeat names nothing");
+
+    let parts = (Arc::clone(&checker.store), checker.hub.clone());
+    let (tried, _answer) = oneshot::channel();
+    requests_before(parts, check.stretch.started, tried).await;
+    let due = checker.due(&check).await.unwrap();
+    let ids: BTreeSet<EventId> = due.ids.iter().map(|k| k.id).collect();
+    assert_eq!(ids, BTreeSet::from([target.id, old.id]), "both, once read");
+    checker.hub.targeted(check.session, r, due.to_ms.unwrap());
+    let due = checker.due(&check).await.unwrap();
+    assert!(due.ids.is_empty());
+    assert!(due.to_ms.is_some());
 }
 
 // spot::pool_read_past_unclaimed_ids. Property: the ids that a session claims the absence of are found behind more than
