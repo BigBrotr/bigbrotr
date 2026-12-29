@@ -21,8 +21,8 @@ use crate::{Error, Store, ch_error};
 
 /// The tables that an epoch of collect or of the census and a block of an import write and that the schema file syncs at
 /// each insert. `set_form` turns that off where one call covers the epoch. After a failed call each row is sent again: it
-/// merges with the first one, or is there twice in `checks`, `relay_state_log` and `rounds`. `retention` keeps its
-/// synced insert, which is rare, so no start has to write its rows again.
+/// merges with the first one, or is there twice in `checks`, `relay_state_log`, `rounds` and `retention`. The last one
+/// keeps its synced insert, which is rare, so no start has to write its rows again.
 pub const SYNCED: [&str; 12] = [
     "events",
     "sightings",
