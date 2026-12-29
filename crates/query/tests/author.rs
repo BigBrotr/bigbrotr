@@ -2081,11 +2081,31 @@ async fn outbox_of_the_newest_events() {
     let db = database().await;
     relays(&db, [1]).await;
     let (just, over, tied, none, many) = ([1; 32], [2; 32], [3; 32], [4; 32], [5; 32]);
+    let mixed = [6; 32];
     notes(&db, just, (0xe1, 80), BOUND - 1, u64::MAX).await;
     notes(&db, over, (0xe2, 80), BOUND, u64::MAX).await;
     notes(&db, tied, (0xe3, 80), BOUND + 50, BOUND - 50).await;
     notes(&db, none, (0xe4, 120), 0, 0).await;
     notes(&db, many, (0xe5, 80), 4 * BOUND, u64::MAX).await;
+    // 25,000 events of three kinds in one second, none of the kinds with more than the bound
+    notes(&db, mixed, (0xe6, 80), 0, 0).await;
+    let of_mixed = hex::encode(mixed);
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT [1, 6, 7][number % 3 + 1], unhex('{of_mixed}'), {}, SHA256(concat('mixed', toString(number))), 'full', {D} \
+             FROM numbers(25000)",
+            ago(1)
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'req', 0, fromUnixTimestamp64Milli({}000), {D}, kind FROM events \
+             WHERE pubkey = unhex('{of_mixed}') AND kind != 10002 AND cityHash64(id) % 3 = 0",
+            ago(1)
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
     let window = (0, start(0) + DAY);
     sessions(&db, vec![walk(1, 1, window, D)]).await;
     let hidden = format!(
@@ -2105,6 +2125,7 @@ async fn outbox_of_the_newest_events() {
         ("tied", tied, true),
         ("none", none, false),
         ("many", many, true),
+        ("mixed", mixed, true),
     ] {
         let newest = format!(
             "SELECT count(), countIf(is_seen), min(created_at) FROM ( \
@@ -2133,8 +2154,61 @@ async fn outbox_of_the_newest_events() {
             }
         }
     }
-    assert!(costs.values().all(|(sent, _)| *sent == 2), "{costs:?}");
-    assert!(costs["many"].1 <= costs["just"].1 * 3 / 2, "{costs:?}");
+    // `author_kind` says of an author with few events that no bound is to be found
+    let sent = costs.iter().map(|(name, (sent, _))| (*name, *sent));
+    let want = [
+        ("just", 1),
+        ("many", 2),
+        ("mixed", 2),
+        ("none", 1),
+        ("over", 2),
+        ("tied", 2),
+    ];
+    assert_eq!(sent.collect::<Vec<_>>(), want);
+    assert!(costs["many"].1 <= costs["over"].1 * 3 / 2, "{costs:?}");
+}
+
+// Property: only events that the check counts take a place among its newest 10,000: none that arrived after the last
+// closed day, and none that a prune removed and `by_author` still names. Source of truth: the events and the sightings
+// written here, without the ones that arrived later and the removed ones.
+#[tokio::test]
+async fn outbox_bound_of_counted_events() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    let (late, gone) = ([2; 32], [3; 32]);
+    for (key, list, ins) in [(late, 0xe2, D + 1), (gone, 0xe3, D)] {
+        notes(&db, key, (list, 80), 5_000, u64::MAX).await;
+        let newer = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 7, unhex('{}'), {} - intDiv(number, 1000), SHA256(concat('newer{list}', toString(number))), 'full', {ins} \
+             FROM numbers(10100)",
+            hex::encode(key),
+            start(0) + DAY - 1
+        );
+        run(&db, &newer).await;
+    }
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
+    close(&db, D).await;
+    located(&db).await;
+    let remove = format!(
+        "DELETE FROM events WHERE kind = 7 AND pubkey = unhex('{}') SETTINGS mutations_sync = 2",
+        hex::encode(gone)
+    );
+    run(&db, &remove).await;
+    let q = query(&db).await;
+    for (name, key) in [("late", late), ("gone", gone)] {
+        let counted = format!(
+            "SELECT count(), countIf((created_at, id) IN (SELECT created_at, id FROM sightings)) FROM events FINAL \
+             WHERE pubkey = unhex('{}') AND ins <= {D}",
+            hex::encode(key)
+        );
+        let (expected, seen): (u64, u64) =
+            db.clickhouse().query(&counted).fetch_one().await.unwrap();
+        assert_eq!(expected, 5_001, "{name}");
+        let doc = author(&q, key).await;
+        assert_eq!(outbox(&doc), [format!("r1 {seen}/{expected}")], "{name}");
+        assert_eq!(doc.checked_from, None, "{name}");
+    }
 }
 
 // Property: a check that does not fit the budget of the request takes nothing else from the document: each relay that the

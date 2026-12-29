@@ -392,8 +392,9 @@ pub struct DeclaredRelayFields {
     pub marker: Marker,
     /// The events of `expected` with a sighting on the relay, at the time of the request.
     pub seen: Option<u64>,
-    /// The author's events of the 90 days before the cut that the relay was expected to hold and still has to: a version
-    /// that is not the current one, a deleted event, an expired one and a request to vanish are in neither number.
+    /// The author's events of the 90 days before the cut, or of the newest 10,000 of them (`checked_from`), that the relay
+    /// was expected to hold and still has to: a version that is not the current one, a deleted event, an expired one and a
+    /// request to vanish are in neither number.
     pub expected: Option<u64>,
     /// `seen / expected`; null with a `reason`.
     pub share: Option<f64>,
