@@ -413,6 +413,15 @@ impl Coordination {
         .await
     }
 
+    /// What collect has acknowledged (`seen::acknowledged`).
+    pub async fn acknowledged(&self) -> Result<seen::Acknowledged, Error> {
+        self.run(Again::Always, |c| async move {
+            let acknowledged = seen::acknowledged(&c).await;
+            (c, acknowledged)
+        })
+        .await
+    }
+
     /// The end of the walk by arrival (docs/spec/flow.md#epoch-number): the last acknowledged epoch below every open
     /// one; `None` before the first acknowledged epoch.
     pub async fn end_of_walk(&self) -> Result<Option<u64>, Error> {

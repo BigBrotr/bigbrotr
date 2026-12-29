@@ -118,6 +118,61 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     .transpose()
 }
 
+/// What collect has acknowledged, of one instant: the epochs, and the new events of the last insert days in them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Acknowledged {
+    /// The highest acknowledged epoch of any writer; 0 before the first one.
+    pub last: u64,
+    /// The epochs that a writer holds open. One can be lower than `last`.
+    pub open: Vec<u64>,
+    /// The row of each lane: its newest insert day, and the new events of that day and of the day before it.
+    lanes: Vec<(i32, i64, i64)>,
+}
+
+impl Acknowledged {
+    /// The new events of collect of the insert days after `day`; `None` when a lane has come further than its row tells, and
+    /// before the first epoch of any: then nobody has counted.
+    pub fn new_after(&self, day: u16) -> Option<u64> {
+        if self.lanes.is_empty() {
+            return None;
+        }
+        let after = |of: i32| of > i32::from(day);
+        let of_lane = |(ins, of_ins, of_before): &(i32, i64, i64)| {
+            let known = !after(ins - 2);
+            known.then(|| {
+                let of_ins = if after(*ins) { *of_ins } else { 0 };
+                of_ins + if after(ins - 1) { *of_before } else { 0 }
+            })
+        };
+        let new: Option<i64> = self.lanes.iter().map(of_lane).sum();
+        new.map(|new| u64::try_from(new).unwrap_or(0))
+    }
+}
+
+/// One statement, so one instant: the transaction of an epoch writes its `batch` row, counts it here and closes it.
+pub async fn acknowledged(c: &impl GenericClient) -> Result<Acknowledged, Error> {
+    let at = "read what collect has acknowledged";
+    let row = c
+        .query_one(
+            "SELECT coalesce((SELECT max(epoch) FROM batch), 0), ARRAY(SELECT epoch FROM open_epoch ORDER BY epoch), \
+               ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
+               ARRAY(SELECT events_before FROM seen ORDER BY lane)",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let number = |n: i64| u64::try_from(n).unwrap_or(0);
+    let open: Vec<i64> = get(&row, 1, at)?;
+    let days: Vec<i32> = get(&row, 2, at)?;
+    let (of_ins, of_before): (Vec<i64>, Vec<i64>) = (get(&row, 3, at)?, get(&row, 4, at)?);
+    let lanes = days.into_iter().zip(of_ins).zip(of_before);
+    Ok(Acknowledged {
+        last: number(get(&row, 0, at)?),
+        open: open.into_iter().map(number).collect(),
+        lanes: lanes.map(|((ins, of), before)| (ins, of, before)).collect(),
+    })
+}
+
 /// The events that the record has got (`counted`). A removal does not lower it, but for an import that is undone, by the
 /// events that went with it, and a restore, which counts the record.
 pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
