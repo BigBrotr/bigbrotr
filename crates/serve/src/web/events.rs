@@ -1105,8 +1105,22 @@ fn refused(
     let json = base.context.json(own.to(JSON, &[], &[]));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let adds = doc.fix.iter();
-    let adds = adds.map(|fix| change(fix, fits, own, filter));
-    let detail = fmt::said(&format!("{}.", doc.detail.trim_end_matches('.')));
+    let is_ops = base.context.reader.is_ops();
+    let status = base.context.to("/status", "").filter(|_| is_ops);
+    let from = match e {
+        ReadError::SearchBuilding { from, .. } => *from,
+        _ => None,
+    };
+    let adds = adds.map(|fix| match e {
+        ReadError::SearchBuilding { .. } => while_built(fix, from, status.clone(), own, filter),
+        _ => change(fix, fits, own, filter),
+    });
+    let detail = match from {
+        // the document has the seconds
+        Some(from) => doc.detail.replace(&from.to_string(), &created_day(from)),
+        None => doc.detail,
+    };
+    let detail = fmt::said(&format!("{}.", detail.trim_end_matches('.')));
     let whole = "BigBrotr never returns part of a list as if it were the whole.";
     let notice = Notice {
         tone: Tone::Error,
@@ -1140,6 +1154,38 @@ fn refused(
     })
 }
 
+/// One `fix` of a search whose range has no month in the index, for a reader of the page: the program that reads the
+/// document gets the seconds and the command.
+fn while_built(
+    fix: &str,
+    from: Option<u64>,
+    status: Option<String>,
+    address: &Address,
+    filter: &Filter,
+) -> Add {
+    let from = from.filter(|_| fix.starts_with("ask with since="));
+    match from {
+        Some(from) => Add {
+            // an end before that time leaves nothing to search
+            href: Some(match filter.until.is_some_and(|until| until < from) {
+                true => address.to(
+                    PATH,
+                    &["cursor", "month", "until"],
+                    &[("since", &from.to_string())],
+                ),
+                false => address.to(PATH, &["cursor", "month"], &[("since", &from.to_string())]),
+            }),
+            text: "search what the index has".to_owned(),
+            why: format!("created from {} on", created_day(from)),
+        },
+        None => Add {
+            href: status,
+            text: "search again when the index is built".to_owned(),
+            why: String::new(),
+        },
+    }
+}
+
 /// One `fix` of the refusal. A field to add or to shorten leads to its input, and a shorter range to its list: from
 /// `fits`, the time from which the filter is estimated inside the budget, else of the last days of its range.
 fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> Add {
@@ -1156,7 +1202,8 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
             why: String::new(),
         };
     }
-    if fix == "leave out search" {
+    // the kinds of the index stand in the sentence of the refusal
+    if fix.ends_with("leave out search") {
         return Add {
             href: Some(address.to(PATH, &["cursor", "search"], &[])),
             text: fix.to_owned(),
@@ -1187,7 +1234,9 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
+    use bigbrotr_core::policy::KindRuns;
 
+    use super::super::Reader;
     use super::super::html::read;
     use super::*;
 
@@ -1520,6 +1569,59 @@ mod tests {
         assert!(page.contains("<details class=\"filters\" open>"), "{page}");
         let page = refusal(bigbrotr_query::TooBroad::RowLimit(None), None);
         assert!(page.contains("the budget is"), "{page}");
+    }
+
+    // Property: a refusal of a search speaks to a reader of the page: a change that the page can make is a link, a time is a
+    // day, the search with the change has a range that is not empty, and only an operator is led to the status page. Source
+    // of truth: docs/spec/web.md#search and #access.
+    #[test]
+    fn a_search_that_waits_leads_on() {
+        // 2026-11-28 14:03:11 UTC
+        let from = 1_795_874_591;
+        let page_of = |reader, query: &str, e: ReadError| {
+            let context = Context {
+                reader,
+                mounted: super::super::pages().mounted(),
+                ..Context::default()
+            };
+            let address = address(query);
+            let filter = Asked::of_parameters(address.0.clone(), 0).unwrap().filter;
+            let form = Form::new(&address, &filter, READY);
+            let base = Page {
+                context,
+                ..Page::default()
+            };
+            refused(base, &address, &filter, form, e.problem(), &e).to_string()
+        };
+        let page = |query: &str, e| page_of(Reader::Visitor, query, e);
+        let building = |from| ReadError::SearchBuilding { progress: 41, from };
+        for query in ["search=zebra&until=5", "search=zebra"] {
+            let page = page(query, building(Some(from)));
+            assert!(
+                page.contains("href=\"/events?search=zebra&#38;since=1795874591\">search what the index has</a>"),
+                "{page}"
+            );
+            let words = page.replace("since=1795874591", "");
+            assert!(!words.contains("1795874591"), "{words}");
+            assert!(page.contains("created from 2026-11-28 on"), "{page}");
+        }
+        let again = "search again when the index is built";
+        let none = page("search=zebra", building(None));
+        assert!(!none.contains("bigbrotr status"), "{none}");
+        assert!(none.contains(again) && !none.contains("/status"), "{none}");
+        let operator = Reader::Token {
+            ops: true,
+            public: true,
+        };
+        let none = page_of(operator, "search=zebra", building(None));
+        let link = format!("<a href=\"/status\">{again}</a>");
+        assert!(none.contains(&link), "{none}");
+        let kinds = NoSearch::Kinds(KindRuns::readable());
+        let kinds = page("search=zebra&kinds=7", ReadError::SearchUnavailable(kinds));
+        assert!(
+            kinds.contains("href=\"/events?kinds=7\">ask for a kind that the index holds, or leave out search</a>"),
+            "{kinds}"
+        );
     }
 
     // Property: a text of a filter stays one literal of the statement, and a filter with no view has no statement.

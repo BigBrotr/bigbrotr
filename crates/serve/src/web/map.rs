@@ -6,8 +6,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CensusFact, MissingWord, Network, RelayCensus, RelayCensusDoc, RelayCount, RelayCountsDoc,
-    RelayScope, RelaysBy, ScopeCounts,
+    CensusFact, CollectionRole, CollectionScope, MissingWord, Network, RelayCensus, RelayCensusDoc,
+    RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts,
 };
 use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats::{self, RelayCensusAsk};
@@ -56,11 +56,17 @@ pub(super) async fn map(
     tables: Tables,
     mut p: Params,
 ) -> Result<Html, Problem> {
-    let scope: RelayScope = p.one("scope", params::word).unwrap_or_default();
+    let scope: Option<RelayScope> = p.one("scope", params::word);
     p.one("tables", params::word::<String>);
     p.done()?;
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let (q, budget) = (visit.query(), visit.budget());
+    let here = q.collection().await?;
+    let scope = scope.unwrap_or(match here.roles.contains(&CollectionRole::Collect) {
+        true => RelayScope::Collected,
+        // the scope of what is collected holds no relay here, as in the list
+        false => RelayScope::Known,
+    });
     let every = RelayFilter {
         scope,
         ..RelayFilter::default()
@@ -77,7 +83,7 @@ pub(super) async fn map(
         by: CensusFact::Network,
         ..RelayCensusAsk::default()
     };
-    let per_day = PerDay::new(&visit, stats::relay_census(q, &ask, all(), budget).await).await;
+    let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
     let base = visit.page(TITLE);
     let page = MapPage::new(
         base,
@@ -100,17 +106,14 @@ struct PerDay {
 }
 
 impl PerDay {
-    async fn new(visit: &Visit, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
+    fn new(here: &CollectionScope, read: Result<RelayCensusDoc, ReadError>) -> PerDay {
         let (word, why) = match read {
             Ok(RelayCensusDoc {
                 items: Some(items), ..
             }) if !items.is_empty() => return PerDay::of(&items),
             Ok(doc) => {
                 let word = state::word("items", &doc.missing).unwrap_or(MissingWord::NotYet);
-                match visit.query().collection().await {
-                    Ok(here) => (word, missing::reason(word, Part::Census, &here)),
-                    Err(e) => return PerDay::missing(failed(ANSWERED, &e)),
-                }
+                (word, missing::reason(word, Part::Census, here))
             }
             Err(ReadError::NoStatistics(first)) => {
                 let (text, fix) = (first.when(), None);
