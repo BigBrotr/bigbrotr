@@ -644,9 +644,13 @@ async fn locked(
     if let Some(prune) = source_removed(job, table, month).await? {
         return keep(job, session, table, month, prune).await;
     }
+    let mut on_disk = Vec::new();
+    for next in nexts {
+        on_disk.push(run::settled(job, session, next).await?);
+    }
     // The rows go in place only while the lock is held: a rebuild could fill the same `<table>_next`.
     session.prove().await?;
-    for next in nexts {
+    for next in on_disk {
         place::replace_partition(job.store, next, partition, day).await?;
     }
     for name in table.step() {
