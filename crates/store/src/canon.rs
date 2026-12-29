@@ -200,8 +200,43 @@ async fn registry_rows(store: &Store, filter: &str) -> Result<Vec<RegistryRow>, 
 
 /// The addresses that the map gives themselves although they are aliases: each one in a cycle or at the start of a
 /// chain longer than `MAX_STEPS`, with its URL, by id. The alert `RelayMapCycle` names them (docs/spec/flow.md#alerts).
-pub async fn check_chains(store: &Store) -> Result<Vec<(u32, String)>, Error> {
-    // maintain asks at each tick: the aliases alone say which chains end, for a target with no row ends one.
+///
+/// maintain asks at each tick, and an installation can have more aliases than relays that it reads: so the aliases are
+/// read again only when `mark_of_aliases` moved.
+#[derive(Default)]
+pub struct Chains {
+    mark: Option<(i64, Option<i64>)>,
+    broken: Vec<(u32, String)>,
+}
+
+impl Chains {
+    pub async fn broken(&mut self, store: &Store) -> Result<&[(u32, String)], Error> {
+        // Before the aliases: a change between the two reads moves the mark of the next call.
+        let mark = mark_of_aliases(store).await?;
+        if self.mark != Some(mark) {
+            self.broken = broken_chains(store).await?;
+            self.mark = Some(mark);
+        }
+        Ok(&self.broken)
+    }
+}
+
+/// How many aliases there are, and one number of all their targets.
+async fn mark_of_aliases(store: &Store) -> Result<(i64, Option<i64>), Error> {
+    let row = store
+        .postgres()
+        .query_one(
+            "SELECT count(*), bit_xor(hashint8extended((id::bigint << 32) | alias_of, 0)) FROM relay \
+             WHERE state = 'alias'",
+            &[],
+        )
+        .await
+        .map_err(pg_error("read the mark of the aliases"))?;
+    Ok((row.get(0), row.get(1)))
+}
+
+async fn broken_chains(store: &Store) -> Result<Vec<(u32, String)>, Error> {
+    // The aliases alone say which chains end, for a target with no row ends one.
     let broken = compute(&registry_rows(store, "WHERE state = 'alias'").await?).broken;
     if broken.is_empty() {
         return Ok(Vec::new());

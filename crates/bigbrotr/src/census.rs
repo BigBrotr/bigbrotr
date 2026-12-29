@@ -39,6 +39,7 @@ use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
 use crate::key::{KeyFile, Keys};
 use crate::login::User;
+use crate::machine;
 
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before ClickHouse or a relay is reached; 1 when another census holds the database (one
@@ -103,9 +104,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             };
             let begun = async {
                 let store = Store::connect(&ch, &pg).await?.with_metrics(&handles.store);
-                let store = Arc::new(store.with_places(client::Places::CENSUS));
+                let store = store.with_places(client::Places::CENSUS);
                 let of = Installation::read(&store).await?;
                 let held = cycle::start(&store, &Wall, of).await?;
+                // After the schema: `migrate` says how the rows get onto the disk.
+                let store = store.with_disk(machine::disk_folder().as_deref()).await?;
+                held.on_disk(&store).await?;
+                let store = Arc::new(store);
                 let coordination = Coordination::connect(&pg).await?;
                 let last = held.fields();
                 let fields = move || last.borrow().clone();

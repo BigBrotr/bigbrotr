@@ -159,11 +159,11 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
     }
 }
 
-/// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556) and `CommitSlow`
-/// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
-/// the units of `Start`.
+/// Each rule whose condition cell the parser reads: the eight alerts and two warnings of v0.2 (#556), `CommitSlow` of
+/// v0.3 (#1895) and `DiskSyncLate`. The clause of its condition cell that the rule holds, and the input that the clause
+/// names, set in the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 11] = [
+const PROBES: [(&str, usize, Set); 12] = [
     ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
@@ -184,6 +184,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     ("ChainSlow", 0, |i, v| i.chain = Some(v)),
     ("CommitSlow", 0, |i, v| {
         i.commit_limit_ms = Some((v * 1000.0) as u64)
+    }),
+    ("DiskSyncLate", 0, |i, v| {
+        i.unsynced = Some(((v * 1000.0) as i64, 1))
     }),
 ];
 
@@ -456,9 +459,9 @@ fn hold_by_hand(name: &str) -> u64 {
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
-// `TextIndexStopped` of v0.9, `ClickHouseBusy` and `LiveStopped` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
-// the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
-// `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
+// `TextIndexStopped` of v0.9, `ClickHouseBusy`, `LiveStopped` and `DiskSyncLate` of v1.0, once each; each has the
+// severity, what it says and the fix of its row, and the hold time and the start value of its condition: at the start
+// value the condition does not hold, past it, it does; its sentence for `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
@@ -612,7 +615,7 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 13] = [
+    let cases: [(&str, Edit, Edit, &str); 14] = [
         (
             "LiveStopped",
             |i| i.live_lag_p95_s = Some(1_800.01),
@@ -691,6 +694,12 @@ fn conditions_at_start_values() {
             |i| i.commit_limit_ms = Some(5_000),
             "a commit gets up to 5.1 s, 5 s is usual",
         ),
+        (
+            "DiskSyncLate",
+            |i| i.unsynced = Some((300_001, 312_000_000)),
+            |i| i.unsynced = Some((300_000, 312_000_000)),
+            "no sync of the disk for 5 min; PostgreSQL keeps 312 MB of live events",
+        ),
     ];
     let base = calm();
     // The `disk_free_min` of the row is 10 GB.
@@ -717,6 +726,7 @@ fn conditions_at_start_values() {
         parts: None,
         chain: None,
         commit_limit_ms: None,
+        unsynced: None,
         ..base
     };
     assert_eq!(holding(&unread), Vec::<&str>::new());
@@ -1183,6 +1193,61 @@ fn rules_of_collect_end_with_it() {
     };
     assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
     assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
+}
+
+// Property: the epochs that a killed collect leaves without a sync are no fault of the disk: while it is down for 20 min
+// `RoleDown` alone fires, and none follows in the minute in which its next start sends them again. With a collect that
+// lives, `DiskSyncLate` fires after 5 min and the 2 min that it holds; its death then does not end it, and the first
+// sync does. Source of truth: docs/spec/flow.md#alerts (`DiskSyncLate`), docs/spec/flow.md#one-message.
+#[test]
+fn a_dead_collect_is_no_late_sync() {
+    const MIN: i64 = 60_000;
+    // The changes of a run: at each tick the last tick of collect, and the age of the oldest epoch with no sync.
+    let changes = |minutes: i64, of: fn(i64) -> (i64, i64)| {
+        let mut prev = Previous::default();
+        let mut found = Vec::new();
+        for ms in (0..=minutes * MIN).step_by(10_000) {
+            let (tick, unsynced) = of(ms);
+            let now = NOW + ms;
+            let beside = Beside {
+                unsynced: (unsynced, 1),
+                ..Beside::default()
+            };
+            let rows = rows(governor(now, Some(part(NOW + tick))));
+            let i = inputs(&rows, &[], &derived(), &beside, now).unwrap();
+            let e = evaluate(&i, &prev, now);
+            let named = |c: &super::eval::Change| (c.rule.name, c.row.state, ms / MIN);
+            let ours =
+                |c: &(&str, alert_state::State, i64)| ["RoleDown", "DiskSyncLate"].contains(&c.0);
+            found.extend(e.changes.iter().map(named).filter(ours));
+            prev = e.next;
+        }
+        found
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    let killed = |ms| match ms {
+        ..=1_200_000 => (0, ms),
+        1_200_001..=1_260_000 => (ms, ms),
+        _ => (ms, 0),
+    };
+    assert_eq!(
+        changes(30, killed),
+        [("RoleDown", firing, 0), ("RoleDown", resolved, 20)]
+    );
+    let hangs = |ms| match ms {
+        ..=600_000 => (ms, ms),
+        600_001..=1_200_000 => (600_000, ms),
+        _ => (ms, 0),
+    };
+    assert_eq!(
+        changes(30, hangs),
+        [
+            ("DiskSyncLate", firing, 7),
+            ("RoleDown", firing, 10),
+            ("RoleDown", resolved, 20),
+            ("DiskSyncLate", resolved, 20),
+        ]
+    );
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live

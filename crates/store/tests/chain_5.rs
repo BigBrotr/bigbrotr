@@ -784,7 +784,7 @@ mod chain {
 
             let done = db.writers().await.live.complete_journal().await.unwrap();
             assert_eq!(earlier_running(&db, &id).await, 0, "{lane:?}");
-            let landed = ch_count(&db, "SELECT count() FROM events").await;
+            let landed = ch_count(&db, "SELECT uniqExact(id) FROM events").await;
             assert!(landed < ROWS, "{lane:?}: {landed} bodies landed");
             assert_eq!(done[0].sightings, landed, "{lane:?}");
             assert_eq!(events_without_sighting(&db).await, 0, "{lane:?}");
@@ -848,7 +848,7 @@ mod chain {
     // Property: after a crash with W of the bulk lane behind that of the live one, the start closes an open NIP-77
     // session at the W of its own lane and a live one at the W of the live lane, and no invariant of `doctor` is broken
     // before the first epoch of the next run. Source of truth: the W of the epochs made here, `sessions` by SQL,
-    // docs/spec/collect.md#start-stop-crash (step 3.3).
+    // docs/spec/collect.md#start-stop-crash (step 3.2).
     #[tokio::test]
     async fn start_closes_each_session_at_the_w_of_its_lane() {
         let db = TempDb::without_fsync().await;
@@ -970,5 +970,1114 @@ mod chain {
         assert!(sighted(&db, e, relays[1]).await);
         assert_eq!(arrivals(&db, e).await, 1);
         both.kill().await;
+    }
+}
+
+/// Live waits for no sync of the disk (docs/spec/flow.md#one-sync). The test answers each call, and a table that it
+/// empties is what a power cut took: the rows that no call had covered.
+mod one_sync {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, mpsc};
+
+    use bigbrotr_core::doc::TransitionState;
+    use bigbrotr_store::Error;
+    use bigbrotr_store::chain::Item;
+    use bigbrotr_store::disk_sync;
+    use bigbrotr_store::ops::doctor::broken_parts;
+    use bigbrotr_store::ops::{Hooks, repair};
+    use bigbrotr_store::pg::rows::marked_day::Locator;
+    use bigbrotr_store::writer::{Claim, Epoch, SampleOutcome, SampleRow, whole_journal};
+
+    use super::*;
+
+    const EPOCHS: &str = "SELECT count(DISTINCT epoch) FROM live_journal";
+    const BATCHES: &str = "SELECT count(*) FROM batch";
+    const TABLES: [&str; 14] = [
+        "relays",
+        "events",
+        "sightings",
+        "sessions",
+        "transitions",
+        "samples",
+        "id_index",
+        "tags",
+        "by_time",
+        "by_author",
+        "by_arrival",
+        "collect_span",
+        "session_span",
+        "check_day",
+    ];
+
+    struct Disk {
+        answer: mpsc::Sender<Result<(), String>>,
+        calls: Arc<AtomicU32>,
+    }
+
+    impl Disk {
+        fn answers(&self, answer: Result<(), &str>) {
+            self.answer.send(answer.map_err(str::to_owned)).unwrap();
+        }
+
+        /// The two good calls of an epoch of history.
+        fn takes_an_epoch(&self) {
+            self.answers(Ok(()));
+            self.answers(Ok(()));
+        }
+
+        async fn call(&self, number: u32) {
+            while self.calls() < number {
+                tokio::task::yield_now().await;
+            }
+        }
+
+        fn calls(&self) -> u32 {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    async fn setup() -> (TempDb, Disk, Vec<RelayId>) {
+        let mut db = TempDb::without_fsync().await;
+        let (answer, answers) = mpsc::channel();
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = Arc::clone(&calls);
+        db.sync_with(move || {
+            called.fetch_add(1, Ordering::SeqCst);
+            answers.recv().unwrap()
+        });
+        // A merge would make one row of the two copies that an epoch sent again leaves (`sent`).
+        let stop = "SYSTEM STOP MERGES events";
+        db.clickhouse().query(stop).execute().await.unwrap();
+        let relays = relays(&db, 2).await;
+        (db, Disk { answer, calls }, relays)
+    }
+
+    /// An epoch with a row for each table of live: the bodies of `events`, their sightings, a session of each relay, a
+    /// transition and a sample.
+    fn whole(events: &[Event], relays: &[RelayId], first_session: u64) -> Epoch {
+        let mut epoch = walk(0, events, relays, first_session);
+        let of = &events[0];
+        epoch.push_transition(transition(
+            of,
+            relays[0],
+            first_session,
+            ENDED_MS,
+            TransitionState::Gone,
+        ));
+        let sample = SampleRow {
+            relay: relays[0],
+            session: bigbrotr_core::SessionId(first_session),
+            id: of.id,
+            created_at: of.created_at,
+            kind: of.kind,
+            claim: Claim::Known,
+            outcome: SampleOutcome::Served,
+            asked_at_ms: ENDED_MS,
+        };
+        epoch.push_sample(sample).unwrap();
+        testkit::seal(&mut epoch, SEAL_MS, W_MS);
+        epoch
+    }
+
+    /// The rows of each table of live after the merge, without what differs between two sends of one epoch: the number
+    /// of the epoch in `by_arrival`, and the time of a relay copy.
+    async fn rows(db: &TempDb) -> Vec<(&'static str, Vec<u8>)> {
+        let mut out = Vec::new();
+        for table in TABLES {
+            let columns = match table {
+                "relays" => "* EXCEPT (discovered_at)",
+                "by_arrival" => "DISTINCT * EXCEPT (epoch)",
+                "session_span" => "* REPLACE (arraySort(spans) AS spans)",
+                _ => "*",
+            };
+            let sql = format!("SELECT {columns} FROM {table} FINAL ORDER BY ALL");
+            let read = db.clickhouse().query(&sql).fetch_bytes("TSV");
+            out.push((table, read.unwrap().collect().await.unwrap().to_vec()));
+        }
+        out
+    }
+
+    async fn cut(db: &TempDb) {
+        for table in TABLES {
+            let sql = format!("TRUNCATE TABLE {table}");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+
+    async fn sent(db: &TempDb, e: &Event) -> u64 {
+        let id = hex::encode(e.id.0);
+        let sql = format!("SELECT count() FROM events WHERE id = unhex('{id}')");
+        ch_count(db, &sql).await
+    }
+
+    // Property: live acknowledges epochs with no call at all, and each stays in the journal; an epoch of history is
+    // acknowledged only after its second call, and that one also frees the epochs of live before it, at the next epoch of live.
+    // Source of truth: `live_journal` and `batch` by SQL, and the calls counted here.
+    #[tokio::test]
+    async fn live_waits_for_no_sync_and_history_does() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(50);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        for (i, part) in events[..30].chunks(10).enumerate() {
+            let mut epoch = walk(0, part, &relays, 1_000 + 10 * u64::try_from(i).unwrap());
+            testkit::commit(&mut live, &mut epoch).await.unwrap();
+        }
+        assert_eq!(disk.calls(), 0);
+        assert_eq!(pg_count(&db, BATCHES).await, 3);
+        assert_eq!(pg_count(&db, &format!("{EPOCHS} WHERE acked")).await, 3);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+
+        let mut of_history = walk(0, &events[30..40], &relays, 2_000);
+        let commit = tokio::spawn(async move {
+            testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+        });
+        for call in 1..=2 {
+            disk.call(call).await;
+            assert_eq!(pg_count(&db, BATCHES).await, 3, "{call}");
+            disk.answers(Ok(()));
+        }
+        commit.await.unwrap();
+        assert_eq!(pg_count(&db, BATCHES).await, 4);
+
+        let mut next = walk(0, &events[40..], &relays, 3_000);
+        testkit::commit(&mut live, &mut next).await.unwrap();
+        assert_eq!(pg_count(&db, EPOCHS).await, 1);
+        assert_eq!(disk.calls(), 2);
+    }
+
+    // Property: one call of history covers the epochs of live that ended before it began, and none that ended while it
+    // ran: that one stays in the journal until a later call. Source of truth: the numbers in `batch` and `live_journal`,
+    // and the calls that the test holds.
+    #[tokio::test]
+    async fn a_call_covers_no_epoch_that_ended_while_it_ran() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(60);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let last = "SELECT max(epoch) FROM batch WHERE writer = 'live'";
+        let kept = "SELECT coalesce(string_agg(DISTINCT epoch::text, ' '), '') FROM live_journal";
+        let kept = async || -> String { db.postgres().query_one(kept, &[]).await.unwrap().get(0) };
+        let mut before = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut before).await.unwrap();
+
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        let history = tokio::spawn(async move {
+            testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+            bulk
+        });
+        disk.answers(Ok(()));
+        disk.call(2).await;
+        let mut beside = walk(0, &events[20..30], &relays, 3_000);
+        testkit::commit(&mut live, &mut beside).await.unwrap();
+        let beside = pg_count(&db, last).await;
+        disk.answers(Ok(()));
+        let mut bulk = history.await.unwrap();
+
+        let mut after = walk(0, &events[30..40], &relays, 4_000);
+        testkit::commit(&mut live, &mut after).await.unwrap();
+        let after = pg_count(&db, last).await;
+        assert_eq!(kept().await, format!("{beside} {after}"));
+
+        disk.takes_an_epoch();
+        let mut of_history = walk(0, &events[40..50], &relays, 5_000);
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+        let mut end = walk(0, &events[50..], &relays, 6_000);
+        testkit::commit(&mut live, &mut end).await.unwrap();
+        assert_eq!(kept().await, pg_count(&db, last).await.to_string());
+        assert_eq!(disk.calls(), 4);
+    }
+
+    // Property: after a power cut the next start gives back every row of each acknowledged epoch of live that no call had
+    // covered, in every table, and moves no cursor; the walk by arrival gets them under a new number. Source of truth:
+    // the rows before the cut.
+    #[tokio::test]
+    async fn a_power_cut_takes_no_row_of_live() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(40);
+        let mut w = db.writer().await;
+        for (i, part) in events.chunks(20).enumerate() {
+            let mut epoch = whole(part, &relays, 1_000 + 10 * u64::try_from(i).unwrap());
+            testkit::commit(&mut w, &mut epoch).await.unwrap();
+        }
+        let before = rows(&db).await;
+        assert!(
+            before
+                .iter()
+                .all(|(table, rows)| !rows.is_empty() || *table == "check_day")
+        );
+        let last = pg_count(&db, "SELECT max(epoch) FROM batch").await;
+        let cursors = "SELECT string_agg(relay || ' ' || pos, ',' ORDER BY relay) FROM cursor";
+        let cursor =
+            async || -> String { db.postgres().query_one(cursors, &[]).await.unwrap().get(0) };
+        let moved = cursor().await;
+        drop(w);
+        cut(&db).await;
+
+        disk.answers(Ok(()));
+        let done = db.writer().await.complete_journal().await.unwrap();
+        assert_eq!(done.len(), 2);
+        for (table, now) in rows(&db).await {
+            let then = &before.iter().find(|(t, _)| *t == table).unwrap().1;
+            assert!(now == *then, "{table}");
+        }
+        assert_eq!(cursor().await, moved);
+        assert!(
+            ch_count(&db, "SELECT min(epoch) FROM by_arrival").await > u64::try_from(last).unwrap()
+        );
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+        assert_eq!(pg_count(&db, BATCHES).await, 2);
+    }
+
+    // Property: an epoch of live that a stop cut before its acknowledgement ends at the next start as its chain would
+    // have: every row, its `batch` row and its cursors, under its own number, or under a new one once that was freed.
+    // Source of truth: the events and the relays of the epoch, and the rows in both engines.
+    #[tokio::test]
+    async fn a_cut_epoch_of_live_ends_at_the_next_start() {
+        for freed in [false, true] {
+            let (db, disk, relays) = setup().await;
+            let events = synthetic(20);
+            let mut epoch = whole(&events, &relays, 1_000);
+            let mut w = db.writer().await;
+            refuse(&db, "batch").await;
+            testkit::commit(&mut w, &mut epoch).await.unwrap_err();
+            allow(&db, "batch").await;
+            assert_eq!(db.store().cursor(relays[0]).await.unwrap(), None);
+            let number = pg_count(&db, "SELECT epoch FROM open_epoch").await;
+            drop(w);
+            cut(&db).await;
+            if freed {
+                let free = "DELETE FROM open_epoch";
+                db.postgres().batch_execute(free).await.unwrap();
+            }
+
+            disk.answers(Ok(()));
+            db.writer().await.complete_journal().await.unwrap();
+            assert_eq!(ch_count(&db, "SELECT count() FROM events FINAL").await, 20);
+            assert_eq!(
+                ch_count(&db, "SELECT count() FROM sightings FINAL").await,
+                40
+            );
+            assert_eq!(
+                ch_count(&db, "SELECT count() FROM id_index FINAL").await,
+                20
+            );
+            assert_eq!(ch_count(&db, "SELECT count() FROM samples FINAL").await, 1);
+            let first = events.iter().map(|e| e.created_at).min().unwrap();
+            let first = i64::try_from(first).unwrap();
+            assert_eq!(db.store().cursor(relays[0]).await.unwrap(), Some(first));
+            let acknowledged = pg_count(&db, "SELECT epoch FROM batch").await;
+            assert_eq!(acknowledged == number, !freed);
+            assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        }
+    }
+
+    /// The tables that a start of collect trusts, or writes again from the journal of history.
+    const TRUSTED: [&str; 10] = [
+        "relays",
+        "hosts",
+        "events",
+        "sightings",
+        "sessions",
+        "transitions",
+        "samples",
+        "by_arrival",
+        "collect_span",
+        "session_span",
+    ];
+
+    async fn stop_merges(db: &TempDb) {
+        for table in TRUSTED {
+            let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+            db.clickhouse().query(&stop).execute().await.unwrap();
+        }
+    }
+
+    async fn parts(db: &TempDb) -> Vec<(String, String)> {
+        db.clickhouse()
+            .query(
+                "SELECT table, name FROM system.parts WHERE database = currentDatabase() AND active \
+                 AND has(?, table) ORDER BY table, name",
+            )
+            .bind(TRUSTED.as_slice())
+            .fetch_all()
+            .await
+            .unwrap()
+    }
+
+    /// What is left of `parts` on a disk that refused them, once the page cache lets them go: nothing.
+    async fn lose(db: &TempDb, parts: &[(String, String)]) {
+        for (table, part) in parts {
+            let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+    }
+
+    /// `rows` of the tables of `TRUSTED`.
+    async fn trusted(db: &TempDb) -> Vec<(&'static str, Vec<u8>)> {
+        let mut rows = rows(db).await;
+        rows.retain(|(table, _)| TRUSTED.contains(table));
+        rows
+    }
+
+    // Property: a process that ends between a failed call and the next good one, by a stop or by a kill in the middle of
+    // the call, leaves an epoch of history that ClickHouse still shows and that the disk does not have. The next start on
+    // the same boot writes each row again that it takes for stored. In the first call these are the bodies and the
+    // removals: with the parts of before gone they are all there, with their arrivals and sightings, and history asks their
+    // window again. After the second one the samples and the sessions are too, and the window is covered. The repeated bodies are
+    // counted for the compaction. Source of truth: the rows before the start, and the parts that this test takes away.
+    #[tokio::test]
+    async fn a_start_writes_again_what_a_failed_sync_lost() {
+        for (call, killed) in [(1, false), (1, true), (2, false), (2, true)] {
+            let case = format!("call {call}, killed {killed}");
+            let (db, disk, relays) = setup().await;
+            stop_merges(&db).await;
+            let events = synthetic(20);
+            let mut epoch = whole(&events, &relays, 1_000);
+            let mut bulk = db.writers().await.bulk;
+            for _ in 1..call {
+                disk.answers(Ok(()));
+            }
+            if killed {
+                let commit = tokio::spawn(async move {
+                    let _ = testkit::commit(&mut bulk, &mut epoch).await;
+                });
+                disk.call(call).await;
+                commit.abort();
+                assert!(commit.await.unwrap_err().is_cancelled());
+                disk.answers(Err("a test disk that fails"));
+            } else {
+                disk.answers(Err("a test disk that fails"));
+                let failed = testkit::commit(&mut bulk, &mut epoch).await;
+                assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+                drop(bulk);
+            }
+            let (before, lost) = (trusted(&db).await, parts(&db).await);
+            let arrivals = "SELECT DISTINCT epoch FROM by_arrival";
+            let number = ch_count(&db, arrivals).await;
+
+            for _ in 0..8 {
+                disk.answers(Ok(()));
+            }
+            let mut next = db.writers().await.live;
+            let done = next.complete_journal().await.unwrap();
+            assert_eq!((done.len(), done[0].not_found), (1, 0), "{case}");
+            assert_eq!(next.close_open_sessions().await.unwrap(), 0);
+            lose(&db, &lost).await;
+            let now = trusted(&db).await;
+            for (table, then) in &before {
+                let has = |rows: &[(&str, Vec<u8>)]| {
+                    let of = rows.iter().find(|(t, _)| t == table).unwrap();
+                    of.1.clone()
+                };
+                // The first call stands before every row that speaks for a body or a removal.
+                let first = ["relays", "hosts", "events", "by_arrival", "transitions"];
+                let is_later = call == 1 && !first.contains(table);
+                assert_eq!(then.is_empty(), is_later, "{case}: {table}");
+                if !is_later {
+                    assert_eq!(has(&now), *then, "{case}: {table}");
+                }
+            }
+            let covered = usize::from(call == 2);
+            let taken = taken_for_stored(&db, &events, relays[0]).await;
+            assert_eq!(taken, (20, covered), "{case}");
+            assert_eq!(ch_count(&db, arrivals).await, number, "{case}");
+            let repeats = "SELECT sum(rows)::bigint FROM repeats WHERE tbl = 'events'";
+            assert_eq!(pg_count(&db, repeats).await, 20, "{case}");
+        }
+    }
+
+    // Property: each start writes the rows of `sessions` and `transitions` that no merge has taken once more, however many
+    // copies are there, so the rows never double; a merge ends that, and the starts after it write nothing and make no
+    // call. Source of truth: the parts and the rows of the two tables after each start.
+    #[tokio::test]
+    async fn a_merge_ends_the_copies_of_a_start() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        disk.takes_an_epoch();
+        let mut epoch = whole(&synthetic(10), &relays, 1_000);
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap();
+        let counts = async || {
+            let mut counts = Vec::new();
+            for table in ["sessions", "transitions"] {
+                let of = parts(&db).await.iter().filter(|(t, _)| t == table).count();
+                let rows = format!("SELECT count() FROM {table}");
+                counts.push((of, ch_count(&db, &rows).await));
+            }
+            counts
+        };
+        assert_eq!(counts().await, [(1, 2), (1, 1)]);
+        disk.answers(Err("a test disk that fails"));
+        let failed = live.complete_journal().await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        assert_eq!(counts().await, [(2, 4), (2, 2)]);
+        for start in 3..8 {
+            disk.answers(Ok(()));
+            live.complete_journal().await.unwrap();
+            let parts = usize::try_from(start).unwrap();
+            assert_eq!(counts().await, [(parts, 2 * start), (parts, start)]);
+        }
+
+        for table in ["sessions", "transitions"] {
+            let sql = format!("SYSTEM START MERGES {}.{table}", db.name());
+            db.clickhouse().query(&sql).execute().await.unwrap();
+            let sql = format!("OPTIMIZE TABLE {table} FINAL");
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let calls = disk.calls();
+        for _ in 0..20 {
+            live.complete_journal().await.unwrap();
+            assert_eq!(counts().await, [(1, 2), (1, 1)]);
+        }
+        assert_eq!(disk.calls(), calls);
+    }
+
+    // Property: a part of an insert that ClickHouse can no longer read, as a page that the disk refused is out of the
+    // cache, ends each start of collect; `maintain` takes it out of its table at a tick, names it and counts it as lost,
+    // and the next start goes on: the bodies of the epoch are not found, so nothing of it is acknowledged and the relay
+    // is asked again. It does so also when ClickHouse keeps an error with no name of a file, and takes every such part
+    // at once, not only that of the error. A damaged part that a merge made was on the disk: it stays for a person.
+    // Source of truth: the bytes that this test overwrites, and `system.parts`.
+    #[tokio::test]
+    async fn a_damaged_part_holds_no_start_for_ever() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let boot = repair::boot_id().unwrap();
+        let tick = async || {
+            repair::run(db.store(), &boot, None, std::time::SystemTime::now())
+                .await
+                .unwrap()
+        };
+        tick().await;
+        let events = synthetic(20);
+        let mut epoch = whole(&events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        disk.answers(Err("a test disk that fails"));
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
+        drop(bulk);
+        let arrivals = damage(&db, "by_arrival", CODEC).await;
+        let part = damage(&db, "events", SIZE).await;
+
+        for _ in 0..8 {
+            disk.answers(Ok(()));
+        }
+        let took = loop {
+            // Another test of this server can make a newer error of the same name in between.
+            let start = db.writers().await.live.complete_journal().await;
+            let told = start.unwrap_err().to_string();
+            assert!(told.contains("Too large size_compressed"), "{told}");
+            let took = tick().await.took;
+            if !took.is_empty() {
+                break took;
+            }
+        };
+        assert_eq!(
+            took,
+            [format!("by_arrival/{arrivals}"), format!("events/{part}")]
+        );
+        assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
+        let done = db.writers().await.live.complete_journal().await.unwrap();
+        assert_eq!((done.len(), done[0].not_found), (1, 20));
+        assert_eq!(pg_count(&db, BATCHES).await, 0);
+        assert_eq!(tick().await.took, [""; 0]);
+        assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
+
+        let mut again = walk(0, &events, &relays, 2_000);
+        testkit::commit(&mut db.writers().await.bulk, &mut again)
+            .await
+            .unwrap();
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 20);
+
+        let start = format!("SYSTEM START MERGES {}.sessions", db.name());
+        db.clickhouse().query(&start).execute().await.unwrap();
+        let merge = "OPTIMIZE TABLE sessions FINAL";
+        db.clickhouse().query(merge).execute().await.unwrap();
+        damage(&db, "sessions", CODEC).await;
+        for _ in 0..3 {
+            let read = "SELECT * FROM sessions FORMAT Null";
+            db.clickhouse().query(read).execute().await.unwrap_err();
+            assert_eq!(tick().await.took, [""; 0]);
+        }
+    }
+
+    /// A block of a column begins with 16 bytes of checksum, 1 of codec and 4 of size. A codec that does not exist, or a size
+    /// that is too large: ClickHouse keeps the name of the file in its error for the first, and not for the second.
+    const CODEC: (u8, &str) = (0, r"\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    const SIZE: (u8, &str) = (17, r"\377\377\377\343");
+
+    /// Writes `bytes` over the columns of the one part of `table`, from the byte `at` on; returns its name.
+    async fn damage(db: &TempDb, table: &str, (at, bytes): (u8, &str)) -> String {
+        let (host, name, path): (String, String, String) = db
+            .clickhouse()
+            .query(
+                "SELECT hostName(), name, path FROM system.parts \
+                 WHERE database = currentDatabase() AND table = ? AND active",
+            )
+            .bind(table)
+            .fetch_one()
+            .await
+            .unwrap();
+        let write = format!(
+            "for f in {path}*.bin; do printf '{bytes}' | dd of=\"$f\" bs=1 seek={at} conv=notrunc 2>/dev/null; done"
+        );
+        let done = std::process::Command::new("docker")
+            .args(["exec", &host, "sh", "-c", &write])
+            .status()
+            .unwrap();
+        assert!(done.success(), "docker exec {host}");
+        name
+    }
+
+    // Property: after a failed call live sends its unsynced epochs again before its next one, also when a good call came
+    // between, as that one says nothing of the pages that the kernel dropped; and only a call after that frees them.
+    // Source of truth: the raw copies of an event in ClickHouse, and `live_journal`.
+    #[tokio::test]
+    async fn a_failed_sync_sends_live_again() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(60);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let mut first = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut first).await.unwrap();
+
+        disk.answers(Err("a test disk that fails"));
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        let failed = testkit::commit(&mut bulk, &mut of_history).await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        disk.takes_an_epoch();
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+        assert_eq!(
+            (sent(&db, &events[0]).await, sent(&db, &events[10]).await),
+            (1, 2)
+        );
+
+        let mut second = walk(0, &events[20..30], &relays, 3_000);
+        testkit::commit(&mut live, &mut second).await.unwrap();
+        assert_eq!(
+            (sent(&db, &events[0]).await, sent(&db, &events[20]).await),
+            (2, 1)
+        );
+        assert_eq!(pg_count(&db, EPOCHS).await, 2);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+
+        disk.takes_an_epoch();
+        let mut of_history = walk(0, &events[30..40], &relays, 4_000);
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+        let mut third = walk(0, &events[40..50], &relays, 5_000);
+        testkit::commit(&mut live, &mut third).await.unwrap();
+        assert_eq!(sent(&db, &events[0]).await, 2);
+        assert_eq!(pg_count(&db, EPOCHS).await, 1);
+    }
+
+    // Property: an epoch that a call has covered is never asked of the journal again: its rows go with an epoch
+    // transaction whose answer is lost, then a call fails, and live goes on; the epoch after it, which no call had
+    // covered, is sent again. Source of truth: the raw copies of an event in ClickHouse, `live_journal` and `batch`.
+    #[tokio::test]
+    async fn a_lost_answer_before_a_failed_sync() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(60);
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        let mut covered = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut covered).await.unwrap();
+        disk.takes_an_epoch();
+        let mut of_history = walk(0, &events[10..20], &relays, 2_000);
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+
+        let hold = "CREATE FUNCTION hold_commit() RETURNS trigger LANGUAGE plpgsql AS \
+                    $$BEGIN PERFORM pg_advisory_xact_lock(7); RETURN NULL; END$$; \
+                    CREATE CONSTRAINT TRIGGER hold_commit AFTER INSERT ON batch DEFERRABLE INITIALLY DEFERRED \
+                    FOR EACH ROW EXECUTE FUNCTION hold_commit(); SELECT pg_advisory_lock(7)";
+        db.postgres().batch_execute(hold).await.unwrap();
+        let mut second = walk(0, &events[20..30], &relays, 3_000);
+        tokio::select! {
+            r = testkit::commit(&mut live, &mut second) => panic!("the held transaction answered: {r:?}"),
+            _ = waiting(&db) => {}
+        }
+        let free = "SELECT pg_advisory_unlock(7)";
+        db.postgres().batch_execute(free).await.unwrap();
+
+        disk.answers(Err("a test disk that fails"));
+        let mut of_history = walk(0, &events[30..40], &relays, 4_000);
+        let failed = testkit::commit(&mut bulk, &mut of_history).await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        disk.takes_an_epoch();
+        testkit::commit(&mut bulk, &mut of_history).await.unwrap();
+
+        live.commit(&second).await.unwrap();
+        let mut third = walk(0, &events[40..50], &relays, 5_000);
+        testkit::commit(&mut live, &mut third).await.unwrap();
+        assert_eq!(
+            (sent(&db, &events[0]).await, sent(&db, &events[20]).await),
+            (1, 2)
+        );
+        assert_eq!(pg_count(&db, EPOCHS).await, 2);
+        assert_eq!(pg_count(&db, BATCHES).await, 5);
+    }
+
+    // Property: the epochs of a journal that a run with the call left are sent again, and the journal is empty, also by a
+    // start that has no call: the data moved to a disk that no folder is on. Source of truth: the rows before the cut,
+    // and `live_journal`.
+    #[tokio::test]
+    async fn a_start_with_no_call_empties_the_journal() {
+        let mut db = TempDb::new().await;
+        db.sync_with(|| panic!("no epoch waits for a call"));
+        let relays = relays(&db, 2).await;
+        let events = synthetic(40);
+        let mut w = db.writer().await;
+        for (i, part) in events.chunks(20).enumerate() {
+            let mut epoch = whole(part, &relays, 1_000 + 10 * u64::try_from(i).unwrap());
+            testkit::commit(&mut w, &mut epoch).await.unwrap();
+        }
+        let before = rows(&db).await;
+        assert_eq!(pg_count(&db, EPOCHS).await, 2);
+        drop(w);
+        cut(&db).await;
+
+        db.sync_each_insert().await.unwrap();
+        let mut w = db.writer().await;
+        assert_eq!(w.complete_journal().await.unwrap().len(), 2);
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        for (table, now) in rows(&db).await {
+            let then = &before.iter().find(|(t, _)| *t == table).unwrap().1;
+            assert!(now == *then, "{table}");
+        }
+        let mut next = walk(0, &synthetic_at(5, 1_700_000_000), &relays, 3_000);
+        testkit::commit(&mut w, &mut next).await.unwrap();
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        assert_eq!(pg_count(&db, BATCHES).await, 3);
+    }
+
+    // Property: a process that has no call acknowledges nothing from the moment that `migrate` turned the synced inserts
+    // off beside it: a lane of collect ends and does not start again without a call; one with a call goes on. Source of
+    // truth: `batch` and the settings of the tables.
+    #[tokio::test]
+    async fn no_epoch_without_a_sync_of_either_form() {
+        let mut db = TempDb::new().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(60);
+        db.sync_each_insert().await.unwrap();
+        let Lanes { mut live, mut bulk } = db.writers().await;
+        for (w, part) in [(&mut live, &events[..10]), (&mut bulk, &events[10..20])] {
+            let mut epoch = walk(0, part, &relays, 1_000);
+            testkit::commit(w, &mut epoch).await.unwrap();
+        }
+
+        db.sync_with(|| Ok(()));
+        disk_sync::set_form(db.store()).await.unwrap();
+        let mut of_history = walk(0, &events[20..30], &relays, 2_000);
+        let refused = testkit::commit(&mut bulk, &mut of_history).await;
+        assert!(
+            matches!(refused, Err(Error::NotSynced { .. })),
+            "{refused:?}"
+        );
+
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let a = copy(&events[30], relays[0], 1_796_860_000_000);
+        let permit = Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap();
+        tx.send(Item::Copy(a, Seen::New, permit)).await.unwrap();
+        drop(tx);
+        let ended = testkit::one_lane(rx, live, acks).await;
+        assert!(matches!(ended, Err(Error::NotSynced { .. })));
+        assert!(ack.borrow().is_none());
+        assert_eq!(pg_count(&db, BATCHES).await, 2);
+
+        let again = db.sync_each_insert().await;
+        assert!(matches!(again, Err(Error::NotSynced { .. })), "{again:?}");
+        let mut with_call = db.writers().await.bulk;
+        testkit::commit(
+            &mut with_call,
+            &mut walk(0, &events[40..50], &relays, 3_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(pg_count(&db, BATCHES).await, 3);
+    }
+
+    // Property: while the rebuild of a marked day waits for a disk that does not answer, an epoch of live that skips the
+    // same locator of that day is acknowledged, and its day stays marked after the rebuild. Source of truth: `batch` and
+    // `marked_day` by SQL.
+    #[tokio::test]
+    async fn a_rebuild_that_waits_for_the_disk_holds_no_live() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(20);
+        above_300_parts(&db, Locator::IdIndex).await;
+        let mut live = db.writer().await;
+        let mut first = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut live, &mut first).await.unwrap();
+        let marks = "SELECT count(*) FROM marked_day";
+        assert_eq!(pg_count(&db, marks).await, 1);
+        let beside = async {
+            while disk.calls() == 0 {
+                tokio::task::yield_now().await;
+            }
+            let mut second = walk(0, &events[10..], &relays, 2_000);
+            testkit::commit(&mut live, &mut second).await.unwrap();
+            assert_eq!(pg_count(&db, BATCHES).await, 2);
+            assert_eq!(pg_count(&db, marks).await, 2);
+            disk.answers(Ok(()));
+        };
+        let rebuild = repair::rebuild_marked_with(db.store(), None, Hooks::default());
+        let (done, ()) = tokio::join!(rebuild, beside);
+        assert_eq!(done.unwrap().len(), 1);
+        assert_eq!(pg_count(&db, marks).await, 1);
+    }
+
+    // Property: at the bound of the journal the next epoch of live waits for a call, and goes on after it. Source of
+    // truth: the calls counted here, and `batch`.
+    #[tokio::test]
+    async fn a_full_journal_makes_live_wait() {
+        let (db, disk, relays) = setup().await;
+        let events = synthetic(20);
+        let mut w = testkit::keep_at_most(db.writer().await, 0);
+        let mut first = walk(0, &events[..10], &relays, 1_000);
+        testkit::commit(&mut w, &mut first).await.unwrap();
+        assert_eq!(disk.calls(), 0);
+
+        let mut second = walk(0, &events[10..], &relays, 2_000);
+        let commit = tokio::spawn(async move {
+            testkit::commit(&mut w, &mut second).await.unwrap();
+        });
+        while disk.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(pg_count(&db, BATCHES).await, 1);
+        disk.answers(Ok(()));
+        commit.await.unwrap();
+        assert_eq!(pg_count(&db, BATCHES).await, 2);
+        assert_eq!(pg_count(&db, EPOCHS).await, 1);
+    }
+
+    // Property: `migrate` refuses while the journal of live holds an epoch that this build cannot read, by its number and
+    // the way back; not one that it can read, nor one that a running collect frees between the list and its read, nor an
+    // empty database. Source of truth: an epoch that the writer of this build left there, a view that shows one more epoch
+    // to the first question alone, and a row of other bytes.
+    #[tokio::test]
+    async fn an_epoch_of_another_version_stops_migrate() {
+        let empty = TempDb::unmigrated().await;
+        whole_journal(empty.store()).await.unwrap();
+        let (db, _disk, relays) = setup().await;
+        let mut epoch = walk(0, &synthetic(5), &relays, 1_000);
+        testkit::commit(&mut db.writer().await, &mut epoch)
+            .await
+            .unwrap();
+        assert_eq!(pg_count(&db, EPOCHS).await, 1);
+        whole_journal(db.store()).await.unwrap();
+        let freed = "ALTER TABLE live_journal RENAME TO kept; CREATE SEQUENCE asked; CREATE VIEW live_journal AS \
+                     SELECT epoch, part, parts, ins, acked, whole FROM kept UNION ALL \
+                     SELECT 6, 0, 1, 20796, true, 'x'::bytea WHERE nextval('asked') = 1";
+        db.postgres().batch_execute(freed).await.unwrap();
+        whole_journal(db.store()).await.unwrap();
+        assert!(pg_count(&db, "SELECT last_value FROM asked").await > 1);
+        let other = "INSERT INTO kept (epoch, part, parts, ins, acked, whole) VALUES (7, 0, 1, 20796, true, 'x')";
+        db.postgres().batch_execute(other).await.unwrap();
+        match whole_journal(db.store()).await.unwrap_err() {
+            Error::MigrateRefused { reason, fix } => {
+                assert!(reason.contains("epoch 7 "), "{reason}");
+                assert!(fix.contains("compose.yaml.<version>"), "{fix}");
+            }
+            e => panic!("{e}"),
+        }
+    }
+
+    // Property: a lane whose rows are all acknowledged ends its acks before it waits for the disk, so a stop that gives up
+    // on a disk that hangs knows that no row is left. Source of truth: the ack of the one epoch, the end of the acks, and
+    // the call that has no answer.
+    #[tokio::test]
+    async fn the_acks_end_before_the_last_sync() {
+        let (db, disk, relays) = setup().await;
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, mut ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
+        let a = copy(&synthetic(1)[0], relays[0], 1_796_860_000_000);
+        let permit = Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap();
+        tx.send(Item::Copy(a, Seen::New, permit)).await.unwrap();
+        drop(tx);
+        ack.changed().await.unwrap();
+        assert!(ack.borrow_and_update().is_some());
+        ack.changed().await.unwrap_err();
+        assert!(!chain.is_finished());
+        disk.answers(Ok(()));
+        chain.await.unwrap().unwrap();
+    }
+
+    // Property: a clean end of the chain waits for a call, and leaves no epoch in the journal; a failed one sends the
+    // epochs again first. Source of truth: `live_journal`, the clean-stop mark and the calls counted here.
+    #[tokio::test]
+    async fn a_clean_end_leaves_no_epoch_of_live() {
+        let (db, disk, relays) = setup().await;
+        disk.answers(Err("a test disk that fails"));
+        disk.answers(Ok(()));
+        let (tx, rx) = tokio::sync::mpsc::channel(16);
+        let (acks, ack) = tokio::sync::watch::channel(None);
+        let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
+        let event = &synthetic(1)[0];
+        let a = copy(event, relays[0], 1_796_860_000_000);
+        let permit = Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap();
+        tx.send(Item::Copy(a, Seen::New, permit)).await.unwrap();
+        drop(tx);
+        chain.await.unwrap().unwrap();
+        assert!(ack.borrow().is_some());
+        assert_eq!((disk.calls(), sent(&db, event).await), (2, 2));
+        assert_eq!(pg_count(&db, EPOCHS).await, 0);
+        assert!(db.store().collect_clean().await.unwrap());
+    }
+
+    // Property: the call of an epoch of history fails and its process ends; later ClickHouse can no longer read the part of
+    // its bodies, and `maintain` takes it out. The start that follows leaves nothing that says that the relay gave them:
+    // no window is covered and no id is known, so history asks again and a copy of another relay is stored. Source of
+    // truth: the coverage and the known read, those that history itself asks.
+    #[tokio::test]
+    async fn bodies_of_a_damaged_part_are_asked_again() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let boot = repair::boot_id().unwrap();
+        let tick = async || {
+            repair::run(db.store(), &boot, None, std::time::SystemTime::now())
+                .await
+                .unwrap()
+        };
+        tick().await;
+        let events = synthetic(20);
+        let mut epoch = whole(&events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        disk.answers(Err("a test disk that fails"));
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
+        drop(bulk);
+        damage(&db, "events", SIZE).await;
+        for _ in 0..8 {
+            disk.answers(Ok(()));
+        }
+        loop {
+            let start = db.writers().await.live.complete_journal().await;
+            assert!(matches!(start, Err(Error::ClickHouse { .. })), "{start:?}");
+            if !tick().await.took.is_empty() {
+                break;
+            }
+        }
+        let mut next = db.writers().await.live;
+        next.complete_journal().await.unwrap();
+        next.close_open_sessions().await.unwrap();
+        assert_eq!(taken_for_stored(&db, &events, relays[0]).await, (0, 0));
+    }
+
+    // Property: a power cut in the middle of the call of history. The kernel writes the files in its own order, so the small
+    // parts of the epoch can be on the disk and those of its bodies not. The start that follows takes no window of that
+    // epoch for covered and none of its ids for known. Source of truth: the coverage and the known read, those that
+    // history itself asks.
+    #[tokio::test]
+    async fn bodies_that_a_cut_in_the_call_took_are_asked_again() {
+        let of_bodies = [
+            "events",
+            "by_arrival",
+            "id_index",
+            "tags",
+            "by_time",
+            "by_author",
+        ];
+        for sightings_too in [false, true] {
+            let (db, disk, relays) = setup().await;
+            let events = synthetic(20);
+            let mut epoch = whole(&events, &relays, 1_000);
+            let mut bulk = db.writers().await.bulk;
+            let commit = tokio::spawn(async move {
+                let _ = testkit::commit(&mut bulk, &mut epoch).await;
+            });
+            disk.call(1).await;
+            commit.abort();
+            assert!(commit.await.unwrap_err().is_cancelled());
+            disk.answers(Err("the machine is off"));
+            let lost = of_bodies
+                .iter()
+                .chain(sightings_too.then_some(&"sightings"));
+            for table in lost {
+                let sql = format!("TRUNCATE TABLE {table}");
+                db.clickhouse().query(&sql).execute().await.unwrap();
+            }
+            for _ in 0..8 {
+                disk.answers(Ok(()));
+            }
+            let mut next = db.writers().await.live;
+            next.complete_journal().await.unwrap();
+            next.close_open_sessions().await.unwrap();
+            let taken = taken_for_stored(&db, &events, relays[0]).await;
+            assert_eq!(taken, (0, 0), "{sightings_too}");
+        }
+    }
+
+    // Property: the start that ends a cut epoch keeps the same order: at its call no sighting stands for a body that this
+    // call covers, so a power cut in it leaves no known id without a body. Source of truth: `sightings` at the call of the
+    // start and after it, by SQL.
+    #[tokio::test]
+    async fn a_start_writes_no_sighting_before_its_bodies_are_on_the_disk() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let events = synthetic(20);
+        let mut epoch = whole(&events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        disk.answers(Err("a test disk that fails"));
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
+        drop(bulk);
+        let sightings = "SELECT count() FROM sightings FINAL";
+        assert_eq!(ch_count(&db, sightings).await, 0);
+        // The removals of the epoch, then its bodies.
+        disk.answers(Ok(()));
+        let mut next = db.writers().await.live;
+        let calls = disk.calls();
+        let start = tokio::spawn(async move { next.complete_journal().await.map(|_| ()) });
+        while disk.calls() < calls + 2 {
+            assert!(!start.is_finished());
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 40);
+        assert_eq!(ch_count(&db, sightings).await, 0);
+        disk.answers(Ok(()));
+        disk.answers(Ok(()));
+        start.await.unwrap().unwrap();
+        assert_eq!(ch_count(&db, sightings).await, 40);
+    }
+
+    // Property: at the first call of an epoch of history no row stands that speaks for a body or a removal, and every body,
+    // arrival and removal does. So a power cut in the second call, which takes all that came after the first, leaves each
+    // of them, and the window of the session is asked again: no journal has a removal. Source of truth: the rows at the
+    // first call, by SQL, and the coverage.
+    #[tokio::test]
+    async fn a_session_speaks_only_for_what_is_on_the_disk() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        let events = synthetic(20);
+        let mut epoch = whole(&events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        let commit = tokio::spawn(async move {
+            let _ = testkit::commit(&mut bulk, &mut epoch).await;
+        });
+        disk.call(1).await;
+        let counts = async |tables: &[&str]| {
+            let mut counts = Vec::new();
+            for table in tables {
+                counts.push(ch_count(&db, &format!("SELECT count() FROM {table}")).await);
+            }
+            counts
+        };
+        let data = ["events", "by_arrival", "transitions", "relays"];
+        assert_eq!(counts(&data).await, [20, 20, 1, 2]);
+        let speak = ["sightings", "sessions", "samples", "id_index", "by_time"];
+        assert_eq!(counts(&speak).await, [0; 5]);
+        let on_the_disk = parts(&db).await;
+        disk.answers(Ok(()));
+        disk.call(2).await;
+        assert!(counts(&speak).await.iter().all(|&n| n > 0));
+        commit.abort();
+        assert!(commit.await.unwrap_err().is_cancelled());
+        disk.answers(Err("the machine is off"));
+        let mut lost = parts(&db).await;
+        lost.retain(|part| !on_the_disk.contains(part));
+        lose(&db, &lost).await;
+
+        for _ in 0..8 {
+            disk.answers(Ok(()));
+        }
+        let mut next = db.writers().await.live;
+        next.complete_journal().await.unwrap();
+        next.close_open_sessions().await.unwrap();
+        let removals = "SELECT count() FROM transitions FINAL";
+        assert_eq!(ch_count(&db, removals).await, 1);
+        let taken = taken_for_stored(&db, &events, relays[0]).await;
+        assert_eq!(taken, (20, 0));
+    }
+
+    // Property: ClickHouse gives the block numbers of the highest parts again once these are gone and it has started again
+    // (here DETACH and ATTACH, which count from the parts that are left, as a start does). An epoch that gets such a
+    // number, after `prune --before` took the month of the last parts away, and whose call failed, still goes in again at
+    // the start that follows. Source of truth: the parts of the table before and after it.
+    #[tokio::test]
+    async fn rows_with_the_number_of_a_dropped_part_are_in_doubt() {
+        use bigbrotr_store::ops::prune::{self, History, Month};
+        let (mut db, disk, relays) = setup().await;
+        let ch = db.clickhouse().clone();
+        let run = async |sql: &str| ch.query(sql).execute().await.unwrap();
+        run(
+            "ALTER TABLE transitions MODIFY SETTING old_parts_lifetime = 1, cleanup_delay_period = 1, \
+             cleanup_delay_period_random_add = 0, cleanup_thread_preferred_points_per_iteration = 0",
+        )
+        .await;
+        stop_merges(&db).await;
+        for _ in 0..40 {
+            disk.answers(Ok(()));
+        }
+        let events = synthetic(40);
+        for (part, session) in events[..30].chunks(10).zip([1_000, 1_010, 1_020]) {
+            let mut epoch = whole(part, &relays, session);
+            let mut bulk = db.writers().await.bulk;
+            testkit::commit(&mut bulk, &mut epoch).await.unwrap();
+        }
+        let mut live = db.writers().await.live;
+        live.complete_journal().await.unwrap();
+        live.close_open_sessions().await.unwrap();
+        drop(live);
+
+        let month = Month::parse("2023-12").unwrap();
+        prune::before(db.store(), month, History::LiveOnly, Some("2023-12"), false)
+            .await
+            .unwrap();
+        let left = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'transitions'";
+        while ch_count(&db, left).await > 0 {}
+        run("DETACH TABLE transitions").await;
+        run("ATTACH TABLE transitions").await;
+        run(&format!("SYSTEM STOP MERGES {}.transitions", db.name())).await;
+
+        db.sync_with(|| Err("a test disk that fails".to_owned()));
+        let mut epoch = whole(&events[30..], &relays, 2_000);
+        let mut bulk = db.writers().await.bulk;
+        testkit::commit(&mut bulk, &mut epoch).await.unwrap_err();
+        drop(bulk);
+        let parts = "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'transitions' \
+                     AND active AND rows > 0";
+        assert_eq!(ch_count(&db, parts).await, 1);
+        db.sync_with(|| Ok(()));
+        db.writers().await.live.complete_journal().await.unwrap();
+        let again = ch_count(&db, parts).await;
+        assert_eq!(again, 2, "the removals go in again");
+    }
+
+    /// Of `events`, how many ids the known read takes for stored, and the number of windows of `relay` that history does
+    /// not ask again.
+    async fn taken_for_stored(db: &TempDb, events: &[Event], relay: RelayId) -> (usize, usize) {
+        use bigbrotr_core::doc::Provenance;
+        use bigbrotr_store::dedupe::{fallback::Key, known};
+        let keys: Vec<Key> = events.iter().map(Key::of).collect();
+        let known = known::stored(db.store(), Provenance::All, &keys).await;
+        let coverage = db.store().coverage(std::time::SystemTime::now()).await;
+        let covered = coverage.unwrap().of(relay, []).covered(None).len();
+        (known.unwrap().len(), covered)
+    }
+
+    // Property: an epoch of live beside an open block of an import is acknowledged whatever number of its copies the record
+    // has: their ids do not have to fit into one statement of ClickHouse (262,144 bytes). A body of the open block goes in
+    // again, also the last one of them. Source of truth: the acknowledgement, and `by_arrival` by SQL, which gets no second
+    // row of another stored body.
+    #[tokio::test]
+    async fn an_open_block_holds_no_live_epoch_of_many_stored_copies() {
+        let (db, disk, relays) = setup().await;
+        disk.takes_an_epoch();
+        let events = synthetic(14_000);
+        let mut stored = walk(0, &events, &relays, 1_000);
+        let mut bulk = db.writers().await.bulk;
+        testkit::commit(&mut bulk, &mut stored).await.unwrap();
+        let open = "INSERT INTO open_epoch (epoch, writer) VALUES (1, 'import:1')";
+        db.postgres().execute(open, &[]).await.unwrap();
+        let theirs = "INSERT INTO by_arrival (epoch, id8, kind, created_at, pk4) \
+                      SELECT 1, id8, kind, created_at, pk4 FROM by_arrival ORDER BY id8 LIMIT 7";
+        db.clickhouse().query(theirs).execute().await.unwrap();
+        let mut epoch = testkit::epoch(0);
+        for e in &events {
+            epoch.push(known_copy_at(e, relays[1], 1, Level::Full), Seen::Unsure);
+        }
+        let mut live = db.writers().await.live;
+        testkit::commit(&mut live, &mut epoch).await.unwrap();
+        let of_live =
+            "SELECT count() FROM by_arrival WHERE epoch = (SELECT max(epoch) FROM by_arrival)";
+        assert_eq!(ch_count(&db, of_live).await, 7);
+        let all = "SELECT uniqExact(id8) FROM by_arrival";
+        assert_eq!(ch_count(&db, all).await, 14_000);
     }
 }

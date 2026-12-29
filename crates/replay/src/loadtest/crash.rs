@@ -40,8 +40,8 @@
 //! shows. During the load the drill reads `bb_store_cold_bytes` of collect every 10 s and keeps the largest: a cycle
 //! with no cold byte held did not test the rule.
 //!
-//! The locator gaps and `doctor` are read after the start of collect, which marks the insert days of the last 24 h
-//! at its start. An event of the start repair counts as acknowledged there when its copy was received up to the last
+//! The locator gaps and `doctor` are read after the start of collect, which ends the epoch in flight and marks the insert
+//! days of its bodies. An event of the start repair counts as acknowledged there when its copy was received up to the last
 //! W; a body that the epoch in flight wrote has its insert day, a marked one, so its gap is no failure. Each locator
 //! insert that the writer skipped logs a line in the span of its epoch (`crates/store/src/writer.rs`); the skip of an
 //! acknowledged epoch needs the `marked_day` row of its table and insert day, which the epoch transaction writes.
@@ -821,7 +821,10 @@ async fn cycles(
             })
             .await?;
         stack.run(&["stop", "--timeout", "40", "collect"])?;
-        let journal = psql(stack, "SELECT count(*) FROM epoch_journal")?;
+        let journal = psql(
+            stack,
+            "SELECT (SELECT count(*) FROM epoch_journal) + (SELECT count(*) FROM live_journal)",
+        )?;
         let w_last = windows(&acked).last().copied().unwrap_or(0);
         let gaps = gaps(&ch, RECORD, w_last)?;
         let marked = marked_of(&psql(stack, MARKED_SQL)?)?;
@@ -856,7 +859,7 @@ async fn cycles(
             (
                 None,
                 Some(format!(
-                    "epoch_journal holds {} rows after a clean stop",
+                    "the journals of collect hold {} rows after a clean stop",
                     journal.trim()
                 )),
             )

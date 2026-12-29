@@ -591,6 +591,7 @@ struct ActivePart {
 /// row, or with rows that a prune deleted, is left out: a merge can drop it whole, and its range would read as lost.
 /// Returns the rows written.
 pub async fn snapshot(store: &Store) -> Result<u64, Error> {
+    let since = store.disk().since();
     let active: Vec<ActivePart> = store
         .clickhouse()
         .query(
@@ -613,5 +614,7 @@ pub async fn snapshot(store: &Store) -> Result<u64, Error> {
             rows: i64::try_from(p.rows).unwrap_or(i64::MAX),
         })
         .collect();
+    // A merge that a stop of the host takes back would read as lost.
+    store.disk().sync(since).await?;
     part_snapshot::replace(store.postgres(), SystemTime::now(), &parts).await
 }

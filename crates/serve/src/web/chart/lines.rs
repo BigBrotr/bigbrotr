@@ -7,8 +7,8 @@ use super::draw::{
 use super::hit::draw_hits;
 use super::stacked::PARTS;
 use super::{
-    Chart, Column, Frame, Plot, Series, Value, draw_gaps, named, nothing, number, numbers, plotted,
-    silent,
+    Chart, Column, Frame, Plot, Series, Value, alone, draw_gaps, named, nothing, number, numbers,
+    plotted, silent,
 };
 
 /// Lines from 0, each with its last, its largest and its smallest value beside it: at most four in one drawing
@@ -19,7 +19,6 @@ pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart
     if n == 0 {
         return nothing(frame);
     }
-    let forms = [false, true].map(|narrow| draw(plot, &lines, n, narrow, 0.0));
     let columns: Vec<Column> = match lines.as_slice() {
         [(_, values)] => vec![(plot.unit.to_owned(), values.clone())],
         many => many
@@ -28,6 +27,12 @@ pub fn series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]) -> Chart
             .collect(),
     };
     let numbers = numbers(frame, plot, n, &columns);
+    if let [(_, values)] = lines.as_slice()
+        && let Some(alone) = alone(frame, plot, values, &numbers)
+    {
+        return alone;
+    }
+    let forms = [false, true].map(|narrow| draw(plot, &lines, n, narrow, 0.0));
     let key = match lines.as_slice() {
         [_] => Vec::new(),
         many => {

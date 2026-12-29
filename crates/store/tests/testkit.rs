@@ -485,7 +485,12 @@ async fn users_of_a_pair_have_what_the_roles_have() {
         // The shared server can keep a grant on a system table that the file had before.
         let of_role = on(&shared, "system");
         assert!(system.iter().all(|g| of_role.contains(g)), "{system:?}");
-        assert_eq!(system.is_empty(), role == "census", "{system:?}");
+        // The census reads only what the proof of the disk reads (docs/spec/flow.md#one-sync).
+        let proof = ["asynchronous_metrics", "disks", "storage_policies"];
+        let of_proof = |g: &&str| proof.iter().any(|t| g.contains(&format!("'{t}'")));
+        let read = system.iter().filter(|g| of_proof(g)).count();
+        assert_eq!(read, proof.len(), "{role}: {system:?}");
+        assert_eq!(read == system.len(), role == "census", "{system:?}");
         same_but_grants(&db, &user, role).await;
         let me: String = db
             .clickhouse_as(role)

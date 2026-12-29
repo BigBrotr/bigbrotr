@@ -88,7 +88,7 @@ pub struct Rows {
     pub sessions: Sessions,
     /// The oldest epoch of each lane of collect that is not acknowledged: its number is the ms of its seal.
     pub open_epoch: Lanes<Option<i64>>,
-    /// The `alert_state` rows of the last tick of maintain.
+    /// The `alert_state` rows as the last tick of maintain left them.
     pub alerts: Vec<Alert>,
     /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
     pub growth_per_day: Option<u64>,

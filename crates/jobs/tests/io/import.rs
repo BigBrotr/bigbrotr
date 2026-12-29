@@ -3892,6 +3892,7 @@ fn prints_the_examples() {
         Said::Plan(&folder),
         Said::Plan(&file),
         progress("sightings", large - 1, Some(large)),
+        Said::WaitsForDisk(std::time::SystemTime::UNIX_EPOCH),
         Said::NothingToDo(&report),
         Said::Done(&report),
     ] {

@@ -114,6 +114,8 @@ mod tests {
             .with_setting("max_threads", "4")
             // the engine writes only groups that it has split in two levels, by default from 100,000 of a thread on
             .with_setting("group_by_two_level_threshold", "1000")
+            // it looks at its memory after each block
+            .with_setting("max_block_size", "8192")
             .with_setting("max_bytes_before_external_group_by", GROUPS.to_string());
         let mut found: Vec<(Vec<(String, u64)>, u64)> = Vec::new();
         for (name, reader) in [("memory", capped.clone()), ("order", in_order(capped))] {

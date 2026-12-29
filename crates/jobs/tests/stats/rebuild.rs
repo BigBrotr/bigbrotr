@@ -320,7 +320,7 @@ async fn empty(rig: &Rig) {
 // jobs, which the other tests of this binary compare with the record.
 #[tokio::test]
 async fn equals_day_job() {
-    let (rig, before) = days_and_months().await;
+    let (rig, before) = Box::pin(days_and_months()).await;
     empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
@@ -351,7 +351,7 @@ async fn equals_day_job() {
 // which the other tests of this binary compare with the record.
 #[tokio::test]
 async fn first_build_equals_day_job() {
-    let (rig, before) = days_and_months().await;
+    let (rig, before) = Box::pin(days_and_months()).await;
     empty(&rig).await;
     rig.pg("DELETE FROM derived; DELETE FROM job").await;
     let report = trigger(&rig, D + 2).await.unwrap();

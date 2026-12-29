@@ -29,6 +29,7 @@ use axum::http::request::Parts;
 
 use super::fmt;
 use super::html::Html;
+use super::state;
 use crate::http::{Problem, params};
 use axis::index;
 use draw::{Drawing, Form, HATCH};
@@ -452,6 +453,52 @@ fn message(lead: &str, words: &str) -> Html {
         words: &'a str,
     }
     Html::of(&Message { lead, words })
+}
+
+/// In place of a chart over time with one value (docs/spec/web.md#one-point): the number with its period, for one mark in half
+/// a page says less. With one period and no value the reason stands there. `None`: there is something to compare.
+fn alone(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value], numbers: &Html) -> Option<Chart> {
+    #[derive(Template)]
+    #[template(
+        source = r#"<p class="also"><span><span class="sr">{{ what }}: </span><b>{{ value }}</b> {{ words }}</span></p>"#,
+        ext = "html"
+    )]
+    struct Alone<'a> {
+        what: &'a str,
+        value: Html,
+        words: Html,
+    }
+    if !plot.x.has_newest() {
+        return None;
+    }
+    let mut known = (values.iter().enumerate()).filter_map(|(k, v)| Some((k, v, v.number()?)));
+    let (value, words) = match (known.next(), known.next()) {
+        (Some((k, value, v)), None) => {
+            let mut why: Vec<&str> = Vec::new();
+            for none in values.iter().filter(|v| v.number().is_none()) {
+                why.extend(none.note().filter(|words| !why.contains(words)));
+            }
+            let rest = (!why.is_empty()).then(|| format!("the rest: {}", why.join(", ")));
+            let words = [plot.x.said(k)].into_iter();
+            let words = words.chain(value.note().map(str::to_owned)).chain(rest);
+            let value = fmt::said(&format!("{} {}", number(v), plot.unit_of(v)));
+            (value, words.collect::<Vec<_>>().join(" · "))
+        }
+        (None, _) if let [none] = values => {
+            let why = none.note().unwrap_or(NO_NUMBER);
+            (state::unknown(why), plot.x.said(0))
+        }
+        _ => return None,
+    };
+    let figure = Html::of(&Alone {
+        what: frame.what,
+        value,
+        words: fmt::said(&words),
+    });
+    Some(Chart {
+        figure,
+        numbers: numbers.clone(),
+    })
 }
 
 /// In place of a chart of no period at all.
