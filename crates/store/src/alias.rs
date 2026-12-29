@@ -4,26 +4,27 @@
 //!
 //! A verdict is one transaction (docs/spec/census.md#alias-test, "No alias points to an alias when it is decided"): the
 //! URL lock, then the rows of the tested relay and of each reference locked in id order and read again, the registry
-//! write, the `alias_tests` rows, the commit. So a verdict that is dropped, as a reference is no longer `active`,
-//! leaves no row of a test in either engine.
+//! write, the rows of its tests in `alias_journal`, the commit. So a verdict that is dropped, as a reference is no
+//! longer `active`, leaves no row of a test, and a verdict that stands has its rows, whatever ends the census before the
+//! next round sends them to ClickHouse (`CensusLock::take_tests`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;
-use serde::Serialize;
-use tokio_postgres::Transaction;
+use serde::{Deserialize, Serialize};
+use tokio_postgres::{GenericClient, Transaction};
 
 use crate::canon::{self, RegistryRow};
 use crate::census::CensusLock;
-use crate::client::IN_TRANSACTION;
+use crate::pg::rows::alias_journal;
 use crate::pg::rows::candidate::Status;
 use crate::pg::rows::endpoint::Scheme;
 use crate::pg::rows::get;
 use crate::pg::rows::registry as rows;
 use crate::pg::rows::relay_state::{self, Decided};
-use crate::pg::{EndpointKey, RelayEndpoint, State, deadlock, relay_key};
+use crate::pg::{Again, EndpointKey, RelayEndpoint, State, deadlock, relay_key};
 use crate::registry;
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -205,13 +206,15 @@ fn is_root(r: &RelayEndpoint) -> bool {
         .is_some_and(|(_, rest)| !rest.contains('/'))
 }
 
-#[derive(clickhouse::Row, Serialize)]
-struct Row<'a> {
+/// A row of `alias_tests`, which waits in `alias_journal` until a round sends it. A stop leaves rows there for the next
+/// version of the program, so a column that comes later needs a default here.
+#[derive(Clone, Debug, PartialEq, clickhouse::Row, Serialize, Deserialize)]
+pub(crate) struct TestRow {
     relay: u32,
-    url: &'a str,
+    url: String,
     reference: u32,
     at: i64,
-    method: &'a str,
+    method: String,
     step: i8,
     catch_all: Option<u8>,
     doc_norm_relay: Option<[u8; 32]>,
@@ -219,15 +222,86 @@ struct Row<'a> {
     n_relay: u16,
     n_ref: u16,
     overlap: f32,
-    access_relay: &'a str,
-    access_ref: &'a str,
+    access_relay: String,
+    access_ref: String,
     verdict: i8,
+}
+
+const SEPARATE: i8 = 2;
+const NO_STEP: i8 = 0;
+
+impl TestRow {
+    /// `AliasTest::separates` of the test.
+    fn separates(&self) -> bool {
+        self.verdict == SEPARATE && self.step != NO_STEP
+    }
+
+    /// The key of `alias_tests`.
+    pub(crate) fn at_reference(&self) -> (u32, i64) {
+        (self.reference, self.at)
+    }
+
+    pub(crate) fn key(&self) -> TestKey {
+        let url = self.url.clone();
+        (self.reference, self.at, url, self.step, self.catch_all)
+    }
+}
+
+/// What two tests never share: the pair test and the path test of one URL, made at one time, can have one reference, and
+/// differ in the step or in `catch_all`.
+pub(crate) type TestKey = (u32, i64, String, i8, Option<u8>);
+
+impl From<&AliasTest> for TestRow {
+    fn from(t: &AliasTest) -> TestRow {
+        let [access_relay, access_ref] = t.access.clone();
+        TestRow {
+            relay: t.relay.map_or(0, |r| r.0),
+            url: t.url.as_str().to_owned(),
+            reference: t.reference.0,
+            at: t.at_ms,
+            method: METHOD.to_owned(),
+            step: match t.step {
+                Step::None => NO_STEP,
+                Step::RandomPath => 1,
+                Step::Document => 2,
+                Step::Content => 3,
+                Step::OneDocument => 4,
+            },
+            catch_all: t.catch_all.map(u8::from),
+            doc_norm_relay: t.doc_norms[0],
+            doc_norm_ref: t.doc_norms[1],
+            n_relay: t.events[0],
+            n_ref: t.events[1],
+            overlap: t.overlap,
+            access_relay,
+            access_ref,
+            verdict: match t.verdict {
+                Verdict::Alias => 1,
+                Verdict::Separate => SEPARATE,
+                Verdict::Inconclusive => 3,
+            },
+        }
+    }
+}
+
+/// The rows of `tests`, on the session of the census lock, so a census that lost its lock writes none.
+async fn journal(c: &impl GenericClient, tests: &[AliasTest]) -> Result<(), Error> {
+    let rows: Vec<TestRow> = tests.iter().map(TestRow::from).collect();
+    alias_journal::add(c, &rows).await
 }
 
 impl Store {
     /// The relays that were the reference of a test that said separate, one with no connection apart
     /// (docs/spec/census.md#one-document): `AliasTest::separates` says the same of one test.
     pub async fn separate_from(&self) -> Result<HashSet<RelayId>, Error> {
+        // The journal first: a row leaves it once it is in ClickHouse.
+        let waiting = self
+            .postgres_run(Again::Always, |pg| async move {
+                alias_journal::oldest(&*pg, i64::MAX).await
+            })
+            .await?;
+        let waiting = waiting.iter().map(|(_, test)| test);
+        let waiting = waiting.filter(|t| t.separates()).map(|t| t.reference);
         let found: Vec<u32> = self
             .clickhouse()
             .query(
@@ -236,52 +310,7 @@ impl Store {
             .fetch_all()
             .await
             .map_err(ch_error("read the hosts with separate paths"))?;
-        Ok(found.into_iter().map(RelayId).collect())
-    }
-
-    /// Inserts one `alias_tests` row for each of `tests`: tests that change no relay. The tests that change one go out
-    /// here too, inside the transaction of the change.
-    pub async fn alias_tests(&self, tests: &[AliasTest]) -> Result<(), Error> {
-        if tests.is_empty() {
-            return Ok(());
-        }
-        fn row(t: &AliasTest) -> Row<'_> {
-            let [relay, reference] = &t.access;
-            Row {
-                relay: t.relay.map_or(0, |r| r.0),
-                url: t.url.as_str(),
-                reference: t.reference.0,
-                at: t.at_ms,
-                method: METHOD,
-                step: match t.step {
-                    Step::None => 0,
-                    Step::RandomPath => 1,
-                    Step::Document => 2,
-                    Step::Content => 3,
-                    Step::OneDocument => 4,
-                },
-                catch_all: t.catch_all.map(u8::from),
-                doc_norm_relay: t.doc_norms[0],
-                doc_norm_ref: t.doc_norms[1],
-                n_relay: t.events[0],
-                n_ref: t.events[1],
-                overlap: t.overlap,
-                access_relay: relay,
-                access_ref: reference,
-                verdict: match t.verdict {
-                    Verdict::Alias => 1,
-                    Verdict::Separate => 2,
-                    Verdict::Inconclusive => 3,
-                },
-            }
-        }
-        let rows: Vec<Row<'_>> = tests.iter().map(row).collect();
-        self.clickhouse()
-            .clone()
-            .with_patience(IN_TRANSACTION)
-            .insert::<Row<'_>>("alias_tests", &rows.iter().collect::<Vec<_>>(), &[])
-            .await
-            .map_err(ch_error("insert the alias tests"))
+        Ok(found.into_iter().chain(waiting).map(RelayId).collect())
     }
 }
 
@@ -294,11 +323,15 @@ pub struct Was {
 }
 
 impl CensusLock {
+    /// Writes the rows of `tests` that change no relay. Those of a verdict go with it.
+    pub async fn alias_tests(&self, tests: &[AliasTest]) -> Result<(), Error> {
+        journal(&*self.session().await, tests).await
+    }
+
     /// Enters the `waiting` candidate `url` at `at` by the decision of its alias test: `active`, or an `alias`
     /// (`registry::entered`).
     pub async fn tested(
         &self,
-        store: &Store,
         url: &RelayUrl,
         at: SystemTime,
         decision: &Decision,
@@ -318,7 +351,7 @@ impl CensusLock {
                 return Ok(Wrote::Dropped);
             }
             registry::entered(&tx, url, at, Some(decision)).await?;
-            store.alias_tests(&decision.tests).await?;
+            journal(&tx, &decision.tests).await?;
             tx.commit().await.map_err(pg_error(step))?;
             Ok(Wrote::Written)
         };
@@ -329,7 +362,6 @@ impl CensusLock {
     /// the reason `alias-retest` in its log row when that changes it (`relay_state::decide`).
     pub async fn retested(
         &self,
-        store: &Store,
         url: &RelayUrl,
         was: Was,
         at: SystemTime,
@@ -368,7 +400,7 @@ impl CensusLock {
                 },
             )
             .await?;
-            store.alias_tests(&decision.tests).await?;
+            journal(&tx, &decision.tests).await?;
             tx.commit().await.map_err(pg_error(step))?;
             Ok(Wrote::Written)
         };
@@ -379,7 +411,6 @@ impl CensusLock {
     /// still that, and its row: `recheck_at`, and with `alias_at` the time of a test that keeps them aliases.
     pub async fn aliases_tested(
         &self,
-        store: &Store,
         test: &AliasTest,
         aliases: &[RelayId],
         alias_at: Option<SystemTime>,
@@ -405,7 +436,7 @@ impl CensusLock {
             )
             .await
             .map_err(pg_error(step))?;
-            store.alias_tests(std::slice::from_ref(test)).await?;
+            journal(&tx, std::slice::from_ref(test)).await?;
             tx.commit().await.map_err(pg_error(step))?;
             Ok(Wrote::Written)
         };

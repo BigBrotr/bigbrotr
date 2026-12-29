@@ -19,8 +19,9 @@ use tokio::sync::watch;
 use tracing::Instrument;
 
 use super::{RelayRow, Writer, network_value, send, timed};
+use crate::alias::TestRow;
 use crate::metrics::TableLabel;
-use crate::pg::rows::relay_state;
+use crate::pg::rows::{alias_journal, relay_state};
 use crate::{Error, count};
 
 /// `reason_text` holds at most this many characters (docs/spec/census.md#check-result).
@@ -458,16 +459,20 @@ pub struct CensusEpoch {
     ip_info: Vec<IpInfoRecord>,
     checks: Vec<CheckRecord>,
     state_log: Vec<StateLogRecord>,
+    tests: Vec<TestRow>,
     rounds: Vec<RoundRecord>,
     latest: Vec<LatestRecord>,
     /// The PostgreSQL `relay_state_log` rows, by `(relay, at)`, that `CensusLock::copy_missing` read for this epoch:
     /// the last step marks them `copied`, those it sent and those that ClickHouse held before.
     marks: Vec<(i32, SystemTime)>,
-    /// Told `true` once the marks are written, for each `copy_missing` whose rows this epoch holds.
+    /// The `alias_journal` rows that `CensusLock::take_tests` read for this epoch: the last step deletes them, those it
+    /// sent and those that ClickHouse held before.
+    journaled: Vec<i64>,
+    /// Told `true` once the marks are written, for each `copy_missing` and `take_tests` whose rows this epoch holds.
     on_marked: Vec<Arc<watch::Sender<bool>>>,
     /// The steps whose insert is acknowledged. A retry of this epoch skips them: the plain `MergeTree` tables
-    /// (`checks`, `relay_state_log`, `rounds`) get each row once. The copies are skipped by the copied sets of the
-    /// writer instead.
+    /// (`checks`, `relay_state_log`, `alias_tests`, `rounds`) get each row once. The copies are skipped by the copied sets
+    /// of the writer instead.
     done: Done,
 }
 
@@ -478,6 +483,7 @@ struct Done {
     ip_info: bool,
     checks: bool,
     state_log: bool,
+    tests: bool,
     rounds: bool,
     latest: bool,
     marks: bool,
@@ -615,6 +621,7 @@ impl CensusEpoch {
                 + self.ip_info.len()
                 + self.checks.len()
                 + self.state_log.len()
+                + self.tests.len()
                 + self.rounds.len()
                 + self.latest.len(),
         )
@@ -636,6 +643,19 @@ impl CensusEpoch {
         self.on_marked.push(marked);
     }
 
+    /// The `rows` of `alias_tests` that a `take_tests` read, the `ids` of the `alias_journal` rows that the last step
+    /// deletes, and its signal.
+    pub(crate) fn push_tests(
+        &mut self,
+        rows: Vec<TestRow>,
+        ids: Vec<i64>,
+        deleted: Arc<watch::Sender<bool>>,
+    ) {
+        self.tests.extend(rows);
+        self.journaled.extend(ids);
+        self.on_marked.push(deleted);
+    }
+
     /// Takes the rows of `other`, an epoch that no commit has seen, after the rows of this one: their order stays.
     pub(crate) fn absorb(&mut self, other: CensusEpoch) {
         for (id, h) in other.hosts {
@@ -649,9 +669,11 @@ impl CensusEpoch {
         self.ip_info.extend(other.ip_info);
         self.checks.extend(other.checks);
         self.state_log.extend(other.state_log);
+        self.tests.extend(other.tests);
         self.rounds.extend(other.rounds);
         self.latest.extend(other.latest);
         self.marks.extend(other.marks);
+        self.journaled.extend(other.journaled);
         self.on_marked.extend(other.on_marked);
     }
 
@@ -661,9 +683,10 @@ impl CensusEpoch {
 }
 
 impl Writer {
-    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs, certs and ip_info at once; checks and the
-    /// `relay_state_log` copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that
-    /// the epoch holds or that ClickHouse held before, on the writer's connection. Each step waits for the one before.
+    /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs, certs and ip_info at once;
+    /// checks, the `relay_state_log` copy and the alias tests at once; rounds; relay_latest; then the `copied` marks of
+    /// the PostgreSQL log rows that the epoch holds or that ClickHouse held before, and the delete of its
+    /// `alias_journal` rows, on the writer's connection. Each step waits for the one before.
     /// `Err` means the epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so
     /// the census chain retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role.
     /// Each insert carries the census id of its table (`insert_census`), which `Store::census_lock` stops at the next
@@ -733,7 +756,7 @@ impl Writer {
         docs?;
         certs?;
         ip_info?;
-        let (checks, state_log) = tokio::join!(
+        let (checks, state_log, tests) = tokio::join!(
             step(
                 &m,
                 done.checks,
@@ -746,11 +769,19 @@ impl Writer {
                 "relay_state_log",
                 self.insert_census("relay_state_log", epoch.state_log.iter())
             ),
+            step(
+                &m,
+                done.tests,
+                "alias_tests",
+                self.insert_census("alias_tests", epoch.tests.iter())
+            ),
         );
         epoch.done.checks |= checks.is_ok();
         epoch.done.state_log |= state_log.is_ok();
+        epoch.done.tests |= tests.is_ok();
         checks?;
         state_log?;
+        tests?;
         step(
             &m,
             done.rounds,
@@ -767,8 +798,8 @@ impl Writer {
         )
         .await?;
         epoch.done.latest = true;
-        if !done.marks && !epoch.marks.is_empty() {
-            self.mark_copied(&epoch.marks).await?;
+        if !done.marks && !(epoch.marks.is_empty() && epoch.journaled.is_empty()) {
+            self.mark_copied(&epoch.marks, &epoch.journaled).await?;
         }
         epoch.done.marks = true;
         for marked in &epoch.on_marked {
@@ -784,6 +815,7 @@ impl Writer {
             ("ip_info", count(epoch.ip_info.len())),
             ("checks", count(epoch.checks.len())),
             ("relay_state_log", count(epoch.state_log.len())),
+            ("alias_tests", count(epoch.tests.len())),
             ("rounds", count(epoch.rounds.len())),
             ("relay_latest", count(epoch.latest.len())),
         ] {
@@ -826,14 +858,24 @@ impl Writer {
         Ok(count(rows.len()))
     }
 
-    /// Marks `copied` the log rows of `keys` in one statement (`relay_state::mark_copied`). A mark sent again marks the
-    /// same rows, so a retry of the epoch after a lost answer or a closed connection sends it as it is.
-    async fn mark_copied(&self, keys: &[(i32, SystemTime)]) -> Result<(), Error> {
+    /// Marks `copied` the log rows of `keys` in one statement (`relay_state::mark_copied`), and deletes the `tests` of
+    /// `alias_journal`. Both sent again find the same rows or none, so a retry of the epoch after a lost answer or a closed
+    /// connection sends them as they are.
+    async fn mark_copied(&self, keys: &[(i32, SystemTime)], tests: &[i64]) -> Result<(), Error> {
         let mut connection = self.pg.lock().await;
-        let marked = relay_state::mark_copied(connection.client().await?, keys).await;
+        let pg = connection.client().await?;
+        let marked = async {
+            if !keys.is_empty() {
+                relay_state::mark_copied(pg, keys).await?;
+            }
+            if !tests.is_empty() {
+                alias_journal::delete(pg, tests).await?;
+            }
+            Ok(())
+        }
+        .await;
         // The backend can be gone before the client sees the end: the retry opens a new connection.
-        marked.inspect_err(|_| connection.reset())?;
-        Ok(())
+        marked.inspect_err(|_| connection.reset())
     }
 }
 

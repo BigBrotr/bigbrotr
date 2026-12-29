@@ -8,6 +8,7 @@
 //! relay state, maintain decides compaction; a function writes what its caller decided.
 
 pub mod alert_state;
+pub mod alias_journal;
 pub mod backup_proof;
 pub mod batch;
 pub mod candidate;

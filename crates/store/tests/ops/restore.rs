@@ -2786,3 +2786,88 @@ async fn rank_publication_off() {
     assert_eq!(stored, before.as_bytes());
     clean(&target).await;
 }
+
+// Property: a backup made while rows of the alias tests wait for their round gives each of them back once: one that
+// waits in PostgreSQL alone, and one that ClickHouse holds too, as a round leaves it that a stop cut before its last step.
+// The first round of the census on the new host sends the first and only deletes the second. Source of truth:
+// docs/spec/census.md#alias-journal; the rows of both engines of the new host, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alias_tests_that_wait_come_back_once() {
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_store::alias::{AliasTest, Step, Verdict};
+    use bigbrotr_store::writer::{CensusEpoch, Families, Round, RoundRow};
+
+    let test = |path: &str| AliasTest {
+        relay: None,
+        url: canonical(&format!("wss://back.test/{path}")).unwrap(),
+        reference: RelayId(1),
+        at_ms: W_MS,
+        step: Step::Content,
+        catch_all: Some(true),
+        doc_norms: [None, None],
+        events: [20, 20],
+        overlap: 0.25,
+        access: [String::new(), String::new()],
+        verdict: Verdict::Separate,
+    };
+    let state = async |db: &TempDb| -> (Vec<String>, i64) {
+        let rows = db
+            .clickhouse()
+            .query("SELECT url FROM alias_tests ORDER BY url")
+            .fetch_all()
+            .await
+            .unwrap();
+        let waiting = db
+            .postgres()
+            .query_one("SELECT count(*) FROM alias_journal", &[])
+            .await
+            .unwrap();
+        (rows, waiting.get(0))
+    };
+    let names = |paths: &[&str]| -> Vec<String> {
+        let of = paths.iter().map(|p| format!("wss://back.test/{p}"));
+        of.collect()
+    };
+
+    let a = TempDb::new().await;
+    let target = target(&a).await;
+    let census = a.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    lock.alias_tests(&[test("both")]).await.unwrap();
+    let mut epoch = CensusEpoch::new();
+    lock.take_tests(&census, &mut epoch).await.unwrap();
+    epoch.push_round(
+        Round::open(1, 1),
+        RoundRow {
+            started_ms: W_MS,
+            finished_ms: W_MS + 300_000,
+            canary_ok: true,
+            unknown: false,
+            subjects: 1,
+            families: Some(Families::V4V6),
+            vantage: "u0".to_owned(),
+            vantage_asn: None,
+            clock_offset_s: None,
+        },
+    );
+    a.revoke_insert_from("census", "rounds").await;
+    let cut = a.census_writer().await.commit_census(&mut epoch).await;
+    assert!(cut.is_err());
+    lock.alias_tests(&[test("waits")]).await.unwrap();
+    assert_eq!(state(&a).await, (names(&["both"]), 2));
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(state(&b).await, (names(&["both"]), 2));
+    let census = b.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    let mut epoch = CensusEpoch::new();
+    assert_eq!(lock.take_tests(&census, &mut epoch).await.unwrap(), 1);
+    let mut writer = b.census_writer().await;
+    writer.commit_census(&mut epoch).await.unwrap();
+    assert_eq!(state(&b).await, (names(&["both", "waits"]), 0));
+    clean(&target).await;
+}

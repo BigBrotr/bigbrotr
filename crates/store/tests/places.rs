@@ -4,15 +4,15 @@
 use std::path::Path;
 use std::pin::pin;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_core::url::Network;
 use bigbrotr_store::Store;
-use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::client::Places;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{Machine, most_statements};
+use bigbrotr_store::ops::Hooks;
+use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::testkit::{Running, TempDb};
 
 /// `n` statements of `store` that run until they are dropped, each with its place.
@@ -183,41 +183,58 @@ async fn a_refused_statement_goes_out_again() {
     assert!(metrics.refusals.total() >= 6);
 }
 
-// Property: the insert of an alias test, which runs inside a transaction of PostgreSQL, waits for a place only so long:
-// then it is an error that says busy, whether ClickHouse refuses it or its own part is full, and nothing is written.
-// Source of truth: docs/spec/deploy.md#places (5 s), and the rows of `alias_tests`.
+// Property: a ClickHouse statement inside a transaction of PostgreSQL waits for a place only so long: then it is an error
+// that says busy, whether ClickHouse refuses it or its own part is full, and the transaction leaves nothing. Here it is
+// the second insert of the repair of a marked day: the places go while the delete of the mark is open, and the mark is
+// there again. With the places back the repair passes. Source of truth: docs/spec/deploy.md#places (5 s), and the row of
+// `marked_day`.
 #[tokio::test]
 async fn a_transaction_waits_five_seconds() {
     let db = TempDb::new().await;
-    let full = db.store_as("census").await.with_places(Places::CENSUS);
-    let _held = running(&full, Places::CENSUS.most).await;
-    let metrics = StoreMetrics::default();
-    let refused = db.store_as("census").await.with_metrics(&metrics);
-    takes(&db, "census", 1).await;
-    let test = AliasTest {
-        relay: None,
-        url: canonical("wss://relay.test/x").unwrap(),
-        reference: RelayId(1),
-        at_ms: 1_765_000_000_123,
-        step: Step::Content,
-        catch_all: None,
-        doc_norms: [None, None],
-        events: [0, 0],
-        overlap: 0.0,
-        access: [String::new(), String::new()],
-        verdict: Verdict::Separate,
-    };
-    let tests = std::slice::from_ref(&test);
-    let (in_part, at_engine) = tokio::join!(full.alias_tests(tests), refused.alias_tests(tests));
-    for e in [in_part.unwrap_err(), at_engine.unwrap_err()] {
-        assert!(e.is_busy(), "{e}");
-    }
-    assert!(metrics.refusals.total() > 1);
-    let rows: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM alias_tests")
-        .fetch_one()
+    db.postgres()
+        .execute(
+            "INSERT INTO marked_day VALUES ('id_index', 20797, now())",
+            &[],
+        )
         .await
         .unwrap();
-    assert_eq!(rows, 0);
+    let marks = async || -> i64 {
+        let marks = db
+            .postgres()
+            .query_one("SELECT count(*) FROM marked_day", &[]);
+        marks.await.unwrap().get(0)
+    };
+    let metrics = StoreMetrics::default();
+    let full = db.store_as("collect").await.with_places(Places::JOBS);
+    let refused = db.store_as("collect").await.with_metrics(&metrics);
+    let beside = db.store_as("collect").await;
+
+    let mut held = Vec::new();
+    let part = async { held = running(&full, Places::JOBS.most).await };
+    let hooks = Hooks::awaiting(DayStep::Deleted, part);
+    let e = repair::rebuild_marked_with(&full, None, hooks)
+        .await
+        .unwrap_err();
+    assert!(e.is_busy(), "{e}");
+    assert_eq!(marks().await, 1);
+    held.clear();
+
+    let part = async {
+        held = running(&beside, 1).await;
+        takes(&db, "collect", 1).await;
+    };
+    let hooks = Hooks::awaiting(DayStep::Deleted, part);
+    let e = repair::rebuild_marked_with(&refused, None, hooks)
+        .await
+        .unwrap_err();
+    assert!(e.is_busy(), "{e}");
+    assert!(metrics.refusals.total() > 1);
+    assert_eq!(marks().await, 1);
+    held.clear();
+
+    takes(&db, "collect", 16).await;
+    let done = repair::rebuild_marked_with(&refused, None, Hooks::default())
+        .await
+        .unwrap();
+    assert_eq!((done.len(), marks().await), (1, 0));
 }

@@ -6,6 +6,7 @@
 //! that waits on a heavyweight lock has `wait_event_type` `Lock`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod alias_journal;
 mod census_writes;
 mod log_copies;
 mod url_lock;

@@ -2,10 +2,10 @@
 //! row once, from the rows that PostgreSQL marks as not yet copied, so a user transition needs no ClickHouse user that
 //! may insert. The ClickHouse table is a plain `MergeTree` and the writer sends no dedup token, so a row sent twice
 //! stays twice: a row that ClickHouse holds already is not sent, and a row of an epoch that is not acknowledged yet
-//! waits for it.
+//! waits for it. The rows of the alias tests go the same way from `alias_journal` (docs/spec/census.md#alias-journal).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
@@ -16,10 +16,12 @@ use tokio::sync::watch;
 use tokio_postgres::GenericClient;
 
 use super::CensusLock;
+use crate::alias::{TestKey, TestRow};
+use crate::pg::rows::alias_journal;
 use crate::pg::rows::registry::{self as rows, HostRow, RelayRow};
 use crate::pg::rows::relay_state::{self, Logged};
 use crate::writer::{CensusEpoch, HostCopy, Refused, RelayCopy, StateLogRecord, StateLogRow};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, ch_error, count};
 
 /// The rows of one read. Every row not copied goes in parts of this size until a part comes back short, all into the
 /// one epoch, so none comes after the `rounds` row of that epoch: the cut by round counts on that for the rows of
@@ -39,11 +41,9 @@ pub(super) struct Flight {
     marked: watch::Receiver<bool>,
 }
 
-impl Flight {
-    /// Its epoch can still be acknowledged.
-    fn open(&self) -> bool {
-        !*self.marked.borrow() && self.marked.has_changed().is_ok()
-    }
+/// The epoch that tells `marked` can still be acknowledged.
+fn is_open(marked: &watch::Receiver<bool>) -> bool {
+    !*marked.borrow() && marked.has_changed().is_ok()
 }
 
 /// A row read for the copy.
@@ -100,7 +100,7 @@ impl CensusLock {
         let (tell, marked) = watch::channel(false);
         self.flights
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(PoisonError::into_inner)
             .push(Flight {
                 values: call.flight,
                 marked,
@@ -109,6 +109,41 @@ impl CensusLock {
         call.copies.push_marks(call.keys, Arc::new(tell));
         epoch.absorb(call.copies);
         Ok(call.sent)
+    }
+
+    /// Puts into `epoch` the rows of `alias_journal`, the oldest `READ` of them: the writer sends them as one insert and
+    /// then deletes them there. Once a round; what is more than that goes with the next one. With no row it puts nothing,
+    /// so a round with no test writes nothing. Returns the rows put into `epoch`.
+    ///
+    /// Each row goes once: while the epoch of the call before is not acknowledged a call takes none. The first call of a
+    /// census, and one after an epoch that was dropped, ask ClickHouse which of the rows it holds: an epoch that a stop
+    /// cut had sent its rows and did not delete them. These are only deleted.
+    pub async fn take_tests(&self, store: &Store, epoch: &mut CensusEpoch) -> Result<u64, Error> {
+        let pg = self.pg.lock().await;
+        let before = self.sent_tests().clone();
+        if before.as_ref().is_some_and(is_open) {
+            return Ok(0);
+        }
+        let most = i64::try_from(READ).unwrap_or(i64::MAX);
+        let mut waiting = alias_journal::oldest(&*pg, most).await?;
+        if waiting.is_empty() {
+            return Ok(0);
+        }
+        let ids = waiting.iter().map(|(id, _)| *id).collect();
+        if before.is_none_or(|deleted| !*deleted.borrow()) {
+            let held = tests_in_clickhouse(store, &waiting).await?;
+            waiting.retain(|(_, test)| !held.contains(&test.key()));
+        }
+        let rows: Vec<TestRow> = waiting.into_iter().map(|(_, test)| test).collect();
+        let sent = count(rows.len());
+        let (tell, deleted) = watch::channel(false);
+        *self.sent_tests() = Some(deleted);
+        epoch.push_tests(rows, ids, Arc::new(tell));
+        Ok(sent)
+    }
+
+    fn sent_tests(&self) -> MutexGuard<'_, Option<watch::Receiver<bool>>> {
+        self.tests.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The `relays` and `hosts` copies of each relay of `relays` that has a registry row with a host, in id order, each
@@ -132,11 +167,8 @@ impl CensusLock {
 
     /// The values of the rows in epochs not acknowledged yet; the flights that ended are dropped.
     fn in_flight(&self) -> HashSet<StateLogRecord> {
-        let mut flights = self
-            .flights
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        flights.retain(Flight::open);
+        let mut flights = self.flights.lock().unwrap_or_else(PoisonError::into_inner);
+        flights.retain(|f| is_open(&f.marked));
         flights
             .iter()
             .flat_map(|f| f.values.iter().cloned())
@@ -256,6 +288,31 @@ async fn in_clickhouse(store: &Store, ms: &[(i32, i64)]) -> Result<Vec<StateLogR
                 .fetch_all::<StateLogRecord>()
                 .await
                 .map_err(ch_error("read the relay_state_log copies"))?,
+        );
+    }
+    Ok(held)
+}
+
+/// The tests of `waiting` that ClickHouse holds.
+async fn tests_in_clickhouse(
+    store: &Store,
+    waiting: &[(i64, TestRow)],
+) -> Result<HashSet<TestKey>, Error> {
+    let mut held = HashSet::new();
+    for part in waiting.chunks(PART) {
+        let keys: Vec<(u32, i64)> = part.iter().map(|(_, test)| test.at_reference()).collect();
+        held.extend(
+            store
+                .clickhouse()
+                .query(
+                    "SELECT t.reference AS reference, toUnixTimestamp64Milli(t.at) AS ms, t.url AS url, \
+                       CAST(t.step, 'Int8') AS step, t.catch_all AS catch_all \
+                     FROM alias_tests AS t WHERE (t.reference, toUnixTimestamp64Milli(t.at)) IN ?",
+                )
+                .bind(keys)
+                .fetch_all::<TestKey>()
+                .await
+                .map_err(ch_error("read the alias tests that are stored"))?,
         );
     }
     Ok(held)
