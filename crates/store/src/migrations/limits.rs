@@ -114,7 +114,8 @@ impl Limits {
             "ALTER SETTINGS PROFILE bb_reader SETTINGS readonly = 2, max_execution_time = 600 MIN 1 MAX 3600, \
              max_memory_usage = {} CONST, max_memory_usage_for_user = {} CONST, \
              max_threads = {threads} MIN 1 MAX {threads}, max_concurrent_queries_for_user = {} CONST, \
-             use_concurrency_control = 1 CONST, max_result_bytes = {} CONST, workload = 'reads_operator' CONST",
+             use_concurrency_control = 1 CONST, max_result_bytes = {} CONST, use_statistics = 0, \
+             workload = 'reads_operator' CONST",
             self.query_bytes,
             self.user_bytes,
             self.queries,

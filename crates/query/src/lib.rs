@@ -331,8 +331,11 @@ impl Query {
             let searched_from = part.map(|part| part.from);
             // The filter of the document and of its cursor stays the one of the request: a later page can read the months
             // that are built by then.
+            // The rows of a kind that this caller does not get would show in the plan and in the cost.
+            let is_open = |kind: &u16| !self.hides(Kind(*kind));
             let read = &Filter {
                 since: searched_from.or(f.since),
+                kinds: f.kinds.iter().copied().filter(is_open).collect(),
                 ..f.clone()
             };
             let mut doc = EventsDoc {
@@ -364,7 +367,7 @@ impl Query {
                 return Ok(doc);
             }
             doc.untagged_kinds = self.untagged(f, Rest::of(budget)).await?;
-            let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
+            let reads = walk::Reads::new(self, first_plan(*fixed, read), budget, question);
             let page = match fixed {
                 Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
                 _ => reads.by_created_at(read, *page, path).await?,

@@ -8,12 +8,15 @@ use std::collections::HashMap;
 
 use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
-use crate::plan::{self, Path, Table};
+use crate::plan::{self, Path, SEEN, Table};
 use crate::slice::{Slice, Slicer};
 use crate::{ReadError, TooBroad};
 
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
+/// The rows of two granules of the locators with the largest ones: where a key holds one value, only the granule at each
+/// of its ends has rows of others, so with more rows in a part (start value) it leads to many events, and no count says more.
+const ENDS: u64 = 16_384;
 
 /// The parts in which a read by keys is taken to meet its rows (start value). It takes at most a granule of each for each
 /// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
@@ -26,6 +29,13 @@ const MATCHING_ROWS: u64 = 16;
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
+
+/// What a read takes, as the engine says before it.
+#[derive(Clone, Copy)]
+pub(super) struct Estimate {
+    rows: u64,
+    parts: u64,
+}
 
 /// The rows of `sightings`, from the marks of its parts, and the relays that stand for an import. The pairs of an event
 /// and a relay are no more than these rows (`Sightings::count_at_most`). A `count()` would read the table while a part has
@@ -41,26 +51,43 @@ pub(super) struct Cost {
     /// The rows of its tables, which the budget counts. `None`: the engine refused to estimate one of them, or a set has
     /// more rows than a statement holds.
     pub(super) rows: Option<u64>,
+    /// The parts in which its main table has them.
+    pub(super) parts: u64,
     /// The same with the weight of each (`Path::read`).
     pub(super) read: u64,
+    /// The rows of its sets, with their weight: a granule at least for each key value in each part, however short the range.
+    pub(super) sets: u64,
+    /// The most events that its rows can be.
+    pub(super) events: u64,
     /// With what the open conditions cost (`Path::follow`), to compare the ways.
     pub(super) all: u64,
 }
 
 impl Cost {
-    /// `rows`: the estimates of its tables, the main one first. `kin`: as in `Walk`.
-    pub(super) fn of(way: usize, w: &Way, rows: &[Option<u64>], kin: u64) -> Cost {
+    /// `estimates`: those of its tables, the main one first. `kin`: as in `Walk`.
+    fn of(way: usize, w: &Way, estimates: &[Option<Estimate>], kin: u64) -> Cost {
+        let rows: Vec<Option<u64>> = estimates.iter().map(|e| e.map(|e| e.rows)).collect();
         let is_held = |(i, rows): (usize, &Option<u64>)| rows.filter(|n| i == 0 || *n <= SET);
         let rows: Option<Vec<u64>> = rows.iter().enumerate().map(is_held).collect();
         let read = rows.as_deref().map_or(u64::MAX, Path::read);
+        let main = rows.as_ref().and_then(|rows| rows.first()).copied();
         // no more events than the smallest of its tables has rows
         let events = rows.iter().flatten().fold(w.events, |n, rows| n.min(*rows));
         Cost {
             way,
+            parts: estimates.first().copied().flatten().map_or(0, |e| e.parts),
             rows: rows.map(|rows| rows.iter().fold(0, |sum, n| n.saturating_add(sum))),
             read,
+            sets: main.map_or(0, |main| read.saturating_sub(main)),
+            events,
             all: read.saturating_add(w.path.follow(events, kin)),
         }
+    }
+
+    /// Whether its sets are most of it, and more than a granule of `sightings` in each part: then a range many times as long
+    /// costs about the same, and saves more than the files that its estimate opens.
+    fn is_of_sets(self) -> bool {
+        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(SEEN)
     }
 
     /// Whether it is at most twice `other`.
@@ -78,6 +105,11 @@ impl Reads<'_> {
     /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
     /// for the read, refused the estimate itself.
     pub(super) async fn estimated(&self, sql: &str, f: &Filter) -> Result<Option<u64>, ReadError> {
+        Ok(self.estimate_of(sql, f).await?.map(|e| e.rows))
+    }
+
+    /// The same with the parts.
+    async fn estimate_of(&self, sql: &str, f: &Filter) -> Result<Option<Estimate>, ReadError> {
         // the columns of the answer: database, table, parts, rows, marks
         match self
             .fetch_as::<(String, String, u64, u64, u64)>(
@@ -87,7 +119,10 @@ impl Reads<'_> {
             )
             .await
         {
-            Ok((rows, _)) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
+            Ok((tables, _)) => Ok(Some(Estimate {
+                rows: tables.iter().map(|t| t.3).fold(0, u64::saturating_add),
+                parts: tables.iter().map(|t| t.2).fold(0, u64::saturating_add),
+            })),
             Err(ReadError::QueryTooBroad {
                 cause: TooBroad::RowLimit(_),
                 ..
@@ -235,20 +270,45 @@ impl Reads<'_> {
             .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))
     }
 
-    /// What each way of `w` costs in `slice` from `start`, the least first.
+    /// What each way of `w` that is `asked` costs in `slice` from `start`, the least first.
     pub(super) async fn costs(
         &mut self,
         w: &Walk<'_>,
         slice: &Slice,
         start: &Start,
+        asked: impl Fn(&Way) -> bool,
     ) -> Result<Vec<Cost>, ReadError> {
         let mut known = HashMap::new();
         let mut costs = Vec::new();
-        for way in 0..w.ways.len() {
+        for way in (0..w.ways.len()).filter(|way| asked(&w.ways[*way])) {
             costs.push(self.cost(w, way, slice, start, &mut known).await?);
         }
         costs.sort_by_key(|c| c.all);
         Ok(costs)
+    }
+
+    /// What the ways of `w` cost in `whole`, the least first (`Walk::rest`). The rows of the kinds over all months open
+    /// files in each part of `events`, so they are asked only where they can change the order.
+    pub(super) async fn rest(
+        &mut self,
+        w: &mut Walk<'_>,
+        whole: &Slice,
+        start: &Start,
+    ) -> Result<(), ReadError> {
+        w.rest = self
+            .costs(w, whole, start, |way| !way.is_of_months())
+            .await?;
+        let least = w.rest.iter().map(|c| c.all).min().unwrap_or(0);
+        let needs_kin = |c: &Cost| c.read < least && w.ways[c.way].path.needs_kin();
+        if w.ways.len() > 1 && w.rest.iter().any(needs_kin) {
+            w.kin = self.kin(w.f, whole).await?;
+            for cost in &mut w.rest {
+                let of = w.ways[cost.way].path.follow(cost.events, w.kin);
+                cost.all = cost.read.saturating_add(of);
+            }
+        }
+        w.rest.sort_by_key(|c| c.all);
+        Ok(())
     }
 
     /// The same of one way. `known`: the estimates of the statements so far, since the ways share their tables.
@@ -258,20 +318,50 @@ impl Reads<'_> {
         way: usize,
         slice: &Slice,
         start: &Start,
-        known: &mut HashMap<String, Option<u64>>,
+        known: &mut HashMap<String, Option<Estimate>>,
     ) -> Result<Cost, ReadError> {
         let of = &w.ways[way];
         self.plan = of.path.main.plan();
-        let mut rows = Vec::new();
+        let mut estimates = Vec::new();
         for sql in of.source.reads(slice, start) {
             let estimate = match known.get(&sql) {
                 Some(estimate) => *estimate,
-                None => self.estimated(&sql, w.f).await?,
+                None => self.estimate_of(&sql, w.f).await?,
             };
             known.insert(sql, estimate);
-            rows.push(estimate);
+            estimates.push(estimate);
         }
-        Ok(Cost::of(way, of, &rows, w.kin))
+        Ok(Cost::of(way, of, &estimates, w.kin))
+    }
+
+    /// The longest slice from the top of `slice` that costs at most twice `first`, the cost of `slice`, and that cost. A slice
+    /// of `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it
+    /// is: with short ones a list with few events reads them again and again. Only where the sets are most of the cost is
+    /// a month asked that the walk has not reached.
+    pub(super) async fn longest(
+        &mut self,
+        w: &Walk<'_>,
+        slicer: &Slicer,
+        start: &Start,
+        slice: Slice,
+        first: Cost,
+    ) -> Result<(Slice, Cost), ReadError> {
+        let way = &w.ways[first.way];
+        let mut longest = (slice, first);
+        while way.is_of_months() {
+            let Some(longer) = slicer.longer(&longest.0, first.is_of_sets()) else {
+                break;
+            };
+            let cost = self
+                .cost(w, first.way, &longer, start, &mut HashMap::new())
+                .await?;
+            let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
+            if !cost.is_near(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
+                break;
+            }
+            longest = (longer, cost);
+        }
+        Ok(longest)
     }
 
     /// The rows of `events` of the kinds of `f`, and of its authors, in `whole`.
@@ -309,6 +399,9 @@ impl Reads<'_> {
             let Some(rows) = cost.rows.filter(|rows| *rows <= left) else {
                 break;
             };
+            if way.source.is_lazy() && rows > cost.parts.saturating_mul(ENDS) {
+                continue;
+            }
             left -= rows;
             self.spent += rows;
             self.plan = way.path.main.plan();

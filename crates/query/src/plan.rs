@@ -113,7 +113,7 @@ pub struct Path {
 }
 
 /// The rows of one granule of `events`: what one body costs in each part of its month.
-pub(crate) const BODY: u64 = 1_024;
+pub(crate) const BODY: u64 = 256;
 /// The rows of one granule of `sightings`: what the relay of one event costs in each part of its month. The tables of the
 /// marks have the same.
 pub(crate) const SEEN: u64 = 8_192;
@@ -157,6 +157,11 @@ impl Path {
     /// Whether each row of the tables is an event of the filter, but for what a prefix hides.
     pub(crate) fn holds_all(&self) -> bool {
         !self.has_open_tags && !self.has_open_relay
+    }
+
+    /// Whether its cost hangs on the rows of the kinds (`follow`): beside the sightings of its events their bodies are few.
+    pub(crate) fn needs_kin(&self) -> bool {
+        self.has_open_tags && !self.has_open_relay
     }
 
     pub(crate) fn tables(&self) -> impl Iterator<Item = Table> {
@@ -410,15 +415,16 @@ mod tests {
             of(tags, &[(t, popular), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
+        // 16,384 bodies cost 4.2 M rows, more than the 3 M of the popular tag; 8,192 cost 2.1 M
         assert_eq!(
-            of(tags, &[(t, 8_192), (p, popular)]),
+            of(tags, &[(t, 16_384), (p, popular)]),
             "Tags('p') with Tags('t')"
         );
         assert_eq!(
-            of(tags, &[(t, popular), (p, 8_192)]),
+            of(tags, &[(t, popular), (p, 16_384)]),
             "Tags('t') with Tags('p')"
         );
-        // the bodies of a few rows cost less than a table of 200 M
+        assert_eq!(of(tags, &[(t, 8_192), (p, popular)]), "Tags('t')");
         assert_eq!(of(tags, &[(t, 8_192), (p, 200_000_000)]), "Tags('t')");
         let kinds = r##"{"kinds": [1], "#t": ["x"]}"##;
         assert_eq!(

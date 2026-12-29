@@ -215,7 +215,7 @@ pub(super) async fn others(
 
 /// The compressed bytes that the events of each (month, group) of `found` take in `events`, whatever day they came.
 /// `None` when the read leaves the budget. The table is sorted by kind and has a partition for each month, so the
-/// places of the marks of a part say it: a granule, 1,024 rows, is of the kind that it starts with. No body is read. The
+/// places of the marks of a part say it: a granule, 256 rows, is of the kind that it starts with. No body is read. The
 /// engine refuses the marks to the user of a caller without a token; the bytes of a kind name nobody.
 async fn on_disk(
     r: Reads<'_>,

@@ -552,6 +552,59 @@ async fn workloads_split_the_cores() {
     );
 }
 
+// Property: the setting of both reader profiles and of the users of collect and census keeps a statement from the column
+// statistics of the parts, which it would read again for all of them after each new part; and the engine still has them by
+// itself. A profile is one for the whole server, and a test of another tree can write it, so its value is that of the
+// file; the two users are those of this database. Source of truth:
+// `LoadedPartStatistics` of `system.query_log`, and the three parts written here.
+#[tokio::test]
+async fn a_read_opens_no_statistics() {
+    let db = TempDb::new().await;
+    let run = async |sql: &str| db.clickhouse().query_raw(sql).execute().await.unwrap();
+    run("SYSTEM STOP MERGES sightings").await;
+    for n in 1..=3 {
+        let sql = format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT 1700000000, SHA256(toString({n})), 1, 'live', 0, now64(3), 20000, 1"
+        );
+        run(&sql).await;
+    }
+    let file = CLICKHOUSE.iter().map(|m| m.sql).collect::<String>();
+    let of = |profile: &str| {
+        let start = format!("ALTER SETTINGS PROFILE {profile} SETTINGS");
+        let (_, after) = file.split_once(&start).unwrap();
+        let mut lines = after.lines().skip(1).take_while(|l| !l.is_empty());
+        let line = lines.find_map(|l| l.trim().strip_prefix("use_statistics = "));
+        line.unwrap().chars().next().unwrap()
+    };
+    let asked = [of("bb_reader"), of("bb_public"), '1'];
+    for (n, value) in asked.iter().enumerate() {
+        // Two conditions, whose order the engine takes from the statistics; no cache, which it may have filled by now.
+        let sql = format!(
+            "SELECT id FROM sightings WHERE relay = 1 AND kind = 1 SETTINGS use_statistics = {value}, use_statistics_cache = 0, \
+             log_comment = 'statistics {n}'"
+        );
+        run(&sql).await;
+    }
+    for role in ["collect", "census"] {
+        let sql = format!(
+            "SELECT id FROM sightings WHERE relay = 1 AND kind = 1 SETTINGS use_statistics_cache = 0, \
+             log_comment = 'statistics {role}'"
+        );
+        let user = db.clickhouse_as(&db.user(role));
+        user.query_raw(&sql).execute().await.unwrap();
+    }
+    let loaded: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['LoadedPartStatistics'] FROM system.query_log WHERE current_database = ? \
+             AND type = 'QueryFinish' AND startsWith(log_comment, 'statistics ') ORDER BY log_comment",
+            5,
+        )
+        .await;
+    // the two profiles, the default of the engine, census, collect
+    assert_eq!(loaded, [0, 0, 3, 0, 0]);
+}
+
 /// The reader limits as the engine holds them: the memory of one query, of all queries of a user and the concurrency
 /// of `bb_reader` and of `bb_public`, each with its writability, then the threads (value and range) and the result
 /// size of `bb_reader`, and the workloads `reads` and `reads_public`.

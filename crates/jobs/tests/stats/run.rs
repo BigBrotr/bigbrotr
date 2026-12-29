@@ -554,7 +554,7 @@ async fn bodies_are_copied_in_pieces() {
 }
 
 // Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
-// that the engine took for small ones, stops no copy of the bodies: 512 of these events have 35 MB of tags, which do not
+// that the engine took for small ones, stops no copy of the bodies: 256 of these events have 35 MB of tags, which do not
 // fit, and the copy that is sent again with fewer events at a time gives each body once. Source of truth: the codes in
 // `system.query_log`, and the events written here.
 #[tokio::test]
@@ -564,7 +564,7 @@ async fn long_tags_in_a_row_fit() {
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
          SELECT 1, toFixedString(unhex(leftPad(hex(intDiv(number, 10)), 64, '0')), 32), {T} + number % 1000, \
                 toFixedString(unhex(hex(sipHash128(number))), 32), \
-                arrayMap(i -> ['p', lower(hex(SHA256(toString(i))))], range(if(number BETWEEN 100000 AND 102047, 1000, 2))), \
+                arrayMap(i -> ['p', lower(hex(SHA256(toString(i))))], range(if(number BETWEEN 100000 AND 101023, 2000, 2))), \
                 '', 0, 'full', {D} FROM numbers(200000) \
          SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0"
     ))
