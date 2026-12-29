@@ -350,13 +350,19 @@ async fn reads(name: &str) {
     assert!(wrong.is_empty(), "on the shape {name}\n{wrong}");
 }
 
-/// What is wrong on a page of any shape: an answer of a table with no word, and a count of one with the word for many.
+/// What is wrong on a page of any shape: a cell for words with none, an answer of a question that is a dash, and a count of
+/// one with the word for many. In other cells a dash says that the thing cannot be.
 fn never_right(body: &str) -> Vec<String> {
     let cells = body.split("<td").skip(1);
     let cells = cells.filter_map(|cell| Some(cell.split("</td>").next()?.split_once('>')?.1));
-    let mut answers = cells.filter(|cell| cell.contains(r#"<span class="say">"#));
-    let is_empty = |cell: &str| matches!(words(cell).trim(), "" | "-" | "–" | "—");
-    let empty = answers.any(is_empty);
+    let mut said = cells.filter(|cell| cell.contains(r#"<span class="say">"#));
+    let has_answers = body.contains("<th>The answer now</th>");
+    let is_empty = |cell: &str| match words(cell).trim() {
+        "" => true,
+        "-" | "–" | "—" => has_answers,
+        _ => false,
+    };
+    let empty = said.any(is_empty);
     let empty = empty.then(|| "has an answer with no word".to_owned());
     let count = one_of_many(&words(body)).map(|count| format!("says {count:?}"));
     empty.into_iter().chain(count).collect()
