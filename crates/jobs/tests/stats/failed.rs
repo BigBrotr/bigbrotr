@@ -1,0 +1,155 @@
+//! The failure of a statistics table, from its run to the list that maintain reads (docs/spec/statistics.md#failed).
+
+use bigbrotr_core::doc::FailedWhy;
+use bigbrotr_jobs::stats::failed;
+use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::coordination::Coordination;
+
+use crate::overlap::{self, MONTH, START, monthly_rows, table};
+use crate::rig::{self, D, Ev, ONE, Rig, after};
+use crate::run::limited;
+
+const OCTOBER: u32 = 202_610;
+const MEMORY: &str = "there was not enough memory for it";
+const REFUSED: &str = "ClickHouse refused a statement (VIOLATED_CONSTRAINT, code 469)";
+
+/// What a maintain that starts now reads on the day after `D`, one line for each table.
+async fn standing(rig: &Rig) -> Vec<String> {
+    let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+    let standing = failed::standing(&coordination, after(D)).await.unwrap();
+    let line = |f: &failed::Standing| {
+        let t = &f.table;
+        assert!(t.since_ms <= t.tried_ms && t.next_ms.is_none(), "{t:?}");
+        let waits_for = t.waits_for.as_deref().unwrap_or("-");
+        let months = t.months.join(",");
+        format!(
+            "{} {} {waits_for} [{months}] {}: {}",
+            f.job, t.table, t.tries, t.reason
+        )
+    };
+    standing.iter().map(line).collect()
+}
+
+async fn state(rig: &Rig, table: &str) -> String {
+    let sql = format!("SELECT state FROM derived WHERE tbl = '{table}'");
+    rig.db.postgres().query_one(&sql, &[]).await.unwrap().get(0)
+}
+
+// Property: a month that fails is in the list when its run ends, with its reason, and a second try keeps the time of the
+// first; another month that works does not take it away, and the table stays failed; a table that waits for its month
+// says so; two tables have two reasons; when the month is made nothing is in the list and the table is ok. Restricted: a
+// table of the month end that is not due does not wait. Source of truth: docs/spec/statistics.md#failed; the limit and
+// the constraint that no row meets, set here.
+#[tokio::test]
+async fn a_failed_month_is_said() {
+    let rig = Rig::new().await;
+    let events: Vec<Ev> = [
+        (1, START + 5),
+        (2, START + 6),
+        (3, START - 5),
+        (4, START - 6),
+    ]
+    .into_iter()
+    .map(|(n, at)| {
+        let ev = Ev::new(1, &rig::hex32(b'p', 1), at, &rig::hex32(b'e', n), D);
+        ev.seen(1, "live", rig::T, D).seen(2, "live", rig::T, D)
+    })
+    .collect();
+    rig.write(&events).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+
+    let store = limited(&rig, "max_memory_usage = 1000000").await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let fails = async || {
+        let job = rig.job_on(&store);
+        let ran = rig::month(job, &session, table("overlap"), MONTH, 1_000).await;
+        assert!(ran.is_err(), "{ran:?}");
+    };
+    fails().await;
+    assert_eq!(
+        standing(&rig).await,
+        [format!("monthly overlap - [2026-11] 1: {MEMORY}")]
+    );
+    let since = "SELECT checkpoint->'202611'->>'since_ms' FROM job WHERE name = 'failed:overlap'";
+    let since = async || -> String {
+        let row = rig.db.postgres().query_one(since, &[]).await.unwrap();
+        row.get(0)
+    };
+    let first = since().await;
+    fails().await;
+    assert_eq!(since().await, first);
+
+    overlap::run(&rig, "overlap", OCTOBER, 1_000).await.unwrap();
+    assert_eq!(state(&rig, "overlap").await, "failed");
+    let waits = overlap::run(&rig, "replication_month", MONTH, 1_000).await;
+    assert!(waits.is_err(), "{waits:?}");
+    rig.ch("ALTER TABLE replication ADD CONSTRAINT none CHECK events = 0 AND month = 0")
+        .await;
+    let refused = overlap::run(&rig, "replication", MONTH, 1_000).await;
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(
+        standing(&rig).await,
+        [
+            format!("monthly overlap - [2026-11] 2: {MEMORY}"),
+            format!("monthly replication - [2026-11] 1: {REFUSED}"),
+            format!("monthly replication_month overlap [2026-11] 1: {MEMORY}"),
+        ]
+    );
+
+    rig.ch("ALTER TABLE replication DROP CONSTRAINT none").await;
+    for name in ["overlap", "replication", "replication_month"] {
+        overlap::run(&rig, name, MONTH, 1_000).await.unwrap();
+        assert_eq!(state(&rig, name).await, "ok", "{name}");
+    }
+    assert_eq!(standing(&rig).await, [""; 0]);
+}
+
+// Property: a table of the insert days whose step fails is in the list with its reason, and each table that reads it
+// waits for it; the tables that do not read it are made. The next pass makes them all, and the list is empty. Source of
+// truth: docs/spec/statistics.md#failed and the `after` of its table of steps; the constraint that no row meets, set here.
+#[tokio::test]
+async fn a_failed_day_is_said() {
+    let rig = Rig::new().await;
+    let ev = Ev::new(1, &rig::hex32(b'p', 1), START + 5, &rig::hex32(b'e', 1), D);
+    rig.write(&[ev.seen(1, "live", rig::T, D)]).await;
+    rig.ch("ALTER TABLE relay_day ADD CONSTRAINT none CHECK relay = 0 AND ins = 0")
+        .await;
+    let report = rig.run_k(D, ONE).await;
+    assert!(!report.failed.is_empty());
+    let failed = standing(&rig).await;
+    assert_eq!(failed[0], format!("statistics relay_day - [] 1: {REFUSED}"));
+    let waits = |line: &String| line.contains(" relay_day [] 1: ") && line.ends_with(REFUSED);
+    assert!(
+        failed.len() > 1 && failed[1..].iter().all(waits),
+        "{failed:?}"
+    );
+    assert!(
+        !failed.iter().any(|line| line.contains(" kind_day ")),
+        "{failed:?}"
+    );
+
+    rig.ch("ALTER TABLE relay_day DROP CONSTRAINT none").await;
+    rig.run(D).await;
+    assert_eq!(standing(&rig).await, [""; 0]);
+}
+
+// Property: a reason holds no byte of the row that the engine quotes in its error. Source of truth: the author of the
+// row, written here.
+#[tokio::test]
+async fn a_reason_quotes_no_row() {
+    let rig = Rig::new().await;
+    let author = rig::hex32(b'p', 1);
+    rig.write(&[Ev::new(1, &author, START + 5, &rig::hex32(b'e', 1), D)])
+        .await;
+    rig.ch("ALTER TABLE author_kind ADD CONSTRAINT none CHECK kind = 0")
+        .await;
+    let report = rig.run_k(D, ONE).await;
+    assert!(!report.failed.is_empty());
+    let coordination = Coordination::connect(&rig.db.postgres_url()).await.unwrap();
+    let standing = failed::standing(&coordination, after(D)).await.unwrap();
+    let of = |name: &str| standing.iter().find(|f| f.table.table == name).unwrap();
+    assert_eq!(of("author_kind").table.why, FailedWhy::Other);
+    assert_eq!(of("author_kind").table.reason, REFUSED);
+}

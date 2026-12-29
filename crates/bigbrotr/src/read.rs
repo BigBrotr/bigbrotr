@@ -595,7 +595,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
 }
 
 /// What `read` gives; before the first counted day the text says when that is, and nothing is wrong. A program that asked
-/// for a document gets the problem, as over HTTP.
+/// for a document gets the problem, as over HTTP, and so does everybody when that count failed.
 fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Result<u8, Failure> {
     let failure = match read {
         // `-q` in a pipe has no text that could say it
@@ -604,7 +604,8 @@ fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Resul
         }
         read => return read,
     };
-    let Some(first) = &failure.problem.first_count else {
+    let first = failure.problem.first_count.as_ref();
+    let Some(first) = first.filter(|first| first.failed.is_none()) else {
         return Err(failure);
     };
     let is_rank = failure.problem.is(ProblemType::RankUnavailable);

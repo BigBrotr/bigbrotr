@@ -21,6 +21,7 @@ mod delays;
 mod deletion_log;
 mod deletions;
 mod facets;
+mod failed;
 mod first;
 mod graph;
 mod headline;

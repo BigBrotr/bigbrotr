@@ -70,9 +70,13 @@ impl Surfaces {
         doc["sightings"].take()
     }
 
+    /// The header of a reader with the scope `ops`.
+    pub(super) fn bearer(&self) -> String {
+        format!("Authorization: Bearer {}", ops())
+    }
+
     pub(super) fn served(&self, path: &str) -> String {
-        let bearer = format!("Authorization: Bearer {}", ops());
-        page(self.addr, path, &[&bearer]).2
+        page(self.addr, path, &[&self.bearer()]).2
     }
 
     /// What each surface has, all but the time of its read; its text says `says`.

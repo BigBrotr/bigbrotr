@@ -491,6 +491,7 @@ pub(crate) fn references() -> Vec<Reference> {
         at_ms: Some(1_794_789_000_000),
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
+        failed: None,
     };
     let no_rank = ReadError::RankUnavailable {
         last: None,
@@ -599,6 +600,13 @@ pub(crate) fn references() -> Vec<Reference> {
         let note = "computed on 2026-12-01, before the removal of its source";
         doc["kept"] = json!([{ "month": "2026-10", "as_of": "2026-12-01", "note": note }]);
         doc["next"] = "eyJrIjpbMjAyNjExLDFdfQ".into();
+    });
+    let failed: ReplicationDoc = changed("stats.replication", |doc| {
+        doc["failed"] = json!({
+            "table": "replication_month", "waits_for": "overlap", "why": "memory",
+            "reason": "there was not enough memory for it", "months": [], "since_ms": 1_796_785_200_000_i64,
+            "tries": 3, "tried_ms": 1_796_792_820_000_i64, "next_ms": 1_796_796_420_000_i64
+        });
     });
     let of_month: StatsEventsDoc = changed("stats.events", |doc| {
         doc["params"]["period"] = "month".into();
@@ -723,6 +731,7 @@ pub(crate) fn references() -> Vec<Reference> {
             &rebuilding,
             page,
         ),
+        Reference::new("stats/failed", "bigbrotr stats replication", &failed, page),
         Reference::new(
             "stats/events-left-out",
             "bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1,20001",

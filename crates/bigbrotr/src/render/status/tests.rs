@@ -123,6 +123,36 @@ fn refetching() -> StatusDoc {
     doc
 }
 
+/// A statistic failed three times in 2 h 50 min, another one waits behind it, and the next try is in 17 min.
+fn a_statistic_failed() -> StatusDoc {
+    let mut doc = first_screen();
+    let failed = |table: &str, waits_for: Value, months: Value| {
+        json!({ "table": table, "waits_for": waits_for, "why": "memory", "reason": "there was not enough memory for it",
+                "months": months, "since_ms": doc.as_of_ms - 10_200_000, "tries": 3, "tried_ms": doc.as_of_ms - 2_580_000,
+                "next_ms": doc.as_of_ms + 1_020_000 })
+    };
+    let failed = json!([
+        failed("overlap", Value::Null, json!(["2027-04"])),
+        failed("replication_month", "overlap".into(), json!([]))
+    ]);
+    let value = "overlap failed for 2 h 50 min: there was not enough memory for it".to_owned();
+    doc.roles.maintain.as_mut().unwrap().failed = serde_json::from_value(failed).unwrap();
+    let fix = fix_of("StatisticFailed", &value);
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = Some("StatisticFailed".to_owned());
+    doc.verdict.value = Some(value.clone());
+    doc.verdict.fix.clone_from(&fix);
+    doc.warnings = Some(vec![Alert {
+        name: "StatisticFailed".to_owned(),
+        severity: AlertSeverity::Warn,
+        since_ms: doc.as_of_ms - 3_000_000,
+        value,
+        fix,
+        doc: "https://bigbrotr.com/docs/0.5/alerts#statistic-failed".to_owned(),
+    }]);
+    doc
+}
+
 /// The fix of `rule` that fires with `value`.
 fn fix_of(rule: &str, value: &str) -> Vec<String> {
     alerts::fix(alerts::rule(rule).unwrap(), &firing(rule, value))
@@ -1342,6 +1372,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/wrong-file", &wrong_file()),
         first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
+        first("status/statistic-failed", &a_statistic_failed()),
         first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/first-hours", &first_hours()),
@@ -3000,4 +3031,49 @@ fn the_end_has_its_limit_or_its_reason() {
     assert_eq!(why(&|c| c.since_ms += 1), hour);
     let disk = "not known: the disk is almost full";
     assert_eq!(why(&|c| c.history.held_by = Some("disk".to_owned())), disk);
+}
+
+// Property: a statistic that failed is on the line of maintain with its months, its reason and its tries, the next try
+// comes before the next jobs, and those that wait behind it have one line; three are named and the others counted. In the
+// first two hours the verdict is `ok` with the failure as its value, and nothing says that there is nothing to do. A name
+// with control characters prints inert. Source of truth: docs/spec/flow.md#failed-statistic, the document written here.
+#[test]
+fn a_failed_statistic_on_the_maintain_line() {
+    let mut doc = a_statistic_failed();
+    let text = status(&doc, &TTY);
+    for fact in [
+        "overlap failed for 2027-04: there was not enough memory for it",
+        "3 tries since 2027-05-18 04:50 UTC",
+        "behind them: replication_month",
+        "next: overlap again in 17 min",
+    ] {
+        assert!(text.contains(fact), "{fact}: {text}");
+    }
+    let value = "overlap failed: there was not enough memory for it; the next try is in 17 min";
+    doc.verdict = serde_json::from_value(
+        json!({ "state": "ok", "reason": null, "value": value, "since_ms": null, "fix": [] }),
+    )
+    .unwrap();
+    doc.warnings = Some(Vec::new());
+    let text = status(&doc, &TTY);
+    assert!(
+        text.contains(value) && !text.contains("nothing to do"),
+        "{text}"
+    );
+
+    let maintain = doc.roles.maintain.as_mut().unwrap();
+    let one = maintain.failed.remove(0);
+    maintain.failed = (0..5)
+        .map(|n| {
+            let mut one = one.clone();
+            one.table = format!("t\u{1b}{n}");
+            one
+        })
+        .collect();
+    let text = status(&doc, &TTY);
+    assert!(
+        !text.contains('\u{1b}') && text.contains("failed too: "),
+        "{text}"
+    );
+    assert!(!text.contains("behind them"), "{text}");
 }

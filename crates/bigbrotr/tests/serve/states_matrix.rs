@@ -130,19 +130,28 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
 /// The passes of maintain over the days that ended and over their months. The test stands for collect, which holds its
 /// lock and says at each tick that the work of a job may start; no assertion reads a clock.
 async fn count(db: &TempDb) {
-    // a day is closed once both lanes of collect have an epoch of a later one
+    day_ended(db).await;
+    let _collect = db.store().collect_lock().await.unwrap();
+    beside_collect(db, passes(db)).await;
+}
+
+/// Both lanes of collect have an epoch of today, so yesterday is closed.
+pub(super) async fn day_ended(db: &TempDb) {
     let day = record::now_ms() / DAY;
     let epochs = format!(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
          VALUES ({day}, 'live', now(), {day}, 0, 1), (1000000 + {day}, 'bulk', now(), {day}, 0, 1)"
     );
     record::pg(db, &epochs).await;
-    let _collect = db.store().collect_lock().await.unwrap();
+}
+
+/// `work` of the jobs while the test stands for a collect that ticks.
+pub(super) async fn beside_collect(db: &TempDb, work: impl Future<Output = ()>) {
     tick(db).await;
-    let mut passes = Box::pin(passes(db));
+    let mut work = Box::pin(work);
     loop {
         tokio::select! {
-            () = &mut passes => return,
+            () = &mut work => return,
             () = tokio::time::sleep(Duration::from_secs(1)) => tick(db).await,
         }
     }

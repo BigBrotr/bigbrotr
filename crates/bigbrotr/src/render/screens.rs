@@ -858,7 +858,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "",
         "the frame of a statistics answer is one for all: the line `cite` has its cut and its parameters, and \
          `stats/rebuilding` and `stats/not-stored` its months with no number and its next page",
-        "/cut /params /rebuilding /kept /not_recorded /not_stored /next",
+        "/cut /params /rebuilding /failed /kept /not_recorded /not_stored /next",
     ),
     (
         "",
