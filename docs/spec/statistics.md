@@ -2676,9 +2676,10 @@ FROM (
   SELECT relay, 0, 0, 0, countIf(type = 'open' AND status IN ('ok', 'fail')),
          groupArrayIf(assumeNotNull(ms), type = 'open' AND status = 'ok' AND ms IS NOT NULL),
          groupArrayIf(assumeNotNull(ms), type = 'read' AND status = 'ok' AND ms IS NOT NULL)
-  FROM bigbrotr.checks
-  WHERE type IN ('open', 'read') AND method < 128 AND at >= t0 AND at < t1
-    AND round IN (SELECT round FROM bigbrotr.rounds WHERE round <= R AND status = 'ok')
+  FROM (   -- a row can be there twice (data.md#equal-rows)
+    SELECT DISTINCT relay, type, at, status, ms FROM bigbrotr.checks
+    WHERE type IN ('open', 'read') AND method < 128 AND at >= t0 AND at < t1
+      AND round IN (SELECT round FROM bigbrotr.rounds WHERE round <= R AND status = 'ok'))
   GROUP BY relay)
 GROUP BY relay;
 ```

@@ -4,7 +4,7 @@ use axum::extract::Path;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc, Links};
 use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
-use bigbrotr_query::{EventRelayFilter, Newest};
+use bigbrotr_query::{EventRelayFilter, Newest, Wait};
 
 use super::given::{
     At, CountGroups, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders,
@@ -69,10 +69,18 @@ async fn relays(caller: Caller, Path(id): Path<String>, mut p: Params) -> Answer
 #[utoipa::path(get, path = "/v1/events", params(EventFilter, EventOrder, EventPage))]
 async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     let Asked { filter, cursor } = asked;
-    let core = caller.query();
+    let (core, budget) = (caller.query(), caller.budget());
     let newest = Newest::ToNow(now_ms());
-    let doc = core.events(&filter, newest, cursor.as_ref(), caller.budget());
-    Ok(Document(doc.await?))
+    let wait = Wait::of(budget);
+    let rows = core.rows(&filter, newest, cursor.as_ref(), None, budget, &wait);
+    let both = async {
+        match filter.search {
+            Some(_) => caller.both(rows, core.matching(budget, &wait)).await,
+            // one read, so one slot
+            None => (rows.await, Ok(None)),
+        }
+    };
+    Ok(Document(core.paged(budget, both).await?))
 }
 
 /// The events of a NIP-01 filter in the body: the same page as `GET /v1/events`

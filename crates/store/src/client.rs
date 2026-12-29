@@ -25,10 +25,6 @@ const AGAIN: (Duration, Duration) = (Duration::from_millis(100), Duration::from_
 const SAID_AFTER: Duration = Duration::from_secs(5);
 const SAID_EVERY: Duration = Duration::from_secs(60);
 
-/// The patience of a statement inside a transaction of PostgreSQL, whose rows hold up other roles (start value): the
-/// transaction then ends with nothing written, as after any error of the engine, and its caller makes it again.
-pub(crate) const IN_TRANSACTION: Duration = Duration::from_secs(5);
-
 /// The statements that a part of the program sends at one time. Those of serve follow the limits of its two logins
 /// (`Store::login_most`, `Places::operator`, `Places::visitors`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,20 +235,13 @@ impl Client {
         self
     }
 
-    /// A statement of this client waits this long, for its place and after a refusal together; then its caller gets the
-    /// refusal.
-    #[must_use]
-    pub(crate) fn with_patience(mut self, patience: Duration) -> Client {
-        self.patience = Some(patience);
-        self
-    }
-
-    /// The same for the reads of a request that has the time `left`: a little less, so the refusal comes before the end of
-    /// the request, which then says it.
+    /// For the reads of a request that has the time `left`: a statement waits a little less, for its place and after a
+    /// refusal together. So the refusal comes before the end of the request, which then says it.
     #[must_use]
     pub(crate) fn for_reads(mut self, left: Duration) -> Client {
         self.is_read = true;
-        self.with_patience(left - left / 20)
+        self.patience = Some(left - left / 20);
+        self
     }
 
     /// Since when the oldest statement of this part waits after a refusal, Unix ms.

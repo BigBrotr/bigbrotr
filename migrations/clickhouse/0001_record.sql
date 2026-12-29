@@ -129,8 +129,7 @@ CREATE TABLE IF NOT EXISTS retention (
                          COMMENT 'The kind of a row of one kind alone; NULL: the row is of every kind but skipped.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
 -- and the head of the key are those of sightings: the two are read together
@@ -602,6 +601,7 @@ CREATE TABLE IF NOT EXISTS ip_info (
 SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per run of an alias test (docs/spec/census.md#alias-row); the registry keeps only the latest verdict
+-- (docs/spec/data.md#alias-tests-key). A row that went again is there twice until a merge: read with FINAL or DISTINCT
 CREATE TABLE IF NOT EXISTS alias_tests (
   relay          UInt32                 COMMENT 'The tested address: relay id, or 0 for a candidate.' CODEC(LZ4),
   url            String                 COMMENT 'The tested address.' CODEC(LZ4),
@@ -618,7 +618,9 @@ CREATE TABLE IF NOT EXISTS alias_tests (
   access_relay   LowCardinality(String) COMMENT 'Access answer of the tested address: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
   access_ref     LowCardinality(String) COMMENT 'Access answer of the reference: empty, auth, or the CLOSED prefix.' CODEC(LZ4),
   verdict        Enum8('alias' = 1, 'separate' = 2, 'inconclusive' = 3) COMMENT 'The verdict of this run.' CODEC(LZ4)
-) ENGINE = MergeTree ORDER BY (reference, at)
+) ENGINE = ReplacingMergeTree
+ORDER BY (reference, at, sipHash64(tuple(relay, url, method, step, catch_all, doc_norm_relay, doc_norm_ref, n_relay, n_ref,
+                                         overlap, access_relay, access_ref, verdict)))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- Latest check per relay (or host) and type, with the health word of the relay
@@ -2097,7 +2099,7 @@ LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay
        ON h.c = r.id
 GROUP BY r.url, l.type
 SETTINGS join_use_nulls = 0
-COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
+COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks, with DISTINCT, as an equal row can be there twice.';
 
 CREATE OR REPLACE VIEW bb.relay_health_day (
   relay       String           COMMENT 'The canonical relay (relay map).',
@@ -3063,8 +3065,8 @@ CREATE OR REPLACE VIEW bb.retention (
   kind        Nullable(UInt16) COMMENT 'The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped.',
   kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own.'
 ) AS
-SELECT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session, h.t_from AS t_from,
-       h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
+SELECT DISTINCT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session,
+       h.t_from AS t_from, h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
        CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
 FROM bigbrotr.retention AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r

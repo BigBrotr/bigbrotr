@@ -21,10 +21,9 @@ use crate::{Error, Store, ch_error};
 
 /// The tables that an epoch of collect or of the census and a block of an import write: ClickHouse syncs each insert into
 /// them, but where one call covers the epoch (`set_form`). After a failed call each row is sent again: it
-/// merges with the first one, or is there twice in `checks`, `relay_state_log` and `rounds`. `retention` keeps its
-/// synced insert, which is rare: ClickHouse skips the second insert of a token that it took, also with the rows of the
-/// first gone from the disk.
-pub const SYNCED: [&str; 15] = [
+/// merges with the first one, or is there twice in `checks`, `relay_state_log`, `rounds` and `retention`. The last one
+/// keeps its synced insert, which is rare, so no start has to write its rows again.
+pub const SYNCED: [&str; 16] = [
     "events",
     "sightings",
     "sessions",
@@ -34,6 +33,7 @@ pub const SYNCED: [&str; 15] = [
     "relays",
     "hosts",
     "relay_state_log",
+    "alias_tests",
     "rounds",
     "by_arrival",
     "id_index",

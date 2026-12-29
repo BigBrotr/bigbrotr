@@ -6,16 +6,19 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
 };
 use bigbrotr_query::{Budget, KindsSoFar, LOOK, Query, ReadError, in_a_slot};
+use bigbrotr_store::pg::rows::seen::{self, Added};
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
-    done, filter, merge, query, rebuild, run, too_broad,
+    A1, ALL, ANSWER, INS, Read, Reads, T0, anonymous, arrive, bodies, budget, by, counted,
+    database, direct, done, filter, merge, query, rebuild, rebuild_day, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
@@ -232,9 +235,9 @@ async fn by_day_month_kind() {
     assert_eq!((doc.count, groups(doc.items).len()), (Some(6_000), 198));
 }
 
-// Property: a count of whole days of kinds that does not fit the budget comes from `kind_day`, with its last insert day
-// and its cut, by day, by month, by kind and in one number, and leaves out what arrived after that day; a filter with a
-// part of a day, or with another field, is refused and says the `since` that fits. Source of truth:
+// Property: a count of whole days of kinds that is not the one of now and does not fit the budget comes from `kind_day`,
+// with its last insert day and its cut, by day, by month, by kind and in one number, and leaves out what arrived after
+// that day; a filter with a part of a day, or with another field, is refused and says the `since` that fits. Source of truth:
 // docs/spec/api.md#counts, and the rows of the table by hand.
 #[tokio::test]
 async fn whole_days_from_the_statistics() {
@@ -309,6 +312,323 @@ async fn whole_days_from_the_statistics() {
         let fits = refused.problem().fits.unwrap();
         assert!(fits.unwrap().since > NOV, "{json}: {fits:?}");
     }
+}
+
+/// The first epoch number of the insert day `ins`.
+fn epoch(ins: i32) -> u64 {
+    u64::try_from(ins).unwrap() * DAY * 1000
+}
+
+/// 6,000 events that came up to the insert day `INS`, with their `kind_day`, and 330 of the day after it with their
+/// arrivals, as both lanes of collect leave them: of two months and of kind 4, and one kind and one date that `kind_day`
+/// has no row of.
+async fn day_and_since() -> TempDb {
+    let db = database().await;
+    for (salt, n, kind, from) in [
+        ("a", 5_000, 1, NOV),
+        ("b", 950, 7, NOV + 25 * DAY),
+        ("c", 50, 4, NOV),
+        ("d", 200, 1, NOV + DAY),
+        ("e", 100, 7, NOV + 40 * DAY),
+        ("f", 20, 4, NOV),
+        ("g", 10, 30023, NOV),
+    ] {
+        let at = format!("{from} + number * 97");
+        let kind = kind.to_string();
+        bodies(
+            &db,
+            salt,
+            n,
+            [&kind, &format!("SHA256('{salt}')"), &at, "[]"],
+        )
+        .await;
+    }
+    let is_later = |salt: &str, n: u64| {
+        format!("id IN (SELECT SHA256(concat('{salt}', toString(number))) FROM numbers({n}))")
+    };
+    let later = [
+        is_later("d", 200),
+        is_later("e", 100),
+        is_later("f", 20),
+        is_later("g", 10),
+    ];
+    let later = later.join(" OR ");
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events SELECT * REPLACE ({INS} + 1 AS ins) FROM events WHERE {later}"
+        ),
+    )
+    .await;
+    let earlier = format!("ALTER TABLE events DELETE WHERE ins = {INS} AND ({later})");
+    run(&db, &format!("{earlier} SETTINGS mutations_sync = 2")).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT toDate(toUInt16(intDiv(created_at, 86400))) AS day, kind, ins, uniqExact(id), 0, 0 \
+             FROM events WHERE ins = {INS} GROUP BY day, kind, ins"
+        ),
+    )
+    .await;
+    rebuild(&db, &ALL).await;
+    rebuild_day(&db, &ALL, INS + 1).await;
+    done(&db, "kind_day", INS, "ok").await;
+    let first = epoch(INS + 1);
+    arrive(
+        &db,
+        &format!("{} + created_at % 5", epoch(INS)),
+        &format!("ins = {INS}"),
+    )
+    .await;
+    arrive(
+        &db,
+        &format!("{first} + created_at % 7"),
+        &format!("ins = {INS} + 1"),
+    )
+    .await;
+    // the day of the arrivals is the newest of one lane, and the one before it of the other
+    seen(&db, Lane::Live, INS, 5_000).await;
+    seen(&db, Lane::Live, INS + 1, 130).await;
+    seen(&db, Lane::Bulk, INS + 1, 200).await;
+    seen(&db, Lane::Bulk, INS + 2, 0).await;
+    db
+}
+
+/// Collect of `lane` has counted `events` new ones in an epoch of the insert day `ins`.
+async fn seen(db: &TempDb, lane: Lane, ins: i32, events: u64) {
+    let added = Added {
+        events,
+        relays: vec![1],
+        ins: u16::try_from(ins).unwrap(),
+        at: SystemTime::now(),
+    };
+    seen::add(db.postgres(), lane, &added).await.unwrap();
+}
+
+/// The date and the month of an event, as a group of a count.
+const DATE: &str = "toString(toDate32(toDateTime64(created_at, 0, 'UTC')))";
+const MONTH: &str = "toString(toStartOfMonth(toDate32(toDateTime64(created_at, 0, 'UTC'))))";
+
+// Property: a count of whole days of kinds is the number of `kind_day` with the events that arrived after its last insert
+// day, exact now, by day, by month and by kind too, with a kind and a date that the table has no row of; it reads no event
+// and no row of `by_time`. An event of an epoch that is still open is not in it, and a reader without a token gets no
+// number of a restricted kind. Source of truth: a direct query over `events`, and `system.query_log` for the tables.
+#[tokio::test]
+async fn days_and_what_arrived_since() {
+    let db = day_and_since().await;
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    let reads = Reads::from_now(&db).await;
+    let filters = [
+        ("{}".to_owned(), "1".to_owned()),
+        (r#"{"kinds": [1]}"#.to_owned(), "kind = 1".to_owned()),
+        (
+            r#"{"kinds": [30023, 7]}"#.to_owned(),
+            "kind IN (7, 30023)".to_owned(),
+        ),
+        (r#"{"kinds": [9]}"#.to_owned(), "kind = 9".to_owned()),
+        (
+            format!(
+                r#"{{"since": {}, "until": {}}}"#,
+                NOV + DAY,
+                NOV + 26 * DAY - 1
+            ),
+            format!(
+                "created_at >= {} AND created_at < {}",
+                NOV + DAY,
+                NOV + 26 * DAY
+            ),
+        ),
+    ];
+    for (json, cond) in &filters {
+        let f = filter(json);
+        for (q, cond) in [
+            (&q, cond.clone()),
+            (&visitor, format!("{cond} AND kind != 4")),
+        ] {
+            let truth: u64 = direct_groups(&db, "''", &cond)
+                .await
+                .iter()
+                .map(|(_, n)| n)
+                .sum();
+            for (by, key) in [
+                (GroupBy::Day, DATE),
+                (GroupBy::Month, MONTH),
+                (GroupBy::Kind, "toString(kind)"),
+            ] {
+                let doc = q.count(&f, Some(by), ANSWER).await.unwrap();
+                let mut expected = direct_groups(&db, key, &cond).await;
+                if by == GroupBy::Kind {
+                    expected
+                        .sort_by_key(|(kind, _)| kind.as_ref().unwrap().parse::<u16>().unwrap());
+                }
+                assert_eq!(doc.count, Some(truth), "{json} {by:?}");
+                assert_eq!(groups(doc.items), expected, "{json} {by:?}");
+                assert_eq!((doc.plan.as_str(), doc.complete_to), ("kind_day", None));
+            }
+            // every event has a count of its own
+            if json == "{}" {
+                continue;
+            }
+            let doc = q.count(&f, None, ANSWER).await.unwrap();
+            assert_eq!(
+                (doc.count, doc.basis),
+                (Some(truth), CountBasis::Statistics),
+                "{json}"
+            );
+            assert_eq!(
+                (doc.plan.as_str(), doc.complete_to, doc.cut),
+                ("kind_day", None, None)
+            );
+            assert_eq!(
+                q.count_days(&f, ANSWER).await.unwrap(),
+                Some(truth),
+                "{json}"
+            );
+        }
+    }
+    let of_events = |r: &Read| r.reads("events") || r.reads("by_time");
+    let read = reads.so_far(&db).await;
+    assert!(!read.is_empty() && !read.iter().any(of_events), "{read:?}");
+    let hidden = filter(r#"{"kinds": [4]}"#);
+    let doc = visitor.count(&hidden, None, ANSWER).await.unwrap();
+    assert_eq!((doc.count, doc.restricted_kinds), (None, vec![4]));
+    assert_eq!(visitor.count_days(&hidden, ANSWER).await.unwrap(), None);
+    assert_eq!(
+        q.count(&hidden, None, ANSWER).await.unwrap().count,
+        Some(70)
+    );
+
+    // a part of a day, and a filter with another field, are counted as before
+    for json in [
+        format!(r#"{{"kinds": [1], "since": {}}}"#, NOV + 1),
+        format!(r#"{{"kinds": [1], "authors": ["{A1}"]}}"#),
+    ] {
+        let f = filter(&json);
+        assert_ne!(
+            q.count(&f, None, ANSWER).await.unwrap().plan,
+            "kind_day",
+            "{json}"
+        );
+        assert_eq!(q.count_days(&f, ANSWER).await.unwrap(), None, "{json}");
+    }
+
+    // an epoch that is not acknowledged yet, below one that is, with more rows than those that the estimate leaves room for
+    let open = epoch(INS + 1) + 100;
+    bodies(&db, "h", 3, ["1", "SHA256('h')", &NOV.to_string(), "[]"]).await;
+    let rows = format!(
+        "INSERT INTO by_arrival SELECT {open}, substring(SHA256(concat('o', toString(number))), 1, 8), 1, {NOV}, 'aaaa' \
+         FROM numbers(90000)"
+    );
+    run(&db, &rows).await;
+    let sql = format!("INSERT INTO open_epoch (epoch, writer) VALUES ({open}, 'bulk')");
+    db.postgres().batch_execute(&sql).await.unwrap();
+    common::acknowledge(&db, &[open + 1]).await;
+    let kind_1 = filter(r#"{"kinds": [1]}"#);
+    let doc = q.count(&kind_1, None, ANSWER).await.unwrap();
+    assert_eq!((doc.count, doc.plan.as_str()), (Some(5_200), "kind_day"));
+}
+
+// Property: where the arrivals since the last insert day are no proof of the events that came, the number of `kind_day` is
+// never called the one of now: after an event that came again, one that both lanes counted beside it, an arrival that the
+// locator lacks, and a lane that came three days further, the record answers inside its part of the budget, and else the
+// table with its last day. The arrivals of an import are not read. After a prune the table still counts the events that are
+// gone: the record answers, and over the budget nothing. Source of truth: docs/spec/api.md#counts, a direct query over
+// `events`, and `system.query_log` for the rows that a count reads.
+#[tokio::test]
+async fn days_that_are_not_of_now() {
+    let db = day_and_since().await;
+    let q = query(&db).await;
+    let f = filter(r#"{"kinds": [1]}"#);
+    let truth = 5_200;
+    let is_of_now = async |why: &str, of_now: bool| {
+        let doc = q.count(&f, None, ANSWER).await.unwrap();
+        let plan = if of_now { "kind_day" } else { "by_time" };
+        assert_eq!((doc.count, doc.plan.as_str()), (Some(truth), plan), "{why}");
+        let days = q.count_days(&f, ANSWER).await.unwrap();
+        assert_eq!(days, of_now.then_some(truth), "{why}");
+        let doc = q.count(&f, None, budget(5_000)).await.unwrap();
+        let last = (!of_now).then(|| "2026-11-28".to_owned());
+        let n = if of_now { truth } else { 5_000 };
+        assert_eq!((doc.count, doc.complete_to), (Some(n), last), "{why}");
+        assert_eq!(doc.cut.is_none(), of_now, "{why}");
+    };
+    is_of_now("each arrival is a new event", true).await;
+
+    // an event of an earlier day came again, as with a richer body
+    let second = epoch(INS + 1) + 50;
+    arrive(&db, &second.to_string(), "id = SHA256('a0')").await;
+    is_of_now("one came again", false).await;
+    // and both lanes have counted one of this day: the two mistakes have the sum of the ids
+    arrive(&db, &(second + 1).to_string(), "id = SHA256('d0')").await;
+    seen(&db, Lane::Bulk, INS + 2, 1).await;
+    is_of_now("one is counted twice", false).await;
+    let remove = format!(
+        "ALTER TABLE by_arrival DELETE WHERE epoch >= {second} SETTINGS mutations_sync = 2"
+    );
+    run(&db, &remove).await;
+    is_of_now("an arrival is missing", false).await;
+    let fewer = "UPDATE seen SET events_ins = events_ins - 1 WHERE lane = 'bulk'";
+    db.postgres().batch_execute(fewer).await.unwrap();
+    is_of_now("the count is right again", true).await;
+
+    // an import has an arrival for each event that it brought
+    let import = epoch(INS + 1) + 70;
+    let brought = format!(
+        "INSERT INTO by_arrival SELECT {import}, substring(SHA256(concat('i', toString(number))), 1, 8), 1, {NOV}, 'aaaa' \
+         FROM numbers(90000)"
+    );
+    run(&db, &brought).await;
+    common::acknowledge(&db, &[import]).await;
+    let reads = Reads::from_now(&db).await;
+    is_of_now("an import came", false).await;
+    let of_arrivals = |r: &Read| r.reads("by_arrival") && !r.sql.starts_with("EXPLAIN");
+    let read = reads.so_far(&db).await;
+    assert!(!read.iter().any(of_arrivals), "{read:?}");
+    let remove =
+        format!("ALTER TABLE by_arrival DELETE WHERE epoch = {import} SETTINGS mutations_sync = 2");
+    run(&db, &remove).await;
+    is_of_now("no import", true).await;
+    // one that wrote before midnight can have an event that collect has stored again after it
+    let near = epoch(INS + 1) - 3_599_000;
+    common::acknowledge_of(&db, "import:1", &[near - 2_000]).await;
+    is_of_now("an import before the last hour of the day", true).await;
+    common::acknowledge_of(&db, "import:1", &[near]).await;
+    is_of_now("an import in the last hour of the day", false).await;
+    let none = format!("DELETE FROM batch WHERE epoch = {near}");
+    db.postgres().batch_execute(&none).await.unwrap();
+    seen(&db, Lane::Bulk, INS + 3, 0).await;
+    is_of_now(
+        "the row of a lane tells two days, and three have passed",
+        false,
+    )
+    .await;
+
+    // a prune took 1,000 events: they are in the table still
+    for (table, id, n) in [("events", "id", 32), ("by_time", "id8", 8)] {
+        let gone = format!(
+            "ALTER TABLE {table} DELETE WHERE {id} IN \
+             (SELECT toFixedString(substring(SHA256(concat('a', toString(number))), 1, {n}), {n}) FROM numbers(1000)) \
+             SETTINGS mutations_sync = 2"
+        );
+        run(&db, &gone).await;
+    }
+    run(
+        &db,
+        "INSERT INTO prune_log VALUES (1, now64(3), 'months', '[202001]', ['events'], 'done', 3, 1, now64(3))",
+    )
+    .await;
+    let doc = q.count(&f, None, ANSWER).await.unwrap();
+    assert_eq!((doc.count, doc.plan.as_str()), (Some(4_200), "by_time"));
+    assert_eq!(q.count_days(&f, ANSWER).await.unwrap(), None);
+    let refused = q.count(&f, None, budget(3_000)).await.unwrap_err();
+    let refused = refused.problem();
+    assert_eq!(refused.kind, "/docs/problems#query-too-broad");
+    // and the refusal names a range that is counted (`problem::fits_passes`)
+    let fits = refused.fits.unwrap().unwrap().since;
+    let f = filter(&format!(r#"{{"kinds": [1], "since": {fits}}}"#));
+    let doc = q.count(&f, None, budget(3_000)).await.unwrap();
+    assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
 mod problem {

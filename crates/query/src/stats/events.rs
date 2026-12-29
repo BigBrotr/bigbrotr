@@ -385,18 +385,47 @@ impl Whole {
             to,
         })
     }
+
+    /// The condition on `kind`, from its `AND` on.
+    fn of_kinds(&self) -> String {
+        let without = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+        match self.without_restricted {
+            true => format!(" AND kind NOT IN ({without})"),
+            false => of_kinds(&self.kinds),
+        }
+    }
+
+    /// The same days and kinds, as a condition on the `created_at` and the `kind` of an event.
+    pub(crate) fn of_event(&self) -> String {
+        let to = self.to.map(|to| (to + 1) * 86_400);
+        let to = to.map_or(String::new(), |to| format!(" AND created_at < {to}"));
+        format!(
+            "created_at >= {}{to}{}",
+            self.from * 86_400,
+            self.of_kinds()
+        )
+    }
 }
 
-/// The events of `whole` in each group of `by`, whose key is the SQL `key` over `day` and `kind`, at most `limit` groups;
-/// the last insert day of the table, and its cut. `None` when the table has no insert day yet, or when it has not the
-/// date of an event that `by` asks for.
+/// The events of whole days, as `kind_day` has them.
+pub(crate) struct OfDays {
+    /// The key of each group, and its events.
+    pub(crate) rows: Vec<(u64, u64)>,
+    /// The last insert day of the table, as a number and as a date, and its cut.
+    pub(crate) day: u16,
+    pub(crate) complete_to: String,
+    pub(crate) cut: Cut,
+}
+
+/// The events of `whole` in each group of `by`, whose key is the SQL `key` over `day` and `kind`, at most `limit` groups.
+/// `None` when the table has no insert day yet, or when it has not the date of an event that `by` asks for.
 pub(crate) async fn whole_days(
     q: &Query,
     whole: &Whole,
     (key, limit): (&str, usize),
     by: Option<GroupBy>,
     budget: Budget,
-) -> Result<Option<(Vec<(u64, u64)>, String, Cut)>, ReadError> {
+) -> Result<Option<OfDays>, ReadError> {
     const TABLES: Tables = Tables {
         needed: &["kind_day"],
         daily: &[],
@@ -412,11 +441,7 @@ pub(crate) async fn whole_days(
         frame => frame?,
     };
     let to = whole.to.map(|to| format!(" AND day <= toDate({to})"));
-    let without = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
-    let of = match whole.without_restricted {
-        true => format!(" AND kind NOT IN ({without})"),
-        false => of_kinds(&whole.kinds),
-    };
+    let of = whole.of_kinds();
     let sql = format!(
         "SELECT {key} AS g, sum(n) AS events, toUInt64(max(toUInt16(day))) FROM bigbrotr.kind_day FINAL \
          WHERE ins <= {cut} AND day >= toDate({from}){to}{of} \
@@ -430,9 +455,12 @@ pub(crate) async fn whole_days(
     if is_of_days && rows.iter().any(|(_, _, day)| *day == LAST_DAY) {
         return Ok(None);
     }
-    let rows = rows.into_iter().map(|(key, n, _)| (key, n)).collect();
-    let complete_to = frame.complete().complete_to;
-    Ok(Some((rows, complete_to, frame.into_cut())))
+    Ok(Some(OfDays {
+        rows: rows.into_iter().map(|(key, n, _)| (key, n)).collect(),
+        day: frame.day,
+        complete_to: frame.complete().complete_to,
+        cut: frame.into_cut(),
+    }))
 }
 
 /// ` AND kind IN (1, 7)`; nothing for every kind.

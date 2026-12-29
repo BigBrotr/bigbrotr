@@ -58,6 +58,7 @@ impl Form {
                 "ip_info",
                 "checks",
                 "relay_state_log",
+                "alias_tests",
                 "rounds",
                 "relay_latest",
             ],

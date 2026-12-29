@@ -117,10 +117,16 @@ mod chain {
 
         /// The open epoch of `lane` is due, and an attempt of its `step` has failed.
         async fn fails(&self, lane: Lane, step: &str) {
-            let before = self.attempts(lane, step);
+            self.ends(lane, &[step]).await;
+        }
+
+        /// The open epoch of `lane` is due, and an attempt of each of its `steps` has ended, failed ones too.
+        async fn ends(&self, lane: Lane, steps: &[&str]) {
+            let attempts = || steps.iter().map(|step| self.attempts(lane, step));
+            let before: Vec<u64> = attempts().collect();
             self.due(lane).await;
-            while self.attempts(lane, step) == before {
-                assert!(!self.run.is_finished(), "the chains ended before {step}");
+            while attempts().zip(&before).any(|(now, before)| now == *before) {
+                assert!(!self.run.is_finished(), "the chains ended before {steps:?}");
                 tokio::task::yield_now().await;
             }
         }
@@ -800,21 +806,18 @@ mod chain {
             }
             both.epoch(Lane::Live).await;
 
-            refuse(&db, "by_arrival").await;
-            if !landed {
-                refuse(&db, "events").await;
-            }
+            let refused = if landed { "sightings" } else { "events" };
+            refuse(&db, refused).await;
             for e in &events {
                 let permit = permit_of(Lane::Live);
                 let again = copy_at(e, relay, Level::Full);
                 both.send(Item::Copy(again, Seen::Unsure, permit));
             }
-            both.fails(Lane::Live, "by_arrival").await;
-            let full = "SELECT uniqExact(id) FROM events WHERE level = 'full'";
-            while landed && ch_count(&db, full).await < 3 {}
+            // Each insert has its answer: a kill ends none that is under way, and it lands once the right is back.
+            both.ends(Lane::Live, &["events", refused]).await;
             both.kill().await;
-            allow(&db, "by_arrival").await;
-            allow(&db, "events").await;
+            allow(&db, refused).await;
+            let cut = pg_count(&db, "SELECT max(epoch) FROM open_epoch").await;
 
             let mut live = db.writers().await.live;
             assert_eq!(live.complete_journal().await.unwrap().len(), 1);
@@ -822,11 +825,11 @@ mod chain {
             for e in [same, richer, new] {
                 let id = hex::encode(e.id.0);
                 let of = format!(
-                    "SELECT uniqExact(epoch) FROM by_arrival WHERE id8 = unhex(left('{id}', 16))"
+                    "SELECT count() FROM by_arrival WHERE id8 = unhex(left('{id}', 16)) AND epoch > {cut}"
                 );
                 arrivals.push(ch_count(&db, &of).await);
             }
-            let want = if landed { [1, 2, 1] } else { [1, 1, 0] };
+            let want = if landed { [0, 1, 1] } else { [0, 0, 0] };
             assert_eq!(arrivals, want, "landed: {landed}");
             db.known_by_the_rule().await;
         }
@@ -965,6 +968,7 @@ mod chain {
 mod one_sync {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, mpsc};
+    use std::time::Duration;
 
     use bigbrotr_core::doc::TransitionState;
     use bigbrotr_store::Error;
@@ -1418,6 +1422,54 @@ mod one_sync {
         assert_eq!(disk.calls(), calls);
     }
 
+    /// Longer than the longest wait between two looks for damaged parts, in seconds.
+    const HOUR: u64 = 3_600;
+
+    /// The parts that a tick of `maintain` takes out, `s` seconds after the first one of the test.
+    async fn tick(db: &TempDb, s: u64) -> Vec<String> {
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + s);
+        let boot = repair::boot_id().unwrap();
+        let done = repair::run(db.store(), &boot, None, now).await.unwrap();
+        done.took
+    }
+
+    // Property: after a look that took nothing `maintain` looks again 10 s later at the earliest, whatever errors come
+    // meanwhile, and takes the part that broke in the wait then; a look that took a part is followed by no wait. Source of
+    // truth: docs/spec/data.md#unclean-stop, the bytes that this test overwrites, the times that it gives.
+    #[tokio::test]
+    async fn a_look_that_took_nothing_waits_before_the_next() {
+        let (db, disk, relays) = setup().await;
+        stop_merges(&db).await;
+        assert_eq!(tick(&db, 0).await, [""; 0]);
+        disk.takes_an_epoch();
+        let mut epoch = whole(&synthetic(20), &relays, 1_000);
+        testkit::commit(&mut db.writers().await.bulk, &mut epoch)
+            .await
+            .unwrap();
+
+        // A wrong statement of a person gives such an error too.
+        let ch = db.clickhouse();
+        let wrong = ch.query("SELECT toUInt8('')").execute().await;
+        wrong.unwrap_err();
+        assert_eq!(tick(&db, HOUR).await, [""; 0]);
+        for (table, in_the_wait) in [("by_arrival", true), ("id_index", false)] {
+            let part = damage(&db, table, CODEC).await;
+            let read = format!("SELECT * FROM {table} FORMAT Null");
+            let took = loop {
+                // An error in the same second as the last one that a tick read is not new.
+                ch.query(&read).execute().await.unwrap_err();
+                if in_the_wait {
+                    assert_eq!(tick(&db, HOUR + 9).await, [""; 0]);
+                }
+                let took = tick(&db, HOUR + 10).await;
+                if !took.is_empty() {
+                    break took;
+                }
+            };
+            assert_eq!(took, [format!("{table}/{part}")]);
+        }
+    }
+
     // Property: a part of an insert that ClickHouse can no longer read, as a page that the disk refused is out of the
     // cache, ends each start of collect; `maintain` takes it out of its table at a tick, names it and counts it as lost,
     // and the next start goes on: the bodies of the epoch are not found, so nothing of it is acknowledged and the relay
@@ -1428,13 +1480,9 @@ mod one_sync {
     async fn a_damaged_part_holds_no_start_for_ever() {
         let (db, disk, relays) = setup().await;
         stop_merges(&db).await;
-        let boot = repair::boot_id().unwrap();
-        let tick = async || {
-            repair::run(db.store(), &boot, None, std::time::SystemTime::now())
-                .await
-                .unwrap()
-        };
-        tick().await;
+        let mut hours = 0..;
+        let mut later = async || tick(&db, HOUR * hours.next().unwrap()).await;
+        later().await;
         let events = synthetic(20);
         let mut epoch = whole(&events, &relays, 1_000);
         let mut bulk = db.writers().await.bulk;
@@ -1452,7 +1500,7 @@ mod one_sync {
             let start = db.writers().await.live.complete_journal().await;
             let told = start.unwrap_err().to_string();
             assert!(told.contains("Too large size_compressed"), "{told}");
-            let took = tick().await.took;
+            let took = later().await;
             if !took.is_empty() {
                 break took;
             }
@@ -1465,7 +1513,7 @@ mod one_sync {
         let done = db.writers().await.live.complete_journal().await.unwrap();
         assert_eq!((done.len(), done[0].not_found), (1, 20));
         assert_eq!(pg_count(&db, BATCHES).await, 0);
-        assert_eq!(tick().await.took, [""; 0]);
+        assert_eq!(later().await, [""; 0]);
         assert_eq!(broken_parts(db.store()).await.unwrap(), 1);
 
         let mut again = walk(0, &events, &relays, 2_000);
@@ -1482,7 +1530,7 @@ mod one_sync {
         for _ in 0..3 {
             let read = "SELECT * FROM sessions FORMAT Null";
             db.clickhouse().query(read).execute().await.unwrap_err();
-            assert_eq!(tick().await.took, [""; 0]);
+            assert_eq!(later().await, [""; 0]);
         }
     }
 
@@ -1787,13 +1835,9 @@ mod one_sync {
     async fn bodies_of_a_damaged_part_are_asked_again() {
         let (db, disk, relays) = setup().await;
         stop_merges(&db).await;
-        let boot = repair::boot_id().unwrap();
-        let tick = async || {
-            repair::run(db.store(), &boot, None, std::time::SystemTime::now())
-                .await
-                .unwrap()
-        };
-        tick().await;
+        let mut hours = 0..;
+        let mut later = async || tick(&db, HOUR * hours.next().unwrap()).await;
+        later().await;
         let events = synthetic(20);
         let mut epoch = whole(&events, &relays, 1_000);
         let mut bulk = db.writers().await.bulk;
@@ -1807,7 +1851,7 @@ mod one_sync {
         loop {
             let start = db.writers().await.live.complete_journal().await;
             assert!(matches!(start, Err(Error::ClickHouse { .. })), "{start:?}");
-            if !tick().await.took.is_empty() {
+            if !later().await.is_empty() {
                 break;
             }
         }

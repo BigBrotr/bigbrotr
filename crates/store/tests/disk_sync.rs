@@ -106,6 +106,26 @@ async fn a_folder_of_the_disk_gives_the_one_call() {
     assert_eq!(unsynced(role, None).await, all(), "right after a start");
 }
 
+// Property: with `derived` on a disk of its own, `migrate` turns the sync of each insert off only when it sees a folder of
+// a proven file system on each of the two disks; `tmpfs` is none. Source of truth: docs/spec/flow.md#one-sync,
+// the settings in `system.tables`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_of_two_disks_is_proven() {
+    for (mount, is_proven) in [(["-v", "/derived"], true), (["--tmpfs", "/derived"], false)] {
+        let own = OwnClickHouse::start_with(Path::new(env!("CARGO_TARGET_TMPDIR")), &mount);
+        let db = TempDb::on_clickhouse(&own.url()).await;
+        let addr = own.url().trim_start_matches("http://").parse().unwrap();
+        let admin = db.store_through("bigbrotr", addr).await;
+        let admin = admin.on_disk(Some(Path::new("/"))).await.unwrap();
+        set_form(&admin).await.unwrap();
+        let want = if is_proven { Vec::new() } else { all() };
+        assert_eq!(synced(&db).await, want, "{mount:?}");
+        let disk = "SELECT disks[1] FROM system.storage_policies WHERE policy_name = 'derived'";
+        let disk: String = db.clickhouse().query(disk).fetch_one().await.unwrap();
+        assert_eq!(disk, "second");
+    }
+}
+
 // Property: what tells a start which parts can be missing on the disk, held against ClickHouse itself. A part that a merge
 // made of two is not in doubt, and ClickHouse synced each file of it, also of parts that nothing had synced; an insert
 // has no sync and is in doubt, in a table that merges equal keys and in a plain one, and so is each part that a mutation,
