@@ -9,7 +9,7 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    CollectionRole, CollectionScope, EventBody, EventItem, EventsDoc, Marks, MissingWord,
+    Behind, CollectionRole, CollectionScope, EventBody, EventItem, EventsDoc, Marks, MissingWord,
     ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
@@ -20,7 +20,7 @@ use bigbrotr_query::filter::DEFAULT_LIMIT;
 use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
-use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, ReadError};
+use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, Query, ReadError, Wait};
 
 use super::address::Address;
 use super::blocks::{Add, Field, Notice, Source, Title, Tone};
@@ -54,9 +54,10 @@ const NARROW_S: u64 = 30 * 86_400;
 
 /// Of a filter, no more events than this are counted for its page: "more than 10,000".
 const COUNTED: u64 = 10_000;
-/// The budget of a count for a page: the rows stand there already, and a reader does not wait long for their number.
+/// The budget of each read beside the rows. A reader does not wait long for a number: after the rows its page goes on
+/// for a short time (`Wait`).
 const COUNT_ROWS: u64 = 10_000_000;
-/// The part of the time of a request that a count takes at most.
+/// The part of the time of a request that such a read takes at most.
 const COUNT_SHARE: u32 = 10;
 
 /// `POST /events`: the form. It changes nothing, so a form of another site only opens a list, as a link does.
@@ -129,13 +130,65 @@ pub(super) async fn events(
         max_rows_to_read: COUNT_ROWS.min(budget.max_rows_to_read),
         max_time: budget.max_time / COUNT_SHARE,
     };
-    let later = async {
-        let end = end?;
-        let count = q.count_to(&asked.filter.after(end), COUNTED + 1, few).await;
-        Some((end, count))
+    // a cursor does not say how many stand before it, and a window of arrivals has no count
+    let has_total = is_first && asked.filter.sort == EventSort::CreatedAt;
+    let stored = match has_total {
+        true => stored(&app, &own).await,
+        false => None,
     };
-    let rows = q.events(&asked.filter, newest, asked.cursor.as_ref(), budget);
-    let (list, later) = visit.both(rows, later).await;
+    let wait = Wait::of(budget);
+    let rows = q.rows(
+        &asked.filter,
+        newest,
+        asked.cursor.as_ref(),
+        None,
+        budget,
+        &wait,
+    );
+    // one after the other, the count of the filter as the last one: it is the longest
+    let beside = async {
+        let later = match end {
+            Some(end) => {
+                let f = asked.filter.after(end);
+                let count = wait.within(q.count_to(&f, COUNTED + 1, few)).await;
+                Some((end, count))
+            }
+            None => None,
+        };
+        if !has_total || stored.is_some() && wait.goes_on().await {
+            return (later, None, Ok(None));
+        }
+        let Some(f) = wait.filter().await else {
+            return (later, None, Ok(None));
+        };
+        let behind = wait.within(q.behind(&f, few)).await;
+        // whole days are counted with no end, so without the events that are dated later
+        let after_end = match &later {
+            None => Some(0),
+            Some((_, Some(Ok(n)))) => Some(n.unwrap_or(0)).filter(|n| *n <= COUNTED),
+            Some(_) => None,
+        };
+        // on the heap, as every future of a whole read
+        let count = Box::pin(count(q, &f, budget, few, &wait));
+        let mut count = wait.of_more(count).await.unwrap_or(Ok(None));
+        // "More than 10,000" stands before the whole number is asked: that reads what arrived since the last closed day,
+        // which can take longer than the page waits
+        let is_whole = match &count {
+            Ok(Some(Count::To(n))) => *n <= COUNTED,
+            Ok(count) => count.is_some(),
+            Err(_) => true,
+        };
+        if let Some(after_end) = after_end.filter(|_| !is_whole) {
+            let days = Box::pin(q.count_days(&asked.filter, few));
+            match wait.of_more(days).await.map(or_over) {
+                Some(Ok(Some(n))) => count = Ok(Some(Count::OfDays(n.saturating_sub(after_end)))),
+                Some(Err(e)) => count = Err(e),
+                Some(Ok(None)) | None => {}
+            }
+        }
+        (later, behind, count)
+    };
+    let (list, (later, behind, count)) = visit.both(rows, beside).await;
     let search = q.search_state().await?;
     let form = Form::new(&own, &asked.filter, search);
     let list = match list {
@@ -157,43 +210,24 @@ pub(super) async fn events(
         until: list.until,
         ..asked.filter
     };
-    let read = Filter {
-        since: list.searched_from.or(filter.since),
-        ..filter.clone()
-    };
-    let later = match later {
-        Some((end, count)) => Later::of(end, count, !list.untagged_kinds.is_empty(), &own)?,
-        None => None,
-    };
+    let is_untagged = !list.untagged_kinds.is_empty();
+    let later = later.and_then(|(end, count)| Later::of(end, count, is_untagged, &own));
     let shown = list.items.as_ref().map_or(0, Vec::len).whole();
     let has_more = list.page.next.is_some();
-    let (total, behind) = if !is_first || shown == 0 || filter.sort == EventSort::ArrivedMs {
-        // a cursor does not say how many stand before it, and a window of arrivals has no count
+    let (total, behind) = if !has_total || shown == 0 {
         (None, None)
-    } else if has_more && let Some(events) = stored(&app, &own).await {
+    } else if has_more && let Some(events) = stored {
         (Some(Total::Stored(events)), None)
     } else {
-        let exact = match list.untagged_kinds.is_empty() {
-            true => Total::Is,
-            false => Total::AtLeast,
+        let count = match has_more {
+            true => beside_the_rows(count),
+            false => Some(Count::To(shown)),
         };
-        let count = async {
-            if !has_more {
-                return Ok(exact(shown));
-            }
-            let most = (list.matching_at_most).filter(|_| list.untagged_kinds.is_empty());
-            if let Some(most) = most {
-                return Ok(Total::AtMost(most));
-            }
-            match q.count_to(&read, COUNTED + 1, few).await {
-                Ok(Some(n)) if n <= COUNTED => Ok(exact(n.max(shown))),
-                Ok(_) => Ok(Total::MoreThan(COUNTED)),
-                Err(ReadError::QueryTooBroad { .. }) => Ok(Total::MoreThan(shown)),
-                Err(e) => Err(e),
-            }
-        };
-        let (total, behind) = visit.both(count, q.behind(&read, few)).await;
-        (Some(total?), Some(behind?.said(None)))
+        let total = Total::of(count, shown, is_untagged);
+        let not_read = Behind(Err(Some(MissingWord::OverBudget)));
+        let behind = behind.and_then(|read| beside_the_rows(read.map(Some)));
+        let behind = behind.unwrap_or(not_read);
+        (Some(total), Some(behind.said(None)))
     };
     let here = match shown {
         0 => Some(q.collection().await?),
@@ -210,6 +244,53 @@ pub(super) async fn events(
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
     Ok(Html::of(&page).into_response())
+}
+
+/// What the count of a filter found.
+enum Count {
+    /// The matches that the index gives.
+    AtMost(u64),
+    /// The events, up to one more than `COUNTED`.
+    To(u64),
+    /// The events, all of them.
+    OfDays(u64),
+}
+
+/// What a read beside the rows gives: nothing with an error, for the page has its rows. The log has the error, and a
+/// refusal of the filter or of the search is that of the rows.
+fn beside_the_rows<T>(read: Result<Option<T>, ReadError>) -> Option<T> {
+    read.unwrap_or_else(|e| {
+        Problem::of(&e);
+        None
+    })
+}
+
+/// What a read that is over its budget gives beside the rows: nothing.
+fn or_over<T>(read: Result<Option<T>, ReadError>) -> Result<Option<T>, ReadError> {
+    match read {
+        Err(ReadError::QueryTooBroad { .. }) => Ok(None),
+        read => read,
+    }
+}
+
+/// The number of the events of `f`, the filter that the rows of a page are read with. The index gives the matches of a
+/// search with no read of its events; where stored events can have lost the tag of the filter these are no bound, so the
+/// events are counted. `Ok(None)`: over the budget.
+async fn count(
+    q: &Query,
+    f: &Filter,
+    budget: Budget,
+    few: Budget,
+    wait: &Wait,
+) -> Result<Option<Count>, ReadError> {
+    if f.search.is_some()
+        && f.tags.is_empty()
+        && let Some(most) = q.matching(budget, wait).await?
+    {
+        return Ok(Some(Count::AtMost(most)));
+    }
+    let n = or_over(q.count_to(f, COUNTED + 1, few).await)?;
+    Ok(n.map(Count::To))
 }
 
 /// Whether the reader asked for some of the events: how many stand on a page is no filter.
@@ -239,6 +320,19 @@ enum Total {
     Stored(u64),
 }
 
+impl Total {
+    /// `count`: `None` for one that did not end in the time of a page or in its budget. `shown`: the rows of the page.
+    fn of(count: Option<Count>, shown: u64, is_untagged: bool) -> Total {
+        match count {
+            None => Total::MoreThan(shown),
+            Some(Count::AtMost(most)) => Total::AtMost(most),
+            Some(Count::To(n)) if n > COUNTED => Total::MoreThan(COUNTED),
+            Some(Count::To(n)) if is_untagged => Total::AtLeast(n.max(shown)),
+            Some(Count::To(n) | Count::OfDays(n)) => Total::Is(n.max(shown)),
+        }
+    }
+}
+
 /// The events of the filter that are dated after the end of the list.
 struct Later {
     /// `None`: not counted in the time of a page.
@@ -252,28 +346,28 @@ struct Later {
 impl Later {
     fn of(
         end: u64,
-        count: Result<Option<u64>, ReadError>,
+        count: Option<Result<Option<u64>, ReadError>>,
         is_at_least: bool,
         own: &Address,
-    ) -> Result<Option<Later>, ReadError> {
+    ) -> Option<Later> {
         let count = match count {
-            Ok(None | Some(0)) => return Ok(None),
-            Ok(count) => count,
-            Err(ReadError::QueryTooBroad { .. }) => None,
+            Some(Ok(None | Some(0))) => return None,
+            Some(Ok(count)) => count,
+            None | Some(Err(ReadError::QueryTooBroad { .. })) => None,
             // the read of the rows says why there is no search
-            Err(ReadError::SearchUnavailable(_) | ReadError::SearchBuilding { .. }) => {
-                return Ok(None);
+            Some(Err(ReadError::SearchUnavailable(_) | ReadError::SearchBuilding { .. })) => {
+                return None;
             }
-            Err(e) => return Err(e),
+            Some(Err(e)) => beside_the_rows(Err(e)),
         };
         let since = end.saturating_add(1).to_string();
         let until = u64::MAX.to_string();
-        Ok(Some(Later {
+        Some(Later {
             count,
             is_at_least,
             end: fmt::created_at(end),
             href: own.to(PATH, &[], &[("since", &since), ("until", &until)]),
-        }))
+        })
     }
 
     fn words(&self) -> String {
@@ -1534,7 +1628,7 @@ mod tests {
     #[test]
     fn the_later_events_have_a_link_that_stays() {
         let own = address("kinds=1&limit=50");
-        let later = Later::of(1_000, Ok(Some(3)), false, &own).unwrap().unwrap();
+        let later = Later::of(1_000, Some(Ok(Some(3))), false, &own).unwrap();
         assert_eq!(
             later.href,
             format!("/events?kinds=1&limit=50&since=1001&until={}", u64::MAX)
@@ -1543,10 +1637,10 @@ mod tests {
         let query = later.href.split_once('?').unwrap().1;
         let shown = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
         assert_eq!(Newest::AtNow(1_798_104_233_000).end(&shown), None);
-        let none = Later::of(1_000, Ok(Some(0)), true, &own);
-        assert!(none.unwrap().is_none());
-        let least = Later::of(1_000, Ok(Some(3)), true, &own);
-        assert_eq!(least.unwrap().unwrap().words(), "At least 3 events are");
+        let none = Later::of(1_000, Some(Ok(Some(0))), true, &own);
+        assert!(none.is_none());
+        let least = Later::of(1_000, Some(Ok(Some(3))), true, &own);
+        assert_eq!(least.unwrap().words(), "At least 3 events are");
     }
 
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page

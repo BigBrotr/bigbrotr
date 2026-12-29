@@ -38,6 +38,7 @@ mod so_far;
 pub mod stats;
 pub mod status;
 mod untagged;
+mod wait;
 mod walk;
 mod windows;
 
@@ -59,6 +60,7 @@ use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 pub use bigbrotr_store::pg::rows::own_events::Publication;
+use bigbrotr_store::pg::rows::seen::Acknowledged;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
@@ -87,6 +89,7 @@ pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
 pub use sightings::sightings;
 pub use so_far::KindsSoFar;
 pub use untagged::Lacks;
+pub use wait::Wait;
 
 use filter::invalid;
 use kept::Kept;
@@ -315,13 +318,63 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
+        let wait = Wait::of(budget);
+        let rows = self.rows(f, newest, after, path, budget, &wait);
+        let parts = async { (rows.await, self.matching(budget, &wait).await) };
+        self.paged(budget, parts).await
+    }
+
+    /// The document of a page, from its two reads: `rows` and `matching`, in turn or each in a slot of its own
+    /// (`in_a_slot`), side by side.
+    pub async fn paged(
+        &self,
+        budget: Budget,
+        parts: impl Future<Output = (Result<EventsDoc, ReadError>, Result<Option<u64>, ReadError>)>,
+    ) -> Result<EventsDoc, ReadError> {
+        costed(self, budget, async {
+            let (rows, matching) = parts.await;
+            let rows = rows?;
+            Ok(EventsDoc {
+                // the page has its rows, and a number that failed is left out as one that took too long
+                matching_at_most: matching.unwrap_or(None),
+                ..rows
+            })
+        })
+        .await
+    }
+
+    /// The rows that the search of a page matches at most (`matching_at_most` of docs/spec/api.md#search), read beside
+    /// `rows` with the same `wait`. `None` for a page of no search, where the wait is over, and where the rows are refused.
+    pub async fn matching(&self, budget: Budget, wait: &Wait) -> Result<Option<u64>, ReadError> {
+        let read = async {
+            let Some(f) = wait.filter().await.filter(|f| f.search.is_some()) else {
+                return Ok(None);
+            };
+            let question = f.search.as_deref().map(Question::parse).transpose()?;
+            let reads = walk::Reads::new(self, Plan::Search, budget, question);
+            reads.matching_at_most(&f).await
+        };
+        wait.within(Box::pin(read)).await.unwrap_or(Ok(None))
+    }
+
+    /// `events` with no `matching_at_most`, for a caller that asks a number beside it: `wait` tells its reads what the page
+    /// says.
+    pub async fn rows(
+        &self,
+        f: &Filter,
+        newest: Newest,
+        after: Option<&Cursor>,
+        path: Option<Path>,
+        budget: Budget,
+        wait: &Wait,
+    ) -> Result<EventsDoc, ReadError> {
         let links = f.link(after);
         // a walk goes on as it began: with no end when its `since` was later than the end that a list had then
         let f = &match after {
             Some(after) if after.is_of(f) => f.clone(),
             _ => f.ending(newest),
         };
-        costed(self, budget, async {
+        let page = costed(self, budget, async {
             let (fixed, page, f) = &self.admit(f, after)?;
             let question = f.search.as_deref().map(Question::parse).transpose()?;
             let part = match question {
@@ -366,6 +419,7 @@ impl Query {
                 doc.missing = Missing(vec![("items".to_owned(), word)]);
                 return Ok(doc);
             }
+            wait.reads(read.clone());
             doc.untagged_kinds = self.untagged(f, Rest::of(budget)).await?;
             let reads = walk::Reads::new(self, first_plan(*fixed, read), budget, question);
             let page = match fixed {
@@ -387,7 +441,6 @@ impl Query {
                     .map(|key| newest.saturating_sub(key.at).max(has_more(key).into()));
             }
             doc.page.plan = page.plan.as_str().to_owned();
-            doc.matching_at_most = page.matching_at_most;
             if let Some(not_found) = page.not_found {
                 let (not_found, restricted) = self.split_hidden(not_found);
                 (doc.not_found, doc.restricted) = (Some(not_found), Some(restricted));
@@ -406,8 +459,8 @@ impl Query {
             }
             doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
             Ok(self.give(doc))
-        })
-        .await
+        });
+        wait.page(page).await
     }
 
     /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
@@ -430,6 +483,18 @@ impl Query {
         }
         let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
         reads.count_to(&self.open_part(f), most).await.map(Some)
+    }
+
+    /// The number of the events of `f` where the statistics say it with what arrived since (docs/spec/api.md#counts), of any
+    /// size and with no read of the events. `None`: `f` is not whole days of kinds and no more, or the number would not be
+    /// the one of now.
+    pub async fn count_days(&self, f: &Filter, budget: Budget) -> Result<Option<u64>, ReadError> {
+        let (fixed, _, _) = self.admit(f, None)?;
+        if no_kind_left(f, &self.skipped(f), &self.left_out(&f.kinds)).is_some() {
+            return Ok(None);
+        }
+        let reads = walk::Reads::new(self, first_plan(fixed, f), budget, None);
+        Box::pin(reads.count_of_days(&self.open_part(f))).await
     }
 
     /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no
@@ -623,6 +688,11 @@ impl Query {
     /// The look at `locator` before a read of it.
     async fn look(&self, locator: Locator) -> Result<Look, ReadError> {
         Ok(self.coordination.lock().await.look(locator).await?)
+    }
+
+    /// The epochs that collect has acknowledged, with its new events after the insert day `day`.
+    async fn acknowledged(&self, day: u16) -> Result<Acknowledged, ReadError> {
+        Ok(self.coordination.lock().await.acknowledged(day).await?)
     }
 
     /// Whether one of `locators` can still have the rows of events that a prune removed: until maintain has rebuilt it

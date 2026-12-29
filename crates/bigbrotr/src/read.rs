@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{
 };
 use bigbrotr_query::{
     Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Publication, Query, RankAsk,
-    ReadError, in_a_slot, walk,
+    ReadError, Wait, in_a_slot, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
@@ -398,7 +398,10 @@ async fn events(
 ) -> Result<EventsDoc, Failure> {
     let after = cursor.map(Cursor::parse).transpose();
     let after = after.map_err(|e| Failure::read(&e))?;
-    core.events(filter, newest, after.as_ref(), Budget::OPERATOR)
+    let (budget, wait) = (Budget::OPERATOR, Wait::of(Budget::OPERATOR));
+    let rows = core.rows(filter, newest, after.as_ref(), None, budget, &wait);
+    let both = async { tokio::join!(rows, in_a_slot(core.matching(budget, &wait))) };
+    core.paged(budget, both)
         .await
         .map_err(|e| Failure::read(&e))
 }
