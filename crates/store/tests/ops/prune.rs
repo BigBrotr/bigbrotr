@@ -6,6 +6,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::doc::Provenance;
@@ -2879,6 +2881,45 @@ async fn a_prune_waits_for_the_epochs_that_come_again() {
     db.writer().await.complete_journal().await.unwrap();
     confirmed(db.store(), action()).await;
     assert_eq!(ids_in(&db, "events", "1").await.len(), before.len() - 1);
+}
+
+// Property: a prune says that a step is done, in `prune_log`, only after a good call of the disk: with the disk refusing
+// one call of the action, first, second and so on, the action ends there and the newest row is that of the step before.
+// The next tick of `maintain` ends it. Source of truth: docs/spec/flow.md#one-sync ("Every other writer"), `prune_log` by
+// SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_says_no_step_before_its_call() {
+    let (mut db, events, _) = setup().await;
+    let good = Arc::new(AtomicU32::new(u32::MAX));
+    let left = Arc::clone(&good);
+    db.sync_with(move || match left.fetch_sub(1, Ordering::SeqCst) {
+        0 => Err("a test disk that fails".to_owned()),
+        _ => Ok(()),
+    });
+    let said = async |id| {
+        let mut rows = log(&db).await.into_iter().filter(|r| r.0 == id);
+        rows.next().map(|(_, _, _, state, step, _)| (state, step))
+    };
+    let running = |step| Some(("running".to_owned(), step));
+    let befores = [None, running(0), running(1), running(2), running(3)];
+    let mut id = 0;
+    for ((calls, before), event) in (0..).zip(befores).zip(&events) {
+        good.store(calls, Ordering::SeqCst);
+        let action = Action::Id(event.id);
+        let name = action.name();
+        let failed = prune::apply(db.store(), action, Some(&name), false).await;
+        assert!(matches!(failed, Err(Error::DiskSync { .. })), "{failed:?}");
+        good.store(u32::MAX, Ordering::SeqCst);
+        id += u64::from(before.is_some());
+        assert_eq!(said(id.max(1)).await, before, "after {calls} good calls");
+        let ended: &[u64] = if before.is_some() { &[id] } else { &[] };
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), ended);
+        if id > 0 {
+            assert_eq!(said(id).await, Some(("done".to_owned(), 3)));
+        }
+    }
+    let left = ids_in(&db, "events", "1").await;
+    assert_eq!(left.len(), events.len() - 4);
 }
 
 // Property (race): the events that collect wrote in an epoch that was cut before its sightings go with import 2, which
