@@ -72,7 +72,8 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, method, src)
 PRIMARY KEY (created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
+         fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -188,7 +189,8 @@ CREATE TABLE IF NOT EXISTS id_index (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
+         storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -226,7 +228,7 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 
 -- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
@@ -904,7 +906,8 @@ CREATE TABLE IF NOT EXISTS deletion (
   hit    SimpleAggregateFunction(max, Tuple(at UInt64, found UInt8, kind Int32)) DEFAULT (0, 0, -1) COMMENT 'e: what the record had of the target when the job last looked it up, at (Unix milliseconds, 0: never). found: 2 an event of the author, 1 one of another author, 0 none. kind: of that event of the author, or -1.',
   INDEX hit_mm hit.at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,  -- the marks of a page ask for single targets
+         fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 -- The lists of an author over time (docs/spec/statistics.md#lists). A day writes the rows of the authors with a new version.

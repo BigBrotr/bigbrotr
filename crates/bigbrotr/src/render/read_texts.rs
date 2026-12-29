@@ -1367,6 +1367,27 @@ fn fits(name: &str, text: &str) {
     }
 }
 
+/// Property: the relays that an author writes to have the time of their counts: the last days, or its newest events and
+/// from when, where the check leaves out older ones. Source of truth: the document of the core and
+/// docs/spec/api.md#outbox-newest.
+#[test]
+fn author_counts_say_their_time() {
+    let of_author = |doc: &AuthorDoc| {
+        let text = of_author(doc, &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let whole = of_author(&golden("author"));
+    assert!(whole.contains("seen 54 of 61 in 90 d (89 %)"), "{whole}");
+    let mut doc: AuthorDoc = golden("author");
+    doc.checked_from = Some(1_796_083_200);
+    let cut = of_author(&doc);
+    let of_newest = "seen 54 of 61 in its newest 10,000 since 2026-12-01 (89 %)";
+    assert!(
+        cut.contains(of_newest) && !cut.contains("61 in 90 d"),
+        "{cut}"
+    );
+}
+
 // Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
 // relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
 // docs/spec/cli.md#first-screen, rule 1.
