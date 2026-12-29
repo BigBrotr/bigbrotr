@@ -1954,7 +1954,7 @@ SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 
 | created_at | UInt64 | created_at of the event, Unix seconds. |
 | relay | String | The canonical relay (relay map). |
 | change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
-| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. |
+| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. An expiration up to its end (ended of bb.session) is a cause. |
 | session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span

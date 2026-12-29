@@ -607,6 +607,7 @@ async fn a_removal_with_no_known_request() {
         created_at: e.created_at,
         relay: 1,
         at: at(5),
+        ended: at(5) + 60_000,
         state: "gone",
         session: 9,
     });

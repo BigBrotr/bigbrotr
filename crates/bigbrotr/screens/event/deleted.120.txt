@@ -25,7 +25,7 @@ of 100 relays, at 2027-05-14 09:41:12 UTC
   wss://nostr.mom           ● served     live    2027-05-14 08:58:25.080  +4.1 s
   wss://relay.snort.social  ◐ announced  neg     2027-05-14 09:31:07.112  —
 absent    an ok history session covered 08:58:21 without it, or a later audit
-          found it gone; each as of its session's end
+          found it gone; each as of its session's start
           --relays --presence absent lists them with proofs and dates
 unknown   not asked: no ok session covers that time yet
           refused: the relay refused that window

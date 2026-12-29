@@ -8,7 +8,7 @@ WITH
   -- back row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
   moved AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-           maxIf(at, state = 'gone') AS gone_at, maxIf(at, state = 'back') AS back_at
+           maxIf((at, ended), state = 'gone') AS gone, maxIf(ended, state = 'back') AS back_at
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
@@ -39,8 +39,8 @@ WITH
                        -- the newest horizon above it: an anonymous one counts for no event that only authenticated
                        -- sessions got
                        if(p.open, s.last, s.last_auth) > p.last_seen AND if(p.open, s.last, s.last_auth) >= m.back_at,
-                       m.gone_at > p.last_seen AND m.gone_at >= m.back_at,
-                       m.gone_at)) AS copies
+                       m.gone.1 > p.last_seen AND m.gone.1 >= m.back_at,
+                       m.gone.2)) AS copies
     FROM (
       SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, any(kind) AS k,
              max(method NOT IN ('neg', 'neg_auth')) AS given,

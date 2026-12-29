@@ -469,6 +469,7 @@ Many relays keep events for a limited time. For such a relay every sighting olde
 CREATE TABLE bigbrotr.retention (
   relay   UInt32         CODEC(ZSTD(3)),
   at      DateTime64(3)  CODEC(ZSTD(3)),   -- start of the session
+  ended   DateTime64(3)  DEFAULT at CODEC(ZSTD(3)),   -- its end
   session UInt64         CODEC(ZSTD(3)),
   access  Enum8('anon' = 1, 'auth' = 2) CODEC(LZ4),
   t_from  UInt64         CODEC(ZSTD(3)),   -- start of the audited window
@@ -487,7 +488,8 @@ CREATE TABLE bigbrotr.transitions (
   created_at UInt64                        CODEC(Delta, ZSTD(3)),
   id         FixedString(32)               CODEC(ZSTD(3)),
   relay      UInt32                        CODEC(ZSTD(3)),
-  at         DateTime64(3)                 CODEC(ZSTD(3)),
+  at         DateTime64(3)                 CODEC(ZSTD(3)),   -- start of the session
+  ended      DateTime64(3) DEFAULT at      CODEC(ZSTD(3)),   -- its end
   state      Enum8('gone' = 1, 'back' = 2) CODEC(ZSTD(3)),
   session    UInt64                        CODEC(ZSTD(3)),
   ins        UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) CODEC(ZSTD(3))   -- insert day, as sessions.ins
@@ -513,6 +515,18 @@ Rules:
 - **Known ids that a walk misses.** A known id of the relay that a `req` walk did not return, and that the spot check then asks by id and finds not served, gets one `gone` row when the session ends `ok`, on paged relays too ([collect.md#spot-checks](collect.md#spot-checks)).
 - **Targets of deletion requests.** A relay can leave a deleted event out of its lists and serve it still by id. So of a target that a session asks for, or that the relay served before, the lists prove nothing: it is gone when the relay does not serve it by id to that session. One that gets no answer, or that waits for its turn, gets no row, and the start of what the relay holds of its kind does not count it; a horizon above it holds for it as for any other event. One that the relay serves by id is held, listed or not: no horizon of that session lies above it. While a removal of it is in force it gets a `back` row ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets"). A `gone` row from before this rule stays in force until the relay lists the event again or a new request names it, as no session asks for a lost target of an old request.
 - An event of a kind in the `restricted` set is never `gone`, in any session ([#silence](#silence)).
+- <a id="two-times"></a>**The two times of a session.** A relay says what it holds at some second between the start and the end of a session, and nothing says at which one. So a row has both: `at`, the start, and `ended`, the end, never before `at` (`DEFAULT at`: a row that states no end is of a session of no length; the chain states it always, and nothing else writes a row here). Each reader takes the time with which the row claims less:
+
+| The question | Time | Who asks |
+|---|---|---|
+| Did the relay lack something that came to it, or to another one? A sighting, a copy held elsewhere, what a relay did an hour after a deletion request | `at`: what came later can be missing from what the relay said | [#presence](#presence) (a sighting after a removal, `absent_as_of`), the local set, `month_events`, [selective_absence](statistics.md#selective-absence), the classes of [deletion_compliance](statistics.md#deletion-compliance); the month and the horizon of a removal in the statistics |
+| Can the relay have dropped the event for a reason that began while the session ran? An expiration; a deletion request, for the question whether the relay held the event when it came | `ended`: the relay can have obeyed at once | the cause `expired` ([statistics.md#removal-causes](statistics.md#removal-causes)) in `gone_causes`, `month_events`, `bb.presence` and the horizon of a kind; the targets of a session ([collect.md#spot-checks](collect.md#spot-checks)); `told` of `deletion_compliance`; "did not return it since the request" of the event and of the author |
+| Was the removal known at an instant T, or at the end of a closed day? | `ended`: between the two times no answer is `absent` by this session, and the word is the one from before it | [#presence](#presence), [statistics.md#coverage](statistics.md#coverage) |
+| Is a removal over by a `back`? | `ended` of the `back` and `at` of the removal: a session that goes on with the lists of an earlier one ([collect.md#sessions](collect.md#sessions), `lists_ms`) can find an event that an audit in between missed | each reader of a removal in force |
+
+  A reader that puts the marks of an event in one order gives a removal the place of its `at`, a `back` that of its `ended`, and leaves out what it did not know at its instant: so a sighting that came while the audit ran is after the removal. A `back` is after a deletion request when its `at` is.
+
+  A newer version, a deletion request and a request to vanish are a cause whatever their time ([statistics.md#removal-causes](statistics.md#removal-causes)), so nothing compares them with the row. The end takes 3.0 to 4.7 bytes of the 43 to 47 of a row of `transitions` (measured on 2 M rows, of 300 relays with 8 audits each and of 1,000 with 30): 3 to 5 GB at 10 G events for each 1% of the pairs of an event and a relay that are gone (estimate; [#projection](#projection)).
 - The oldest event observed on a relay does not prove when the relay started to serve it, and a `gone` or a horizon does not prove when it stopped. Both are bounds.
 - A `gone` row is not a loss. A relay may drop an older version, a deleted, vanished or expired event, and events past its retention. The statistics job classes every `gone` row and every `retention` row by removal cause; only the cause `unexplained` is called loss ([statistics.md#removal-causes](statistics.md#removal-causes)).
 
@@ -575,7 +589,7 @@ Release: v0.3 (the claims `known`, `announced`, `elsewhere`); v0.8 (rows of the 
 
 For a pair (E, R) and an instant T there are four answers, never two. R is a canonical relay: the sightings, sessions, transitions and retention rows of every address that the relay map counts as R are read together ([#canonical](#canonical)).
 
-**A removal in force.** A removal of (E, R) is a `gone` transition, or a `retention` row of R whose `[t_from, t_min)` holds `created_at(E)`; an event of a kind in the `restricted` set has none. It is in force at T when it is at or before T and, up to T, no `back` of (E, R) comes after it and no sighting of E on R, by any method, is at or after it. A return leaves a sighting when the method had not given the event before. Else its only trace is the `back` row of a later `ok` session that finds it ([#transitions](#transitions), "Returns"): until that row is written the answer stays `absent`. An `ok` audit that does not find the event again writes no second row for a removal in force. So neither a missing `back` proves that the relay lost the event, nor an audit without a row that the relay has it: a reader asks for the removal in force.
+**A removal in force.** A removal of (E, R) is a `gone` transition, or a `retention` row of R whose `[t_from, t_min)` holds `created_at(E)`; an event of a kind in the `restricted` set has none. It is in force at T when its session ended at or before T and, up to T, no `back` of (E, R) comes after it and no sighting of E on R, by any method, is at or after its start ([#two-times](#two-times)). A return leaves a sighting when the method had not given the event before. Else its only trace is the `back` row of a later `ok` session that finds it ([#transitions](#transitions), "Returns"): until that row is written the answer stays `absent`. An `ok` audit that does not find the event again writes no second row for a removal in force. So neither a missing `back` proves that the relay lost the event, nor an audit without a row that the relay has it: a reader asks for the removal in force.
 
 | Answer | Rule |
 |---|---|

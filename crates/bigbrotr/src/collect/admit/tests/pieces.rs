@@ -851,8 +851,8 @@ async fn settled_by_the_first_session() {
 // Property: a session that goes on for an earlier one asks the targets of the requests up to 1 h before the start of that
 // one, so its row, which has a start of its own, says that time and not a later one: else the next start would leave out the
 // requests that came between the two. What the earlier one found gone was so at its own start: the row says that time, so an
-// event that the relay got between the two is not gone. Source of truth: docs/spec/collect.md#sessions, the key
-// `targets_to`, and docs/spec/data.md#presence, by hand.
+// event that the relay got between the two is not gone, and beside it the end of the session that writes it. Source of
+// truth: docs/spec/collect.md#sessions, the key `targets_to`, and docs/spec/data.md#two-times, by hand.
 #[tokio::test]
 async fn a_session_that_goes_on_asks_up_to_the_first_start() {
     let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
@@ -891,10 +891,10 @@ async fn a_session_that_goes_on_asks_up_to_the_first_start() {
     let mut gone = Vec::new();
     while let Some(item) = chain.recv().await {
         if let Item::Transition(t) = item {
-            gone.push((t.id, t.at_ms, t.session));
+            gone.push((t.id, (t.at_ms, t.ended_ms), t.session));
         }
     }
-    assert_eq!(gone, [(lost, first, SessionId(8))]);
+    assert_eq!(gone, [(lost, (first, later + 1), SessionId(8))]);
 }
 
 // Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,

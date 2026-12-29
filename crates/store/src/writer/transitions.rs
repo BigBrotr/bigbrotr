@@ -15,6 +15,8 @@ pub struct Transition {
     pub relay: RelayId,
     /// The start of `session`, or of the first one that it goes on for, in milliseconds.
     pub at_ms: i64,
+    /// Its end.
+    pub ended_ms: i64,
     pub state: TransitionState,
     pub session: SessionId,
 }
@@ -26,6 +28,8 @@ pub struct Retention {
     pub relay: RelayId,
     /// The start of `session`, in milliseconds.
     pub at_ms: i64,
+    /// Its end.
+    pub ended_ms: i64,
     pub session: SessionId,
     pub access: Access,
     pub t_from: u64,
@@ -42,6 +46,7 @@ pub(super) struct TransitionRecord {
     id: [u8; 32],
     pub(super) relay: u32,
     at: i64,
+    ended: i64,
     state: i8,
     pub(super) session: u64,
     /// 0 until the seal, as in `RetentionRecord`.
@@ -55,6 +60,7 @@ impl From<Transition> for TransitionRecord {
             id: t.id.0,
             relay: t.relay.0,
             at: t.at_ms,
+            ended: t.ended_ms,
             state: match t.state {
                 TransitionState::Gone => 1,
                 TransitionState::Back => 2,
@@ -69,6 +75,7 @@ impl From<Transition> for TransitionRecord {
 pub(super) struct RetentionRecord {
     pub(super) relay: u32,
     at: i64,
+    ended: i64,
     pub(super) session: u64,
     access: i8,
     t_from: u64,
@@ -83,6 +90,7 @@ impl From<Retention> for RetentionRecord {
         RetentionRecord {
             relay: r.relay.0,
             at: r.at_ms,
+            ended: r.ended_ms,
             session: r.session.0,
             access: super::access_value(r.access),
             t_from: r.t_from,

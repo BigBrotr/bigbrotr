@@ -1450,8 +1450,8 @@ async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String,
 }
 
 // Property: a removal of an event on a relay, a `gone` row of any address of the relay or a horizon above its
-// created_at, makes the answer `absent` with its cause and its end from its own millisecond on, until a later `back` or
-// a sighting at or after it, by any method; the newest removal counts, and a horizon is the cause before any other. An
+// created_at, makes the answer `absent` as of the start of its session, with its cause, from the end of that session
+// on, until a later `back` or a sighting at or after that start, by any method; the newest removal counts, and a horizon is the cause before any other. An
 // event at the horizon is not below it. A horizon proves absence also on a relay that never gave the event; a session
 // that proves absence has no cause, and proves none of a replaced version. A kind of the restricted set has no removal
 // and no absence. An event that a prune
@@ -1463,6 +1463,9 @@ async fn presence_reads_removals() {
     let db = TempDb::new().await;
     crate::canon_loader(&db).await;
     let h = |hour: i64| format!("fromUnixTimestamp64Milli({})", S0 + hour * HOUR);
+    // Each session that found something ran for half an hour, up to its hour below.
+    let begin = |hour: i64| S0 + hour * HOUR - HOUR / 2;
+    let began = |hour: i64| format!("fromUnixTimestamp64Milli({})", begin(hour));
     let run = async |sql: String| {
         db.clickhouse()
             .query_raw(&sql)
@@ -1500,7 +1503,8 @@ async fn presence_reads_removals() {
         (8, 1, 1_600_000_008, "[]"),
         (9, 0, 1_600_000_009, "[]"),
         (10, 1, 1_600_000_010, "[]"),
-        (11, 1, 1_600_000_011, "[['expiration', '1796083200']]"),
+        // it expires a quarter of an hour before the end of the session that finds it gone
+        (11, 1, 1_600_000_011, "[['expiration', '1796100300']]"),
         (12, 1, 1_600_000_012, "[]"),
         (13, 1, 1_600_000_013, "[]"),
         (14, 1, 1_600_000_014, "[]"),
@@ -1568,10 +1572,11 @@ async fn presence_reads_removals() {
         (14, 1, "gone", 7, 105),
     ] {
         run(format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({}, unhex('{}'), {relay}, {}, '{state}', {session})",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             VALUES ({}, unhex('{}'), {relay}, {}, {}, '{state}', {session})",
             ca(n),
             removed_id(n),
+            began(hour),
             h(hour)
         ))
         .await;
@@ -1579,11 +1584,14 @@ async fn presence_reads_removals() {
     for sql in [
         // the horizons of relay 1, the second lower than the first, and one of relay 2 at its alias
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-             (1, {}, 200, 'anon', 1700000000, 1700001000, 3), (1, {}, 201, 'auth', 1700000000, 1700000999, 0), \
-             (4, {}, 202, 'anon', 1700000000, 1700001000, 0)",
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) VALUES \
+             (1, {}, {}, 200, 'anon', 1700000000, 1700001000, 3), (1, {}, {}, 201, 'auth', 1700000000, 1700000999, 0), \
+             (4, {}, {}, 202, 'anon', 1700000000, 1700001000, 0)",
+            began(8),
             h(8),
+            began(10),
             h(10),
+            began(8),
             h(8)
         ),
         // a newer profile, a request to delete event 10, and the prune of the events 12 and 13 at 2 h
@@ -1607,14 +1615,16 @@ async fn presence_reads_removals() {
 
     let gone = |hour: i64, session: u64, cause: &str, method: &str| {
         format!(
-            r#"{{"transition":{{"change":"gone","at_ms":{},"session":{session},"cause":"{cause}"}},"served_before":{{"method":"{method}","first_seen_ms":{}}}}}"#,
+            r#"{{"transition":{{"change":"gone","at_ms":{},"ended_ms":{},"session":{session},"cause":"{cause}"}},"served_before":{{"method":"{method}","first_seen_ms":{}}}}}"#,
+            begin(hour),
             S0 + hour * HOUR,
             S0 + HOUR
         )
     };
     let below = |hour: i64, session: u64, access: &str, t_min: u64, before: &str| {
         format!(
-            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
+            r#"{{"retention":{{"at_ms":{},"ended_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
+            begin(hour),
             S0 + hour * HOUR
         )
     };
@@ -1633,7 +1643,7 @@ async fn presence_reads_removals() {
             1,
             5,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1641,7 +1651,7 @@ async fn presence_reads_removals() {
             1,
             9,
             -1,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1657,7 +1667,7 @@ async fn presence_reads_removals() {
             1,
             12,
             0,
-            "absent - unexplained 12",
+            "absent - unexplained 11.5",
             "unknown not_asked - -",
             gone(12, 102, "unexplained", "req"),
         ),
@@ -1665,7 +1675,7 @@ async fn presence_reads_removals() {
             2,
             6,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1697,7 +1707,7 @@ async fn presence_reads_removals() {
             4,
             7,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1705,24 +1715,24 @@ async fn presence_reads_removals() {
             4,
             8,
             0,
-            "absent - retention 8",
-            "absent - retention 8",
+            "absent - retention 7.5",
+            "absent - retention 7.5",
             below(8, 200, "anon", 1_700_001_000, &req),
         ),
         (
             4,
             10,
             0,
-            "absent - retention 10",
-            "absent - retention 8",
+            "absent - retention 9.5",
+            "absent - retention 7.5",
             below(10, 201, "auth", 1_700_000_999, &req),
         ),
         (
             5,
             10,
             0,
-            "absent - retention 8",
-            "absent - retention 8",
+            "absent - retention 7.5",
+            "absent - retention 7.5",
             below(8, 200, "anon", 1_700_001_000, &req),
         ),
         (
@@ -1754,7 +1764,7 @@ async fn presence_reads_removals() {
             6,
             0,
             "unknown not_asked - -",
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             String::new(),
         ),
         (
@@ -1777,7 +1787,7 @@ async fn presence_reads_removals() {
             9,
             5,
             0,
-            "absent - superseded 5",
+            "absent - superseded 4.5",
             "unknown not_asked - -",
             gone(5, 100, "superseded", "neg"),
         ),
@@ -1785,7 +1795,7 @@ async fn presence_reads_removals() {
             10,
             5,
             0,
-            "absent - deleted 5",
+            "absent - deleted 4.5",
             "unknown not_asked - -",
             gone(5, 100, "deleted", "req"),
         ),
@@ -1793,7 +1803,7 @@ async fn presence_reads_removals() {
             11,
             5,
             0,
-            "absent - expired 5",
+            "absent - expired 4.5",
             "unknown not_asked - -",
             gone(5, 100, "expired", "req"),
         ),
@@ -1817,7 +1827,7 @@ async fn presence_reads_removals() {
             13,
             6,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown removed - -",
             String::new(),
         ),
@@ -1833,7 +1843,7 @@ async fn presence_reads_removals() {
             14,
             8,
             0,
-            "absent - unexplained 7",
+            "absent - unexplained 6.5",
             "unknown not_asked - -",
             gone(7, 105, "unexplained", "req"),
         ),

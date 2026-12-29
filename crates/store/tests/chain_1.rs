@@ -1400,9 +1400,8 @@ mod writer {
         assert_eq!(transitions(&db).await, want);
         assert_eq!(
             retentions(&db).await,
-            [(1_600_000_500, 3), (1_600_000_900, 4)].map(|(t_min, n)| {
-                (r.0, ENDED_MS, 7, "anon".to_owned(), 1_600_000_000, t_min, n)
-            })
+            [(1_600_000_500, 3), (1_600_000_900, 4)]
+                .map(|(t_min, n)| { (r.0, MINUTE, 7, "anon".to_owned(), 1_600_000_000, t_min, n) })
         );
         for of in ["skipped = [(20000, 29999)] AND kind IS NULL", "kind = 1"] {
             let rows = format!("SELECT count() FROM retention WHERE {of}");

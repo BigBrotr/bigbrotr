@@ -370,8 +370,11 @@ pub enum UnknownReason {
 pub struct Transition {
     /// What the audit found: the event `gone` from the relay, or `back` on it.
     pub change: TransitionState,
-    /// The start of the audit session that saw it, in Unix milliseconds.
+    /// The start of the audit session that saw it, in Unix milliseconds: the relay said what it holds at that time or
+    /// later.
     pub at_ms: i64,
+    /// The end of that session: the relay said it by then.
+    pub ended_ms: i64,
     /// The number of the audit session.
     pub session: u64,
     /// The removal cause of a `gone`, computed at read time; null for `back`.
@@ -435,6 +438,8 @@ pub struct ProofSession {
 pub struct RetentionProof {
     /// The start of the audit session that found the horizon: `absent_as_of_ms`.
     pub at_ms: i64,
+    /// The end of that session.
+    pub ended_ms: i64,
     /// The number of the audit session that found the horizon.
     pub session: u64,
     pub access: Access,

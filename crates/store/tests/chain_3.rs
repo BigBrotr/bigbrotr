@@ -738,7 +738,7 @@ mod chain {
             w.commit(&epoch).await.unwrap();
             w.commit(&epoch).await.unwrap();
             assert_eq!(transitions(&db).await, want, "{refused:?}");
-            let row = |session: u64| (r.0, ENDED_MS, session, "anon".to_owned(), 10, 20, 3);
+            let row = |session: u64| (r.0, MINUTE, session, "anon".to_owned(), 10, 20, 3);
             assert_eq!(retentions(&db).await, [row(1)], "{refused:?}");
             assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
             let repeats: Vec<(i32, i64)> = db
@@ -820,7 +820,7 @@ mod chain {
         }
         run.epoch().await;
         assert_eq!(transitions(&db).await, sorted(&want));
-        let horizon = || (r[1].0, ENDED_MS, 2, "anon".to_owned(), 10, 20, 5);
+        let horizon = || (r[1].0, MINUTE, 2, "anon".to_owned(), 10, 20, 5);
         assert_eq!(retentions(&db).await, [horizon()]);
         assert_eq!(statuses(&db).await.len(), 4);
 

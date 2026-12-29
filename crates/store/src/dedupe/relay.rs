@@ -271,7 +271,7 @@ async fn marks(
     let mut of_range = store
         .clickhouse()
         .query(&format!(
-            "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back FROM transitions \
+            "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(ended, state = 'back') AS back FROM transitions \
              WHERE created_at >= {from} AND created_at <= {to} AND relay = {} GROUP BY created_at, id \
              SETTINGS optimize_aggregation_in_order = 1",
             place.relay.0
@@ -551,7 +551,8 @@ impl Horizon {
     }
 }
 
-/// The last `gone` and the last `back` of an id that has one, in milliseconds; 0 for none.
+/// The start of the last `gone` and the end of the last `back` of an id that has one, in milliseconds; 0 for none
+/// (docs/spec/data.md#two-times).
 #[derive(clickhouse::Row, Deserialize)]
 struct Mark {
     id: [u8; 32],

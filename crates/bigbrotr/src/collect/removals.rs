@@ -199,12 +199,15 @@ impl Proved {
         at_ms: i64,
     ) -> (impl Iterator<Item = Item> + use<>, Charge) {
         let (session, relay, access) = (row.id, row.relay, row.access);
+        // A clock that was set back puts no end before the start.
+        let ended_ms = row.ended_ms.max(at_ms);
         let transition = move |(created_at, id), state| {
             Item::Transition(Transition {
                 created_at,
                 id,
                 relay,
                 at_ms,
+                ended_ms,
                 state,
                 session,
             })
@@ -223,6 +226,7 @@ impl Proved {
             Item::Retention(Retention {
                 relay,
                 at_ms,
+                ended_ms,
                 session,
                 access,
                 t_from: h.t_from,
@@ -246,7 +250,7 @@ pub(super) async fn gone(
     window: Window,
     have: &[(u64, EventId)],
     held: Holds,
-    (access, kinds, at_ms): (Access, &AskedKinds, i64),
+    (access, kinds, ended_ms): (Access, &AskedKinds, i64),
 ) -> Result<Proved, Error> {
     let held = held.with_served(window, kinds);
     let mut lost: BTreeMap<Kind, Vec<(u64, EventId)>> = BTreeMap::new();
@@ -265,7 +269,15 @@ pub(super) async fn gone(
     let whole = held.oldest.unwrap_or(window.t_to).min(window.t_to);
     lost.values_mut().for_each(|ids| ids.sort_unstable());
     let of = (relay, access);
-    let of_kinds = horizons_of_kinds(store, of, (whole, window.t_to), have, &held, &lost, at_ms);
+    let of_kinds = horizons_of_kinds(
+        store,
+        of,
+        (whole, window.t_to),
+        have,
+        &held,
+        &lost,
+        ended_ms,
+    );
     let of_kinds = of_kinds.await?;
     let mut skipped = kinds.not_claimed();
     let mut below = 0;
@@ -306,7 +318,7 @@ async fn horizons_of_kinds(
     have: &[(u64, EventId)],
     held: &Holds,
     lost: &BTreeMap<Kind, Vec<(u64, EventId)>>,
-    at_ms: i64,
+    ended_ms: i64,
 ) -> Result<BTreeMap<Kind, u64>, Error> {
     let above = lost.iter().filter(|(_, ids)| under(ids, whole) < ids.len());
     let kinds: Vec<Kind> = above.map(|(kind, _)| *kind).collect();
@@ -328,7 +340,9 @@ async fn horizons_of_kinds(
         }
         gone.extend_from_slice(&first.lost[..under(&first.lost, t_min)]);
         let needed = if goes_on.contains(&kind) { 1 } else { OWN };
-        if gone.len() >= needed && store.unexplained(relay, &gone, at_ms, needed).await? >= needed {
+        if gone.len() >= needed
+            && store.unexplained(relay, &gone, ended_ms, needed).await? >= needed
+        {
             found.insert(kind, t_min);
         }
     }

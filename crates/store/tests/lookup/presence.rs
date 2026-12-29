@@ -24,8 +24,8 @@ fn answer(word: &str, reason: &str, absent_as_of: Option<i64>) -> Answer {
     )
 }
 
-/// A `gone` or a `back` with its instant, its session and the cause of a `gone`.
-type Move = (String, i64, u64, String);
+/// A `gone` or a `back` with the start and the end of its session, that session and the cause of a `gone`.
+type Move = (String, i64, i64, u64, String);
 
 /// What the rule says of an event and a relay: the answer, whether it is a removal after the relay gave the event, and
 /// the removals and returns up to the instant.
@@ -216,13 +216,16 @@ fn record(seed: u64) -> Rec {
             if !rng.chance(55) {
                 break;
             }
-            at += rng.ms(HOUR, 3 * DAY);
+            let span = if rng.chance(20) { HOUR } else { 3 * DAY };
+            at += rng.ms(HOUR, span);
             id += 1;
             rec.moves.push(Mv {
                 id: s.id.clone(),
                 created_at: s.created_at,
                 relay: s.relay,
                 at,
+                // Some sessions still run when the next one starts, so a return can end after a removal began.
+                ended: at + rng.ms(0, 2 * HOUR),
                 state,
                 session: id,
             });
@@ -233,16 +236,18 @@ fn record(seed: u64) -> Rec {
         id += 1;
         let ended = rng.ms(S0 + 3 * DAY, 4 * DAY);
         let (from, to) = (C0 - 2 * 86_400, C0 + 7 * 86_400);
-        rec.sessions.push(Ss::ok(id, relay, "neg", from, to, ended));
+        let audit = Ss::ok(id, relay, "neg", from, to, ended);
         let whole = Hz {
             relay,
-            at: ended,
+            at: audit.started,
+            ended,
             session: id,
             access: "anon",
             t_from: from,
             t_min: C0 + 3 * 86_400 + rng.below(3 * 86_400),
             skipped: Vec::new(),
         };
+        rec.sessions.push(audit);
         rec.horizons.extend(by_kind(&mut rng, whole, to));
     }
     let of_audits: BTreeSet<u64> = rec.horizons.iter().map(|h| h.session).collect();
@@ -251,6 +256,7 @@ fn record(seed: u64) -> Rec {
             let whole = Hz {
                 relay: s.relay,
                 at: s.started,
+                ended: s.ended,
                 session: s.id,
                 access: s.access,
                 t_from: s.t_from,
@@ -309,15 +315,15 @@ async fn marks(db: &TempDb, rec: &Rec) {
     }
 }
 
-/// The removal cause of a `gone` row of `e` on `relay` at `at`, by the first that holds in the table of
-/// docs/spec/statistics.md#removal-causes.
-fn cause(rec: &Rec, e: &Ev, relay: u32, at: i64) -> &'static str {
+/// The removal cause of a `gone` row of `e` on `relay` whose session ended at `ended`, by the first that holds in the table
+/// of docs/spec/statistics.md#removal-causes.
+fn cause(rec: &Rec, e: &Ev, relay: u32, ended: i64) -> &'static str {
     let is = |n: usize| rec.events[n].id == e.id;
     if is(REPLACED) {
         "superseded"
     } else if is(DELETED) || e.pubkey == hex_of(2, 2) && relay <= VANISHED {
         "deleted"
-    } else if is(EXPIRING) && EXPIRES * 1_000 <= at {
+    } else if is(EXPIRING) && EXPIRES * 1_000 <= ended {
         "expired"
     } else {
         "unexplained"
@@ -388,25 +394,29 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
     let unserved = |s: &Ss| {
         s.method == "neg" && (s.unserved.contains(&e.id) || s.missing > n64(s.unserved.len()))
     };
-    // A removal in force: a `gone` row, or a horizon above created_at, with no `back` after it and no sighting at or
-    // after it. A horizon first; one says nothing of the event when its own session does not
+    // A removal in force: a `gone` row, or a horizon above created_at, of a session that ended up to T, with no `back` of a
+    // session that ended after its start and no sighting at or after its start. A horizon first; one says nothing of the event when its own session does not
     // (docs/spec/data.md#silence), of a kind that it leaves out, of a replaced version, and an anonymous one of an event
     // that only authenticated sessions got. A `gone` row of an event with no sighting left says nothing.
     let mut moves: Vec<&Mv> = rec
         .moves
         .iter()
-        .filter(|m| m.id == e.id && m.relay == relay && m.at <= t && !restricted)
+        .filter(|m| m.id == e.id && m.relay == relay && m.ended <= t && !restricted)
         .collect();
-    moves.sort_by_key(|m| (m.at, m.state == "back", m.session));
+    // A removal has its place at the start of its session and a return at the end: the last one holds.
+    moves.sort_by_key(|m| match m.state {
+        "gone" => (m.at, 1, m.session),
+        _ => (m.ended, 0, m.session),
+    });
     let in_force = |at: i64| {
-        moves.iter().all(|m| m.state == "gone" || m.at <= at) && sight.iter().all(|s| s.1 < at)
+        moves.iter().all(|m| m.state == "gone" || m.ended <= at) && sight.iter().all(|s| s.1 < at)
     };
     let is_replaced = rec.events[REPLACED].id == e.id;
     let open = sight.is_empty() || sight.iter().any(|s| !s.0.ends_with("_auth"));
     let horizon = rec
         .horizons
         .iter()
-        .filter(|h| h.relay == relay && h.at <= t && h.t_from <= ca && ca < h.t_min)
+        .filter(|h| h.relay == relay && h.ended <= t && h.t_from <= ca && ca < h.t_min)
         .filter(|h| !inside(&h.skipped))
         .filter(|_| !restricted && !is_replaced && (!sight.is_empty() || removal.is_none()))
         .filter(|h| h.access == "auth" || open)
@@ -417,22 +427,23 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         .map(|h| h.at)
         .max()
         .filter(|at| in_force(*at));
-    let gone = moves.iter().filter(|m| m.state == "gone").map(|m| m.at);
-    let gone = gone.max().filter(|at| !sight.is_empty() && in_force(*at));
+    let gone = moves.iter().filter(|m| m.state == "gone");
+    let gone = gone.map(|m| (m.at, m.session, m.ended)).max();
+    let gone = gone.filter(|(at, ..)| !sight.is_empty() && in_force(*at));
     let removed = horizon
         .map(|at| (at, "retention"))
-        .or(gone.map(|at| (at, cause(rec, e, relay, at))));
+        .or(gone.map(|(at, _, ended)| (at, cause(rec, e, relay, ended))));
     let said = |mut answer: Answer| {
         answer.3 = removed.map_or("", |r| r.1).to_owned();
         let moved = |m: &&Mv| {
             let is_gone = m.state == "gone";
             let walked = |s: &Ss| (s.relay, s.id, s.method) == (m.relay, m.session, "req");
             let how = match is_gone {
-                true => cause(rec, e, relay, m.at),
+                true => cause(rec, e, relay, m.ended),
                 false if rec.sessions.iter().any(walked) => "req",
                 false => "neg",
             };
-            (m.state.to_owned(), m.at, m.session, how.to_owned())
+            (m.state.to_owned(), m.at, m.ended, m.session, how.to_owned())
         };
         Some(Said {
             answer,
@@ -523,7 +534,7 @@ fn said_by(item: &EventRelay) -> (String, Said) {
     let (relay, answer) = of_item(item);
     let moved = |t: &bigbrotr_core::doc::Transition| {
         let how = [text(&t.cause), text(&t.method)].concat();
-        (text(&t.change), t.at_ms, t.session, how)
+        (text(&t.change), t.at_ms, t.ended_ms, t.session, how)
     };
     let said = Said {
         gone: !answer.3.is_empty() && !item.sightings.is_empty(),
@@ -876,16 +887,18 @@ async fn removal_is_its_proof() {
             S0 / DAY
         ),
         format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({C0}, unhex('{}'), 1, fromUnixTimestamp64Milli({}), 'gone', 77)",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             VALUES ({C0}, unhex('{}'), 1, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 'gone', 77)",
             event.id,
-            S0 + 5 * HOUR
+            S0 + 5 * HOUR,
+            S0 + 5 * HOUR + 9
         ),
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             SELECT number, fromUnixTimestamp64Milli({}), 80 + number, 'auth', {C0}, {C0} + 1, 1, \
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) \
+             SELECT number, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 80 + number, 'auth', {C0}, {C0} + 1, 1, \
                     if(number = 3, [(0, 0), (2, 65535)], []) FROM numbers(2, 2)",
-            S0 + 6 * HOUR
+            S0 + 6 * HOUR,
+            S0 + 6 * HOUR + 8
         ),
     ] {
         db.clickhouse().query_raw(&sql).execute().await.unwrap();
@@ -894,12 +907,12 @@ async fn removal_is_its_proof() {
     let id = event_id(&event.id);
     let retention = |session: u64, kind: Option<u16>| {
         serde_json::json!({"retention": {
-            "at_ms": S0 + 6 * HOUR, "session": session, "access": "auth", "t_from": C0, "t_min": C0 + 1,
+            "at_ms": S0 + 6 * HOUR, "ended_ms": S0 + 6 * HOUR + 8, "session": session, "access": "auth", "t_from": C0, "t_min": C0 + 1,
             "kind": kind, "cause": "retention"
         }})
     };
     let gone = serde_json::json!({"transition": {
-        "change": "gone", "at_ms": S0 + 5 * HOUR, "session": 77, "cause": "unexplained", "method": null
+        "change": "gone", "at_ms": S0 + 5 * HOUR, "ended_ms": S0 + 5 * HOUR + 9, "session": 77, "cause": "unexplained", "method": null
     }});
     let want = [
         (S0 + 5 * HOUR, gone, Some(S0)),
