@@ -129,8 +129,7 @@ CREATE TABLE IF NOT EXISTS retention (
                          COMMENT 'The kind of a row of one kind alone; NULL: the row is of every kind but skipped.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
 -- and the head of the key are those of sightings: the two are read together
@@ -388,8 +387,7 @@ CREATE TABLE IF NOT EXISTS relay_state_log (
   reason     LowCardinality(String) CODEC(LZ4), -- closed list with round 0: docs/spec/data.md#relays
   round      UInt32 CODEC(LZ4)             -- 0 when not from a census round
 ) ENGINE = MergeTree ORDER BY (relay, at)
-SETTINGS non_replicated_deduplication_window = 100,  -- the census inserts with one token for an epoch
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 CREATE TABLE IF NOT EXISTS rounds (
   round    UInt32 CODEC(LZ4),
@@ -404,8 +402,7 @@ CREATE TABLE IF NOT EXISTS rounds (
   vantage_asn Nullable(UInt32) CODEC(LZ4),      -- AS number of the egress address (asn_database); never the address
   clock_offset_s Nullable(Int64) CODEC(LZ4)     -- how far the clock of this host was ahead at the end; NULL = unknown
 ) ENGINE = MergeTree ORDER BY round
-SETTINGS non_replicated_deduplication_window = 100,  -- the census inserts with one token for an epoch
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per check per subject per round; v0.3 writes open, read and live, the other types are v0.5
 CREATE TABLE IF NOT EXISTS checks (
@@ -470,8 +467,7 @@ CREATE TABLE IF NOT EXISTS checks (
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, method, host, relay, at)
-SETTINGS non_replicated_deduplication_window = 100,  -- the census inserts with one token for an epoch
-         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
@@ -2100,7 +2096,7 @@ LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay
        ON h.c = r.id
 GROUP BY r.url, l.type
 SETTINGS join_use_nulls = 0
-COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.';
+COMMENT 'The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks, with DISTINCT, as an equal row can be there twice.';
 
 CREATE OR REPLACE VIEW bb.relay_health_day (
   relay       String           COMMENT 'The canonical relay (relay map).',
@@ -3066,8 +3062,8 @@ CREATE OR REPLACE VIEW bb.retention (
   kind        Nullable(UInt16) COMMENT 'The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped.',
   kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own.'
 ) AS
-SELECT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session, h.t_from AS t_from,
-       h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
+SELECT DISTINCT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session,
+       h.t_from AS t_from, h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
        CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
 FROM bigbrotr.retention AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r

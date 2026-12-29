@@ -1,7 +1,7 @@
 -- What the UTC day {d} says of each relay, without the outcomes of its rounds, which `core::relay_state` gives
 -- (docs/spec/data.md#census-derived): the counts and the medians of nearest rank of the census checks, and the state, the
 -- health and the NIP-11 document at the end of the day. No row of a round stored `unknown` counts, and one that is there
--- twice counts once (docs/spec/data.md#insert-token). What the day does not
+-- twice counts once (docs/spec/data.md#equal-rows). What the day does not
 -- change stands in the row of the day before; {first}: the table has no such day, and the rows of all time are read.
 WITH toDateTime64(86400 * toUInt32({d:UInt16}), 3, 'UTC') AS t0, t0 + INTERVAL 1 DAY AS t1,
   if({first:Bool}, toDateTime64(0, 3, 'UTC'), t0) AS since,

@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
@@ -21,7 +20,6 @@ use tracing::Instrument;
 
 use super::{RelayRow, Writer, network_value, send, timed};
 use crate::alias::TestRow;
-use crate::client::Client;
 use crate::disk_sync::Since;
 use crate::metrics::TableLabel;
 use crate::pg::rows::{alias_journal, relay_state};
@@ -472,23 +470,13 @@ pub struct CensusEpoch {
     journaled: Vec<i64>,
     /// Told `true` once the marks are written, for each `copy_missing` and `take_tests` whose rows this epoch holds.
     on_marked: Vec<Arc<watch::Sender<bool>>>,
-    /// The steps whose insert is acknowledged. A retry of this epoch skips them: the plain `MergeTree` tables
-    /// (`checks`, `relay_state_log`, `rounds`) get each row once. The copies are skipped by the copied sets
-    /// of the writer instead.
+    /// The steps whose insert is acknowledged, which a retry of this epoch skips. A step that failed goes again, and the
+    /// engine can have its rows (docs/spec/data.md#equal-rows). The copies are skipped by the copied sets of the writer
+    /// instead.
     done: Done,
     /// Before the first row of the epoch, once an attempt has run; none after a failed call for the disk, when every row
     /// has to go again.
-    begun: Option<Begun>,
-}
-
-/// What the attempts of an epoch share.
-#[derive(Clone, Debug)]
-struct Begun {
-    since: Since,
-    /// The insert token of the epoch: `checks`, `relay_state_log` and `rounds` keep equal rows, and take an insert with a
-    /// token of their last ones for done. So a row whose answer was lost is there once, and the views of `checks`, which
-    /// can have failed or been cut after it, get their rows (docs/spec/data.md#insert-token).
-    token: String,
+    since: Option<Since>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -714,17 +702,7 @@ impl Writer {
     async fn census_steps(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
-        let Begun { since, token } = epoch
-            .begun
-            .get_or_insert_with(|| Begun {
-                since: self.disk.since(),
-                token: format!("census:{:016x}", RandomState::new().build_hasher().finish()),
-            })
-            .clone();
-        let ch = &self
-            .ch
-            .clone()
-            .with_setting("insert_deduplication_token", token);
+        let since = *epoch.since.get_or_insert_with(|| self.disk.since());
         // Clones: a borrowed filter of the epoch in the insert future would not be `Send`. Copies are few.
         let hosts: Vec<HostRecord> = epoch
             .hosts
@@ -736,7 +714,7 @@ impl Writer {
             &m,
             CENSUS,
             "hosts",
-            self.insert_census(ch, "hosts", hosts.iter()),
+            self.insert_census("hosts", hosts.iter()),
         )
         .await?;
         self.hosts.extend(hosts.iter().map(|h| h.id));
@@ -750,7 +728,7 @@ impl Writer {
             &m,
             CENSUS,
             "relays",
-            self.insert_census(ch, "relays", relays.iter()),
+            self.insert_census("relays", relays.iter()),
         )
         .await?;
         self.copied.extend(relays.iter().map(|r| r.id));
@@ -761,19 +739,19 @@ impl Writer {
                 &m,
                 done.docs,
                 "docs",
-                self.insert_census(ch, "docs", epoch.docs.iter())
+                self.insert_census("docs", epoch.docs.iter())
             ),
             step(
                 &m,
                 done.certs,
                 "certs",
-                self.insert_census(ch, "certs", epoch.certs.iter())
+                self.insert_census("certs", epoch.certs.iter())
             ),
             step(
                 &m,
                 done.ip_info,
                 "ip_info",
-                self.insert_census(ch, "ip_info", epoch.ip_info.iter())
+                self.insert_census("ip_info", epoch.ip_info.iter())
             ),
         );
         epoch.done.docs |= docs.is_ok();
@@ -792,19 +770,19 @@ impl Writer {
                 &m,
                 done.checks,
                 "checks",
-                self.insert_census(ch, "checks", epoch.checks.iter())
+                self.insert_census("checks", epoch.checks.iter())
             ),
             step(
                 &m,
                 done.state_log,
                 "relay_state_log",
-                self.insert_census(ch, "relay_state_log", epoch.state_log.iter())
+                self.insert_census("relay_state_log", epoch.state_log.iter())
             ),
             step(
                 &m,
                 done.tests,
                 "alias_tests",
-                self.insert_census(ch, "alias_tests", epoch.tests.iter())
+                self.insert_census("alias_tests", epoch.tests.iter())
             ),
         );
         epoch.done.checks |= checks.is_ok();
@@ -820,7 +798,7 @@ impl Writer {
             &m,
             done.rounds,
             "rounds",
-            self.insert_census(ch, "rounds", epoch.rounds.iter()),
+            self.insert_census("rounds", epoch.rounds.iter()),
         )
         .await?;
         epoch.done.rounds = true;
@@ -828,7 +806,7 @@ impl Writer {
             &m,
             done.latest,
             "relay_latest",
-            self.insert_census(ch, "relay_latest", epoch.latest.iter()),
+            self.insert_census("relay_latest", epoch.latest.iter()),
         )
         .await?;
         epoch.done.latest = true;
@@ -873,25 +851,24 @@ impl Writer {
         Ok(ack)
     }
 
-    /// A call for the rows of `epoch` since `since`. After an error not every row is on the disk: the next attempt writes each
-    /// again, also those of the plain tables, so with a token of its own.
+    /// A call for the rows of `epoch` since `since`. After an error not every row is on the disk: the next attempt writes
+    /// each again, also those of the plain tables.
     async fn census_on_disk(&mut self, epoch: &mut CensusEpoch, since: Since) -> Result<(), Error> {
         let call = timed(&self.metrics, CENSUS, "disk", self.disk.sync(since)).await;
         call.inspect_err(|_| {
             epoch.done = Done::default();
-            epoch.begun = None;
+            epoch.since = None;
             self.forget_copies();
         })
     }
 
-    /// One INSERT of all `rows` into `table` on `ch`, which holds the token of the epoch, with the census id of `table` (docs/spec/data.md#writer-stopped), so the
-    /// next census start stops it when this process leaves it running; none when there is no row. Returns the rows
+    /// One INSERT of all `rows` into `table` with the census id of `table` (docs/spec/data.md#writer-stopped), so the next
+    /// census start stops it when this process leaves it running; none when there is no row. Returns the rows
     /// inserted. Code 216 is `Error::ChainHeld`: an earlier request of this writer with the id that the server still
     /// runs after a lost connection, or still lists a moment after its answer (#1518); the census chain sends the epoch
     /// again after its wait. No `system.processes` read: `census` may not read it.
     async fn insert_census<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
-        ch: &Client,
         table: &'static str,
         rows: impl Iterator<Item = &'a T>,
     ) -> Result<u64, Error> {
@@ -899,7 +876,7 @@ impl Writer {
         if rows.is_empty() {
             return Ok(0);
         }
-        send(ch, table, &rows, Some(self.census.id(table)))
+        send(&self.ch, table, &rows, Some(self.census.id(table)))
             .await
             .map_err(|e| self.census.error(table, &format!("insert {table}"), e))?;
         Ok(count(rows.len()))

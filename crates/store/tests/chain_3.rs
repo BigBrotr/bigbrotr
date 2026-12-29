@@ -758,17 +758,6 @@ mod chain {
             };
             assert_eq!(repeats, counted, "{refused:?}");
 
-            // The engine skips an equal block without a token too, so the rows do not show the token.
-            let tokens: Vec<String> = db
-                .query_log(
-                    "SELECT Settings['insert_deduplication_token'] FROM system.query_log \
-                     WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Insert' \
-                     AND has(tables, concat(current_database, '.retention'))",
-                    2,
-                )
-                .await;
-            assert!(tokens.iter().all(|t| t == "retention:1"), "{tokens:?}");
-
             w.commit(&audit(2, r).0).await.unwrap();
             assert_eq!(retentions(&db).await, [row(1), row(2)], "{refused:?}");
         }

@@ -429,7 +429,7 @@ impl Store {
 
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary). A row can be there twice
-    /// (docs/spec/data.md#insert-token).
+    /// (docs/spec/data.md#equal-rows).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
         Store::rounds_by(&self.reading(), from, to).await
     }

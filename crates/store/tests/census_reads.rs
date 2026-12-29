@@ -1029,7 +1029,7 @@ impl Lcg {
 
 // Property: a row that is there twice counts once in every read that counts rows, gives them one by one, or takes the
 // newest few: the evidence and the rounds, the canary counts, the open time, the write probe, and the `limited` rounds that
-// the pages judge again. Each read has something to count here. Source of truth: docs/spec/data.md#insert-token; the
+// the pages judge again. Each read has something to count here. Source of truth: docs/spec/data.md#equal-rows; the
 // same reads before the second copy, and hand counts of three of them.
 #[tokio::test]
 async fn a_row_that_is_there_twice_counts_once() {
