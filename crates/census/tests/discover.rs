@@ -1203,10 +1203,13 @@ async fn own_subscription() {
     let run = Run::start(&db, hosts, options, every[..24].to_vec()).await;
     let opened = |of: std::ops::Range<usize>| of.map(|i| asked(&net, i)).sum::<usize>();
     until("20 subscriptions are open", async || opened(4..24) == 20).await;
+    // Those of the subscription alone, as in `asked`: the census checks its relays too.
     let limits = |i: usize| -> Vec<Option<usize>> {
+        let kinds = [Kind(10_002), Kind(30_166)];
         let reqs = net.counters(i).reqs;
         let filters = reqs.iter().flat_map(|r| &r.filters);
-        filters.map(|f| f.limit).collect()
+        let own = filters.filter(|f| f.kinds.as_deref() == Some(kinds.as_slice()));
+        own.map(|f| f.limit).collect()
     };
     for i in 4..24 {
         let want = if i == 5 { 30 } else { 500 };
