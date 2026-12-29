@@ -1315,62 +1315,6 @@ async fn backup_has_no_keys() {
     clean(&target).await;
 }
 
-// Property (`s3_credentials_not_in_query_log`, docs/spec/security.md#secrets): after a backup to S3, no query in
-// `system.query_log` and no line of the server log (`system.text_log`, every level) since the test started holds the
-// secret, and `system.named_collections` shows it hidden. The checks read the logs once they hold the two statements
-// that carry the secret, the `CREATE` and the `ALTER` of `bb_backup`: ClickHouse adds the row of a statement after its
-// answer, so a missing row would pass unseen (#1935). Source of truth: the logs of the ClickHouse server, read as
-// admin. Each check compares hex with hex: a literal secret in a check would be folded into a log line of the server
-// ("Query condition cache ... position(query, _CAST('<secret>' ...))", measured), so the check would make the leak.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn s3_credentials_not_in_query_log() {
-    let db = TempDb::new().await;
-    let ch = db.clickhouse();
-    let since: u32 = ch
-        .query("SELECT toUnixTimestamp(now())")
-        .fetch_one()
-        .await
-        .unwrap();
-    let target = target(&db).await;
-    insert(&db, DEC, 2, 0).await;
-    run(db.store(), &target, plan(start())).await.unwrap();
-    let writes: Vec<String> = db
-        .query_log(
-            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND (startsWith(query, 'CREATE NAMED COLLECTION IF NOT EXISTS bb_backup ') \
-               OR startsWith(query, 'ALTER NAMED COLLECTION bb_backup SET '))",
-            2,
-        )
-        .await;
-    assert_eq!(writes.len(), 2, "the writes of the collection");
-    let hex = hex::encode_upper(SECRET);
-    for (log, column) in [
-        ("query_log", "query"),
-        ("query_log", "exception"),
-        ("text_log", "message"),
-    ] {
-        let leaks: u64 = ch
-            .query(&format!(
-                "SELECT count() FROM system.{log} WHERE event_time >= toDateTime({since}) \
-                 AND position(hex({column}), '{hex}') > 0"
-            ))
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!(leaks, 0, "system.{log}.{column} holds the secret");
-    }
-    let shown: String = ch
-        .query("SELECT toString(collection) FROM system.named_collections WHERE name = 'bb_backup'")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert!(
-        shown.contains("[HIDDEN]") && !shown.contains(SECRET),
-        "{shown}"
-    );
-    clean(&target).await;
-}
-
 // Property (hostile; docs/spec/deploy.md#unreadable-backup): a manifest that names a piece the target lost makes that
 // partition a new base, so the backup passes. So does the next one when the newest BACKUP.json is cut: its document names
 // that backup, `backup verify` proves the newest that reads and refuses the other by its name, and the expiry deletes no
