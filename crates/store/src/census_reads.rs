@@ -748,7 +748,7 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT * FROM ( \
-                   SELECT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
+                   SELECT DISTINCT relay, type = 'write' AS is_write, toUnixTimestamp64Milli(at) AS at_ms, \
                      toString(status) AS status_word, toString(reason) AS reason_word, auth_challenge = 1 AS authed, \
                      probe_event \
                    FROM checks \

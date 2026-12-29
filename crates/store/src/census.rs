@@ -401,7 +401,7 @@ impl Store {
             .query(
                 "SELECT r.unknown AS rounds_unknown, c.rows AS checks_rows, \
                    toUnixTimestamp64Milli(l.newest) AS last_check FROM \
-                   (SELECT countIf(status = 'unknown') AS unknown FROM rounds) AS r, \
+                   (SELECT uniqExactIf(round, status = 'unknown') AS unknown FROM rounds) AS r, \
                    (SELECT count() AS rows FROM checks) AS c, \
                    (SELECT maxOrNull(at) AS newest FROM relay_latest WHERE type IN ('open', 'read')) AS l",
             )

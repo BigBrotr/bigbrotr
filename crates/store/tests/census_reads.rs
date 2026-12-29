@@ -13,6 +13,7 @@ use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, Writer};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_store::census_reads::{CanaryCount, Check, DocVersion, LogHead, Periodic, StoredDoc};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::lookup::limited_rounds;
 use bigbrotr_store::pg::rows::relay_state::Change;
 use bigbrotr_store::pg::rows::relay_status::HostStatus;
 use bigbrotr_store::testkit::TempDb;
@@ -1024,6 +1025,76 @@ impl Lcg {
             .wrapping_add(1_442_695_040_888_963_407);
         (self.0 >> 33) % n
     }
+}
+
+// Property: a row that is there twice counts once in every read that counts rows, gives them one by one, or takes the
+// newest few: the evidence and the rounds, the canary counts, the open time, the write probe, and the `limited` rounds that
+// the pages judge again. Each read has something to count here. Source of truth: docs/spec/data.md#insert-token; the
+// same reads before the second copy, and hand counts of three of them.
+#[tokio::test]
+async fn a_row_that_is_there_twice_counts_once() {
+    let db = TempDb::new().await;
+    let census = db.store_as("census").await;
+    let now = MONTH + DAY;
+    // 24 rounds of 5 min. In each one failed census check beside a socket that delivers, one that is
+    // answered, and every third time a write and its read-back.
+    let at = |n: &str| format!("fromUnixTimestamp64Milli({MONTH} + number * 300000 + {n})");
+    for sql in [
+        format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status) \
+             SELECT number + 1, 1, {}, {}, 'ok', 'ok' FROM numbers(24)",
+            at("0"),
+            at("300000")
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, monitor, method, status, reason) \
+             SELECT 'open', 1001, 1, {}, 1, 1, 'fail', 'timeout' FROM numbers(24)",
+            at("1000")
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, monitor, method, status, last_at) \
+             SELECT 'live', 1001, 1, {}, 1, 128, 'ok', {} FROM numbers(24)",
+            at("0"),
+            at("299000")
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ms) \
+             SELECT arrayJoin(['open', 'read']), 1002, 2, {}, number + 1, 1, 1, 'ok', number * number FROM numbers(24)",
+            at("2000")
+        ),
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, probe_event) \
+             SELECT arrayJoin(['write', 'retained']), 1002, 2, {}, number + 1, 1, 1, 'ok', \
+                    toFixedString(toString(number), 32) FROM numbers(24) WHERE number % 3 = 0",
+            at("3000")
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let of = [1, 2].map(RelayId);
+    let read = async || {
+        let (from, to) = (t(MONTH), t(now));
+        let canary = census.canary_counts(from, to).await.unwrap();
+        let writes = census.writes_since(from).await.unwrap();
+        let limited = limited_rounds(&census, &of.into(), now).await.unwrap();
+        assert_eq!(canary.iter().map(|c| c.rows).sum::<u64>(), 24);
+        assert_eq!((writes.ok, limited.rounds), (8, 24));
+        let evidence = census.census_rows(from, to).await.unwrap();
+        let rounds = census.rounds(from, to).await.unwrap();
+        let open = census.open_p50_since(&[of], from).await.unwrap();
+        let probe = census.probe_rows(from).await.unwrap();
+        assert_eq!((evidence.len(), rounds.len(), probe.len()), (96, 24, 16));
+        format!("{evidence:?} {rounds:?} {open:?} {probe:?}")
+    };
+    let once = read().await;
+    // One round more often than the others, so that a median that counts it twice moves.
+    for sql in [
+        "INSERT INTO rounds SELECT * FROM rounds",
+        "INSERT INTO checks SELECT * FROM checks WHERE type != 'open' OR ms IS NULL OR ms > 200",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    assert_eq!(read().await, once);
 }
 
 // Property: over census and collect `read` rows of 8 days on 12 relays of 10 hosts, with `open` rows beside them,

@@ -1,8 +1,9 @@
 //! The copy of `relay_state_log` to ClickHouse (docs/spec/census.md#registry-writes): the census alone sends it, each
 //! row once, from the rows that PostgreSQL marks as not yet copied, so a user transition needs no ClickHouse user that
-//! may insert. The ClickHouse table is a plain `MergeTree` and the writer sends no dedup token, so a row sent twice
-//! stays twice: a row that the disk of ClickHouse surely holds is not sent, and a row of an epoch that is not
-//! acknowledged yet waits for it. One that a stopped census left in doubt goes again (docs/spec/flow.md#doubt).
+//! may insert. The ClickHouse table is a plain `MergeTree`, and its token knows an epoch and not a row
+//! (docs/spec/data.md#insert-token), so a row that goes in another epoch stays twice: a row that the disk of ClickHouse
+//! surely holds is not sent, and a row of an epoch that is not acknowledged yet waits for it. One that a stopped census
+//! left in doubt goes again (docs/spec/flow.md#doubt).
 //! The rows of the alias tests go from `alias_journal` (docs/spec/census.md#alias-journal).
 
 use std::collections::{HashMap, HashSet};

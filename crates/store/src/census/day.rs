@@ -96,9 +96,10 @@ impl Store {
         let rows: Vec<Opens> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, groupArray(assumeNotNull(ms)) AS times FROM checks \
-                 WHERE type = 'open' AND method < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
-                   AND at >= fromUnixTimestamp64Milli(?) GROUP BY relay"
+                "SELECT relay, groupArray(assumeNotNull(ms)) AS times FROM ( \
+                   SELECT DISTINCT relay, at, ms FROM checks \
+                   WHERE type = 'open' AND method < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
+                     AND at >= fromUnixTimestamp64Milli(?)) GROUP BY relay"
             ))
             .bind(unix_ms(since))
             .fetch_all()
@@ -121,7 +122,8 @@ impl Store {
             .query(
                 "SELECT uniqExact(relay) AS relays, countIf(status = 'ok') AS ok, countIf(status = 'fail') AS fail, \
                    countIf(status = 'skip') AS skip, countIf(status = 'unknown') AS unknown \
-                 FROM checks WHERE type = 'write' AND at >= fromUnixTimestamp64Milli(?)",
+                 FROM (SELECT DISTINCT relay, at, status FROM checks \
+                       WHERE type = 'write' AND at >= fromUnixTimestamp64Milli(?))",
             )
             .bind(unix_ms(since))
             .fetch_one()
