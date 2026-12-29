@@ -24,11 +24,13 @@ use bigbrotr_store::governor;
 use bigbrotr_store::lookup;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::backup::verify;
-use bigbrotr_store::ops::{doctor, repair};
+use bigbrotr_store::ops::doctor;
+use bigbrotr_store::ops::repair::{self, Blocks};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
 use bigbrotr_store::{Error, Store};
+use tokio::task::JoinHandle;
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
@@ -67,6 +69,11 @@ pub(crate) struct Maintain<'a> {
     pub(crate) guards: Option<Guards>,
     /// The boot id of the host; `None` when this host gives none, so the repair check does not run.
     pub(crate) boot_id: Option<String>,
+    /// The sync that runs beside the ticks.
+    pub(crate) sync: Option<JoinHandle<Result<Blocks, Error>>>,
+    /// Why this maintain ends after the tick: `migrate` turned the synced inserts off beside it and it makes no call, so
+    /// the rows of its jobs would not be safe. Its next start proves the disk again.
+    pub(crate) ends: Option<Error>,
     pub(crate) since: SystemTime,
     /// The hash of what this maintain runs (`config::Start`).
     pub(crate) config: String,
@@ -209,6 +216,26 @@ impl Maintain<'_> {
         self.courier.metrics.verdict.set(verdict);
     }
 
+    /// What the last sync put on the disk (`repair::synced`), at the first tick after its end, which starts the next one.
+    /// On a slow disk one goes on over many ticks, and none waits for it.
+    async fn synced(&mut self) -> Option<Blocks> {
+        if self.sync.as_ref().is_some_and(|runs| !runs.is_finished()) {
+            return None;
+        }
+        let next = tokio::spawn(repair::synced(self.store));
+        match self.sync.replace(next)?.await.ok()? {
+            Ok(blocks) => Some(blocks),
+            Err(e @ Error::NotSynced { .. }) => {
+                self.ends = Some(e);
+                None
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the disk did not take what ClickHouse merged; the next sync runs now");
+                None
+            }
+        }
+    }
+
     fn proven(&self) -> Result<(), String> {
         self.unproven.clone().map_or(Ok(()), Err)
     }
@@ -253,11 +280,31 @@ impl Maintain<'_> {
         if self.unproven.is_some() {
             self.ledgers(engine).await;
         }
+        let on_disk = match engine.held {
+            None => self.synced().await,
+            Some(_) => None,
+        };
         if let Some(boot_id) = &self.boot_id {
-            match engine.of(repair::run(self.store, boot_id, now)).await {
+            match engine
+                .of(repair::run(self.store, boot_id, on_disk, now))
+                .await
+            {
                 Some(Ok(c)) => {
-                    if c.marked > 0 || !c.queued.is_empty() {
-                        tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                    if c.marked > 0 {
+                        tracing::warn!(
+                            marked = c.marked,
+                            "the host started again and no sync covers the locators: their last 24 h are built again"
+                        );
+                    }
+                    if !c.cut.is_empty() {
+                        tracing::info!(parts = ?c.cut, "parts that a stop of the host cut are removed: nothing in them was acknowledged");
+                    }
+                    if !c.took.is_empty() {
+                        tracing::warn!(parts = ?c.took, "ClickHouse can no longer read these parts, which no sync is known to cover: they are out of their tables, in the folder `detached`, and rows can be missing; a rebuild that failed on one goes on now");
+                        self.jobs.part_is_out(now_ms);
+                    }
+                    if !c.queued.is_empty() {
+                        tracing::warn!(queued = ?c.queued, "ClickHouse set aside a damaged part of these tables: they are built again");
                     }
                     if !c.runs.is_empty() {
                         tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");
@@ -660,6 +707,12 @@ impl Maintain<'_> {
                     None
                 }
                 None => None,
+            },
+            unsynced: {
+                let unsynced = self.coordination.unsynced().await;
+                let unsynced = unsynced.map_err(|e| e.to_string())?;
+                let age = unsynced.oldest.map_or(0, |ms| now_ms.saturating_sub(ms));
+                (age, unsynced.bytes)
             },
             scrub_failed: self.jobs.scrub_failed(),
             behind: self.behind.clone(),

@@ -349,6 +349,9 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 ///
 /// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
 /// seal days only, which are after every closed day, and a `batch` row read later is only newer.
+///
+/// A day with rows in `live_journal` is not closed: a power cut can take rows of it that are acknowledged, and the next
+/// start of collect writes them again (docs/spec/flow.md#one-sync).
 pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
     let live = store.writing_imports().await?;
@@ -362,6 +365,7 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
             "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
                SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = lane.name) AS top \
                FROM unnest(ARRAY['live', 'bulk']) AS lane (name) WHERE NOT $2 \
+               UNION ALL SELECT min(ins) FROM live_journal \
                UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
                  AND epoch <= coalesce((SELECT min(o.epoch) FROM open_epoch AS o WHERE o.writer = live.name), epoch)) \
                FROM unnest($3::text[]) AS live (name)) AS open",

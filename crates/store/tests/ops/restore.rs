@@ -517,7 +517,8 @@ async fn backup_verify_restores_counts() {
     }
     assert!(m.tables.iter().all(|e| e.rows > 0), "{m:?}");
 
-    let b = TempDb::unmigrated().await;
+    let mut b = TempDb::unmigrated().await;
+    b.sync_with(|| Ok(()));
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
         Folder::new(&format!("{}_out", b.name())),
@@ -529,6 +530,10 @@ async fn backup_verify_restores_counts() {
     let doc = restore_into(&b, &target, &r).await;
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
+    // The restore merged the tables of which a start writes each row in doubt again (docs/spec/flow.md#doubt).
+    for table in ["sessions", "transitions", "docs", "certs", "ip_info"] {
+        assert_eq!(b.in_doubt(table).await, [""; 0], "{table}");
+    }
     // No piece holds a table of the views: it is computed from the rows that came back.
     let there = read_times(&a, OF_ROWS).await;
     assert!(!there.is_empty() && !named.contains(&"collect_span"));
@@ -2301,8 +2306,9 @@ async fn arrival_walk_waits_for_its_rebuild() {
 // sighting of them, and the walk by arrival ends below both numbers. maintain releases both, as no collect runs, and
 // keeps the journal rows. The next start of collect finds no body of either row, so it writes no sighting and no
 // `by_arrival` row, and leaves no open number and no journal row: no body without a sighting and no sighting without
-// its body, in either lane. An epoch of three journal rows comes back whole. Source of truth: the events of the epochs, `batch`, `open_epoch` and `epoch_journal` by
-// SQL, docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
+// its body, in either lane. An epoch of three journal rows comes back whole, and an epoch that waited for a sync of the
+// first host does not. Source of truth: the events of the epochs, `batch`, `open_epoch` and the two journals by SQL,
+// docs/spec/flow.md#epoch-number (rules 3 and 4) and docs/spec/data.md#write-chain ("After a restore").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn open_numbers_of_both_lanes() {
     let a = TempDb::new().await;
@@ -2351,8 +2357,40 @@ async fn open_numbers_of_both_lanes() {
     };
     let written = epoch_journal::write(&mut super::doctor::pg_session(&a).await, &long).await;
     let written = written.unwrap().unwrap();
+    let unsynced = "INSERT INTO live_journal (epoch, part, parts, ins, acked, whole) VALUES (1, 0, 1, 20796, true, '')";
+    a.postgres().batch_execute(unsynced).await.unwrap();
     let target = target(&a).await;
-    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    // These rows can be the only ones after a stop of the host, and only collect writes them again.
+    let refused = run(a.store(), &target, plan(start())).await.unwrap_err();
+    let Error::BackupRefused { fix, .. } = &refused else {
+        panic!("{refused}");
+    };
+    assert_eq!(fix, "docker compose up -d --no-recreate collect");
+    // Collect holds its lock before it has written them again, so a backup waits until they have left the journal.
+    let collect = a.store().collect_lock().await.unwrap();
+    a.postgres().batch_execute("SELECT 1").await.unwrap();
+    let session = super::doctor::pg_session(&a).await;
+    let asks = "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database() \
+                AND query LIKE 'SELECT min(epoch), coalesce(sum(octet_length(whole))%')";
+    let asked = async {
+        while !session
+            .query_one(asks, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::task::yield_now().await;
+        }
+    };
+    let mut waits = std::pin::pin!(run(a.store(), &target, plan(start())));
+    tokio::select! {
+        r = &mut waits => panic!("a backup with an epoch in the journal: {r:?}"),
+        () = asked => {}
+    }
+    let written_again = "DELETE FROM live_journal";
+    session.batch_execute(written_again).await.unwrap();
+    let backup = waits.await.unwrap();
+    drop(collect);
 
     let b = TempDb::unmigrated().await;
     onto(&b, &target, &backup.id).await.unwrap();
@@ -2368,6 +2406,7 @@ async fn open_numbers_of_both_lanes() {
     };
     assert_eq!(count("SELECT count(*) FROM open_epoch").await, 2);
     assert_eq!(count(journals).await, 3);
+    assert_eq!(count("SELECT count(*) FROM live_journal").await, 0);
     assert_eq!(bodies(&b).await, 10, "the bodies with a restored sighting");
     assert_eq!(end().await, 1, "the epoch of `record` alone");
 
@@ -2883,5 +2922,97 @@ async fn alias_tests_that_wait_come_back_once() {
     assert_eq!(lock.take_tests(&mut epoch).await.unwrap(), 1);
     writer.commit_census(&mut epoch).await.unwrap();
     assert_eq!(state(&b).await, (names(&["both", "next", "waits"]), 0));
+    clean(&target).await;
+}
+
+// Property: a round that ends while the backup runs, after its copy of PostgreSQL and before that of `alias_tests`, leaves
+// each test there once after a restore: one that waited in the copy and that ClickHouse holds by then, and one made
+// after the copy, which ClickHouse alone has. A verdict after the restore gets a number of its own, and the first round
+// sends it. Source of truth: docs/spec/census.md#alias-journal; the rows of both engines of the new host, read with SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn alias_tests_of_a_round_during_the_backup() {
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_store::alias::{AliasTest, Step, Verdict};
+    use bigbrotr_store::writer::CensusEpoch;
+
+    let test = |path: &str| AliasTest {
+        relay: None,
+        url: canonical(&format!("wss://during.test/{path}")).unwrap(),
+        reference: RelayId(1),
+        at_ms: W_MS,
+        step: Step::Content,
+        catch_all: Some(true),
+        doc_norms: [None, None],
+        events: [20, 20],
+        overlap: 0.25,
+        access: [String::new(), String::new()],
+        verdict: Verdict::Separate,
+    };
+    // The rows as a reader sees them, whatever parts ClickHouse merged, and those that wait.
+    let state = async |db: &TempDb| -> (Vec<String>, i64) {
+        let rows = db
+            .clickhouse()
+            .query("SELECT DISTINCT path(url) FROM alias_tests ORDER BY 1")
+            .fetch_all()
+            .await
+            .unwrap();
+        let waiting = db
+            .postgres()
+            .query_one("SELECT count(*) FROM alias_journal", &[])
+            .await
+            .unwrap();
+        (rows, waiting.get(0))
+    };
+    let a = TempDb::new().await;
+    let target = target(&a).await;
+    // `sessions` is the first table of the copy, and `alias_tests` comes after it: each is there by a row.
+    a.clickhouse()
+        .query("INSERT INTO sessions (id, relay) VALUES (1, 1)")
+        .execute()
+        .await
+        .unwrap();
+    let census = a.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    let mut writer = a.census_writer().await;
+    let mut round = async || {
+        let mut epoch = CensusEpoch::new();
+        lock.take_tests(&mut epoch).await.unwrap();
+        writer.commit_census(&mut epoch).await.unwrap();
+    };
+    lock.alias_tests(&[test("before")]).await.unwrap();
+    round().await;
+    lock.alias_tests(&[test("waits"), test("too")])
+        .await
+        .unwrap();
+    let during = async {
+        lock.alias_tests(&[test("during")]).await.unwrap();
+        round().await;
+        assert_eq!(state(&a).await.1, 0);
+    };
+    let hooks = Hooks::awaiting(Point::Listed("sessions"), during);
+    let backup = run_with(a.store(), &target, plan(start()), hooks)
+        .await
+        .unwrap();
+
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    let all = ["/before", "/during", "/too", "/waits"].map(str::to_owned);
+    assert_eq!(state(&b).await, (all.to_vec(), 2));
+    let census = b.store_as("census").await;
+    let lock = census.census_lock().await.unwrap();
+    lock.alias_tests(&[test("after")]).await.unwrap();
+    assert_eq!(state(&b).await.1, 3);
+    let mut epoch = CensusEpoch::new();
+    lock.take_tests(&mut epoch).await.unwrap();
+    b.census_writer()
+        .await
+        .commit_census(&mut epoch)
+        .await
+        .unwrap();
+    let mut want = all.to_vec();
+    want.insert(0, "/after".to_owned());
+    assert_eq!(state(&b).await, (want, 0));
     clean(&target).await;
 }

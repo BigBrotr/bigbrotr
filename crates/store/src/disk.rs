@@ -59,10 +59,13 @@ pub struct PartitionSize {
     pub record: bool,
 }
 
-/// The partitions of the tables that stay: every one but those that a step of a statistics job fills and then drops or
-/// puts in place (docs/spec/statistics.md#in-place, #parts). These can be the largest for some minutes, and are no growth.
+/// The ends of the names of the tables that a step of a statistics job fills and then drops or puts in place
+/// (docs/spec/statistics.md#in-place, #parts).
+pub(crate) const OF_A_STEP: [&str; 6] = ["_next", "_part", "_slice", "_was", "_now", "_whole"];
+
+/// The partitions of the tables that stay: every one but those of a step. These can be the largest for some minutes, and
+/// are no growth.
 fn staying(parts: &[PartitionSize]) -> impl Iterator<Item = &PartitionSize> {
-    const OF_A_STEP: [&str; 5] = ["_next", "_part", "_slice", "_was", "_now"];
     let stays = |p: &&PartitionSize| !OF_A_STEP.iter().any(|end| p.table.ends_with(end));
     parts.iter().filter(stays)
 }
@@ -278,8 +281,9 @@ pub(crate) async fn rebuilt_bytes(store: &Store) -> Result<u64, Error> {
         .query(
             "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() AND table IN \
                (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'derived' \
-                AND NOT match(name, '_(next|part|slice)$'))",
+                AND NOT arrayExists(e -> endsWith(name, e), ?))",
         )
+        .bind(OF_A_STEP.as_slice())
         .fetch_one()
         .await
         .map_err(ch_error("read the size of the tables that a restore builds again"))

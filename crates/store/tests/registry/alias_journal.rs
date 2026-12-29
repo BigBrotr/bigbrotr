@@ -2,17 +2,13 @@
 //! table `alias_journal`, and the census epoch of a round sends each once, all as one insert.
 
 use std::pin::pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::url::canonical;
 use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::{CensusEpoch, Families, Round, RoundRow, Writer};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
 use tokio_postgres::Client;
 
 use crate::{T0_MS, session, terminate, until_waiting, url};
@@ -138,53 +134,53 @@ async fn each_test_as_it_was() {
     assert_eq!(stored(&db).await.len(), 3);
 }
 
-// Property: two tests never merge, however near they are: tests against one reference in one ms that differ in the URL
-// alone, in the step alone, and in `catch_all` alone (a pair test has none) each keep their row, and the same rows sent
-// again a second time add none. Source of truth: docs/spec/data.md#alias-tests-key; the rows after a full merge, read with
-// SQL.
+// Property: two tests never merge, however near they are: tests against one reference in one ms that differ in one column
+// alone, NULL beside a value too, each keep their row, and the same rows sent again a second time add none. Source of truth:
+// docs/spec/data.md#alias-tests-key; the rows after a full merge, by SQL.
 #[tokio::test]
 async fn near_tests_stay_apart() {
     let db = TempDb::new().await;
     let census = db.store_as("census").await;
     let lock = census.census_lock().await.unwrap();
     let mut writer = db.census_writer().await;
-    let of = |path: &str, step, catch_all| AliasTest {
-        url: canonical(&format!("wss://h1.test/{path}")).unwrap(),
-        step,
-        catch_all,
-        ..test(1, 1)
+    let of = |change: fn(&mut AliasTest)| {
+        let mut near = AliasTest {
+            catch_all: None,
+            ..test(1, 1)
+        };
+        change(&mut near);
+        near
     };
     let near = [
-        of("x", Step::Content, Some(true)),
-        of("y", Step::Content, Some(true)),
-        of("x", Step::Document, Some(true)),
-        of("x", Step::Content, Some(false)),
-        of("x", Step::Content, None),
+        of(|_| {}),
+        of(|t| t.relay = None),
+        of(|t| t.url = url("wss://h1.test/y")),
+        of(|t| t.step = Step::Document),
+        of(|t| t.catch_all = Some(false)),
+        of(|t| t.catch_all = Some(true)),
+        of(|t| t.doc_norms = [None, None]),
+        of(|t| t.doc_norms = [Some([7; 32]), Some([0; 32])]),
+        of(|t| t.events = [19, 19]),
+        of(|t| t.events = [20, 20]),
+        of(|t| t.overlap = 0.4),
+        of(|t| t.access = [String::new(), String::new()]),
+        of(|t| t.access = ["auth-required".to_owned(), "auth".to_owned()]),
+        of(|t| t.verdict = Verdict::Inconclusive),
     ];
-    let rows = async || -> Vec<String> {
+    for _ in 0..2 {
+        lock.alias_tests(&near).await.unwrap();
+        assert_eq!(round(&lock, &mut writer).await, 14);
         let ch = db.clickhouse();
         ch.query("OPTIMIZE TABLE alias_tests FINAL")
             .execute()
             .await
             .unwrap();
-        ch.query(
-            "SELECT concat(url, ' ', toString(step), ' ', ifNull(toString(catch_all), '-')) AS t FROM alias_tests ORDER BY t",
-        )
-        .fetch_all()
-        .await
-        .unwrap()
-    };
-    let want = [
-        "wss://h1.test/x content -",
-        "wss://h1.test/x content 0",
-        "wss://h1.test/x content 1",
-        "wss://h1.test/x document 1",
-        "wss://h1.test/y content 1",
-    ];
-    for _ in 0..2 {
-        lock.alias_tests(&near).await.unwrap();
-        assert_eq!(round(&lock, &mut writer).await, 5);
-        assert_eq!(rows().await, want);
+        let rows: (u64, u64) = ch
+            .query("SELECT count(), uniqExact(tuple(*)) FROM alias_tests")
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(rows, (14, 14));
     }
 }
 
@@ -268,14 +264,69 @@ async fn a_stop_loses_no_test() {
     assert_eq!((stored(&db).await, waiting(&pg).await), (want, 0));
 }
 
-// Property: a round reads at most 10,000 waiting rows, so its memory has a bound with any number of them, and the rows
-// that stay go with the next round, in one insert each. The census before this one put the first 5 into ClickHouse and stopped: they go
-// again and are one row each. Source of truth: docs/spec/census.md#alias-journal; the
-// rows written here with SQL, the counts of both engines and the inserts of `system.query_log` as the admin user.
+// Property: a call for the disk that fails after the insert, the one before the `rounds` row or the last one, leaves the rows
+// in `alias_journal`, and the epoch sent again writes each once more: with the part of the first insert gone, as a disk can
+// have lost it, each test is there. Source of truth: docs/spec/flow.md#one-sync; both engines read with SQL, and the part
+// that this test takes away.
+#[tokio::test]
+async fn a_failed_call_loses_no_test() {
+    for failed in 1..=2 {
+        let mut db = TempDb::new().await;
+        let mut calls = 0;
+        db.sync_with(move || {
+            calls += 1;
+            if calls == failed {
+                Err("a test disk that fails".to_owned())
+            } else {
+                Ok(())
+            }
+        });
+        let pg = session(&db).await;
+        let ch = db.clickhouse();
+        ch.query(&format!("SYSTEM STOP MERGES {}.alias_tests", db.name()))
+            .execute()
+            .await
+            .unwrap();
+        let census = db.store_as("census").await;
+        let lock = census.census_lock().await.unwrap();
+        let mut writer = db.census_writer().await;
+        lock.alias_tests(&[test(1, 1), test(2, 2)]).await.unwrap();
+        let mut epoch = CensusEpoch::new();
+        lock.take_tests(&mut epoch).await.unwrap();
+        epoch.push_round(Round::open(1, 1), round_row());
+        assert!(writer.commit_census(&mut epoch).await.is_err());
+        assert_eq!(waiting(&pg).await, 2, "{failed}");
+        let lost: Vec<String> = ch
+            .query(
+                "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'alias_tests' AND active",
+            )
+            .fetch_all()
+            .await
+            .unwrap();
+        assert_eq!(lost.len(), 1);
+
+        writer.commit_census(&mut epoch).await.unwrap();
+        assert_eq!(waiting(&pg).await, 0);
+        ch.query(&format!("ALTER TABLE alias_tests DROP PART '{}'", lost[0]))
+            .execute()
+            .await
+            .unwrap();
+        assert_eq!(stored(&db).await, [row(1, 1), row(2, 2)], "{failed}");
+    }
+}
+
+// Property: a round takes at most 10,000 tests, so its memory has a bound with any number of them, and those that stay go
+// with the next round, in one insert each. The census before this one put the first 5 into ClickHouse and stopped: they go
+// again and are one row each. 10,000 rows in front that are no tests hold back none. Source of truth:
+// docs/spec/census.md#alias-journal; the rows written here with SQL, the counts of both engines and the inserts of
+// `system.query_log` as the admin user.
 #[tokio::test]
 async fn ten_thousand_a_round() {
     let db = TempDb::new().await;
     let pg = session(&db).await;
+    pg.batch_execute("INSERT INTO alias_journal (test) SELECT '{}' FROM generate_series(1, 10000)")
+        .await
+        .unwrap();
     pg.execute(
         "INSERT INTO alias_journal (test) SELECT jsonb_build_object('relay', 0, 'url', 'wss://many.test/' || n, \
            'reference', 1, 'at', $1::bigint + n, 'method', 'live-v1', 'step', 3, 'catch_all', null, \
@@ -302,7 +353,7 @@ async fn ten_thousand_a_round() {
     for _ in 0..3 {
         sent.push((round(&lock, &mut writer).await, waiting(&pg).await));
     }
-    assert_eq!(sent, [(10_000, 7), (7, 0), (0, 0)]);
+    assert_eq!(sent, [(10_000, 10_007), (7, 10_000), (0, 10_000)]);
     let counts: (u64, u64) = db
         .clickhouse()
         .query("SELECT count(), uniqExact(url) FROM alias_tests FINAL")
@@ -316,51 +367,13 @@ async fn ten_thousand_a_round() {
     assert_eq!(db.query_log::<u64>(inserts, 2).await, [10_000, 7]);
 }
 
-/// ClickHouse behind a socket that cuts one connection: with `armed`, the first answer to an `INSERT` into `alias_tests`
-/// is taken from ClickHouse and not handed on, so the rows are there and the writer reads an error.
-async fn losing_one_answer(db: &TempDb) -> (std::net::SocketAddr, Arc<AtomicBool>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let armed = Arc::new(AtomicBool::new(false));
-    let (to, arm) = (db.clickhouse_addr().to_owned(), Arc::clone(&armed));
-    tokio::spawn(async move {
-        while let Ok((mut from, _)) = listener.accept().await {
-            let (to, arm) = (to.clone(), Arc::clone(&arm));
-            tokio::spawn(async move {
-                let mut engine = TcpStream::connect(to).await.unwrap();
-                let (mut asked, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
-                let mut cut = false;
-                loop {
-                    tokio::select! {
-                        n = from.read(&mut asked) => match n {
-                            Ok(n) if n > 0 => {
-                                let text = String::from_utf8_lossy(&asked[..n]);
-                                if text.contains("INSERT") && text.contains("alias_tests") {
-                                    cut = arm.swap(false, Ordering::SeqCst);
-                                }
-                                engine.write_all(&asked[..n]).await.unwrap();
-                            }
-                            _ => return,
-                        },
-                        n = engine.read(&mut answer) => match n {
-                            Ok(n) if n > 0 && !cut => from.write_all(&answer[..n]).await.unwrap(),
-                            _ => return,
-                        },
-                    }
-                }
-            });
-        }
-    });
-    (addr, armed)
-}
-
 // Property: an insert that ClickHouse took and whose answer is lost is not made again: the epoch sent again leaves each
 // test once. Source of truth: docs/spec/census.md#alias-journal ("each row goes once"); both engines read with SQL.
 #[tokio::test]
 async fn a_lost_answer_makes_no_test_twice() {
     let db = TempDb::new().await;
     let pg = session(&db).await;
-    let (addr, armed) = losing_one_answer(&db).await;
+    let (addr, armed) = db.losing_an_answer("alias_tests").await;
     let census = db.store_through("census", addr).await;
     let lock = census.census_lock().await.unwrap();
     let mut writer = census.writer().await.unwrap();

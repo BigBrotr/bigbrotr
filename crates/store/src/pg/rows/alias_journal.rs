@@ -3,7 +3,7 @@
 //! next round sends all of them as one insert and deletes them (`CensusLock::take_tests`). Only the session of the
 //! census lock writes here, so the ids are in the order of the commits.
 
-use tokio_postgres::{GenericClient, Row};
+use tokio_postgres::GenericClient;
 
 use super::{get, json};
 use crate::alias::TestRow;
@@ -28,33 +28,41 @@ pub(crate) async fn add(c: &impl GenericClient, tests: &[TestRow]) -> Result<(),
     Ok(())
 }
 
-/// The oldest `most` rows, with their ids. One that this program cannot read stays where it is, with a line of the log.
+/// The oldest `most` tests, with the ids of their rows. A row that is no test for this program, as another version could
+/// leave it, stays and takes no place of another.
 pub(crate) async fn oldest(
     c: &impl GenericClient,
-    most: i64,
+    most: usize,
 ) -> Result<Vec<(i64, TestRow)>, Error> {
     let at = "read the rows of the alias tests";
-    c.query(
-        "SELECT id, test FROM alias_journal ORDER BY id LIMIT $1",
-        &[&most],
-    )
-    .await
-    .map_err(pg_error(at))?
-    .iter()
-    .filter_map(|r| read(r, at).transpose())
-    .collect()
-}
-
-fn read(r: &Row, at: &str) -> Result<Option<(i64, TestRow)>, Error> {
-    let id = get(r, 0, at)?;
-    let test = json(r, 1, at)?.unwrap_or_default();
-    Ok(match serde_json::from_value(test) {
-        Ok(test) => Some((id, test)),
-        Err(e) => {
-            tracing::warn!(id, error = %e, "a row of alias_journal is no alias test: it is not sent");
-            None
+    let (mut tests, mut after, mut strange) = (Vec::new(), i64::MIN, 0_u64);
+    loop {
+        let limit = most.saturating_sub(tests.len());
+        let rows = c
+            .query(
+                "SELECT id, test FROM alias_journal WHERE id > $1 ORDER BY id LIMIT $2",
+                &[&after, &i64::try_from(limit).unwrap_or(i64::MAX)],
+            )
+            .await
+            .map_err(pg_error(at))?;
+        for r in &rows {
+            after = get(r, 0, at)?;
+            match serde_json::from_value(json(r, 1, at)?.unwrap_or_default()) {
+                Ok(test) => tests.push((after, test)),
+                Err(_) => strange += 1,
+            }
         }
-    })
+        if rows.len() < limit || tests.len() == most {
+            break;
+        }
+    }
+    if strange > 0 {
+        tracing::warn!(
+            rows = strange,
+            "rows of alias_journal are no alias tests: they stay there"
+        );
+    }
+    Ok(tests)
 }
 
 /// Deletes the rows `ids`: a delete sent again finds none of them.

@@ -137,7 +137,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
 }
 
 // Property: every statistics table, imports, the logs of the closed days and by_arrival write each part synced with its directory, and
-// only retention keeps insert tokens; a working table is not synced, nor is kinds, which migrate writes again from its
+// only retention and the plain tables of a census epoch keep insert tokens; a working table is not synced, nor is kinds, which migrate writes again from its
 // file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
 // docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
@@ -175,6 +175,9 @@ async fn stats_tables_sync() {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
     assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);
+    for table in ["checks", "rounds", "relay_state_log"] {
+        assert_eq!(of(table), ["record", "1", "1", "100", ""], "{table}");
+    }
     let default: String = db
         .clickhouse()
         .query(
@@ -184,6 +187,34 @@ async fn stats_tables_sync() {
         .await
         .unwrap();
     assert_eq!(default, "0");
+}
+
+// Property: ClickHouse syncs each part that a merge or a mutation makes, whatever its size, in every table, the ledger
+// and the copies that a job makes too. Source of truth: docs/spec/flow.md#one-sync, and the settings as `system.tables`
+// shows them.
+#[tokio::test]
+async fn each_merge_is_synced() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    for copy in [
+        "CREATE TABLE events_next AS events",
+        "CREATE TABLE tags_next AS tags SETTINGS min_free_disk_bytes_to_perform_insert = 0",
+    ] {
+        ch.query(copy).execute().await.unwrap();
+    }
+    let tables: Vec<(String, bool)> = ch
+        .query(
+            "SELECT name, match(engine_full, 'min_rows_to_fsync_after_merge = 1(,|$)') FROM system.tables \
+             WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let without: Vec<&String> = tables.iter().filter(|t| !t.1).map(|t| &t.0).collect();
+    assert_eq!(without, [""; 0]);
+    for table in ["schema_migrations", "events_next", "tags_next", "day_pairs"] {
+        assert!(tables.iter().any(|t| t.0 == table), "{table}");
+    }
 }
 
 // Property: an epoch sent again adds no second retention row, and another epoch adds its own; a statistics table

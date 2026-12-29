@@ -26,8 +26,8 @@ use rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use rows::marked_day::{self, Locator};
 use rows::open_epoch::BodyWriter;
 use rows::{
-    batch, collect_fence, collect_stop, epoch_journal, level_raise, open_epoch, refetch,
-    relay_status, repeats, seen, text_enum,
+    batch, collect_fence, collect_stop, epoch_journal, level_raise, live_journal, open_epoch,
+    refetch, relay_status, repeats, seen, text_enum,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -1105,8 +1105,9 @@ pub(crate) struct Sent {
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved (docs/spec/flow.md#epoch, step 5), the insert days of the skipped locators in `marks`, marked since
 /// the seal of the epoch, the counts of `seen`, the `richer` rows of stored ids that a rebuilt table has not read, and
-/// the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. `sent` is the last transaction sent before
-/// this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
+/// the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. The rows of the epoch in `live_journal`,
+/// under the number `kept`, stay until a call covers it; those of the epochs `on_disk` go. `sent` is the last
+/// transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the epoch is sent again after
 /// its ack): only the journal row, which a send after the ack wrote again, is deleted. Any other `batch` row of this
 /// epoch number, of another writer, makes the INSERT fail: it never confirms this epoch. On both paths a journal row of
 /// this epoch number that this writer did not write is `CollectLocked` (`end_journal`), and the transaction is not
@@ -1120,6 +1121,8 @@ pub(crate) async fn commit_epoch(
     ack: &Ack,
     epoch: &Epoch,
     journal: Option<&epoch_journal::Held>,
+    kept: Option<u64>,
+    on_disk: &[u64],
     marks: &[(Locator, u16)],
     repeated: &[(repeats::Table, i32, u64)],
     added: &seen::Added,
@@ -1136,7 +1139,8 @@ pub(crate) async fn commit_epoch(
             .map_err(pg_error(at))?
             .get(0);
         if status.as_deref() == Some("committed") {
-            return end_journal(pg, epoch, journal).await;
+            end_journal(pg, epoch, journal).await?;
+            return live_journal::delete(pg, on_disk).await;
         }
     }
     pg.batch_execute(&format!(
@@ -1190,6 +1194,12 @@ pub(crate) async fn commit_epoch(
     seen::add(pg, lane, added).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch, journal).await?;
+    if let Some(kept) = kept
+        && !live_journal::acknowledge(pg, kept).await?
+    {
+        return Err(Error::CollectLocked);
+    }
+    live_journal::delete(pg, on_disk).await?;
     open_epoch::acknowledged(pg, ack.epoch).await?;
     // Last, the rows that the other lane writes too: it waits for one of them no longer than this COMMIT takes.
     for &(table, ins) in marks {

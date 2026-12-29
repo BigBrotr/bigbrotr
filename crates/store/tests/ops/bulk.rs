@@ -737,6 +737,7 @@ async fn discovery_limits_of_its_login() {
         assert!(cuts.unwrap().is_empty());
         let cut = Cut {
             source: Events::Links,
+            kinds: None,
             authors: (0, 255),
             events: 0,
         };

@@ -12,7 +12,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,6 +20,8 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::{EventId, Kind, PubKey};
 use futures_util::{FutureExt, StreamExt, TryStreamExt, stream};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -28,11 +30,13 @@ use crate::chain::{self, Clock, Item, Rows};
 use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
+use crate::disk_sync::DiskSync;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
+use crate::writer::doubt::DOUBT;
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
     lower_to,
@@ -173,8 +177,8 @@ impl TempDb {
         self
     }
 
-    /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert` and
-    /// `fsync_part_directory` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
+    /// A pair as `new` makes it, whose ClickHouse tables write each part with no fsync: `fsync_after_insert`,
+    /// `fsync_part_directory` and `min_rows_to_fsync_after_merge` are 0 where the migrations set 1. For the tests of what the writer and the chain write,
     /// not of how durably: a page cache that is lost is the crash drill's case. The test PostgreSQL of `compose.yaml`
     /// runs with `fsync=off` for the same reason. On the shared disk of the development host an insert into a table
     /// with fsync took 3 to 4 times as long (#1586), and the chain tests write thousands of them.
@@ -184,7 +188,7 @@ impl TempDb {
             .clickhouse()
             .query(
                 "SELECT name FROM system.tables WHERE database = currentDatabase() AND endsWith(engine, 'MergeTree') \
-                 AND match(create_table_query, 'fsync_(after_insert|part_directory) = 1')",
+                 AND match(create_table_query, 'fsync_(after_insert|part_directory|after_merge) = 1')",
             )
             .fetch_all()
             .await
@@ -192,7 +196,8 @@ impl TempDb {
         let alters = tables.iter().map(|table| {
             db.clickhouse()
                 .query(&format!(
-                    "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0"
+                    "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0, \
+                     min_rows_to_fsync_after_merge = 0"
                 ))
                 // Nor of the metadata file that the change writes.
                 .with_setting("fsync_metadata", "0")
@@ -500,6 +505,45 @@ impl TempDb {
         origin.strip_prefix("http://").unwrap_or(origin)
     }
 
+    /// ClickHouse behind a socket that cuts one connection (`store_through`): while the flag is set, the first answer to an
+    /// `INSERT` into `table` is taken from ClickHouse and not handed on, so the rows are there and the writer reads an
+    /// error.
+    pub async fn losing_an_answer(&self, table: &'static str) -> (SocketAddr, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+        let addr = listener.local_addr().expect("its address");
+        let armed = Arc::new(AtomicBool::new(false));
+        let (to, arm) = (self.clickhouse_addr().to_owned(), Arc::clone(&armed));
+        tokio::spawn(async move {
+            while let Ok((mut from, _)) = listener.accept().await {
+                let (to, arm) = (to.clone(), Arc::clone(&arm));
+                tokio::spawn(async move {
+                    let mut engine = TcpStream::connect(to).await?;
+                    let (mut asked, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
+                    let mut cut = false;
+                    loop {
+                        tokio::select! {
+                            n = from.read(&mut asked) => match asked.get(..n?) {
+                                Some(bytes) if !bytes.is_empty() => {
+                                    let text = String::from_utf8_lossy(bytes);
+                                    if text.contains("INSERT") && text.contains(table) {
+                                        cut = arm.swap(false, Ordering::SeqCst);
+                                    }
+                                    engine.write_all(bytes).await?;
+                                }
+                                _ => return Ok(()),
+                            },
+                            n = engine.read(&mut answer) => match answer.get(..n?) {
+                                Some(bytes) if !bytes.is_empty() && !cut => from.write_all(bytes).await?,
+                                _ => return std::io::Result::Ok(()),
+                            },
+                        }
+                    }
+                });
+            }
+        });
+        (addr, armed)
+    }
+
     async fn store_at(&self, ch: ClickHouseUrl, pg_url: &str) -> Store {
         let pg = pg_url.parse().expect("a PostgreSQL URL");
         // Boxed: this future is part of the future of a test.
@@ -628,11 +672,35 @@ impl TempDb {
         user
     }
 
+    /// The writers that this pair opens from here on call `sync` where a role calls `syncfs`, and only when a writer
+    /// waits for it.
+    pub fn sync_with(&mut self, sync: impl FnMut() -> Result<(), String> + Send + 'static) {
+        match DiskSync::start(Duration::from_secs(3_600), sync) {
+            Ok(disk) => self.store.disk = disk,
+            Err(e) => panic!("the sync of {}: {e}", self.name),
+        }
+    }
+
+    /// The parts of `table` that a start does not trust (docs/spec/flow.md#doubt), by name.
+    pub async fn in_doubt(&self, table: &str) -> Vec<String> {
+        let sql = format!("SELECT DISTINCT _part FROM {table} WHERE {DOUBT} ORDER BY 1");
+        let parts = self.store.clickhouse().query(&sql).fetch_all().await;
+        parts.unwrap_or_else(|e| panic!("{table} of {}: {e}", self.name))
+    }
+
+    /// The writers that this pair opens from here on make no call, as those of a role that finds no folder on the disk of
+    /// ClickHouse.
+    pub async fn sync_each_insert(&mut self) -> Result<(), Error> {
+        self.store.disk = DiskSync::each_insert(self.store.clickhouse()).await?;
+        Ok(())
+    }
+
     /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own
     /// PostgreSQL connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
-        match Writer::open(self.collect_client(Places::LIVE), pg).await {
+        let disk = self.store.disk().clone();
+        match Writer::open(self.collect_client(Places::LIVE), pg, disk).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
         }
@@ -654,7 +722,7 @@ impl TempDb {
             live: self.collect_client(Places::LIVE),
             bulk: self.collect_client(Places::HISTORY),
         };
-        match Writer::lanes(clients, pg).await {
+        match Writer::lanes(clients, pg, store.disk().clone()).await {
             Ok(w) => w,
             Err(e) => panic!("writers of {}: {e}", self.name),
         }
@@ -715,7 +783,7 @@ impl TempDb {
     pub async fn census_writer(&self) -> Writer {
         let pg = Connection::new(self.store.pg_config.clone(), None);
         let ch = Client::new(self.clickhouse_as("census"), Places::CENSUS);
-        match Writer::open(ch, pg).await {
+        match Writer::open(ch, pg, self.store.disk().clone()).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
         }
@@ -1105,6 +1173,21 @@ impl Sent {
     pub fn try_recv(&mut self) -> Option<Item> {
         self.recv().now_or_never().flatten()
     }
+}
+
+/// What the chain of a lane does with a sealed epoch of no number: it takes the number, then commits. A second call sends
+/// the same epoch again under it.
+pub async fn commit(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
+    if epoch.number() == 0 {
+        w.take_number(epoch).await?;
+    }
+    w.commit(epoch).await
+}
+
+/// `writer`, whose lane waits for a call once `live_journal` holds more than `bytes` that none has covered.
+pub fn keep_at_most(mut writer: Writer, bytes: u64) -> Writer {
+    writer.most = bytes;
+    writer
 }
 
 /// An open epoch with this number, as the chain of a lane makes it.

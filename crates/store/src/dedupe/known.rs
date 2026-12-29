@@ -11,7 +11,7 @@ use bigbrotr_core::{EventId, Kind};
 use serde::Deserialize;
 
 use super::KnownId;
-use super::fallback::{self, Key, bytes_of, with_fields};
+use super::fallback::{self, Key, bytes_of, id8s_of, with_fields};
 use crate::calendar::partition;
 use crate::pg::Again;
 use crate::{Error, Store, ch_error, pg_error};
@@ -198,12 +198,9 @@ async fn indexed(store: &Store, ids: &[EventId]) -> Result<Vec<KnownId>, Error> 
     for id in ids {
         asked.entry(of(id)).or_default().push(*id);
     }
-    let data: Vec<u8> = asked.keys().flatten().copied().collect();
-    let (bytes, fields) = bytes_of(&data);
+    let (id8s, fields) = id8s_of(&asked.keys().copied().collect::<Vec<_>>());
     let sql = format!(
-        "SELECT id8, any(created_at) AS created_at, any(kind) AS kind FROM id_index WHERE id8 IN ({bytes} \
-         SELECT toFixedString(substring(bytes, n * 8 + 1, 8), 8) \
-         FROM (SELECT arrayJoin(range(intDiv(length(bytes), 8))) AS n)) \
+        "SELECT id8, any(created_at) AS created_at, any(kind) AS kind FROM id_index WHERE id8 IN {id8s} \
          GROUP BY id8 SETTINGS local_filesystem_read_method = 'pread'"
     );
     let rows = with_fields(store.clickhouse().query(&sql), &fields)

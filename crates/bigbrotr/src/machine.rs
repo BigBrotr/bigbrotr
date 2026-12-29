@@ -33,11 +33,17 @@ pub(crate) struct Disk {
 /// (docs/spec/flow.md#disk). A service that holds none of the data has an empty one, the `cli` the data folder itself.
 const DISK_FOLDER: &str = "BIGBROTR_DISK_DIR";
 
+/// The folder that `DISK_FOLDER` names. A process that writes to ClickHouse looks there for the disk that it syncs
+/// (docs/spec/flow.md#one-sync): the proof finds out whether it is on that disk.
+pub(crate) fn disk_folder() -> Option<PathBuf> {
+    let folder = std::env::var_os(DISK_FOLDER).filter(|path| !path.is_empty())?;
+    Some(PathBuf::from(folder))
+}
+
 /// The file system of the data folder now; `None` in a process that has no such folder, or not that of the host.
 pub(crate) fn data_volume() -> Option<Volume> {
-    let folder = std::env::var_os(DISK_FOLDER).filter(|path| !path.is_empty())?;
-    let folder = Path::new(&folder);
-    seen(folder).then(|| volume(folder)).flatten()
+    let folder = disk_folder()?;
+    seen(&folder).then(|| volume(&folder)).flatten()
 }
 
 pub(crate) fn cores() -> u64 {

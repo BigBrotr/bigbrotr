@@ -477,6 +477,11 @@ impl Held {
         self.fields.subscribe()
     }
 
+    /// What an earlier census left in doubt goes onto the disk with the call of `store` (`CensusLock::on_disk`).
+    pub async fn on_disk(&self, store: &Store) -> Result<(), bigbrotr_store::Error> {
+        self.lock.on_disk(store).await
+    }
+
     /// Enters the seed list `urls` of `release` at `at_ms`, once per release (docs/spec/census.md#sources): each URL
     /// that has no row in `relay` or `candidate` becomes a candidate of source `seed`, due at once
     /// (`CensusLock::seed`). Returns the candidates entered: 0 at a later start of the same release.

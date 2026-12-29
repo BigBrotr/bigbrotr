@@ -76,6 +76,8 @@ pub(in crate::maintain) async fn maintain<'a>(
         guards: None,
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
+        sync: None,
+        ends: None,
         since: at(NOW - 60_000),
         config: String::new(),
         clickhouse: None,
@@ -1500,6 +1502,35 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     assert_eq!((d.alert.as_str(), d.kind), ("RoleDown", Kind::Resolved));
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     unlock(m).await;
+}
+
+// Property: a maintain that has no call ends once ClickHouse no longer syncs each insert, as after a `migrate` beside it,
+// and goes on until then. Source of truth: the setting of the table, changed here as `migrate` does.
+#[tokio::test]
+async fn ends_without_a_sync_of_either_form() {
+    let mut db = TempDb::new().await;
+    db.sync_each_insert().await.unwrap();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    // The second tick reads the sync that the first one started.
+    let mut now = NOW;
+    let mut ends = async |m: &mut Maintain<'_>| {
+        for _ in 0..2 {
+            m.tick(at(now)).await;
+            now += 10_000;
+            while m.sync.as_ref().is_some_and(|runs| !runs.is_finished()) {
+                tokio::task::yield_now().await;
+            }
+        }
+        m.ends.take()
+    };
+    assert!(ends(&mut m).await.is_none());
+    let off =
+        "ALTER TABLE by_arrival MODIFY SETTING fsync_after_insert = 0, fsync_part_directory = 0";
+    db.clickhouse().query(off).execute().await.unwrap();
+    assert!(matches!(
+        ends(&mut m).await,
+        Some(Error::NotSynced { tables }) if tables == ["by_arrival"]
+    ));
 }
 
 // alerts::a_prune_is_no_alert. Property: while a prune has collect wait, whose last tick is 6 min old, no rule of a role

@@ -719,10 +719,10 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     assert_eq!(report.exit_code(), 3);
 }
 
-/// The rows of `events` and `sightings`, before any merge.
+/// The rows of `events` and `sightings`, each once: a start leaves a second copy until a merge (docs/spec/flow.md#doubt).
 async fn data_counts(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
-        .query("SELECT assumeNotNull((SELECT count() FROM events)), assumeNotNull((SELECT count() FROM sightings))")
+        .query("SELECT assumeNotNull((SELECT count() FROM events FINAL)), assumeNotNull((SELECT count() FROM sightings FINAL))")
         .fetch_one()
         .await
         .unwrap()
@@ -2909,6 +2909,50 @@ async fn journaled_cut_epoch_is_no_fault() {
     assert_eq!(report.exit_code(), 0);
 }
 
+// Property: what a power cut took of the epochs that live has acknowledged is no fault while collect is stopped, as its
+// next start sends them again: an epoch without its bodies gives nothing, and one without its sightings the warning of a
+// cut epoch, with their count. Without the journal both are faults. Source of truth: the rows removed here.
+#[tokio::test]
+async fn what_live_sends_again_is_no_fault() {
+    let events = synthetic(28);
+    let mut db = TempDb::new().await;
+    db.sync_with(|| Ok(()));
+    let (relays, _) = record(&db, &events[..20]).await;
+    let mut writer = db.writer().await;
+    let mut last = 0;
+    for part in [&events[20..25], &events[25..]] {
+        let mut epoch = bigbrotr_store::testkit::epoch(0);
+        for (i, e) in (0..).zip(part) {
+            epoch.push(copy(e, relays[0], W_MS + 500 + i), Seen::New);
+        }
+        bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS + 2_000);
+        let ack = bigbrotr_store::testkit::commit(&mut writer, &mut epoch).await;
+        last = i64::try_from(ack.unwrap().epoch).unwrap();
+    }
+    drop(writer);
+    let gone = async |table: &str, events: &[Event]| {
+        let ids: Vec<String> = events
+            .iter()
+            .map(|e| format!("unhex('{}')", hex::encode(e.id.0)))
+            .collect();
+        let sql = format!("DELETE FROM {table} WHERE id IN ({})", ids.join(", "));
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    };
+    gone("events", &events[20..25]).await;
+    gone("sightings", &events[25..]).await;
+
+    let (report, _) = doctor(&db).await;
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(cut_warnings(&report), [cut_text(last, 3)]);
+    db.postgres()
+        .batch_execute("DELETE FROM live_journal")
+        .await
+        .unwrap();
+    let (report, _) = doctor(&db).await;
+    let faults: u64 = counts(&report).iter().map(|(_, n)| n).sum();
+    assert_eq!(faults, 5 + 3);
+}
+
 /// A journal entry of the body of `id` at `created_at`, served by `relay`.
 /// The journal of `epoch` with `entries`, as its writer writes it.
 async fn put_journal(db: &TempDb, epoch: i64, ins: u16, entries: &[Entry]) {
@@ -3504,7 +3548,7 @@ async fn disk_guards() {
     let disk = value["disk"].as_object().unwrap();
     assert_eq!(
         disk.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["free_bytes", "free_ratio"]
+        ["epoch_sync", "free_bytes", "free_ratio"]
     );
     assert_eq!(report.exit_code(), 0);
 }

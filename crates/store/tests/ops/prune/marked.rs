@@ -785,6 +785,39 @@ async fn lower_waits_for_room() {
     assert_eq!(changed, marked_ids(&cases).len());
 }
 
+// Property: the call after the step that lowers fails, so the step is not in the log, though ClickHouse shows its rows. The
+// run that goes on writes them again before it asks what is missing: with the parts of before gone each event
+// is lowered all the same. Source of truth: a twin record lowered without a stop, and the parts that this test takes away.
+#[tokio::test]
+async fn lowered_rows_of_a_stopped_run_go_onto_the_disk() {
+    let action = Action::Marked(Poorer::Meta);
+    let (twin, _) = setup().await;
+    confirmed(twin.store(), action.clone()).await;
+    let (db, _) = setup().await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    run(format!("SYSTEM STOP MERGES {}.events", db.name())).await;
+    prune::apply_with(db.store(), action, Hooks::killed(2))
+        .await
+        .unwrap();
+    let back = "INSERT INTO prune_log SELECT * REPLACE (1 AS step, updated + 1 AS updated) FROM prune_log FINAL";
+    run(back.to_owned()).await;
+    let lost: Vec<String> = db
+        .clickhouse()
+        .query("SELECT _part FROM events GROUP BY _part HAVING min(lowered) = 1")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(lost.len(), PARTS.len());
+    let gone = async {
+        for part in &lost {
+            run(format!("ALTER TABLE events DROP PART '{part}'")).await;
+        }
+    };
+    let ended = prune::finish_running_with(db.store(), Hooks::awaiting(2, gone)).await;
+    assert_eq!(ended.unwrap(), [1]);
+    assert_eq!(stored(&db).await, stored(&twin).await);
+}
+
 // The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to
 // lean`, `--kinds` and `--id`, every statistics table and every table that a prune does not name equals its value before;
 // the rows change only when maintain builds the table again. After `--author` each of them equals its value before
