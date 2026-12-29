@@ -69,11 +69,13 @@ async fn announced_to_auth(db: &TempDb, relay: RelayId, of: &Event) {
     .await;
 }
 
-/// The `transitions` rows of `relay` with `state`, as they are stored: the ids, and the sessions that wrote them.
+/// The `transitions` rows of `relay` with `state`, each once: a start leaves a second copy until a merge
+/// (docs/spec/flow.md#doubt). The ids, and the sessions that wrote them.
 async fn transitions(db: &TempDb, relay: RelayId, state: &str) -> Vec<(String, u64)> {
     db.clickhouse()
         .query(
-            "SELECT lower(hex(id)), session FROM transitions WHERE relay = ? AND toString(state) = ? ORDER BY id, at",
+            "SELECT lower(hex(id)), session FROM transitions FINAL WHERE relay = ? AND toString(state) = ? \
+             ORDER BY id, at",
         )
         .bind(relay.0)
         .bind(state)

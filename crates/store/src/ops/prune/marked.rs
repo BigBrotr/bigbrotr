@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::keys::PARTITION;
-use super::{Form, Lock, Plan, Poorer, Stop, freed, keys, room};
+use super::{Copied, Form, Lock, Plan, Poorer, Stop, freed, keys, room};
 use crate::calendar::date;
 use crate::ops::{PER_PARTITION, bulk};
 use crate::pg::rows::repeats::{self, Table};
@@ -261,14 +261,18 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, to: Poorer) -> Re
 
 /// The partitions with a key that has no lowered row yet, each with the number of these keys, the smallest partition
 /// first.
-async fn left(store: &Store, lowering: Lowering) -> Result<Vec<(u32, u64)>, Error> {
+async fn left(
+    store: &Store,
+    lowering: Lowering,
+    copied: &Copied,
+) -> Result<Vec<(u32, u64)>, Error> {
     let mut left = Vec::new();
     let partitions = keys::months(store, lowering.run).await?;
     for p in room::smallest_first(store, "events", partitions).await? {
         let rows: u64 = bulk::limited(store.clickhouse())
             .query(&format!(
                 "SELECT count() FROM events FINAL WHERE {} {PER_PARTITION}",
-                lowering.missing(p)
+                lowering.missing(p, copied.has(p))
             ))
             .fetch_one()
             .await
@@ -285,20 +289,27 @@ pub(super) async fn next(
     store: &Store,
     lowering: Lowering,
     step: u8,
+    copied: &Copied,
 ) -> Result<Option<(u32, u64)>, Error> {
     if step >= 2 {
         return Ok(None);
     }
-    Ok(left(store, lowering).await?.first().copied())
+    Ok(left(store, lowering, copied).await?.first().copied())
 }
 
 /// Step 2: the lowered row of each key, one partition at a time, each under a check of the room of its rows and a proof
-/// of the lock. A step that runs again writes only the rows still missing.
-pub(super) async fn lower(store: &Store, lock: &Lock, lowering: Lowering) -> Result<(), Stop> {
-    for (p, rows) in left(store, lowering).await? {
+/// of the lock. A step that runs again writes only the rows still missing, by `copied`.
+pub(super) async fn lower(
+    store: &Store,
+    lock: &Lock,
+    lowering: Lowering,
+    copied: &mut Copied,
+) -> Result<(), Stop> {
+    for (p, rows) in left(store, lowering, copied).await? {
         room::check(store, "events", p, Some(rows)).await?;
         lock.prove().await?;
-        lowering.copy(store, p).await?;
+        lowering.copy(store, p, copied.has(p)).await?;
+        copied.add(p);
         if let Ok(part) = i32::try_from(p) {
             repeats::add(store.postgres(), Table::Events, part, rows).await?;
         }

@@ -29,17 +29,17 @@ use crate::client::{Client, Places};
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
-use crate::doubt::Doubt;
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
+use crate::writer::doubt::DOUBT;
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
     lower_to,
 };
-use crate::{Engine, Error, Store, ch_error, clickhouse_client};
+use crate::{Engine, Error, Store, clickhouse_client};
 
 pub mod ranking;
 mod server;
@@ -642,22 +642,9 @@ impl TempDb {
 
     /// The parts of `table` that a start does not trust (docs/spec/flow.md#doubt), by name.
     pub async fn in_doubt(&self, table: &str) -> Vec<String> {
-        let read = async {
-            let ch = self.store.clickhouse();
-            let doubt = Doubt::since_restore(ch, self.postgres(), table).await?;
-            let sql = format!(
-                "SELECT DISTINCT _part FROM {table} WHERE {} ORDER BY 1",
-                doubt.sql()
-            );
-            ch.query(&sql)
-                .fetch_all()
-                .await
-                .map_err(ch_error("read the parts in doubt"))
-        };
-        match read.await {
-            Ok(parts) => parts,
-            Err(e) => panic!("{table} of {}: {e}", self.name),
-        }
+        let sql = format!("SELECT DISTINCT _part FROM {table} WHERE {DOUBT} ORDER BY 1");
+        let parts = self.store.clickhouse().query(&sql).fetch_all().await;
+        parts.unwrap_or_else(|e| panic!("{table} of {}: {e}", self.name))
     }
 
     /// The writers that this pair opens from here on make no call, as those of a role that finds no folder on the disk of

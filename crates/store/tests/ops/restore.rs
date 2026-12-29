@@ -568,13 +568,12 @@ async fn backup_verify_restores_counts() {
             let want = [
                 format!("backup running {id}"),
                 "nip85 done".to_owned(),
-                "on_disk:restore done".to_owned(),
                 format!("restore done {id}"),
             ];
             assert_eq!(
                 (jobs, f.rows),
                 (want.to_vec(), 2),
-                "the row of the backup and three marks, and no daily backup"
+                "the row of the backup and two marks, and no daily backup"
             );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");

@@ -16,7 +16,6 @@ use crate::calendar::day;
 use crate::client::{Client, Query};
 use crate::disk::DiskFreeMin;
 use crate::disk_sync::EpochSync;
-use crate::doubt::Noted;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
 use crate::pg::rows::job;
@@ -231,30 +230,23 @@ async fn take_out(
     #[derive(clickhouse::Row, Deserialize)]
     struct Named {
         table: String,
-        uuid: String,
         name: String,
-        block: i64,
     }
     let ch = store.clickhouse();
     let named: Vec<Named> = ch
         .query(
             "WITH (SELECT groupArray(last_error_message) FROM system.errors \
                    WHERE last_error_time > now() - ?) AS errors \
-             SELECT p.table AS table, toString(t.uuid) AS uuid, p.name AS name, p.min_block_number AS block \
-             FROM system.parts AS p INNER JOIN system.tables AS t ON t.database = p.database AND t.name = p.table \
-             WHERE p.database = currentDatabase() AND p.active AND p.min_block_number = p.max_block_number \
-               AND p.level <= 1 AND arrayExists(e -> position(e, p.path) > 0, errors) ORDER BY table, name",
+             SELECT table, name FROM system.parts \
+             WHERE database = currentDatabase() AND active AND min_block_number = max_block_number AND level <= 1 \
+               AND arrayExists(e -> position(e, path) > 0, errors) ORDER BY table, name",
         )
         .bind(ERRORS_S)
         .fetch_all()
         .await
         .map_err(ch_error("read the parts that an error names"))?;
-    if named.is_empty() {
-        return Ok(Vec::new());
-    }
-    let restored = Noted::restored(store.postgres()).await?;
     let mut took = Vec::new();
-    for part in named.iter().filter(|p| p.block > restored.of(&p.uuid)) {
+    for part in named {
         let good: u8 = ch
             .query(&format!("CHECK TABLE `{}` PART ?", part.table))
             .bind(&part.name)

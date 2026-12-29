@@ -1249,3 +1249,90 @@ async fn cut_block_marks_its_days() {
         assert_eq!(broken(&db).await, []);
     }
 }
+
+// Property: a disk that refuses each call, and a killed import that nobody runs again: the ticks of `maintain` leave a
+// bounded number of copies of its open block, however many they are. Source of truth: `events` by SQL.
+#[tokio::test]
+async fn a_disk_that_refuses_each_call_bounds_the_copies_of_a_block() {
+    let mut db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    db.sync_with(|| Err("a test disk that fails".to_owned()));
+    for table in ["events", "by_arrival"] {
+        let stop = format!("SYSTEM STOP MERGES {}.{table}", db.name());
+        db.clickhouse().query(&stop).execute().await.unwrap();
+    }
+    let run = import(&db, db.store()).await;
+    let ended = tokio::time::timeout(
+        Duration::from_secs(1),
+        run.block(block(&synthetic(6), relay), |_| Checkpoint::new()),
+    );
+    assert!(ended.await.is_err());
+    drop(run);
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    let mut copies = Vec::new();
+    for _ in 0..8 {
+        db.store().free_stopped_writers(now).await.unwrap();
+        let call = db.store().disk().sync(db.store().disk().since()).await;
+        assert!(call.is_err());
+        copies.push(ch_count(&db, "SELECT count() FROM events").await);
+    }
+    assert_eq!(copies[3], copies[7], "{copies:?}");
+}
+
+// Property: a power cut in the middle of the call of a block takes its bodies and not its sightings, as the kernel writes
+// the files in its own order. Until the import goes on, and after `maintain` has freed its number, no id of the block is
+// known, so a copy of a relay is stored. Source of truth: the known read, the one that collect itself asks.
+#[tokio::test]
+async fn bodies_of_a_block_that_a_cut_took_are_not_known() {
+    let mut db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let (answer, answers) = std::sync::mpsc::channel::<Result<(), String>>();
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let called = Arc::clone(&calls);
+    db.sync_with(move || {
+        called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        answers.recv().unwrap()
+    });
+    let events = synthetic(6);
+    let run = import(&db, db.store()).await;
+    let of = block(&events, relay);
+    let task = tokio::spawn(async move {
+        let _ = run.block(of, |_| Checkpoint::new()).await;
+    });
+    while calls.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        tokio::task::yield_now().await;
+    }
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    for table in [
+        "events",
+        "by_arrival",
+        "id_index",
+        "tags",
+        "by_time",
+        "by_author",
+    ] {
+        let sql = format!("TRUNCATE TABLE {table}");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    for _ in 0..8 {
+        answer.send(Ok(())).unwrap();
+    }
+    let now = UNIX_EPOCH + Duration::from_millis(u64::try_from(SEAL_MS).unwrap());
+    while !open_rows(&db).await.is_empty() {
+        db.store().free_stopped_writers(now).await.unwrap();
+        db.store()
+            .disk()
+            .sync(db.store().disk().since())
+            .await
+            .unwrap();
+    }
+    let keys: Vec<_> = events
+        .iter()
+        .map(bigbrotr_store::dedupe::fallback::Key::of)
+        .collect();
+    let all = bigbrotr_core::doc::Provenance::All;
+    let known = bigbrotr_store::dedupe::known::stored(db.store(), all, &keys).await;
+    let bodies = ch_count(&db, "SELECT count() FROM events").await;
+    assert_eq!((known.unwrap().len(), bodies), (0, 0));
+}

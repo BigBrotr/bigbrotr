@@ -43,13 +43,13 @@ use super::{
 };
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::disk_sync;
-use crate::doubt;
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
 use crate::pg::rows::role_status;
 use crate::pg::rows::{installation, job, marked_day, seen};
+use crate::writer::doubt;
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
 /// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL] [--dry-run]`.
@@ -670,9 +670,8 @@ async fn restore(
         Some(cut) => orphans(store, cut).await?,
         None => (0, 0),
     };
-    let blocks = doubt::blocks_of_restore(store).await?;
+    doubt::merge_restored(store).await?;
     store.disk().sync(since).await?;
-    doubt::note_restore(store, blocks).await?;
     Ok(RestoreDoc {
         format: RestoreFormat::V1,
         ok: scrub.ok && damaged.is_empty(),

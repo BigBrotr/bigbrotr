@@ -14,8 +14,6 @@
 //! default of the engine keeps about 100 KB for each read that misses the page cache to the end of the query, so a full
 //! queue would pass the limit of the query on a large record and be sent again with no end.
 
-use std::collections::BTreeMap;
-
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::{Deserialize, Serialize};
 
@@ -155,36 +153,8 @@ where
     Ok(found)
 }
 
-/// The rows of `keys` that `doubt` keeps, in `events` once more (`crate::doubt`). Returns how many, by partition.
-pub(crate) async fn again(
-    ch: &Client,
-    keys: &[Key],
-    doubt: &str,
-) -> Result<BTreeMap<i32, u64>, Error> {
-    let mut again = BTreeMap::new();
-    for batch in keys.chunks(BATCH) {
-        let (rows, fields) = of_keys(batch);
-        let sql = format!("SELECT toInt32(_partition_id), count() {rows} AND {doubt} GROUP BY 1");
-        let found: Vec<(i32, u64)> = with_fields(ch.query(&sql), &fields)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the bodies in doubt"))?;
-        if found.is_empty() {
-            continue;
-        }
-        let sql = format!("INSERT INTO events SELECT * {rows} AND {doubt}");
-        crate::doubt::insert(with_fields(ch.query(&sql), &fields))
-            .await
-            .map_err(ch_error("write the bodies in doubt again"))?;
-        for (partition, n) in found {
-            *again.entry(partition).or_default() += n;
-        }
-    }
-    Ok(again)
-}
-
 /// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
-fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
     let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
     for k in keys {
         data.extend_from_slice(&k.kind.0.to_le_bytes());
@@ -224,7 +194,7 @@ pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
 }
 
 /// `query` with the `fields` of `bytes_of`.
-pub(super) fn with_fields(mut query: Query, fields: &[String]) -> Query {
+pub(crate) fn with_fields(mut query: Query, fields: &[String]) -> Query {
     for (n, field) in fields.iter().enumerate() {
         query = query.param(&format!("k{n}"), field);
     }

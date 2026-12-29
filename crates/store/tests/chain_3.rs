@@ -1217,7 +1217,7 @@ mod chain {
             }
         });
         until_running(&db, &id, &insert).await;
-        let finals = "SELECT count() FROM sessions WHERE status = 'ok'";
+        let finals = "SELECT uniqExact(id) FROM sessions WHERE status = 'ok'";
         // A wait for a fact on either side: an insert that ended before its first row landed fails the test.
         loop {
             let ended = insert.is_finished();

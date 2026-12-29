@@ -17,14 +17,13 @@ use tokio_postgres::{Client, GenericClient};
 
 use super::{
     COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
-    by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
+    by_author_rows, by_time_rows, content_len, copied_ids, doubt, id_index_rows, insert_client,
     level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
 use crate::calendar::day;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::disk_sync::{DiskSync, Since};
-use crate::doubt;
 use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -187,7 +186,7 @@ impl Store {
                 "open epoch numbers of the earlier process released"
             );
         }
-        let (relays, hosts) = copied_ids(&ch, &lock.pg).await?;
+        let (relays, hosts) = copied_ids(&ch).await?;
         Ok(ImportWriter {
             run,
             job,
@@ -494,13 +493,15 @@ impl ImportWriter {
         Ok(ack)
     }
 
-    /// The rows of `epoch` in the order of the chain, then the call that covers them and what was written since `since`.
+    /// The rows of `epoch` in the order of the chain. The bodies, and what was written since `since`, go onto the disk before
+    /// a sighting speaks for them, as in an epoch of history: else a cut leaves an id that is known and has no body.
     async fn send(&self, epoch: &Epoch, since: Since) -> Result<(), Error> {
         let found = &Found::new();
         self.insert("by_arrival", &by_arrival_rows(epoch, found))
             .await?;
         let bodies: Vec<&EventRow> = epoch.bodies.iter().map(|b| &b.row).collect();
         self.insert_refs("events", &bodies).await?;
+        self.wait_for_disk(since).await?;
         let sightings: Vec<&SightingRow> = epoch.sightings.values().collect();
         let (id_index, tags) = (id_index_rows(epoch, found), tag_rows(epoch, found));
         let (by_time, by_author) = (by_time_rows(epoch, found), by_author_rows(epoch, found));
@@ -511,16 +512,20 @@ impl ImportWriter {
             self.insert("by_time", &by_time),
             self.insert("by_author", &by_author),
         )?;
-        self.waits_for_disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert_with(SystemTime::now);
-        // Blocks beside each other that end together share one call.
+        self.wait_for_disk(since).await
+    }
+
+    /// A call for the rows since `since`; blocks beside each other that wait together share one. `waits_for_disk` says since
+    /// when no call has ended well.
+    async fn wait_for_disk(&self, since: Since) -> Result<(), Error> {
+        let waits = || {
+            self.waits_for_disk
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        waits().get_or_insert_with(SystemTime::now);
         self.disk.sync(since).await?;
-        *self
-            .waits_for_disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
+        *waits() = None;
         Ok(())
     }
 

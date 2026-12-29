@@ -358,7 +358,7 @@ async fn a_census_epoch_waits_for_the_disk() {
 
 // Property: a census that ends between a failed call and the next good one leaves documents, certificates and addresses
 // that the next census takes for stored. Its start writes them again before it reads one: with the parts of before gone
-// each is there, and a second start adds no part. Source of truth: the rows before, and the parts that this test takes
+// each is there. Source of truth: the rows before, and the parts that this test takes
 // away.
 #[tokio::test]
 async fn a_start_of_the_census_writes_again_what_it_trusts() {
@@ -404,11 +404,14 @@ async fn a_start_of_the_census_writes_again_what_it_trusts() {
             .unwrap()
     };
     let lost = parts().await;
+    let mut found = Vec::new();
     let census = db.store_as("census").await.with_disk_of(db.store());
     for _ in 0..2 {
-        drop(census.census_lock().await.unwrap());
-        assert_eq!(parts().await.len(), 2 * TABLES.len());
+        let lock = census.census_lock().await.unwrap();
+        lock.on_disk(&census).await.unwrap();
+        found.push(parts().await.len() / TABLES.len());
     }
+    assert_eq!(found, [2, 3], "one part more for each start");
     for (table, part) in lost {
         let sql = format!("ALTER TABLE {table} DROP PART '{part}'");
         db.clickhouse().query(&sql).execute().await.unwrap();
@@ -1115,7 +1118,7 @@ async fn state_log_inserts(db: &TempDb) -> u64 {
 
 // Property: a census chain stopped in the middle of an epoch (the process ends while its insert into `relay_state_log`
 // runs, before the `rounds` step) acknowledges nothing and leaves no row without its copy and no round or
-// `relay_latest` row; the writer of the next process reads the stored copies and does not write them again. The stop
+// `relay_latest` row; the writer of the next process writes the copies again, as no merge has put them on the disk. The stop
 // ends the request of the chain and not its insert on the server: a view that sleeps keeps that insert running until it
 // is cancelled, and the census lock of the next process ends it before that process writes with the same census ids, as
 // `bigbrotr census` takes it (docs/spec/data.md#writer-stopped). Source of truth: the rows counted by SQL, with no merge, and
@@ -1172,8 +1175,8 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     let mut again = fixture();
     let ack = next.commit_census(&mut again).await.unwrap();
     assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9);
-    assert_eq!(count(&db, "SELECT count() FROM hosts").await, 2);
-    assert_eq!(count(&db, "SELECT count() FROM relays").await, 3);
+    assert_eq!(count(&db, "SELECT uniqExact(id) FROM hosts").await, 2);
+    assert_eq!(count(&db, "SELECT uniqExact(id) FROM relays").await, 3);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);
     assert_eq!(orphans(&db).await, []);
 }

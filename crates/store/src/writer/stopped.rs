@@ -7,9 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use tokio_postgres::GenericClient;
 
-use super::{ChainIds, Form, ImportIds, Lane};
+use super::{ChainIds, Form, ImportIds, Lane, doubt};
 use crate::disk_sync::{Ended, Rows};
-use crate::doubt;
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
@@ -23,9 +22,22 @@ const COLLECT_SILENT: Duration = Duration::from_secs(600);
 /// of that writer waits behind it or fails.
 const RUNNING_WAIT: Duration = Duration::from_secs(2);
 
-/// By import, the numbers whose bodies are written again, and the end of these writes.
+/// The first and the longest wait between two writes of the bodies of a stopped import: each one adds a copy, and a disk
+/// that refuses them can refuse for days.
+const AGAIN_FIRST: Duration = Duration::from_secs(10);
+const AGAIN_MOST: Duration = Duration::from_secs(3_600);
+
+/// By import, what was written again of it and waits for a call.
 #[derive(Default)]
-pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, (Vec<i64>, Ended)>>);
+pub(crate) struct Leaving(tokio::sync::Mutex<HashMap<BodyWriter, Left>>);
+
+struct Left {
+    blocks: Vec<i64>,
+    ended: Ended,
+    /// When it is written again, if the call fails, and the wait up to then.
+    next: SystemTime,
+    wait: Duration,
+}
 
 /// What still runs of a writer of bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,16 +178,18 @@ impl Store {
 
     async fn free_import(&self, writer: BodyWriter, now: SystemTime) -> Result<u64, Error> {
         let mut leaving = self.leaving.0.lock().await;
-        let written = leaving
-            .get(&writer)
-            .map(|(blocks, ended)| (blocks, self.disk.rows(*ended)));
-        if let Some((_, Rows::Waiting)) = written {
-            return Ok(0);
-        }
-        if let Some((blocks, Rows::OnDisk)) = written {
-            let freed = self.free(writer, now, Some(blocks)).await?;
-            leaving.remove(&writer);
-            return Ok(freed);
+        let mut wait = AGAIN_FIRST;
+        if let Some(left) = leaving.get(&writer) {
+            match self.disk.rows(left.ended) {
+                Rows::Waiting => return Ok(0),
+                Rows::OnDisk => {
+                    let freed = self.free(writer, now, Some(&left.blocks)).await?;
+                    leaving.remove(&writer);
+                    return Ok(freed);
+                }
+                Rows::Lost if now < left.next => return Ok(0),
+                Rows::Lost => wait = AGAIN_MOST.min(left.wait * 2),
+            }
         }
         if !self.writer_stopped(writer).await? {
             return Ok(0);
@@ -190,7 +204,13 @@ impl Store {
         if self.disk.rows(ended) == Rows::OnDisk {
             return self.free(writer, now, Some(&blocks)).await;
         }
-        leaving.insert(writer, (blocks, ended));
+        let left = Left {
+            blocks,
+            ended,
+            next: now + wait,
+            wait,
+        };
+        leaving.insert(writer, left);
         Ok(0)
     }
 

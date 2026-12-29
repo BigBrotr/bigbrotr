@@ -360,6 +360,15 @@ pub(crate) async fn of_writer(
     .collect()
 }
 
+/// The open numbers of every import.
+pub(crate) async fn of_imports(c: &impl GenericClient) -> Result<Vec<u64>, Error> {
+    let at = "read the open numbers of the imports";
+    let sql = "SELECT epoch FROM open_epoch WHERE starts_with(writer, 'import:')";
+    let rows = c.query(sql, &[]).await.map_err(pg_error(at))?;
+    let number = |r| get::<i64>(r, 0, at).map(|n| u64::try_from(n).unwrap_or(0));
+    rows.iter().map(number).collect()
+}
+
 /// Deletes the row of `epoch`, in the transaction that writes its `batch` row: the number is acknowledged.
 pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
     let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);

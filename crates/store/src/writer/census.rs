@@ -737,6 +737,11 @@ impl Writer {
         docs?;
         certs?;
         ip_info?;
+        // A power cut can leave any part of what one call covers, so what a row cites, or says is whole, goes onto the
+        // disk before it (docs/spec/flow.md#one-sync): the documents before the checks, the checks before the round.
+        if !(epoch.docs.is_empty() && epoch.certs.is_empty() && epoch.ip_info.is_empty()) {
+            self.census_on_disk(epoch, since).await?;
+        }
         let (checks, state_log) = tokio::join!(
             step(
                 &m,
@@ -755,6 +760,9 @@ impl Writer {
         epoch.done.state_log |= state_log.is_ok();
         checks?;
         state_log?;
+        if !epoch.rounds.is_empty() {
+            self.census_on_disk(epoch, since).await?;
+        }
         step(
             &m,
             done.rounds,
@@ -771,13 +779,7 @@ impl Writer {
         )
         .await?;
         epoch.done.latest = true;
-        if let Err(e) = timed(&m, CENSUS, "disk", self.disk.sync(since)).await {
-            // Not every row is on the disk: the next attempt writes each again, also those of the plain tables.
-            epoch.done = Done::default();
-            epoch.since = None;
-            self.forget_copies();
-            return Err(e);
-        }
+        self.census_on_disk(epoch, since).await?;
         if !done.marks && !epoch.marks.is_empty() {
             self.mark_copied(&epoch.marks).await?;
         }
@@ -822,6 +824,17 @@ impl Writer {
     /// inserted. Code 216 is `Error::ChainHeld`: an earlier request of this writer with the id that the server still
     /// runs after a lost connection, or still lists a moment after its answer (#1518); the census chain sends the epoch
     /// again after its wait. No `system.processes` read: `census` may not read it.
+    /// A call for the rows of `epoch` since `since`. After an error not every row is on the disk: the next attempt writes each
+    /// again, also those of the plain tables.
+    async fn census_on_disk(&mut self, epoch: &mut CensusEpoch, since: Since) -> Result<(), Error> {
+        let call = timed(&self.metrics, CENSUS, "disk", self.disk.sync(since)).await;
+        call.inspect_err(|_| {
+            epoch.done = Done::default();
+            epoch.since = None;
+            self.forget_copies();
+        })
+    }
+
     async fn insert_census<'a, T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
         table: &'static str,

@@ -949,7 +949,7 @@ async fn cut_epoch_completed_at_start() {
     assert_eq!(running(&db, &id, "sleepEachRow").await, 0);
     let landed = count(
         &db,
-        "SELECT count() FROM events WHERE pubkey = SHA256('author')",
+        "SELECT uniqExact(id) FROM events WHERE pubkey = SHA256('author')",
     )
     .await;
     assert!(landed > 0 && landed < ROWS, "{landed} bodies landed");

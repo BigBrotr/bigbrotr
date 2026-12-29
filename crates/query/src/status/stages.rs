@@ -1103,6 +1103,7 @@ mod tests {
                     history_bytes: 80 * MB,
                     credit: Some(80 * MB),
                     merges: Some(0.95),
+                    parts: Some(150.0),
                     ..calm
                 },
             ),

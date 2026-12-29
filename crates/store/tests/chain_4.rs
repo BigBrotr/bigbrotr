@@ -400,11 +400,10 @@ mod chain {
             let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
             assert_eq!(end, Some(next), "{case}");
         }
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4 * 10);
-        assert_eq!(
-            ch_count(&db, "SELECT count() FROM by_arrival").await,
-            4 * 10
-        );
+        for table in ["events", "by_arrival"] {
+            let rows = format!("SELECT count() FROM {table} FINAL");
+            assert_eq!(ch_count(&db, &rows).await, 4 * 10, "{table}");
+        }
     }
 
     // Property: a kill between the journal and the acknowledgement (the `batch` INSERT refused, then the writer
@@ -629,7 +628,7 @@ mod chain {
         // The stop's own `SELECT 1` and the completion's inserts are listed until a moment after their answer (#1518):
         // they end with no new request of the writer.
         while collect.chain_inserts_running().await.unwrap() > 0 {}
-        let landed = ch_count(&db, "SELECT count() FROM events").await;
+        let landed = ch_count(&db, "SELECT uniqExact(id) FROM events").await;
         assert!(landed > 0 && landed < ROWS, "{landed} bodies landed");
         assert_eq!(
             (done[0].sightings, done[0].not_found),

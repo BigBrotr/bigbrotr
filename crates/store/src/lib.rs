@@ -18,7 +18,6 @@ pub mod dedupe;
 pub mod discover;
 pub mod disk;
 pub mod disk_sync;
-mod doubt;
 pub mod engines;
 pub mod evidence;
 pub mod governor;
@@ -446,6 +445,8 @@ pub struct Store {
     disk: disk_sync::DiskSync,
     /// The stopped imports whose blocks `free_stopped_writers` wrote again and that wait for a call.
     leaving: writer::Leaving,
+    /// What the last prune that stopped for room wrote in this process (`ops::prune::Copied`).
+    copied: std::sync::Mutex<Option<ops::prune::Covered>>,
 }
 
 /// An error when ClickHouse does not take the login of `client`, or does not answer. A refusal for want of a place is
@@ -639,6 +640,7 @@ impl Store {
             database: tokio::sync::OnceCell::new_with(ch.database.clone()),
             disk: disk_sync::DiskSync::default(),
             leaving: writer::Leaving::default(),
+            copied: std::sync::Mutex::default(),
         }
     }
 

@@ -16,9 +16,9 @@ use tokio::sync::watch;
 use tokio_postgres::GenericClient;
 
 use super::CensusLock;
-use crate::doubt::Doubt;
 use crate::pg::rows::registry::{self as rows, HostRow, RelayRow};
 use crate::pg::rows::relay_state::{self, Logged};
+use crate::writer::doubt::DOUBT;
 use crate::writer::{CensusEpoch, HostCopy, Refused, RelayCopy, StateLogRecord, StateLogRow};
 use crate::{Error, Store, ch_error};
 
@@ -187,8 +187,7 @@ impl Call {
                 .iter()
                 .map(|row| StateLogRecord::from(state_log_row(row))),
         );
-        let doubt = Doubt::since_restore(store.clickhouse(), pg, "relay_state_log").await?;
-        let held = values(in_clickhouse(store, doubt, &ms).await?);
+        let held = values(in_clickhouse(store, &ms).await?);
 
         let mut ids: Vec<i32> = read.iter().map(|r| r.row.relay).collect();
         ids.dedup();
@@ -237,19 +236,14 @@ fn values(rows: impl IntoIterator<Item = StateLogRecord>) -> HashMap<StateLogRec
 
 /// The ClickHouse copies of the log rows of each `(relay, ms)` of `ms`, in their stored form, but those in doubt: a row
 /// that a cut epoch sent goes again then, and can be there twice.
-async fn in_clickhouse(
-    store: &Store,
-    doubt: Doubt,
-    ms: &[(i32, i64)],
-) -> Result<Vec<StateLogRecord>, Error> {
+async fn in_clickhouse(store: &Store, ms: &[(i32, i64)]) -> Result<Vec<StateLogRecord>, Error> {
     let mut held = Vec::new();
     let sql = format!(
         "SELECT l.relay AS relay, toUnixTimestamp64Milli(l.at) AS at, \
            CAST(l.from_state, 'Int8') AS from_state, CAST(l.to_state, 'Int8') AS to_state, \
            CAST(l.health, 'Int8') AS health, CAST(l.round_outcome, 'Int8') AS round_outcome, \
            l.alias_of AS alias_of, l.reason AS reason, l.round AS round \
-         FROM relay_state_log AS l WHERE (l.relay, toUnixTimestamp64Milli(l.at)) IN ? AND NOT {}",
-        doubt.sql()
+         FROM relay_state_log AS l WHERE (l.relay, toUnixTimestamp64Milli(l.at)) IN ? AND NOT {DOUBT}"
     );
     for part in ms.chunks(PART) {
         let keys: Vec<(u32, i64)> = part
