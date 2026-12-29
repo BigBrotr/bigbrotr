@@ -432,10 +432,10 @@ impl Reads<'_> {
     }
 
     /// The events of `whole` that arrived after the insert day `day`, by group. `None` where the arrivals of that time are
-    /// no proof of it: an event that came again, as a richer body, has a second arrival, and so has each one that an import
-    /// brought. Collect counts the new events of each day in the transaction of their epoch, and each has an
-    /// arrival: with as many arrivals and as many ids as these, each arrival is one new event. The arrivals of every kind are compared, those of the kinds that this
-    /// caller does not get too, and only the groups that it asks for are given.
+    /// no proof of it: an event that came again, as a richer body, has a second arrival, and each one that an import brought
+    /// has an arrival too. Collect counts the new events of each day in the transaction of their epoch, and each has an
+    /// arrival: with as many arrivals and as many ids as these, each arrival is one new event. The arrivals of every kind are
+    /// compared, those of the kinds that this caller does not get too, and only the groups that it asks for are given.
     async fn arrived_after(
         &self,
         f: &Filter,
@@ -444,8 +444,9 @@ impl Reads<'_> {
         groups: &Groups,
     ) -> Result<Option<Vec<(u64, u64)>>, ReadError> {
         let look = self.q.look(Locator::ByArrival).await?;
-        let seen = self.q.acknowledged().await?;
-        let Some(new) = seen.new_after(day).filter(|new| *new <= HELD) else {
+        let seen = self.q.acknowledged(day).await?;
+        let new = seen.new_after(day).filter(|_| !seen.is_import_near);
+        let Some(new) = new.filter(|new| *new <= HELD) else {
             return Ok(None);
         };
         // the number of an epoch is the millisecond of its seal, and its insert day that of the seal

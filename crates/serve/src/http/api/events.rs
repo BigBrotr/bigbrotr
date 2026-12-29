@@ -73,7 +73,13 @@ async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     let newest = Newest::ToNow(now_ms());
     let wait = Wait::of(budget);
     let rows = core.rows(&filter, newest, cursor.as_ref(), None, budget, &wait);
-    let both = caller.both(rows, core.matching(budget, &wait));
+    let both = async {
+        match filter.search {
+            Some(_) => caller.both(rows, core.matching(budget, &wait)).await,
+            // one read, so one slot
+            None => (rows.await, Ok(None)),
+        }
+    };
     Ok(Document(core.paged(budget, both).await?))
 }
 

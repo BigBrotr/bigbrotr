@@ -333,9 +333,11 @@ impl Query {
     ) -> Result<EventsDoc, ReadError> {
         costed(self, budget, async {
             let (rows, matching) = parts.await;
+            let rows = rows?;
             Ok(EventsDoc {
-                matching_at_most: matching?,
-                ..rows?
+                // the page has its rows, and a number that failed is left out as one that took too long
+                matching_at_most: matching.unwrap_or(None),
+                ..rows
             })
         })
         .await
@@ -688,9 +690,9 @@ impl Query {
         Ok(self.coordination.lock().await.look(locator).await?)
     }
 
-    /// The epochs that collect has acknowledged, with its new events of the last insert days.
-    async fn acknowledged(&self) -> Result<Acknowledged, ReadError> {
-        Ok(self.coordination.lock().await.acknowledged().await?)
+    /// The epochs that collect has acknowledged, with its new events after the insert day `day`.
+    async fn acknowledged(&self, day: u16) -> Result<Acknowledged, ReadError> {
+        Ok(self.coordination.lock().await.acknowledged(day).await?)
     }
 
     /// Whether one of `locators` can still have the rows of events that a prune removed: until maintain has rebuilt it

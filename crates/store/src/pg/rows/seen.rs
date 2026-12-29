@@ -125,6 +125,9 @@ pub struct Acknowledged {
     pub last: u64,
     /// The epochs that a writer holds open. One can be lower than `last`.
     pub open: Vec<u64>,
+    /// An import wrote in the last hour of the day (start value). Collect asks the record for each id that it does not know,
+    /// and one that this import had not yet written then has come again after midnight, as a new one.
+    pub is_import_near: bool,
     /// The row of each lane: its newest insert day, and the new events of that day and of the day before it.
     lanes: Vec<(i32, i64, i64)>,
 }
@@ -149,15 +152,19 @@ impl Acknowledged {
     }
 }
 
-/// One statement, so one instant: the transaction of an epoch writes its `batch` row, counts it here and closes it.
-pub async fn acknowledged(c: &impl GenericClient) -> Result<Acknowledged, Error> {
+/// One statement, so one instant: the transaction of an epoch writes its `batch` row, counts it here and closes it. `day`:
+/// the insert day after which somebody asks for the new events.
+pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledged, Error> {
     let at = "read what collect has acknowledged";
+    // the number of an epoch is the millisecond of its seal
+    let end = (i64::from(day) + 1) * 86_400_000;
     let row = c
         .query_one(
             "SELECT coalesce((SELECT max(epoch) FROM batch), 0), ARRAY(SELECT epoch FROM open_epoch ORDER BY epoch), \
                ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
-               ARRAY(SELECT events_before FROM seen ORDER BY lane)",
-            &[],
+               ARRAY(SELECT events_before FROM seen ORDER BY lane), \
+               EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:'))",
+            &[&(end - 3_600_000), &end],
         )
         .await
         .map_err(pg_error(at))?;
@@ -169,6 +176,7 @@ pub async fn acknowledged(c: &impl GenericClient) -> Result<Acknowledged, Error>
     Ok(Acknowledged {
         last: number(get(&row, 0, at)?),
         open: open.into_iter().map(number).collect(),
+        is_import_near: get(&row, 5, at)?,
         lanes: lanes.map(|((ins, of), before)| (ins, of, before)).collect(),
     })
 }

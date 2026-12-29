@@ -514,15 +514,14 @@ async fn days_and_what_arrived_since() {
         assert_eq!(q.count_days(&f, ANSWER).await.unwrap(), None, "{json}");
     }
 
-    // an epoch that is not acknowledged yet, below one that is
+    // an epoch that is not acknowledged yet, below one that is, with more rows than those that the estimate leaves room for
     let open = epoch(INS + 1) + 100;
     bodies(&db, "h", 3, ["1", "SHA256('h')", &NOV.to_string(), "[]"]).await;
-    let row = format!("SELECT {{}}, unhex('00000000000000{{}}'), 1, {NOV}, unhex('00000000')");
-    let row = |epoch: u64, id: &str| {
-        row.replacen("{}", &epoch.to_string(), 1)
-            .replacen("{}", id, 1)
-    };
-    run(&db, &format!("INSERT INTO by_arrival {}", row(open, "01"))).await;
+    let rows = format!(
+        "INSERT INTO by_arrival SELECT {open}, substring(SHA256(concat('o', toString(number))), 1, 8), 1, {NOV}, 'aaaa' \
+         FROM numbers(90000)"
+    );
+    run(&db, &rows).await;
     let sql = format!("INSERT INTO open_epoch (epoch, writer) VALUES ({open}, 'bulk')");
     db.postgres().batch_execute(&sql).await.unwrap();
     common::acknowledge(&db, &[open + 1]).await;
@@ -591,6 +590,14 @@ async fn days_that_are_not_of_now() {
         format!("ALTER TABLE by_arrival DELETE WHERE epoch = {import} SETTINGS mutations_sync = 2");
     run(&db, &remove).await;
     is_of_now("no import", true).await;
+    // one that wrote before midnight can have an event that collect has stored again after it
+    let near = epoch(INS + 1) - 3_599_000;
+    common::acknowledge_of(&db, "import:1", &[near - 2_000]).await;
+    is_of_now("an import before the last hour of the day", true).await;
+    common::acknowledge_of(&db, "import:1", &[near]).await;
+    is_of_now("an import in the last hour of the day", false).await;
+    let none = format!("DELETE FROM batch WHERE epoch = {near}");
+    db.postgres().batch_execute(&none).await.unwrap();
     seen(&db, Lane::Bulk, INS + 3, 0).await;
     is_of_now(
         "the row of a lane tells two days, and three have passed",
@@ -616,7 +623,13 @@ async fn days_that_are_not_of_now() {
     assert_eq!((doc.count, doc.plan.as_str()), (Some(4_200), "by_time"));
     assert_eq!(q.count_days(&f, ANSWER).await.unwrap(), None);
     let refused = q.count(&f, None, budget(3_000)).await.unwrap_err();
-    assert_eq!(refused.problem().kind, "/docs/problems#query-too-broad");
+    let refused = refused.problem();
+    assert_eq!(refused.kind, "/docs/problems#query-too-broad");
+    // and the refusal names a range that is counted (`problem::fits_passes`)
+    let fits = refused.fits.unwrap().unwrap().since;
+    let f = filter(&format!(r#"{{"kinds": [1], "since": {fits}}}"#));
+    let doc = q.count(&f, None, budget(3_000)).await.unwrap();
+    assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
 mod problem {
