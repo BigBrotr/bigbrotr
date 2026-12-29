@@ -255,8 +255,9 @@ struct HubState {
     answered: HashMap<RelayId, Vec<(i64, EventId, bool)>>,
     /// The deletion requests whose targets no session asked.
     requests: Requests,
-    /// The sessions that asked the targets that were due, or had none to ask, until their final row (`Hub::targeted`).
-    targeted: HashSet<SessionId>,
+    /// Up to which arrival each session asked the targets that were due, or had none to ask, until its final row
+    /// (`Hub::targeted`).
+    targeted: HashMap<SessionId, i64>,
     /// What each session proves of the ids that its relay gave before (`Hub::proves`), until its final row takes it.
     proved: HashMap<SessionId, Proved>,
     /// The reconciliation of each audit whose samples passed, until the runner ends it (`Hub::take_audited`).
@@ -611,12 +612,12 @@ impl Hub {
         let mut s = self.state();
         s.requests.asked(relay, to_ms);
         if s.sessions.contains(&session) {
-            s.targeted.insert(session);
+            s.targeted.insert(session, to_ms);
         }
     }
 
-    /// Whether `session`, which ends, asked the targets that were due, or had none to ask.
-    fn take_targeted(&self, session: SessionId) -> bool {
+    /// Up to which arrival `session`, which ends, asked the targets that were due, or had none to ask.
+    fn take_targeted(&self, session: SessionId) -> Option<i64> {
         self.state().targeted.remove(&session)
     }
 
@@ -2567,13 +2568,10 @@ impl Stage {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
-        let asked = self.hub.as_ref().is_none_or(|h| h.take_targeted(e.session));
-        // The runner has ended it already (`Hub::end`): the stream says that it was one of history.
-        let history = open.is_some_and(|o| o.stream == Stream::History);
-        let filter = if history && !asked && self.provenance && e.status == Status::Ok {
-            targets_left(&e.filter)
-        } else {
-            e.filter
+        let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
+        let filter = match asked {
+            Some(to_ms) => targets_to(&e.filter, to_ms),
+            None => e.filter,
         };
         Some(SessionRow {
             id: e.session,
@@ -2616,12 +2614,12 @@ impl Stage {
     }
 }
 
-/// `filter` with the note that its session asked no target of a deletion request: a process that starts later does not
-/// take it for one that did (docs/spec/collect.md#sessions, the key `targets_left`).
-fn targets_left(filter: &str) -> String {
+/// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that
+/// starts later asks the others (docs/spec/collect.md#sessions, the key `targets_to`).
+fn targets_to(filter: &str, to_ms: i64) -> String {
     let members = filter.trim_end_matches('}');
     let comma = if members.ends_with('{') { "" } else { "," };
-    format!(r#"{members}{comma}"targets_left":true}}"#)
+    format!(r#"{members}{comma}"targets_to":{to_ms}}}"#)
 }
 
 /// `ids` fly no more for one session.

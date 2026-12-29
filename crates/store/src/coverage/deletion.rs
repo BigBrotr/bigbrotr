@@ -4,7 +4,7 @@
 //! request and no time of its first sighting on a relay.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::url::canonical;
@@ -12,7 +12,7 @@ use bigbrotr_core::{Access, EventId, Kind, RelayId, unix_ms};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use super::{HISTORY, TARGETS_LEFT};
+use super::TARGETS_TO;
 use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
@@ -43,8 +43,18 @@ pub struct GivenBefore {
     /// Of each relay, the time up to which a session asked the targets, Unix milliseconds. A relay with no such session is
     /// not in it.
     pub asked: HashMap<RelayId, i64>,
-    /// Of each relay, its requests after that time, in the order of their `place`.
-    pub requests: HashMap<RelayId, Vec<Given>>,
+    /// Of each relay, its requests after that time, those that are old (`is_old`) apart, in the order of their `place`.
+    pub requests: HashMap<(RelayId, bool), Vec<Given>>,
+}
+
+/// A request older than this when its relay gave it is old (start value): the recent window of a revisit.
+const OLD_S: i64 = 2 * 86_400;
+
+/// Whether the request of `created_at` was old when it came at `at_ms`. A walk down the past gives a request before the
+/// older event that it names, so most of these name nothing that the relay held then.
+pub fn is_old(created_at: u64, at_ms: i64) -> bool {
+    let created = i64::try_from(created_at).unwrap_or(i64::MAX);
+    created.saturating_add(OLD_S).saturating_mul(1_000) < at_ms
 }
 
 /// The place of the request `id` in the order of the samples of deletion requests, which no relay can guess. The record
@@ -61,6 +71,7 @@ pub fn place(seed: u64, id: &EventId) -> u64 {
 #[derive(clickhouse::Row, Deserialize)]
 struct GivenRow {
     relay: u32,
+    old: bool,
     created_at: u64,
     id: [u8; 32],
     at_ms: i64,
@@ -73,7 +84,7 @@ struct Request {
     id: [u8; 32],
     request_kind: u16,
     at_ms: i64,
-    /// The first 4 bytes of its author, in hex.
+    /// The first 4 bytes of its author, in hex; empty: `id_index` has no row of it.
     author: String,
 }
 
@@ -86,16 +97,17 @@ impl Request {
     }
 }
 
-/// The rows of `events` that can be `requests`, by the start of its key: without the authors a read goes through every
-/// request of its months.
+/// The rows of `events` that can be `requests`, by the start of its key. Without the author of one the read goes through
+/// every request of its months.
 fn by_author(requests: &[Request]) -> String {
     let of: BTreeSet<String> = requests
         .iter()
-        .map(|r| {
-            format!(
-                "(kind = {} AND startsWith(pubkey, unhex('{}')))",
-                r.request_kind, r.author
-            )
+        .map(|r| match r.author.as_str() {
+            "" => format!("kind = {}", r.request_kind),
+            author => format!(
+                "(kind = {} AND startsWith(pubkey, unhex('{author}')))",
+                r.request_kind
+            ),
         })
         .collect();
     of.into_iter().collect::<Vec<_>>().join(" OR ")
@@ -226,42 +238,44 @@ SETTINGS max_threads = 4";
 
 impl Store {
     /// The deletion requests (kinds 5 and 62) that every relay gave since `oldest`, for a process that starts: of each relay
-    /// the `most` with the lowest `place` under `seed` whose sighting is after its `GivenBefore::asked`. That time is `after`
-    /// before the start of its newest history session that ended `ok` and left no target (`TARGETS_LEFT`), as every
-    /// session of the process does until it has this answer. A relay gets the requests of every address that the relay map counts as it, as in `deletion_targets`. One request can be there twice, from
-    /// two methods or two addresses, and one that a sighting before `oldest` has too: `deletion_targets` leaves that out.
+    /// the `most` old ones and the `most` others (`is_old`) with the lowest `place` under `seed` whose sighting is after its
+    /// `GivenBefore::asked`. That time is what the newest session says that asked targets (`TARGETS_TO`); one after `before`
+    /// is of a clock that was ahead, and counts for nothing. A relay gets the requests of every address that the relay
+    /// map counts as it, as in `deletion_targets`. One request can be there twice, from two methods or two addresses, and
+    /// one that a sighting before `oldest` has too: `deletion_targets` leaves that out.
     ///
     /// The requests are found by their insert day (the skip index `ins_mm` of `sightings`), so this read goes through every
     /// sighting of these days, whatever the number of relays: it is for the start of a process, and never for a session.
+    /// Each thread holds the lowest places of each relay, so it takes 4.
     pub async fn deletion_requests(
         &self,
-        oldest: SystemTime,
-        after: Duration,
+        (oldest, before): (SystemTime, SystemTime),
         (most, seed): (u32, u64),
     ) -> Result<GivenBefore, Error> {
-        let oldest_ms = unix_ms(oldest);
+        let (oldest_ms, before_ms) = (unix_ms(oldest), unix_ms(before));
+        // The note comes with the final row alone, so no row before it has to go (`FINAL`).
         let last = format!(
-            "SELECT relay, toUnixTimestamp64Milli(max(started)) - {} AS asked_ms FROM sessions FINAL \
-             WHERE {HISTORY} AND status = 'ok' AND NOT {TARGETS_LEFT} \
-               AND started >= fromUnixTimestamp64Milli({oldest_ms}) \
-             GROUP BY relay",
-            after.as_millis()
+            "SELECT relay, max({TARGETS_TO}) AS asked_ms FROM sessions \
+             WHERE method IN ('req', 'neg') AND started >= fromUnixTimestamp64Milli({oldest_ms}) \
+               AND {TARGETS_TO} BETWEEN 1 AND {before_ms} \
+             GROUP BY relay"
         );
         let asked: Vec<(u32, i64)> = self
             .clickhouse()
             .query(&last)
             .fetch_all()
             .await
-            .map_err(ch_error("read the last history session of each relay"))?;
+            .map_err(ch_error("read up to when targets were asked"))?;
         let rows: Vec<GivenRow> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, r.2 AS created_at, r.3 AS id, r.4 AS at_ms FROM ( \
-                   SELECT address AS relay, arrayJoin(groupArraySorted({most})(( \
+                "SELECT relay, old, r.2 AS created_at, r.3 AS id, r.4 AS at_ms FROM ( \
+                   SELECT address AS relay, old, arrayJoin(groupArraySorted({most})(( \
                      reinterpretAsUInt64(reverse(substring(SHA256(concat(unhex('{seed:016x}'), id)), 1, 8))), \
                      created_at, id, at_ms))) AS r \
                    FROM ( \
                      SELECT s.created_at AS created_at, s.id AS id, toUnixTimestamp64Milli(s.first_seen) AS at_ms, \
+                            (toInt64(least(s.created_at, 4294967295)) + {OLD_S}) * 1000 < at_ms AS old, \
                             arrayJoin(if(empty(m.addresses), [s.relay], m.addresses)) AS address \
                      FROM sightings AS s \
                      LEFT JOIN ( \
@@ -272,15 +286,16 @@ impl Store {
                        AND s.src = 0) AS given \
                    LEFT JOIN ({last}) AS l ON l.relay = given.address \
                    WHERE at_ms > greatest(l.asked_ms, toInt64({oldest_ms})) \
-                   GROUP BY address) \
-                 ORDER BY relay, r"
+                   GROUP BY address, old) \
+                 ORDER BY relay, old, r SETTINGS max_threads = 4"
             ))
             .fetch_all()
             .await
             .map_err(ch_error("read the deletion requests before the start"))?;
-        let mut requests: HashMap<RelayId, Vec<Given>> = HashMap::new();
+        let mut requests: HashMap<(RelayId, bool), Vec<Given>> = HashMap::new();
         for row in rows {
-            requests.entry(RelayId(row.relay)).or_default().push(Given {
+            let of = (RelayId(row.relay), row.old);
+            requests.entry(of).or_default().push(Given {
                 created_at: row.created_at,
                 id: EventId(row.id),
                 at_ms: row.at_ms,
@@ -307,8 +322,9 @@ impl Store {
     /// (docs/spec/data.md#current-state) nor on a request to vanish (NIP-62). No kind of the restricted set, which no
     /// sample asks (docs/spec/collect.md#restricted, rule 1).
     ///
-    /// Every read is by a key, so it costs what `given` holds, not what the installation does. While `id_index` or
-    /// `by_author` is built again, a request or a target whose row it lacks is not in the answer. A statement holds about
+    /// Every read is by a key, so it costs what `given` holds, not what the installation does; only a request whose row
+    /// `id_index` lacks costs a read of every request of its months. While `id_index` or `by_author` is built again, a target
+    /// whose row it lacks is not in the answer. A statement holds about
     /// 100 B of each request, and the engine takes 256 KiB of one (`max_query_size`).
     pub async fn deletion_targets(
         &self,
@@ -413,15 +429,15 @@ impl Store {
             .query(
                 "WITH ? AS given, ? AS addresses \
                  SELECT q.created_at AS created_at, q.id AS id, q.request_kind AS request_kind, q.at_ms AS at_ms, \
-                        lower(hex(i.pk4)) AS author \
+                        if(i.is_there = 1, lower(hex(i.pk4)), '') AS author \
                  FROM ( \
                    SELECT created_at, id, any(kind) AS request_kind, toUnixTimestamp64Milli(min(first_seen)) AS at_ms \
                    FROM sightings \
                    WHERE relay IN addresses AND src = 0 AND (created_at, id) IN ( \
                      SELECT g.1, toFixedString(unhex(g.2), 32) FROM (SELECT arrayJoin(given) AS g)) \
                    GROUP BY created_at, id HAVING at_ms > ?) AS q \
-                 INNER JOIN ( \
-                   SELECT DISTINCT id8, created_at, kind, pk4 FROM id_index \
+                 LEFT JOIN ( \
+                   SELECT DISTINCT id8, created_at, kind, pk4, 1 AS is_there FROM id_index \
                    WHERE kind IN (5, 62) AND id8 IN ( \
                      SELECT toFixedString(unhex(substring(g.2, 1, 16)), 8) FROM (SELECT arrayJoin(given) AS g))) AS i \
                    ON i.id8 = toFixedString(substring(q.id, 1, 8), 8) AND i.created_at = q.created_at \

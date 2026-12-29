@@ -3048,14 +3048,13 @@ async fn requests_before(
     tried: oneshot::Sender<()>,
 ) {
     let mut tried = Some(tried);
-    let after = Duration::from_secs(TARGET_AFTER_S);
-    let oldest = started.saturating_sub(TARGET_AFTER_S + TARGETS_BACK_S);
-    let oldest = UNIX_EPOCH + Duration::from_secs(oldest);
+    let at = |second| UNIX_EPOCH + Duration::from_secs(second);
+    let oldest = at(started.saturating_sub(TARGET_AFTER_S + TARGETS_BACK_S));
     // Of each request the two rows that two methods can give it, and one more.
-    let most = 2 * requests::HELD + 1;
+    let most = 2 * requests::NEW + 1;
     let cut = (u32::try_from(most).unwrap_or(u32::MAX), hub.request_seed());
     loop {
-        match store.deletion_requests(oldest, after, cut).await {
+        match store.deletion_requests((oldest, at(started)), cut).await {
             Ok(before) => {
                 hub.requests_before(before, most, (unix_ms(oldest), now_ms()));
                 return;

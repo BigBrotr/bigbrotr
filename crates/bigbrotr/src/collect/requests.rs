@@ -6,19 +6,23 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, RandomState};
 
 use bigbrotr_core::{EventId, RelayId};
-use bigbrotr_store::coverage::{Given, GivenBefore, place};
+use bigbrotr_store::coverage::{Given, GivenBefore, is_old, place};
 
 use super::scheduler::samples::SAMPLE;
 
-/// The requests that wait for a session, of each relay at most (start value): some name nothing that the relay held, and
-/// some are repeats, so more than the targets of a check.
-pub(super) const HELD: usize = 2 * SAMPLE;
+/// The new requests of a relay that wait for a session, at most (start value): some name nothing that the relay held, and some
+/// are repeats, so more than the targets of a check.
+pub(super) const NEW: usize = SAMPLE + SAMPLE / 2;
+/// Its old ones (`is_old`), at most (start value).
+const OLD: usize = SAMPLE / 2;
 
 /// The deletion requests of every relay whose targets no session asked.
 pub(super) struct Requests {
     /// The key of the order in which every sample takes its requests.
     seed: u64,
-    relays: HashMap<RelayId, Waiting>,
+    /// Of each relay a sample of those that are old (`is_old`) and one of the others: a walk down the past gives thousands
+    /// of old ones that name nothing, and they take no place of the others.
+    relays: HashMap<(RelayId, bool), Waiting>,
     /// Up to which arrival a session asked the targets of each relay, Unix milliseconds.
     asked: HashMap<RelayId, i64>,
     /// The same for a relay that has no such time; `None` until the record was read for what came before this process.
@@ -44,10 +48,16 @@ impl Requests {
     /// `relay` gave the request `given`, for the first time or again.
     pub(super) fn gave(&mut self, relay: RelayId, given: Given) {
         let place = place(self.seed, &given.id);
-        self.relays.entry(relay).or_default().offer(place, given);
+        let old = is_old(given.created_at, given.at_ms);
+        self.offer((relay, old), place, given);
     }
 
-    /// What the record, read at `read_ms` with at most `most` requests of each relay, says of the time before this
+    fn offer(&mut self, of: (RelayId, bool), place: u64, given: Given) {
+        let most = if of.1 { OLD } else { NEW };
+        self.relays.entry(of).or_default().offer(most, place, given);
+    }
+
+    /// What the record, read at `read_ms` with at most `most` requests of each sample, says of the time before this
     /// process: nothing of a request that came before `oldest_ms`.
     pub(super) fn before(
         &mut self,
@@ -57,15 +67,15 @@ impl Requests {
     ) {
         self.oldest = Some(oldest_ms);
         self.asked = before.asked;
-        for (relay, requests) in before.requests {
+        for (of, requests) in before.requests {
             let last = requests.last().filter(|_| requests.len() >= most);
             // The read left out every one with a higher place, and says not when the last of them came.
             let cut = last.map(|given| place(self.seed, &given.id));
             for given in requests {
-                self.gave(relay, given);
+                self.offer(of, place(self.seed, &given.id), given);
             }
             if let Some(place) = cut {
-                self.relays.entry(relay).or_default().cut(place, read_ms);
+                self.relays.entry(of).or_default().cut(place, read_ms);
             }
         }
     }
@@ -75,28 +85,28 @@ impl Requests {
     pub(super) fn due(&self, relay: RelayId, to_ms: i64) -> Option<(i64, Vec<(u64, EventId)>)> {
         let oldest = self.oldest?;
         let from = self.asked.get(&relay).copied().unwrap_or(oldest);
-        let waiting = self.relays.get(&relay);
-        Some((
-            from,
-            waiting.map_or_else(Vec::new, |w| w.due((from, to_ms))),
-        ))
+        let samples = [false, true].map(|old| self.relays.get(&(relay, old)));
+        let due = samples.into_iter().flatten();
+        Some((from, due.flat_map(|w| w.due((from, to_ms))).collect()))
     }
 
     /// A session asked the targets of `relay` up to `to_ms`, or there are none.
     pub(super) fn asked(&mut self, relay: RelayId, to_ms: i64) {
         let to = self.asked.entry(relay).or_insert(to_ms);
         *to = to_ms.max(*to);
-        if let Some(waiting) = self.relays.get_mut(&relay) {
-            waiting.held.retain(|_, given| given.at_ms > *to);
-            waiting.cuts.retain(|(at_ms, _)| at_ms > to);
-            if waiting.held.is_empty() && waiting.cuts.is_empty() {
-                self.relays.remove(&relay);
+        for old in [false, true] {
+            if let Some(waiting) = self.relays.get_mut(&(relay, old)) {
+                waiting.held.retain(|_, given| given.at_ms > *to);
+                waiting.cuts.retain(|(at_ms, _)| at_ms > to);
+                if waiting.held.is_empty() && waiting.cuts.is_empty() {
+                    self.relays.remove(&(relay, old));
+                }
             }
         }
     }
 }
 
-/// The sample of one relay: the requests with the lowest places. A place comes from the id alone, so a repeat takes no
+/// One sample of a relay: the requests with the lowest places. A place comes from the id alone, so a repeat takes no
 /// second one, and the lowest places of any span of time are an even sample of it too.
 #[derive(Default)]
 struct Waiting {
@@ -107,10 +117,10 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn offer(&mut self, place: u64, given: Given) {
+    fn offer(&mut self, most: usize, place: u64, given: Given) {
         let held = self.held.entry(place).or_insert(given);
         held.at_ms = held.at_ms.min(given.at_ms);
-        if self.held.len() > HELD
+        if self.held.len() > most
             && let Some((place, given)) = self.held.pop_last()
         {
             self.cut(place, given.at_ms);
@@ -150,7 +160,9 @@ mod tests {
     const B: RelayId = RelayId(2);
     const MINUTE: i64 = 60_000;
 
-    /// The request `n`, which came at `at_ms`; its `created_at` is `n` too.
+    const DAY: i64 = 1_440 * MINUTE;
+
+    /// The request `n`, which came at `at_ms`; its `created_at` is `n` too, so it is no old one up to the second day.
     fn given(n: u32, at_ms: i64) -> Given {
         let mut id = [7; 32];
         id[..4].copy_from_slice(&n.to_be_bytes());
@@ -207,7 +219,7 @@ mod tests {
 
     // Property: of more requests than there is room for, each has the same chance to be asked, whatever its time: the
     // first and the last ones of the span, those of a slow hour after a burst, and one that came five times. A relay with
-    // 100,000 of them takes no more room than one with 41. Source of truth: the counts of 2,000 orders against the even
+    // 100,000 of them takes no more room than one with 31. Source of truth: the counts of 2,000 orders against the even
     // share, within 5 standard deviations of a binomial count.
     #[test]
     fn every_request_has_the_same_chance() {
@@ -226,24 +238,24 @@ mod tests {
                 r.gave(A, given(80, 2 * MINUTE));
             }
             let (_, got) = due(&r, A, i64::MAX);
-            assert_eq!(got.len(), HELD);
+            assert_eq!(got.len(), NEW);
             asked += u32::try_from(got.len()).unwrap();
             first += u32::from(got.contains(&0));
             last += u32::from(got.contains(&199));
             repeated += u32::from(got.contains(&80));
         }
-        assert_eq!(asked, 200 * 400);
-        // 2,000 orders, a chance of 40 in 200 each: 400, with a standard deviation of 17.9.
+        assert_eq!(asked, 200 * 300);
+        // 2,000 orders, a chance of 30 in 200 each: 300, with a standard deviation of 16.
         for (what, n) in [("first", first), ("last", last), ("repeated", repeated)] {
-            assert!(n.abs_diff(400) < 90, "{what}: {n}");
+            assert!(n.abs_diff(300) < 80, "{what}: {n}");
         }
 
         let mut r = requests(9);
         for n in 0..100_000 {
             r.gave(A, given(n, i64::from(n)));
         }
-        let waiting = &r.relays[&A];
-        assert_eq!(waiting.held.len(), HELD);
+        let waiting = &r.relays[&(A, false)];
+        assert_eq!(waiting.held.len(), NEW);
         assert!(waiting.cuts.len() < 40, "{}", waiting.cuts.len());
     }
 
@@ -263,7 +275,7 @@ mod tests {
         let mut burst: Vec<u32> = (0..4_000).collect();
         burst.sort_by_key(|n| place(5, &given(*n, 0).id));
         let (_, got) = due(&r, A, 5 * MINUTE);
-        assert!(got.len() > HELD / 2, "{}", got.len());
+        assert!(got.len() > NEW / 2, "{}", got.len());
         assert_eq!(got, burst[..got.len()].iter().copied().collect());
         r.asked(A, 5 * MINUTE);
         for n in 5_400..5_800 {
@@ -279,6 +291,41 @@ mod tests {
             r.gave(A, given(n, 9 * MINUTE));
         }
         assert_eq!(due(&r, A, i64::MAX).1, (6_000..6_010).collect());
+    }
+
+    // Property: what a walk down the past brings takes no place of the requests of now. 10,000 old ones came with 30 of now:
+    // a session asks the 30 and the 10 old ones with the lowest places. One of 48 h to the second is of now, one of a
+    // second more is old. Once asked, none waits. Source of truth: the lists, by hand, and a sort of the places.
+    #[test]
+    fn old_requests_take_no_place_of_new_ones() {
+        let mut r = requests(4);
+        let now = 100 * DAY;
+        let of_now = |n: u32| Given {
+            created_at: u64::try_from(now / 1_000).unwrap() - 2 * 86_400 + u64::from(n),
+            ..given(n, now)
+        };
+        for n in 1_000..11_000 {
+            r.gave(A, given(n, now));
+        }
+        for n in 0..30 {
+            r.gave(A, of_now(n));
+        }
+        let second_more = of_now(0).created_at - 1;
+        assert!(is_old(second_more, now) && !is_old(second_more + 1, now));
+        let mut old: Vec<u32> = (1_000..11_000).collect();
+        old.sort_by_key(|n| place(4, &given(*n, 0).id));
+        let of_now = (0..30).map(|n| of_now(n).id);
+        let want: BTreeSet<EventId> = of_now
+            .chain(old[..OLD].iter().map(|n| given(*n, 0).id))
+            .collect();
+        let (_, got) = r.due(A, now).unwrap();
+        assert_eq!(
+            got.into_iter().map(|(_, id)| id).collect::<BTreeSet<_>>(),
+            want
+        );
+        r.asked(A, now);
+        assert_eq!(r.due(A, i64::MAX).unwrap(), (now, Vec::new()));
+        assert!(r.relays.is_empty());
     }
 
     // Property: until the record is read nobody asks a target, and nothing that came in the meantime is lost: a request of
@@ -300,8 +347,11 @@ mod tests {
         let read = GivenBefore {
             asked: HashMap::from([(A, 20)]),
             requests: HashMap::from([
-                (A, vec![given(2, 40), given(3, 30)]),
-                (B, many[..81].iter().map(|n| given(*n, 45)).collect()),
+                ((A, false), vec![given(2, 40), given(3, 30)]),
+                (
+                    (B, false),
+                    many[..81].iter().map(|n| given(*n, 45)).collect(),
+                ),
             ]),
         };
         r.before(read, 81, (10, 70));
@@ -313,6 +363,6 @@ mod tests {
         let mut span: Vec<u32> = (100..1_000).chain(2_000..2_020).collect();
         span.sort_by_key(|n| place(3, &given(*n, 0).id));
         let (from, got) = due(&r, B, i64::MAX);
-        assert_eq!((from, got), (10, span[..HELD].iter().copied().collect()));
+        assert_eq!((from, got), (10, span[..NEW].iter().copied().collect()));
     }
 }

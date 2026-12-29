@@ -384,40 +384,39 @@ fn hub_stage(map: &SharedMap) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedRece
     (s, chain, hub, toward)
 }
 
-// Property: the row of a session of the runner that ended `ok` and asked no target of a deletion request says so, and only
-// that one: not one that asked, nor one with another end, one that the runner does not run, or one with provenance `off`,
-// where nobody asks. The rest of the filter stays as it is. Each session goes the way of the product: the end of its
-// actor, `Hub::end` of the runner, then the final end. Source of truth: docs/spec/collect.md#sessions, the key
-// `targets_left`, by hand.
+// Property: the row of a session says up to which arrival it asked the targets of deletion requests, exactly as the hub has
+// it, whatever its end; one that asked none says nothing, so the next start asks them. The rest of the filter stays as
+// it is. Each session goes the way of the product: the end of its actor, `Hub::end` of the runner, then the final end.
+// Source of truth: docs/spec/collect.md#sessions, the key `targets_to`, by hand.
 #[tokio::test]
-async fn a_session_that_left_its_targets_says_so() {
-    let (plain, note) = (
-        r#"{"revisit":true}"#,
-        r#"{"revisit":true,"targets_left":true}"#,
-    );
+async fn a_session_says_up_to_when_it_asked_targets() {
+    let plain = r#"{"revisit":true}"#;
+    let note = r#"{"revisit":true,"targets_to":1798416000123}"#;
     let gaps = r#"{"skipped":[[7,7]],"saturated":[{"at":1}]}"#;
-    let gaps_note = r#"{"skipped":[[7,7]],"saturated":[{"at":1}],"targets_left":true}"#;
-    let ok = Status::Ok;
+    let gaps_note = r#"{"skipped":[[7,7]],"saturated":[{"at":1}],"targets_to":1798416000123}"#;
     let cases = [
-        // The runner runs it, it asks its targets, provenance, its end, its filter, the filter of its row.
-        (true, false, true, ok, plain, note),
-        (true, false, true, ok, "{}", r#"{"targets_left":true}"#),
-        (true, false, true, ok, gaps, gaps_note),
-        (true, true, true, ok, plain, plain),
-        (true, false, true, Status::Interrupted, plain, plain),
-        (false, false, true, ok, plain, plain),
-        (true, false, false, ok, plain, plain),
+        // The runner runs it, it asks its targets, its end, its filter, the filter of its row.
+        (true, true, Status::Ok, plain, note),
+        (
+            true,
+            true,
+            Status::Ok,
+            "{}",
+            r#"{"targets_to":1798416000123}"#,
+        ),
+        (true, true, Status::Interrupted, gaps, gaps_note),
+        (true, false, Status::Ok, plain, plain),
+        (false, false, Status::Ok, plain, plain),
     ];
-    for (n, (runs, asks, provenance, status, filter, want)) in (1..).zip(cases) {
+    for (n, (runs, asks, status, filter, want)) in (1..).zip(cases) {
         let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
-        s.provenance = provenance;
         let (a, session, now) = (RelayId(1), SessionId(n), now_ms());
         if runs {
             hub.run(session);
         }
         assert!(s.take(open(n, a, Method::Req, filter, now)).await.is_ok());
         if asks {
-            hub.targeted(session, a, 1);
+            hub.targeted(session, a, 1_798_416_000_123);
         }
         let end = || {
             let mut e = end_with(n, a, Method::Req, (now, now), 0, BTreeMap::new());

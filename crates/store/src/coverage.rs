@@ -31,7 +31,7 @@ use crate::ops::prune::Select;
 use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
-pub use deletion::{Given, GivenBefore, Target, place};
+pub use deletion::{Given, GivenBefore, Target, is_old, place};
 pub use denominators::{Count, Denominators, denominators, weighed};
 pub use history::{Closed, Coverage, History, Pace, Received, Refused};
 pub(crate) use history::{Note, Row};
@@ -62,9 +62,9 @@ pub const SYNC: &str = "JSONExtractBool(filter, 'sync')";
 /// `retry` of `filter`).
 const RETRY: &str = "JSONExtractBool(filter, 'retry')";
 
-/// A session that ended with no request for the targets of the deletion requests that its relay gave before it, by the
-/// note of its `filter` (docs/spec/collect.md#sessions, the key `targets_left`).
-const TARGETS_LEFT: &str = "JSONExtractBool(filter, 'targets_left')";
+/// Up to which arrival of a deletion request a session asked the targets of its relay, Unix milliseconds; 0: it asked none
+/// (docs/spec/collect.md#sessions, the key `targets_to` of `filter`).
+const TARGETS_TO: &str = "JSONExtractInt(filter, 'targets_to')";
 
 /// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
 const AUDIT: &str = "JSONExtractBool(filter, 'audit')";

@@ -3116,12 +3116,13 @@ async fn deletion_targets_span() {
 }
 
 // Property: one read gives, of every relay, the deletion requests that a process finds at its start: those that the relay
-// gave after the hour before its newest history session that ended `ok` and left no target, and since the
-// oldest time of the read; for a relay with no such session, all since then. A request of one address is one of the
-// others. Not one of an import nor an event of another kind; a session of live, a revisit that the relay refused and one
-// that left its targets, as each of the new process does until then, move nothing. Of more than `most` a relay has the lowest by
-// SHA-256 of the seed and the id, whatever the other relays have. Restricted: read as the ClickHouse user `collect`. Source of
-// truth: the rows, by hand from docs/spec/collect.md#spot-checks ("Deleted targets"), and a hash made here.
+// gave after the newest time up to which a session says that it asked targets, to the millisecond, and since the oldest time
+// of the read; for a relay with no such session, all since then. So a session that says nothing moves nothing, whatever its
+// start and its end, as one that goes on with the pieces of an older one, nor does one of a clock that was ahead. A request
+// of one address is one of the others. Not one of an import nor an event of another kind. Of more than `most` a relay has
+// the lowest by SHA-256 of the seed and the id, of its old ones and of the others each, whatever the other relays have.
+// Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, by hand from docs/spec/collect.md#spot-checks
+// ("Deleted targets"), and a hash made here.
 #[tokio::test]
 async fn deletion_requests_before_the_start() {
     let db = TempDb::new().await;
@@ -3129,12 +3130,13 @@ async fn deletion_requests_before_the_start() {
     let oldest = AT - 7 * DAY;
     let mut r = Record::default();
     let mut gave = |n: u32, relay: u32, kind: u16, at: i64, src: u16| {
-        r.event(n, ANN, kind, ASKS, vec![]);
+        let created = if n < 200 { ASKS } else { WROTE - 86_400 };
+        r.event(n, ANN, kind, created, vec![]);
         r.fact(n, relay, at, Fact::Seen("live", src));
     };
-    let asked = AT - 5 * H;
-    gave(1, ASKED, 5, asked - H, 0);
-    gave(2, ASKED, 5, asked - H + 1, 0);
+    let asked = AT - 5 * H + 123;
+    gave(1, ASKED, 5, asked, 0);
+    gave(2, ASKED, 5, asked + 1, 0);
     gave(3, ASKED, 62, AT - H, 0);
     gave(4, ALIAS, 5, AT - 2 * H, 0);
     gave(5, ASKED, 1, AT - H, 0);
@@ -3144,71 +3146,95 @@ async fn deletion_requests_before_the_start() {
     for n in 100..160 {
         gave(n, 30, 5, AT - 3 * H, 0);
     }
+    for n in 200..260 {
+        gave(n, 30, 5, AT - 3 * H, 0);
+    }
     r.write(&db).await;
-    let session = |id, relay: u32, filter: &str, started, status| Row {
-        filter: filter.to_owned(),
+    let session = |id, relay: u32, filter: String, started, status| Row {
+        filter,
         started_ms: started,
         ..req(id, relay, 100, 200, started + H / 2, status)
     };
+    let to = |ms: i64| format!(r#"{{"revisit":true,"targets_to":{ms}}}"#);
     let rows = [
-        session(1, ASKED, "{}", asked - DAY, "ok"),
-        session(2, ASKED, "{}", asked, "ok"),
-        session(3, ASKED, r#"{"targets_left":true}"#, AT - 4 * H, "ok"),
-        session(4, ASKED, r#"{"revisit":true}"#, AT - 3 * H, "refused"),
-        session(
-            5,
-            ASKED,
-            r#"{"revisit":true,"targets_left":true}"#,
-            AT,
-            "ok",
-        ),
-        Row {
-            method: "live",
-            ..session(6, OTHER_B, "{}", AT - 3 * H, "ok")
-        },
+        session(1, ASKED, to(asked - DAY), AT - DAY, "ok"),
+        session(2, ASKED, to(asked), AT - 3 * H, "interrupted"),
+        session(3, ASKED, "{}".to_owned(), AT - 2 * H, "ok"),
+        session(4, ASKED, to(AT + DAY), AT + DAY + H, "ok"),
+        session(5, OTHER_B, "{}".to_owned(), AT - 2 * H, "ok"),
     ];
     for row in &rows {
         insert(db.clickhouse(), row).await;
     }
 
-    let hour = Duration::from_secs(3_600);
     let (store, seed) = (db.store_as("collect").await, 0x0102_0304_0506_0708_u64);
     let read = async |most| -> GivenBefore {
-        let got = store
-            .deletion_requests(time(oldest), hour, (most, seed))
-            .await;
-        got.unwrap()
+        let got = store.deletion_requests((time(oldest), time(AT)), (most, seed));
+        got.await.unwrap()
     };
     let got = read(50).await;
-    assert_eq!(got.asked, HashMap::from([(RelayId(ASKED), asked - H)]));
+    assert_eq!(got.asked, HashMap::from([(RelayId(ASKED), asked)]));
     let of = |relay| -> BTreeSet<(u32, i64)> {
-        let given = &got.requests[&RelayId(relay)];
+        let given = &got.requests[&(RelayId(relay), false)];
         assert!(given.iter().all(|g| g.created_at == ASKS));
         let number = |id: &EventId| u32::from_be_bytes(id.0[28..].try_into().unwrap());
         given.iter().map(|g| (number(&g.id), g.at_ms)).collect()
     };
-    let four = (4, AT - 2 * H);
-    let of_asked = [(2, asked - H + 1), (3, AT - H), four];
+    let of_asked = [(2, asked + 1), (3, AT - H), (4, AT - 2 * H)];
     assert_eq!(of(ASKED), BTreeSet::from(of_asked));
     // The alias has no session of its own, so it takes the older one of its relay too.
     assert_eq!(
         of(ALIAS),
-        [(1, asked - H)].into_iter().chain(of_asked).collect()
+        [(1, asked)].into_iter().chain(of_asked).collect()
     );
     assert_eq!(of(OTHER_B), BTreeSet::from([(8, oldest + 1)]));
     let place = |n: &u32| {
         let text = [&seed.to_be_bytes()[..], &event_id(*n)].concat();
         <[u8; 32]>::from(Sha256::digest(text))
     };
-    let mut many: Vec<u32> = (100..160).collect();
-    many.sort_by_key(place);
-    let of_many = |got: &GivenBefore| -> Vec<EventId> {
-        got.requests[&RelayId(30)].iter().map(|g| g.id).collect()
-    };
-    let ids = |of: &[u32]| -> Vec<EventId> { of.iter().map(|n| EventId(event_id(*n))).collect() };
-    assert_eq!(of_many(&got), ids(&many[..50]));
-    assert_eq!(of_many(&read(7).await), ids(&many[..7]));
-    assert_eq!(got.requests.len(), 4);
+    let few = read(7).await;
+    for (old, numbers) in [(false, 100..160), (true, 200..260)] {
+        let mut many: Vec<u32> = numbers.collect();
+        many.sort_by_key(place);
+        let of_many = |got: &GivenBefore| -> Vec<EventId> {
+            let of = &got.requests[&(RelayId(30), old)];
+            of.iter().map(|g| g.id).collect()
+        };
+        let ids: Vec<EventId> = many.iter().map(|n| EventId(event_id(*n))).collect();
+        assert_eq!(of_many(&got), ids[..50], "old: {old}");
+        assert_eq!(of_many(&few), ids[..7], "old: {old}");
+    }
+    assert_eq!(got.requests.len(), 5);
+}
+
+// Property: a request whose row the locator lacks, as after an insert that was left out, gives its targets as any other,
+// beside one that has its row. Source of truth: the lists of the test, by hand.
+#[tokio::test]
+async fn deletion_targets_of_a_request_with_no_locator() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=3 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.held(4, BOB, 1, WROTE, vec![]);
+    r.request(101, ANN, 5, TO, vec![e(1)]);
+    r.request(102, ANN, 5, TO, vec![e(2)]);
+    r.request(103, BOB, 5, TO, vec![e(3), e(4)]);
+    r.write(&db).await;
+    let lost = [101, 103].map(|n| format!("unhex('{}')", hex::encode(&event_id(n)[..8])));
+    let sql = format!(
+        "DELETE FROM id_index WHERE id8 IN ({}) SETTINGS mutations_sync = 2",
+        lost.join(", ")
+    );
+    db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    let left = "SELECT count() FROM id_index WHERE kind = 5";
+    let left = db.clickhouse().query(left).fetch_one::<u64>();
+    assert_eq!(left.await.unwrap(), 1);
+    let store = db.store_as("collect").await;
+    let got = read_targets(&store, ASKED, (FROM, TO), 100, 5).await;
+    let got: BTreeSet<[u8; 32]> = got.iter().map(|t| t.0).collect();
+    assert_eq!(got, [1, 2, 4].map(event_id).into());
 }
 
 // Property: the largest inputs of the read. 1,101 requests, many more than collect holds of a relay, and one with 2,000 `e`

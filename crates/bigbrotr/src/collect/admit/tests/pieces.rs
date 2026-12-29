@@ -848,6 +848,42 @@ async fn settled_by_the_first_session() {
     assert_eq!(check.stretch.settled().t_to, compared - 3_600 + 1);
 }
 
+// Property: a session that goes on for an earlier one asks the targets of the requests up to 1 h before the start of that
+// one, so its row, which has a start of its own, says that time and not a later one: else the next start would leave out the
+// requests that came between the two. Source of truth: docs/spec/collect.md#sessions, the key `targets_to`, by hand.
+#[tokio::test]
+async fn a_session_that_goes_on_asks_up_to_the_first_start() {
+    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    let first = 1_800_000_000_000;
+    let later = first + 6 * 3_600_000;
+    for (n, at, resumes) in [(7, first, false), (8, later, true)] {
+        hub.run(SessionId(n));
+        let Report::SessionOpen(o) = open(n, A, Method::Neg, "{}", at) else {
+            panic!("no open");
+        };
+        let open = Report::SessionOpen(SessionOpen { resumes, ..o });
+        assert!(s.take(open).await.is_ok());
+        if !resumes {
+            let end = SessionEnd {
+                parked: true,
+                ..neg_end(n, A, Status::NoCredit)
+            };
+            assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+        }
+    }
+    hub.targeted(SessionId(8), A, first - 3_600_000);
+    let end = || SessionEnd {
+        started_ms: later,
+        ended_ms: later + 1,
+        ..neg_end(8, A, Status::Ok)
+    };
+    assert!(s.take(Report::SessionEnd(end())).await.is_ok());
+    hub.end(SessionId(8));
+    assert!(s.take(Report::SessionEnd(end())).await.is_ok());
+    let row = s.held.iter().find(|(row, _)| row.id == SessionId(8));
+    assert_eq!(row.unwrap().0.filter, r#"{"targets_to":1799996400000}"#);
+}
+
 // Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,
 // and holds it as an event that the relay has; one that the relay did not answer for is not proven gone either, nor one
 // that it served to an earlier session and that this one did not ask; one that it did not serve is. Source of truth:
