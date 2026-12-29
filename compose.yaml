@@ -247,8 +247,9 @@ configs:
   # them has a server of its own (docs/spec/code.md#own-engine).
   # The logs are in memory, which the server takes from what its queries may use: 1 hour held 10 GB on a busy host
   # (2026-12-24). A log table takes a new part every few seconds, and a merge leaves its old parts beside the new one:
-  # they go after 10 s, not after the 8 minutes of the default, in which they were more than the logs (7.1 GB beside
-  # 5.4 GB, 2026-12-29). They were merged away, so no row goes with them.
+  # with the 8 minutes of the default they were more than the logs (7.1 GB beside 5.4 GB, 2026-12-29). With 10 s they
+  # go at the next pass of the cleanup, which can be 5 minutes away (max_cleanup_delay_period; the oldest had 295 s,
+  # measured on 26.8.73). They were merged away, so no row goes with them.
   # The other logs are off, and the server log has warnings only. Staging and installations use the release settings
   # (deploy/), never this file; the measurement stacks of gates/ set their own.
   clickhouse-logs:
