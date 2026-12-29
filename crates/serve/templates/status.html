@@ -71,7 +71,7 @@
 {% call part("history", "History", "bigbrotr status history", tick) %}
 <dl class="facts"><dt>how far</dt><dd class="w">{{ fmt::said(&c.relays.history_words(fmt::count)) }}</dd>
 <dt>credit</dt><dd class="w">{% if let Some(share) = c.governor.credit_share %}{{ self.share(share) }}<span class="note">the only knob that the system turns by itself; it never slows live collection</span>{% else %}{{ self.dash() }}{% endif %}</dd>
-<dt>busiest partition</dt><dd class="w">{{ self.count(c.governor.parts_max) }} parts</dd>
+<dt>busiest partition</dt><dd class="w">{{ self.count(c.governor.parts_max) }} {{ fmt::things(c.governor.parts_max.unwrap_or(0), "part") }}</dd>
 <dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
@@ -121,8 +121,8 @@
 <dt>target</dt><dd class="w">{% if let Some(target) = b.target %}<code>{{ fmt::visible(target) }}</code>{% else %}{{ crate::web::state::lens(Lens::Off, "none") }}{% endif %}</dd>
 {%- if b.target.is_some() -%}
 <dt>last backup</dt><dd class="w">{% if let Some(at) = b.last_ok_ms %}ok {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
-<dt>proven</dt><dd class="w">{% if b.verify.unproven > 0 %}{{ fmt::number(b.verify.unproven) }} of {{ fmt::number(b.verify.cycle_total) }} partitions not proven{% else if let Some(at) = b.verify.last_proven_ms %}last proven {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
-<dt>verify</dt><dd class="w">{{ fmt::number(b.verify.cycle_done) }} of {{ fmt::number(b.verify.cycle_total) }} partitions of this cycle<span class="note">last failure {% if let Some(at) = b.verify.last_failure_ms %}{{ self.at(at) }}{% else %}none{% endif %}</span></dd>
+<dt>proven</dt><dd class="w">{% if b.verify.unproven > 0 %}{{ fmt::number(b.verify.unproven) }} of {{ fmt::number(b.verify.cycle_total) }} {{ fmt::things(b.verify.cycle_total, "partition") }} not proven{% else if let Some(at) = b.verify.last_proven_ms %}last proven {{ self.at(at) }}{% else %}none yet{% endif %}</dd>
+<dt>verify</dt><dd class="w">{{ fmt::number(b.verify.cycle_done) }} of {{ fmt::number(b.verify.cycle_total) }} {{ fmt::things(b.verify.cycle_total, "partition") }} of this cycle<span class="note">last failure {% if let Some(at) = b.verify.last_failure_ms %}{{ self.at(at) }}{% else %}none{% endif %}</span></dd>
 {%- endif -%}
 {%- else -%}
 <dt>last backup</dt><dd class="w">{{ self.dash() }}</dd>
@@ -138,7 +138,7 @@
 <dt>keep</dt><dd class="w">removes <span class="d nowrap">{{ keep.month }}</span> at {{ self.at(keep.at_ms) }}<span class="note"><code>keep = "{{ keep.keep }}"</code></span></dd>
 {%- endif -%}
 {%- if let Some(g) = m.migration -%}
-<dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} partitions&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
+<dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} {{ fmt::things(g.partitions, "partition") }}&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
 {%- endif -%}
 {%- for w in m.waiting -%}
 <dt>waits</dt><dd class="w"><code>{{ fmt::visible(w.job) }}</code> for {% if w.of == "live" %}live, which is late{% else %}the end of <code>{{ fmt::visible(w.of) }}</code>{% endif %}</dd>

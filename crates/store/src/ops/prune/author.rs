@@ -95,10 +95,11 @@ pub(super) async fn leave(
 /// rows count the insert days up to `day`: those of a removal that runs now, and of one that ended after `day`, for no
 /// event of such an author of these days is in the record any more. The row of a removal is there before its first
 /// delete, and the tables come last. So a job that calls this once its rows are in `table` leaves none, whenever the
-/// removal begins; one that calls it before that too shows none.
-pub async fn take_out(store: &Store, table: &str, into: &str, day: i32) -> Result<(), Error> {
+/// removal begins; one that calls it before that too shows none. Returns whether it wrote rows of its own into `into`, the
+/// counts of others (`BESIDE`): an insert, which is on the disk only when `into` syncs its inserts.
+pub async fn take_out(store: &Store, table: &str, into: &str, day: i32) -> Result<bool, Error> {
     if column(table).is_none() && !BESIDE.contains(&table) {
-        return Ok(());
+        return Ok(false);
     }
     let authors: Vec<String> = store
         .clickhouse()
@@ -111,13 +112,13 @@ pub async fn take_out(store: &Store, table: &str, into: &str, day: i32) -> Resul
         .await
         .map_err(ch_error("read the removed authors"))?;
     if authors.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     out_of(store, table, into, &authors).await
 }
 
-/// Takes `authors`, keys in hex, out of `into`, which has the columns of `table`.
-async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> Result<(), Error> {
+/// Takes `authors`, keys in hex, out of `into`, which has the columns of `table`. The answer: that of `take_out`.
+async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> Result<bool, Error> {
     let (key, bytes) = column(table).unwrap_or(("pubkey", 32));
     let keys: Vec<String> = authors
         .iter()
@@ -138,7 +139,7 @@ async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> R
         follows_out(store, &keys.join(", ")).await?;
     }
     if !keys::any(store, into, &filter).await? {
-        return Ok(());
+        return Ok(false);
     }
     let ch = bulk::limited(store.clickhouse());
     if let Some(others) = others {
@@ -160,7 +161,8 @@ async fn out_of(store: &Store, table: &str, into: &str, authors: &[String]) -> R
     ch.query(&format!("DELETE FROM {into} WHERE {filter}"))
         .execute()
         .await
-        .map_err(ch_error(format!("take a removed author out of {into}")))
+        .map_err(ch_error(format!("take a removed author out of {into}")))?;
+    Ok(others.is_some())
 }
 
 /// Takes the follows of `keys`, a list in SQL, out of the graphs of the ranking, and writes the number of the edges that

@@ -422,8 +422,8 @@ impl Pairs {
             is_narrow: true,
         };
         let under = format!(
-            "The share is of the {} events of {of} in {}.",
-            fmt::count(first.events_a),
+            "The share is of the {} of {of} in {}.",
+            fmt::counted(first.events_a, "event"),
             month_said(&first.month)
         );
         let under = Html::of(&Under { text: &under });

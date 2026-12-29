@@ -946,8 +946,9 @@ async fn broken_derived_part() {
 
 // Property (#2744): after a start, a broken part of a statistics table queues its rebuild and leaves its state
 // `rebuilding` in both engines, with the last day that it had, by which its rebuild copies the rows of a removed month;
-// the row of another table stays, and a table with no row gets none. Source of truth: docs/spec/data.md#unclean-stop,
-// step 2, the rows written here.
+// the row of another table stays, and a table with no row gets none. That of a table that a step fills queues nothing:
+// the next step makes it new; nor does that of `derived_state`, which no job rebuilds. Source of truth:
+// docs/spec/data.md#unclean-stop, step 2, the rows written here.
 #[tokio::test]
 async fn broken_statistics_part() {
     let db = TempDb::new().await;
@@ -963,11 +964,14 @@ async fn broken_statistics_part() {
     for sql in [
         "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-12-01', 1, 20000, 1)",
         "INSERT INTO author_day (day, pk8) VALUES ('2026-12-01', 'abcdefgh')",
+        "CREATE TABLE relay_day_next AS relay_day",
+        "INSERT INTO relay_day_next (relay, day, ins, n) VALUES (1, '2026-12-01', 20000, 1)",
+        "INSERT INTO derived_state (tbl, done_ins, state) VALUES ('relay_day', 20000, 'ok')",
     ] {
         db.clickhouse().query(sql).execute().await.unwrap();
     }
     repair::run(db.store(), "boot-a", None, now).await.unwrap();
-    for table in ["kind_day", "author_day"] {
+    for table in ["kind_day", "author_day", "relay_day_next", "derived_state"] {
         let reason = break_a_part(&db, table).await;
         assert!(reason.starts_with("broken"), "{table}: {reason}");
     }

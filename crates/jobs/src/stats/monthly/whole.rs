@@ -270,6 +270,7 @@ async fn locked(
             files.groups.run(job, session, table.name, d).await?;
         }
     }
+    let next = run::settled(job, session, next).await?;
     // A rebuild takes `day_pass` and not `day:<table>`, so it can put another table in place between two chunks.
     if reads(session, table).await? != read {
         return Ok(None);

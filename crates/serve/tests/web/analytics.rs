@@ -625,7 +625,7 @@ async fn relays_of_each_day() {
     let text = words(&many);
     for wanted in [
         "too many values for a chart",
-        "The rows with the most relays.",
+        "Not every row has its room here: those with the most relays come first.",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -815,7 +815,8 @@ async fn events_of_one_group() {
     assert!(links(within(&by, "groups")).contains(&"/relays/wss/r3.example"));
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
     assert_eq!(rows(&many, "groups").len(), 49);
-    assert!(words(&many).contains("The rows with the most events."));
+    let rest = "Not every row has its room here: those with the most events come first.";
+    assert!(words(&many).contains(rest));
     // a software is a text also where it looks like the URL of a relay
     let seen = rows(&many, "groups");
     assert_eq!(

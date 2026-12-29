@@ -14,7 +14,7 @@ use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
 use crate::client::{Client, Query};
-use crate::disk::DiskFreeMin;
+use crate::disk::{DiskFreeMin, OF_A_STEP};
 use crate::disk_sync::EpochSync;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
@@ -178,7 +178,9 @@ impl Broken {
 }
 
 /// The parts that ClickHouse set aside as broken: the losses, then the others (`Broken::is_loss`), which the next check
-/// removes. `on_disk`: `Checkpoint::before_the_cut`.
+/// removes. `on_disk`: `Checkpoint::before_the_cut`. Not those of a table that a step fills, as the next step makes it new
+/// (docs/spec/statistics.md#settle), nor those of `derived_state`, which nothing rebuilds: its inserts are synced, so only
+/// the part of a merge breaks there, and the engine still has the parts that it merged.
 async fn set_aside(
     store: &Store,
     on_disk: Option<&Blocks>,
@@ -193,9 +195,11 @@ async fn set_aside(
                has(?, concat(table, '/', name)) AS taken \
              FROM system.detached_parts WHERE database = currentDatabase() \
                AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected') OR taken) \
+               AND table != 'derived_state' AND NOT arrayExists(e -> endsWith(table, e), ?) \
              ORDER BY table, name",
         )
         .bind(taken)
+        .bind(OF_A_STEP.as_slice())
         .fetch_all()
         .await
         .map_err(ch_error("read the detached parts"))?;
@@ -269,13 +273,15 @@ async fn take_out(
     if said.is_empty() {
         return Ok(Vec::new());
     }
-    // Not a statistics table, whose inserts ClickHouse syncs, nor a working table, which its job makes new.
+    // Not a statistics table, whose inserts ClickHouse syncs, nor a table of a step, also of a prune: what went out of it
+    // would be missing in the table that takes its rows.
     let doubted: Vec<Doubted> = ch
         .query(
             "SELECT table, name, path FROM system.parts \
              WHERE database = currentDatabase() AND active AND min_block_number = max_block_number AND level <= 1 \
                AND (has(?, table) OR table IN (SELECT name FROM system.tables \
-                 WHERE database = currentDatabase() AND storage_policy = 'record')) ORDER BY table, name",
+                 WHERE database = currentDatabase() AND storage_policy = 'record')) \
+               AND NOT arrayExists(e -> endsWith(table, e), ?) ORDER BY table, name",
         )
         .bind(
             REBUILT
@@ -284,6 +290,7 @@ async fn take_out(
                 .chain(view_tables::TABLES)
                 .collect::<Vec<_>>(),
         )
+        .bind(OF_A_STEP.as_slice())
         .fetch_all()
         .await
         .map_err(ch_error("read the parts in doubt"))?;
