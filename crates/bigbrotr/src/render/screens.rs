@@ -1108,7 +1108,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "the line has the sum of those that served or announced it, of all declared",
         "/write_relays/served /write_relays/announced /write_relays/absent /write_relays/unknown",
     ),
-    ("bigbrotr.event/1", "the citations of v0.4", "/references"),
     (
         "bigbrotr.event_relays/1",
         "`bigbrotr event` prints the counts and their instant",

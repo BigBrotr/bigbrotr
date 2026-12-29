@@ -8,8 +8,8 @@ use axum::extract::Path;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventDoc, EventPresence, EventRelay, GoneByCause, Missing, PresenceWord, Proof, RemovalCause,
-    Stored, TransitionState, UnknownByReason, UnknownReason,
+    EventDoc, EventPresence, EventRelay, GoneByCause, Missing, MissingWord, PresenceWord, Proof,
+    RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
@@ -125,7 +125,10 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
         // the presence stands at the W of live, or at the instant of the reader: history can be behind it
-        Some(p) => (q.data_time().await?.min(p.at_ms), None),
+        Some(p) => (
+            q.data_time().await?.min(p.at_ms),
+            (p.counts.relays == 0).then(uncounted),
+        ),
         None => (q.data_time().await?, Some(unrecorded(q, &doc).await?)),
     };
     let known = Beside {
@@ -151,7 +154,7 @@ struct Beside<'a> {
     is_all: bool,
     declared: &'a Declared,
     person: &'a Person,
-    /// Why the document has no presence.
+    /// Why no number says which relays had it.
     unrecorded: Option<Html>,
     as_of_ms: i64,
 }
@@ -218,6 +221,21 @@ async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
     let word = word.map_or(bigbrotr_core::doc::MissingWord::NotRecorded, |(_, w)| *w);
     let why: Reason = missing::reason(word, Origin::Record, &q.collection().await?);
     Ok(state::block("Which relays had it", word, &why))
+}
+
+/// In the place of `0 of 0 relays`: collect has read no relay, and the import that brought the event names none.
+fn uncounted() -> Html {
+    let text = "this installation has read no relay up to this instant, and no import says which relays had it";
+    let why = Reason {
+        text: text.to_owned(),
+        fix: None,
+    };
+    state::block("Which relays had it", MissingWord::NotCollected, &why)
+}
+
+/// The presence that has a relay to count.
+fn with_relays(doc: &EventDoc) -> Option<&EventPresence> {
+    doc.presence.as_ref().filter(|p| p.counts.relays > 0)
 }
 
 /// `served 24`, a part of the line of the presence: its lens, its words, its count, the list of these relays.
@@ -856,7 +874,7 @@ impl<'a> EventPage<'a> {
                 ..base
             },
             title: title(&context, doc),
-            answer: doc.presence.as_ref().map(|p| answer(p, delay)),
+            answer: with_relays(doc).map(|p| answer(p, delay)),
             person: known.person,
             kind,
             notice: notice(doc, view),
@@ -866,7 +884,7 @@ impl<'a> EventPage<'a> {
                 .as_ref()
                 .map(|p| line(p, &path))
                 .unwrap_or_default(),
-            meter: doc.presence.as_ref().map(meter).unwrap_or_default(),
+            meter: with_relays(doc).map(meter).unwrap_or_default(),
             writes: declared
                 .relays
                 .iter()
@@ -887,6 +905,10 @@ impl<'a> EventPage<'a> {
             path,
             doc,
         }
+    }
+
+    fn has_relays(&self) -> bool {
+        with_relays(self.doc).is_some()
     }
 
     fn at(&self) -> Html {
@@ -1145,7 +1167,7 @@ fn meter(presence: &EventPresence) -> Html {
 
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
 fn description(doc: &EventDoc) -> String {
-    match &doc.presence {
+    match with_relays(doc) {
         Some(p) => format!(
             "Served by {} and announced by {} of {} at {}.",
             fmt::count(p.counts.served),
@@ -1154,8 +1176,13 @@ fn description(doc: &EventDoc) -> String {
             fmt::day_of(p.at_ms)
         ),
         None => format!(
-            "An event of kind {}, stored on {}. Which relays had it was not recorded.",
-            doc.event.kind, doc.insert_day
+            "An event of kind {}, stored on {}. Which relays had it was not {}.",
+            doc.event.kind,
+            doc.insert_day,
+            match doc.presence {
+                Some(_) => "collected",
+                None => "recorded",
+            }
         ),
     }
 }

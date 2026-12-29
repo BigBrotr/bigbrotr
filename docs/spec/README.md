@@ -192,7 +192,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | verified | the id was computed again and the signature was checked at admission, on the whole event | `verified {id, sig, at}` | "id ✓ signature ✓ (checked at admission)" | the same | A C W | "valid" (only a `full` event is a valid Nostr event to give back) |
 | admission | The check at entry: size and shape, the id computed again, the signature, the filters, the dedupe map. Only an admitted event reaches the writer. | — | "checked at admission" | — | C D | "validation" (a candidate is validated), "ingest" |
 | rejected | A message that fails admission. It leaves no row, only a counter per relay and reason. | `received.rejected`, `bb.session.rejected` | "rejected" | `status collect` | A C S | "invalid" (one reason of several), "dropped" |
-| references | stored events that cite an event with an `e` tag, by kind | `references {cited_by_notes, reactions, reposts, zaps}` | "cited by 2 notes · reactions 14 · reposts 1 · zaps 0" | the same | A C W | "replies" for `cited_by_notes` (mentions and quotes count) |
+| references | stored events that cite an event with an `e` tag, by kind | `references {cited_by_notes, reactions, reposts, zaps}` | "cited by 2 notes · reactions 14 · reposts 1 · zaps 0" | "cited by 2 notes · 14 reactions · 1 repost · 0 zap receipts" | A C W | "replies" for `cited_by_notes` (mentions and quotes count) |
 
 **Relays**
 

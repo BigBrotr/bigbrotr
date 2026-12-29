@@ -43,6 +43,8 @@ mod relay;
 mod relays;
 #[path = "../../query/tests/common/mod.rs"]
 mod rows;
+#[path = "serve/states_matrix.rs"]
+mod states_matrix;
 #[path = "serve/token.rs"]
 mod token;
 

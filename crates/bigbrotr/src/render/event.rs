@@ -48,6 +48,19 @@ fn marked(word: PresenceWord) -> (Mark, &'static str) {
     }
 }
 
+/// What cites the event, or why that is not known. `None`: a document of before these counts.
+fn cited(doc: &EventDoc, style: &Style) -> Option<Vec<String>> {
+    let Some(r) = doc.references else {
+        return why(&doc.missing, "references").map(|word| vec![word.label().to_owned()]);
+    };
+    Some(vec![
+        counted(style, r.cited_by_notes, "note", "notes"),
+        counted(style, r.reactions, "reaction", "reactions"),
+        counted(style, r.reposts, "repost", "reposts"),
+        counted(style, r.zaps, "zap receipt", "zap receipts"),
+    ])
+}
+
 /// The text of `event`: the event block, the write relays and the presence lines, the relays that served or announced
 /// it, then what `absent` and `unknown` mean.
 pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> String {
@@ -85,6 +98,9 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     for (i, sentence) in doc.asked().iter().enumerate() {
         let sentence = inert_line(sentence);
         s.whole(if i == 0 || !style.tty { "marks" } else { "" }, &sentence);
+    }
+    if let Some(cited) = cited(doc, style) {
+        s.row("cited by", &[cited]);
     }
     s.gap();
     let Some(presence) = &doc.presence else {
