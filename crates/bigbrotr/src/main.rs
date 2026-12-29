@@ -1291,10 +1291,10 @@ mod tests {
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
     // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
     // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
-    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, by hand: `memory` less
-    // the 738,197,504 of the four other services and the part of collect. That is at 6 GB 786,114,304 and 31% of the
-    // 3,133,510,912 above the needs of all, and at 24 GB its most for a list of one relay, 5,613,380,864; the cores of
-    // docs/spec/config.md#cores; the files written here.
+    // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, 1.25 GiB and 69 % of
+    // what `memory` has above the needs of all, 2,866,489,088: 1,342,177,280 + (6 × 10^9 − 2,866,489,088) × 0.69 =
+    // 3,504,299,809, by hand; and for 24 GB, where collect has its most for one relay, 24 × 10^9 less those 5,613,380,864
+    // and the 738,197,504 of the four other services; the cores of docs/spec/config.md#cores; the files written here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1320,7 +1320,7 @@ mod tests {
             (
                 "6gb",
                 format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Ok(3_504_299_810),
+                Ok(3_504_299_809),
             ),
             (
                 "24gb",
@@ -1330,7 +1330,7 @@ mod tests {
             (
                 "own",
                 "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(3_504_299_810),
+                Ok(3_504_299_809),
             ),
             (
                 "small",
@@ -1351,7 +1351,7 @@ mod tests {
             (
                 "since",
                 "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(3_504_299_810),
+                Ok(3_504_299_809),
             ),
         ] {
             let path = file(case, &text);

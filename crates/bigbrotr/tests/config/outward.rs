@@ -717,7 +717,7 @@ fn tor_fixed_part() {
         part["bytes"].as_u64()
     };
     assert_eq!(part(&doc, "tor"), Some(268_435_456));
-    assert_eq!(part(&doc, "clickhouse"), Some(6_769_079_345));
+    assert_eq!(part(&doc, "clickhouse"), Some(6_769_079_344));
     assert_eq!(part(&doc, "collect"), Some(3_224_287_695));
     let (_, text) = on_terminal(&path, &[]);
     assert!(text.contains("0.27 GB  the Tor proxy\n"), "{text}");

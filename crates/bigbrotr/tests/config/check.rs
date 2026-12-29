@@ -355,9 +355,8 @@ fn part_by_hand_is_kept() {
             "set in [resources.memory_parts]".into()
         )
     );
-    let to_collect = left * 31 / 100;
-    assert_eq!(of("collect").1, 786_114_304 + to_collect);
-    assert_eq!(of("clickhouse").1, 1_342_177_280 + left - to_collect);
+    assert_eq!(of("clickhouse").1, 1_342_177_280 + left * 69 / 100);
+    assert_eq!(of("collect").1, 786_114_304 + left * 31 / 100);
     assert_eq!(
         (of("serve").1, of("census").1, of("maintain").1),
         (256 << 20, 128 << 20, 64 << 20)

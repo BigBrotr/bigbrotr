@@ -473,7 +473,7 @@ $ bigbrotr status --json
             "refuse_bytes": 31000000000, "collection_guard_bytes": 41300000000, "history_guard_bytes": 51700000000,
             "days_to_history_guard": 2241 },
   "memory": { "collect": { "used_bytes": 2100000000, "limit_bytes": 3307502686 },
-              "clickhouse": { "limit_bytes": 6954299810 },
+              "clickhouse": { "limit_bytes": 6954299809 },
               "postgres": { "limit_bytes": 268435456 } },
   "backup": { "target": "s3", "last_ok_ms": 1810615200000,
               "verify": { "cycle_done": 41, "cycle_total": 112, "last_failure_ms": null,

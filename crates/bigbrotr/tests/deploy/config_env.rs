@@ -23,7 +23,7 @@ use super::{Removed, read, root, until};
 /// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: the need of each service, and for
 /// ClickHouse and collect 69 and 31% of what the needs leave, each rounded down (docs/spec/config.md#shares).
 const LIMITS: &str = "\
-BIGBROTR_MEM_CLICKHOUSE=6954299810          # the memory limits in bytes, from memory: bigbrotr config check
+BIGBROTR_MEM_CLICKHOUSE=6954299809          # the memory limits in bytes, from memory: bigbrotr config check
 BIGBROTR_MEM_POSTGRES=268435456
 BIGBROTR_MEM_COLLECT=3307502686
 BIGBROTR_MEM_CENSUS=134217728

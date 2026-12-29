@@ -424,7 +424,7 @@ fn shares_with_rank_bound() {
     assert_eq!(
         parts,
         [
-            ("clickhouse", 1_342_177_280 + 1_644_622_530),
+            ("clickhouse", 1_342_177_280 + 1_644_622_529),
             ("collect", 786_114_304 + 738_888_382),
             ("postgres", 268_435_456),
             ("serve", 268_435_456 + 375_000_000),

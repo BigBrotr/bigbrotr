@@ -540,7 +540,8 @@ pub(crate) struct Split {
     pub(crate) serve: u64,
     pub(crate) census: u64,
     pub(crate) maintain: u64,
-    /// What goes to no service: the file sets the part of ClickHouse, and collect has its most or a part by hand too.
+    /// What goes to no service: the file sets the part of ClickHouse, and collect has its most or a part by hand too. Else
+    /// at most the byte that rounding down the two parts leaves.
     pub(crate) unused: u64,
 }
 
@@ -570,10 +571,12 @@ impl Split {
             .iter()
             .fold(tor, |a, b| a.saturating_add(*b));
         let left = memory.saturating_sub(taken);
-        let to_collect = mul_div(left, layout.weight(Part::Collect), 100).min(layout.room());
-        let (to_clickhouse, unused) = match layout.weight(Part::ClickHouse) {
-            0 => (0, left - to_collect),
-            _ => (left - to_collect, 0),
+        let room = layout.room();
+        let to_collect = mul_div(left, layout.weight(Part::Collect), 100).min(room);
+        let to_clickhouse = match layout.weight(Part::ClickHouse) {
+            0 => 0,
+            _ if to_collect == room => left - to_collect,
+            weight => mul_div(left, weight, 100),
         };
         Split {
             tor,
@@ -585,7 +588,7 @@ impl Split {
             serve: first(Part::Serve),
             census: first(Part::Census),
             maintain: first(Part::Maintain),
-            unused,
+            unused: left - to_collect - to_clickhouse,
         }
     }
 
@@ -873,7 +876,7 @@ mod tests {
 
     // Property (#2774): from the least memory of a layout up, each service that runs has what it needs, a part that the
     // file sets is kept to the byte, a service that does not run has none, collect has no more than its most, and
-    // together the parts are all of the memory, but where the file sets that of ClickHouse. Below the least memory they
+    // together the parts are all of the memory but a byte, except where the file sets that of ClickHouse. Below the least memory they
     // are more than it, which the check of the file refuses. Source of truth: the rules of docs/spec/config.md#shares.
     #[test]
     fn each_service_gets_what_it_needs() {
@@ -900,7 +903,7 @@ mod tests {
                 let all = split.tor + Part::ALL.map(|p| split.part(p)).iter().sum::<u64>();
                 assert_eq!(all + split.unused, memory, "{layout:?}");
                 let by_hand = layout.set(Part::ClickHouse).is_some();
-                assert!(by_hand || split.unused == 0, "{memory}: {layout:?}");
+                assert!(by_hand || split.unused <= 1, "{memory}: {layout:?}");
             }
             let below = Split::of(least - 10, &layout);
             let all = below.tor + Part::ALL.map(|p| below.part(p)).iter().sum::<u64>();
