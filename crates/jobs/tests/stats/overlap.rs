@@ -335,7 +335,7 @@ async fn events_on_many_relays_fit() {
     assert!(of("overlap") < 128, "{peaks:?}");
 }
 
-// Property: 60 requests to vanish of one author, each of which names nearly the whole registry of 19,000 relays, 400 KB,
+// Property: 200 requests to vanish of one author, each of which names nearly the whole registry of 19,000 relays, 400 KB,
 // stop no month, and every reader of a request has its answer, at the memory of the smallest installation: no row holds
 // the text of a request, or its names, for each relay or for each name. Source of truth: the one note written here, on
 // two relays that had it, got the requests and dropped it.
@@ -354,12 +354,12 @@ async fn a_request_that_names_the_registry_fits() {
              SELECT 'v', substring(toFixedString('p', 32), 1, 32), toFixedString('p', 32), \
                     arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
                                                arrayFilter(i -> i != 10 + number, range(19000))), ' '), \
-                    {ASKED} + number, ({ASKED} + number, {request}) FROM numbers(60)"
+                    {ASKED} + number, ({ASKED} + number, {request}) FROM numbers(200)"
         ),
         format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
              SELECT {ASKED} + number, {request}, arrayJoin([100, 101]), 'live', 0, toDateTime64({T} + 60, 3), {D}, 62 \
-             FROM numbers(60)"
+             FROM numbers(200)"
         ),
         format!(
             "INSERT INTO transitions (relay, created_at, id, at, session, state, ins) \
