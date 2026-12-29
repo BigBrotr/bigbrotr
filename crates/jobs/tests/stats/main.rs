@@ -23,6 +23,7 @@ mod deletions;
 mod facets;
 mod first;
 mod graph;
+mod harm;
 mod headline;
 mod health;
 mod holder_month;
