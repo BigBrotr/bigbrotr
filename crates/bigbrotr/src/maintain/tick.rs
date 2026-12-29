@@ -80,8 +80,9 @@ pub(crate) struct Maintain<'a> {
     pub(crate) loaded: bool,
     /// The changes of an earlier process that no post delivered: they go out with the first evaluation.
     pub(crate) undelivered: Vec<Change>,
-    /// The UTC hour, in hours since 1970, whose row is written (docs/spec/flow.md#hours).
-    pub(crate) hour: Option<i32>,
+    /// The UTC hour, in hours since 1970, whose row is written, and the samples that this process gave it
+    /// (docs/spec/flow.md#hours).
+    pub(crate) hour: Option<(i32, [bool; 3])>,
     /// The shared schema lock; `None` while a `migrate` is announced, or before the first tick took it.
     pub(crate) lock: Option<SchemaLock>,
     /// PostgreSQL did not give the lock at this tick, with no `migrate` that is announced.
@@ -530,7 +531,8 @@ impl Maintain<'_> {
         }))
     }
 
-    /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row.
+    /// The growth of the last 7 days at `now`, after the first tick of a UTC hour wrote its row, or a later one gave it a
+    /// sample that it did not have.
     async fn growth(
         &mut self,
         now: SystemTime,
@@ -538,20 +540,31 @@ impl Maintain<'_> {
         rows: &status::Rows,
     ) -> Result<Option<u64>, Error> {
         let hour = hour_of(now);
-        if self.hour != Some(hour) {
-            let written = match engine.of(disk::partitions(self.store)).await {
+        let given = self.hour.filter(|(of, _)| *of == hour);
+        let written = if let Some((_, given)) = given {
+            let row = of_hour(now, rows, 0);
+            let both = [0, 1, 2].map(|k| given[k] || row.samples()[k]);
+            if both == given {
+                Ok(both)
+            } else {
+                self.coordination.fill_hour(&row).await.map(|()| both)
+            }
+        } else {
+            match engine.of(disk::partitions(self.store)).await {
                 None => return self.coordination.growth_per_day(now).await,
                 Some(Ok(parts)) => {
                     let row = of_hour(now, rows, disk::table_bytes(&parts));
-                    self.coordination.put_hour(&row).await
+                    let put = self.coordination.put_hour(&row).await;
+                    // a row from before a restart: which samples it has is not known
+                    put.map(|is_new| row.samples().map(|has| has && is_new))
                 }
                 Some(Err(e)) => Err(e),
-            };
-            match written {
-                Ok(_) => self.hour = Some(hour),
-                Err(e) => {
-                    tracing::warn!(error = %e, "the row of the hour was not written; the next tick writes it")
-                }
+            }
+        };
+        match written {
+            Ok(samples) => self.hour = Some((hour, samples)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the row of the hour was not written; the next tick writes it")
             }
         }
         self.coordination.growth_per_day(now).await
@@ -757,15 +770,20 @@ impl Maintain<'_> {
     }
 }
 
+/// From this age on, a collect speaks for its hour (start value): before, its memory is that of a program that has not
+/// begun to work, and a minute with no live event says nothing.
+const SPEAKS_MS: i64 = 600_000;
+
 /// The row of the hour of `now`: what the status rows say, and the size of the tables. An old row of the governor or an
-/// old tick of collect says nothing of now.
+/// old tick of collect says nothing of now, and a young collect nothing of the hour.
 fn of_hour(now: SystemTime, rows: &status::Rows, tables: u64) -> Hour {
     let is_new = |at_ms: i64| unix_ms(now) - at_ms < STALE_MS;
     let governor = rows.governor.as_ref().filter(|g| is_new(unix_ms(g.at)));
     // a part that this build cannot read is the business of the rules, which say it
     let collect = governor
         .and_then(|g| status::collect_part(g).ok().flatten())
-        .filter(|part| is_new(part.at_ms));
+        .filter(|part| is_new(part.at_ms))
+        .filter(|part| part.at_ms - part.since_ms >= SPEAKS_MS);
     let delay_s = collect.as_ref().and_then(|part| part.measured().live_p95_s);
     Hour {
         at: now,

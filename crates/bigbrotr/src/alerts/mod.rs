@@ -712,7 +712,8 @@ pub(crate) const RULES: &[Rule] = &[
         },
         says: "what live makes new comes to a quarter or more from this relay alone; keep, ask for fewer kinds, or \
                block: the person decides",
-        fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url>` if the person decides so",
+        fix: "`bigbrotr relay show <url>` shows what it sends; `bigbrotr relay block <url> --dry-run` says what a block \
+              would end, and changes nothing",
     },
     Rule {
         name: "RefusedHigh",

@@ -273,8 +273,9 @@ impl RankPage {
         self.has_forms = problem.what == Some(Sought::Author);
         self.last = problem.last.clone().flatten();
         self.over.clone_from(&problem.over);
-        // the graph over the bound has its numbers under the notice
-        let line = self.over.is_none().then(|| fmt::said(&problem.detail));
+        // the graph over the bound has its numbers under the notice, and with no seeds the way forward says it all
+        let is_said = self.over.is_some() || problem.what == Some(Sought::Ranking);
+        let line = (!is_said).then(|| fmt::said(&problem.detail));
         self.notices.push(
             Notice {
                 lead: match &self.over {

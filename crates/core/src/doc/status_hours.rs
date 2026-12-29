@@ -49,12 +49,13 @@ pub struct StatusHour {
     /// on the day on which the installation began, and for the period of now those that ended. Null with `events`.
     pub events_hours: Option<u32>,
     /// From the receipt of a live event to its row in ClickHouse, in milliseconds: the 95th percentile at one tick of
-    /// each hour, and the highest of them. Live events only, never history. Null also with no live event.
+    /// each hour, and the highest of them. Live events only, never history. Null also with no live event, and, together
+    /// with `memory_bytes`, where nothing was measured.
     pub delay_p95_ms: Option<u64>,
     /// The lowest free space of the volume, in bytes.
     pub disk_free_bytes: Option<u64>,
     /// The last size of the ClickHouse tables, in bytes.
     pub tables_bytes: Option<u64>,
-    /// The highest memory of collect, in bytes.
+    /// The highest memory of collect, in bytes. Null where no collect ran for ten minutes: it was not measured.
     pub memory_bytes: Option<u64>,
 }
