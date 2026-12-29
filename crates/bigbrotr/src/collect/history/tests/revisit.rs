@@ -434,8 +434,8 @@ async fn the_rest_is_asked_next() {
 // recent window: the next window that it is asked ends at least 1 h later, and its older months are covered in between.
 // The other one refuses the window with `CLOSED restricted:`: its older months go on too, also after a restart of
 // collect, and the next window that it is asked ends at least a day later. The end of an asked window is the clock of
-// the plan at the start of its revisit; its row starts later, by the time of the `COUNT`. Race: the first older page of
-// the second relay comes 2 s late, so the other relay goes on before it. Hostile: both answer the `COUNT` of the window
+// the plan at the start of its revisit; its row starts later, by the time of the `COUNT`. Race: a page of an
+// empty month of the second relay comes 2 s late, so the other relay goes on before it. Hostile: both answer the `COUNT` of the window
 // that they then fail. Both refuse a range longer than a month, and the plan steps by hand: so history takes 85 sessions
 // and is not at its end when collect stops, however slow the machine is. Source of truth: `sessions FINAL`, read with SQL of these tests;
 // docs/spec/collect.md#recent-walk and #history-asks.
@@ -454,7 +454,8 @@ async fn history_goes_on_beside_a_failed_revisit() {
     .unwrap();
     let mut relays = Vec::new();
     for i in 0..2 {
-        // The relay that refuses gives the next older page late: the page has no event.
+        // The relay that refuses gives one page of a month below the corpus late: the page has no event. An empty answer for
+        // a month with events that the other relay gave is a false one, and its session ends `inconsistent`.
         let late = AtomicBool::new(false);
         let port = front(net.addr(i), move |text| {
             let number = |key| -> Option<u64> {
@@ -463,7 +464,8 @@ async fn history_goes_on_beside_a_failed_revisit() {
             };
             let since = number(r#""since":"#).unwrap_or(0);
             let recent = since >= START_S - HOUR_S;
-            let long = number(r#""until":"#).is_some_and(|until| until - since > 31 * DAY_S);
+            let until = number(r#""until":"#).unwrap_or(u64::MAX);
+            let long = until != u64::MAX && until - since > 31 * DAY_S;
             if !text.starts_with(r#"["REQ""#) {
                 Up::Pass(text.to_owned())
             } else if long {
@@ -473,7 +475,7 @@ async fn history_goes_on_beside_a_failed_revisit() {
             } else if recent {
                 late.store(true, Ordering::SeqCst);
                 closed(text, "restricted: not the recent ones")
-            } else if late.swap(false, Ordering::SeqCst) {
+            } else if until < NOV_1 && late.swap(false, Ordering::SeqCst) {
                 let sub = text.split('"').nth(3).unwrap();
                 Up::Later(vec![(
                     Duration::from_secs(2),
