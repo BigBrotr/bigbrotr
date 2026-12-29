@@ -1,7 +1,7 @@
 # The release artefacts of a version tag (docs/spec/code.md#ci, the tier "Release"; docs/spec/deploy.md#compose, "three
 # steps", #platforms and #signed-releases), from a commit whose push run of ci.yml is green. The only place that builds a
 # release: the images and the binaries have the plain version and no test feature.
-# - On a tag v*.*.0: the images go to ghcr.io and the files to a draft release. The owner writes the notes and publishes
+# - On a tag v*.*.*: the images go to ghcr.io and the files to a draft release. The owner writes the notes and publishes
 #   it. A tag that has a release already, also a draft, is refused, so no published file changes.
 # - By hand, with dry_run (the default): the same steps on the head of a branch, with a registry on the runner, and the
 #   files as an artefact of the run. Nothing is published and nothing is signed:
@@ -16,7 +16,7 @@ name: release
 
 on:
   push:
-    tags: ["v*.*.0"]
+    tags: ["v*.*.*"]
   workflow_dispatch:
     inputs:
       dry_run:
