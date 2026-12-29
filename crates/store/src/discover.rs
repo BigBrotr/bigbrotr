@@ -6,6 +6,8 @@
 //! `discover`, and every write runs on the session of that lock, so a pass that lost it writes nothing more. Two passes
 //! beside each other would each count the cap of a host for themselves.
 
+mod estimate;
+
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,6 +15,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
 use serde::{Deserialize, Serialize};
 
+use self::estimate::{OfAuthors, OfKind};
 use crate::client::Query;
 use crate::locator::Look;
 use crate::ops::doctor::Day;
@@ -214,32 +217,17 @@ struct Counted {
     events: Vec<u64>,
 }
 
-/// The events of a source on whole insert days, of one kind.
-#[derive(clickhouse::Row, Deserialize)]
-struct OfKind {
-    kind: u16,
-    events: u64,
-}
-
-/// The events of a source on whole insert days, of one kind and of the authors with one first byte.
-#[derive(clickhouse::Row, Deserialize)]
-struct OfAuthors {
-    kind: u16,
-    author: u8,
-    events: u64,
-}
-
 /// The reads of `source` in the order of the key of `events`: kinds that follow each other share one of about `most`
-/// events, and a kind with more has its own, by the first byte of the author. `kinds`: the events of each kind, in order;
+/// events, and a kind with more has its own, by the first byte of the author. `kinds`: the rows of each kind, in order;
 /// `authors`: those of each kind over `most`.
 fn cuts_by_kind(source: Events, kinds: &[OfKind], authors: &[OfAuthors], most: u64) -> Vec<Cut> {
     let mut cuts: Vec<Cut> = Vec::new();
     // The last cut takes more kinds.
     let mut open = false;
     for of in kinds {
-        if of.events > most {
+        if of.rows > most {
             let mine = authors.iter().filter(|a| a.kind == of.kind);
-            let mine = mine.map(|a| (a.author, a.events));
+            let mine = mine.map(|a| (a.author, a.rows));
             cuts.extend(cuts_by_author(source, Some((of.kind, of.kind)), mine, most));
             open = false;
             continue;
@@ -249,15 +237,15 @@ fn cuts_by_kind(source: Events, kinds: &[OfKind], authors: &[OfAuthors], most: u
                 kinds: Some((_, last)),
                 events,
                 ..
-            }) if open && *events + of.events <= most => {
+            }) if open && *events + of.rows <= most => {
                 *last = of.kind;
-                *events += of.events;
+                *events += of.rows;
             }
             _ => cuts.push(Cut {
                 source,
                 kinds: Some((of.kind, of.kind)),
                 authors: (0, u8::MAX),
-                events: of.events,
+                events: of.rows,
             }),
         }
         open = true;
@@ -504,31 +492,11 @@ impl Store {
         (from, to): (Day, Day),
         most: u64,
     ) -> Result<Vec<Cut>, Error> {
-        let at = "count the events of whole days";
         let rows = format!("ins BETWEEN {from} AND {to} AND {}", source.rows());
-        let kinds: Vec<OfKind> = self
-            .pass_query(&format!(
-                "SELECT kind, count() AS events FROM events WHERE {rows} GROUP BY kind ORDER BY kind"
-            ))
-            .await?
-            .fetch_all()
-            .await
-            .map_err(ch_error(at))?;
-        let large = kinds.iter().filter(|of| of.events > most);
-        let large: Vec<String> = large.map(|of| of.kind.to_string()).collect();
-        let mut authors: Vec<OfAuthors> = Vec::new();
-        if !large.is_empty() {
-            authors = self
-                .pass_query(&format!(
-                    "SELECT kind, reinterpretAsUInt8(substring(pubkey, 1, 1)) AS author, count() AS events FROM events \
-                     WHERE {rows} AND kind IN ({}) GROUP BY kind, author ORDER BY kind, author",
-                    large.join(", ")
-                ))
-                .await?
-                .fetch_all()
-                .await
-                .map_err(ch_error(at))?;
-        }
+        let kinds = self.rows_by_kind(&rows).await?;
+        let large = kinds.iter().filter(|of| of.rows > most);
+        let large: Vec<u16> = large.map(|of| of.kind).collect();
+        let authors = self.rows_by_author(&rows, &large).await?;
         Ok(cuts_by_kind(source, &kinds, &authors, most))
     }
 
@@ -881,15 +849,11 @@ mod tests {
         let of = |kinds: &[(u16, u64)], authors: &[(u16, u8, u64)]| -> Vec<_> {
             let kinds: Vec<OfKind> = kinds
                 .iter()
-                .map(|&(kind, events)| OfKind { kind, events })
+                .map(|&(kind, rows)| OfKind { kind, rows })
                 .collect();
             let authors: Vec<OfAuthors> = authors
                 .iter()
-                .map(|&(kind, author, events)| OfAuthors {
-                    kind,
-                    author,
-                    events,
-                })
+                .map(|&(kind, author, rows)| OfAuthors { kind, author, rows })
                 .collect();
             let cuts = cuts_by_kind(Events::Links, &kinds, &authors, 10);
             cuts.iter()
