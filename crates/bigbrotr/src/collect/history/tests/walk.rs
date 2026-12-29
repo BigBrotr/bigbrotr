@@ -89,6 +89,37 @@ async fn both(
     (net, relays)
 }
 
+/// The sessions of the walks so far read what the relays gave of `months` months, each once, in `statements` statements, and
+/// nothing of one relay alone.
+async fn months_read_once(db: &TempDb, statements: usize, months: usize) {
+    let log = "FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish'";
+    // The known ids of a relay, those that it gave of a list, its horizons and its transitions.
+    let of_a_relay = [
+        "SELECT created_at, id FROM sightings",
+        "SELECT created_at, id, any(kind) AS held_kind",
+        "SELECT greatest(t_from",
+        "SELECT 1::UInt8 FROM transitions",
+    ]
+    .map(|begins| format!("startsWith(query, '{begins}')"))
+    .join(" OR ");
+    let of_months: Vec<String> = db
+        .query_log(
+            &format!(
+                "SELECT arrayStringConcat(arraySort(extractAll(query, '\\'(\\\\d+)\\'')), ' ') {log} \
+                 AND startsWith(query, 'SELECT relay, toUInt32(_partition_id) AS month')"
+            ),
+            statements,
+        )
+        .await;
+    let read: Vec<&str> = of_months.iter().flat_map(|m| m.split(' ')).collect();
+    let once: BTreeSet<&&str> = read.iter().collect();
+    assert_eq!((read.len(), once.len()), (months, months), "{of_months:?}");
+    let reads: Vec<String> = db
+        .query_log(&format!("SELECT query {log} AND ({of_a_relay})"), 0)
+        .await;
+    assert_eq!(reads, [""; 0]);
+}
+
 // walk::empty_months_are_asked_together. Property: a relay with 46 events in 2 months of 84, and none in the partition
 // before them, is done in 7 history sessions, of 1, 2, 4, 8, 16, 32 and 22 months, by pages and by NIP-77 alike, and
 // gives every event, also those in the first and in the last second of a month. An installation that asks one month at
@@ -142,33 +173,34 @@ async fn empty_months_are_asked_together() {
         assert_eq!(of_held.len(), 20, "{i}");
         assert_eq!(of_held.iter().collect::<BTreeSet<_>>().len(), 20, "{i}");
     }
-    let log = "FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish'";
-    // The known ids of a relay, those that it gave of a list, its horizons and its transitions.
-    let of_a_relay = [
-        "SELECT created_at, id FROM sightings",
-        "SELECT created_at, id, any(kind) AS held_kind",
-        "SELECT greatest(t_from",
-        "SELECT 1::UInt8 FROM transitions",
-    ]
-    .map(|begins| format!("startsWith(query, '{begins}')"))
-    .join(" OR ");
-    // Each read of months by the months that it asks, of 7 at most: the second relay finds what the first one read.
-    let of_months: Vec<String> = db
-        .query_log(
-            &format!(
-                "SELECT arrayStringConcat(arraySort(extractAll(query, '\\'(\\\\d+)\\'')), ' ') {log} \
-                 AND startsWith(query, 'SELECT relay, toUInt32(_partition_id) AS month')"
-            ),
-            7,
-        )
-        .await;
-    let read: Vec<&str> = of_months.iter().flat_map(|m| m.split(' ')).collect();
-    let once: BTreeSet<&&str> = read.iter().collect();
-    assert_eq!((read.len(), once.len()), (85, 85), "{of_months:?}");
-    let reads: Vec<String> = db
-        .query_log(&format!("SELECT query {log} AND ({of_a_relay})"), 0)
-        .await;
-    assert_eq!(reads, [""; 0]);
+    months_read_once(&db, 7, 85).await;
+}
+
+// walk::a_walk_reads_its_months_before_its_first_copy. Property: a relay that is read by pages, with 21 events in the first
+// and in the last of 15 months, is done in 4 sessions, and none of their checks reads what the relay gave: each month was
+// read when the session began, so the copies of the session itself are none that it gave before. No other relay read these
+// months for it. Source of truth: docs/spec/collect.md#given-months; `system.query_log`; the months counted by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_reads_its_months_before_its_first_copy() {
+    let db = TempDb::new().await;
+    let mut corpus = synthetic_at(21, DEC_2026 + 86_400);
+    corpus.extend(synthetic_at(21, OCT_2025 + 86_400));
+    let ids = hex_ids(&corpus);
+    let (_net, relays) = both(&db, corpus, Nip77::default(), DEC_15_2026).await;
+    let paged = &relays[..1];
+    let wiring = Wiring {
+        first_step: (DEC_15_2026 - START_S).div_ceil(STEP_S),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, paged, OCT_2025, wiring).await;
+    let asked = down_to(&db, &mut role, &[paged[0].0], OCT_2025).await;
+    role.until("a sighting of each event", || async {
+        sighted(&db, paged[0].0).await == ids
+    })
+    .await;
+    role.stop().await;
+    assert_eq!(asked[0].len(), 4, "{asked:?}");
+    months_read_once(&db, 4, 15).await;
 }
 
 // walk::event_in_the_first_second_of_a_month. Property: a relay whose only event lies in the first second of a month is
