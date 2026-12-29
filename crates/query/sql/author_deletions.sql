@@ -57,11 +57,12 @@ WITH
           GROUP BY created_at, id, relay, method, src)
     GROUP BY created_at, id, r),
   moves AS (
-    SELECT created_at, id, canonical AS r, maxIf(ms, what = 'gone') AS lost, maxIf(ms, what = 'served') AS gave,
-           maxIf(ms, what = 'announced') AS named
+    SELECT created_at, id, canonical AS r, maxIf((ms, ended_ms), what = 'gone') AS lost,
+           maxIf(ms, what = 'served') AS gave, maxIf(ended_ms, what = 'served') AS gave_end,
+           maxIf(ms, what = 'announced') AS named, maxIf(ended_ms, what = 'announced') AS named_end
     FROM (
       -- a walk got the event back, and a set of ids announced it
-      SELECT created_at, id, relay, toUnixTimestamp64Milli(at) AS ms,
+      SELECT created_at, id, relay, toUnixTimestamp64Milli(at) AS ms, toUnixTimestamp64Milli(ended) AS ended_ms,
              multiIf(state = 'gone', 'gone', (relay, session) IN (
                SELECT relay, id FROM bigbrotr.sessions
                WHERE method = 'req' AND (relay, id) IN (
@@ -73,8 +74,8 @@ WITH
   -- the last horizon above each event that a session with no key can tell of, and that of one behind a login: of no kind
   -- that it skipped, and of no replaced version, as a relay lists the newest one alone
   below AS (
-    SELECT f.created_at AS created_at, f.id AS id, z.r AS r, maxIf(z.ms, z.access = 'anon') AS open,
-           maxIf(z.ms, z.access = 'auth') AS login
+    SELECT f.created_at AS created_at, f.id AS id, z.r AS r, maxIf((z.ms, z.ended_ms), z.access = 'anon') AS open,
+           maxIf((z.ms, z.ended_ms), z.access = 'auth') AS login
     FROM (SELECT DISTINCT created_at, id, kind FROM found
           WHERE NOT (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
              OR (created_at, id) IN (
@@ -85,28 +86,33 @@ WITH
       -- the newest one above an event tells: without each that a later one of its relay, access, start and kinds covers
       SELECT * FROM (
         SELECT canonical AS r, toString(access) AS access, t_from, t_min, skipped, toUnixTimestamp64Milli(at) AS ms,
+               toUnixTimestamp64Milli(ended) AS ended_ms,
                max(t_min) OVER (PARTITION BY r, access, skipped, t_from ORDER BY at DESC, t_min DESC
                                 ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS later
         FROM bigbrotr.retention
         WHERE canonical IN (SELECT r FROM held)
           -- one from before the first request changes no number
-          AND at >= fromUnixTimestamp64Milli(assumeNotNull((SELECT toInt64(min(ms)) FROM found)))
+          AND ended >= fromUnixTimestamp64Milli(assumeNotNull((SELECT toInt64(min(ms)) FROM found)))
           AND t_min > assumeNotNull((SELECT min(created_at) FROM found)))
       WHERE t_min > later) AS z
     WHERE z.t_from <= f.created_at AND f.created_at < z.t_min
       AND NOT arrayExists(k -> f.kind BETWEEN k.1 AND k.2, z.skipped)
     GROUP BY created_at, id, r),
   since AS (
+    -- A session says what it says at some second between its start and its end (docs/spec/data.md#two-times). What the
+    -- relay gave is after the request when the session began after it, and after a removal when it ended after that one
+    -- began. A removal is one since the request when its session ended after it.
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, greatest(h.gave, m.gave) AS gave,
-           greatest(gave, h.named, m.named) AS came,
-           greatest(m.lost, b.login, if(h.is_open, b.open, 0)) AS lost
+           greatest(gave, h.named, m.named) AS came, greatest(h.gave, m.gave_end) AS gave_end,
+           greatest(gave_end, h.named, m.named_end) AS came_end,
+           greatest(m.lost, b.login, if(h.is_open, b.open, (0, 0))) AS lost
     FROM held AS h
     LEFT JOIN moves AS m ON m.created_at = h.created_at AND m.id = h.id AND m.r = h.r
     LEFT JOIN below AS b ON b.created_at = h.created_at AND b.id = h.id AND b.r = h.r)
 SELECT toUInt32(f.n) AS at, lower(hex(any(f.id))) AS event, any(f.kind) AS kind,
-       countIf(s.r > 0 AND s.gave >= f.ms AND s.gave > s.lost) AS still_served,
-       toUInt64(countIf(s.r > 0 AND s.came >= f.ms AND s.came > s.lost) - still_served) AS still_announced,
-       countIf(s.r > 0 AND s.lost >= f.ms AND s.lost >= s.came) AS not_returned,
+       countIf(s.r > 0 AND s.gave >= f.ms AND s.gave_end > s.lost.1) AS still_served,
+       toUInt64(countIf(s.r > 0 AND s.came >= f.ms AND s.came_end > s.lost.1) - still_served) AS still_announced,
+       countIf(s.r > 0 AND s.lost.2 >= f.ms AND s.lost.1 >= s.came_end) AS not_returned,
        toUInt64(countIf(s.r > 0) - not_returned - still_served - still_announced) AS not_known
 FROM found AS f
 LEFT JOIN since AS s ON s.created_at = f.created_at AND s.id = f.id

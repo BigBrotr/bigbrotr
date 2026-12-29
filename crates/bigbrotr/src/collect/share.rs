@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use super::admit::{SharedMap, write_map};
 use super::memory::Account;
-use crate::config::{Collect, CollectShare, Demand};
+use crate::config::{Collect, CollectShare, Demand, SOCKET};
 use crate::status::stages::Sizes;
 
 /// The parts that hold the memory of collect, for one run of the role. Clones share them.
@@ -53,7 +53,8 @@ impl Share {
     }
 
     /// The connections for `relays`; each part takes the size that they leave. What a part holds above a smaller size
-    /// goes with its holder: an epoch, a request, a session, a half of the map.
+    /// goes with its holder: an epoch, a request, a session, a half of the map. The connections whose memory a queue has
+    /// not given back are not in `most`, so live gets them at a later read.
     pub(super) fn follow(&self, relays: Demand) -> Collect {
         let sizes = self.of.split(relays);
         if self
@@ -68,7 +69,23 @@ impl Share {
                 "the connections follow the relays"
             );
         }
-        sizes
+        match self.above().div_ceil(SOCKET) {
+            0 => sizes,
+            held => Collect {
+                most: sizes.sockets().saturating_sub(held),
+                ..sizes
+            },
+        }
+    }
+
+    /// The bytes that the queues hold above their sizes. Not the dedupe map, whose half can stay for hours, nor the cold
+    /// rows: an eighth of the difference each.
+    fn above(&self) -> u64 {
+        let pool = |kind| self.pool.in_use(kind).saturating_sub(self.pool.size(kind));
+        pool(PoolKind::Live)
+            .saturating_add(pool(PoolKind::History))
+            .saturating_add(self.lists.above())
+            .saturating_add(self.account.above())
     }
 
     /// The sizes of now, as the row of the governor says them (docs/spec/flow.md#status).
@@ -92,5 +109,62 @@ impl Share {
         self.account.resize(sizes.lists);
         self.cold_quota.set(sizes.cold_total / 2);
         self.cold_per_relay.set(sizes.cold_per_relay);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::collect::memory::Lists;
+    use crate::config::{Connections, part_for};
+
+    // Property (#2955): a registry that jumps from 100 to 2,500 relays opens no connection whose memory a queue still
+    // holds: with the pools and the lists full, the connections and what the queues hold stay inside what the share has
+    // for both, and one connection more would not. Each queue that lets go gives live its places, and with nothing held
+    // live has all of them. Race: the jump comes while every byte is held. Source of truth:
+    // docs/spec/flow.md#sizes-follow, the sum by hand.
+    #[test]
+    fn a_jump_opens_what_the_queues_gave_back() {
+        let of = CollectShare {
+            bytes: part_for(3_000),
+            bandwidth: Some(5_000_000),
+            connections: Connections::Auto,
+        };
+        let first = of.split(Demand::of(100));
+        let pools = (Pool::new(0, 0, 0), ListRoom::of_rest(0));
+        let share = Share::new(of, first, pools);
+        let live = share.pool.try_take(PoolKind::Live, first.live_bytes);
+        let history = share.pool.try_take_past_credit(first.history_cap);
+        let mut lists = share.account.charge(Lists::Walks);
+        lists.set(first.lists);
+        let mut permits = vec![history.unwrap(), live.unwrap()];
+        let jump = Demand {
+            live_held: 100,
+            ..Demand::of(2_500)
+        };
+        let sizes = of.split(jump);
+        // Each queue with what it held at first: it can fill its new size again.
+        let mut queues = [
+            (sizes.history_cap, first.history_cap),
+            (sizes.live_bytes, first.live_bytes),
+            (sizes.lists, first.lists),
+        ];
+        let room = sizes.sockets() * SOCKET + queues.iter().map(|(size, _)| size).sum::<u64>();
+        let mut open = 0;
+        for queue in 0..3 {
+            let now = share.follow(jump).live_beside(0);
+            let held: u64 = queues.iter().map(|(size, held)| size.max(held)).sum();
+            assert!(now > open && now * SOCKET + held <= room, "{queue}: {now}");
+            assert!((now + 1) * SOCKET + held > room, "{queue}: {now}");
+            open = now;
+            queues[queue].1 = 0;
+            match permits.is_empty() {
+                true => lists.set(0),
+                false => drop(permits.remove(0)),
+            }
+        }
+        assert_eq!(share.follow(jump), sizes);
     }
 }

@@ -569,7 +569,12 @@ pub const TABLES: [Table; 9] = [
             col(
                 "observed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "End of the session that found the change, UTC milliseconds.",
+                "Start of the session that found the change, UTC milliseconds.",
+            ),
+            col(
+                "ended",
+                "TIMESTAMP WITH TIME ZONE",
+                "End of that session, UTC milliseconds: the relay can have dropped the event as late as that.",
             ),
             col("session", "UBIGINT", "That session (sessions.id)."),
         ],
@@ -585,6 +590,11 @@ pub const TABLES: [Table; 9] = [
             ACCESS,
             col(
                 "observed_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "Start of the audit session, UTC milliseconds.",
+            ),
+            col(
+                "ended",
                 "TIMESTAMP WITH TIME ZONE",
                 "End of the audit session, UTC milliseconds.",
             ),

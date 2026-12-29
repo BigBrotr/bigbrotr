@@ -1368,6 +1368,91 @@ async fn what_expired_is_no_horizon() {
     assert_eq!(transitions(&db, r, "gone").await.len(), 12);
 }
 
+// Property: an event that expired before the relay said what it holds is no loss: the cause of its `gone` row is `expired`,
+// also when it expired while the audit ran. Oracles: the expiration of each event and the end of the audit in
+// `sessions FINAL`; docs/spec/statistics.md#removal-causes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_expires_during_an_audit_is_no_loss() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let t = DEC_1 + 3 * DAY_S;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
+    let key = &fixtures::keys()[0];
+    let first = START_S + DAY_S;
+    let lost: Vec<(Event, u64)> = (0..288)
+        .map(|i| {
+            let at = first + 300 * i;
+            let tags = vec![vec!["expiration".to_owned(), at.to_string()]];
+            (
+                fixtures::signed(key, t + i, Kind(1), tags, String::new()),
+                at,
+            )
+        })
+        .collect();
+    let class = ReplayClass::Nip77(Nip77::default());
+    let net = replay(holds.clone(), Vec::new(), class).await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = holds
+        .iter()
+        .chain(lost.iter().map(|(e, _)| e))
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    assert_eq!(horizons(&db, r).await, Vec::new());
+    let (started, ended): (i64, i64) = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(started), toUnixTimestamp64Milli(ended) FROM sessions FINAL \
+             WHERE id = ?",
+        )
+        .bind(audits(&db, r).await[0].id)
+        .fetch_one()
+        .await
+        .unwrap();
+    // Each row has both times of its session.
+    let rows: Vec<(i64, i64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), count() FROM transitions FINAL \
+             GROUP BY ALL",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(rows, [(started, ended, 288)]);
+    let causes: Vec<(String, String)> = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT lower(hex(id)), toString(cause) FROM gone_causes(a = {DEC_1}, b = {}, i = '{}', j = '{}', d1 = 0, d2 = 65535)",
+            t + 1_000,
+            "00".repeat(32),
+            "ff".repeat(32)
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    let causes: BTreeMap<String, String> = causes.into_iter().collect();
+    assert_eq!(causes.len(), 288);
+    let passed = |at: u64| i64::try_from(at * 1_000).unwrap() <= ended;
+    let during = lost
+        .iter()
+        .filter(|(_, at)| passed(*at) && i64::try_from(at * 1_000).unwrap() > started);
+    assert!(during.count() > 0, "none expired while the audit ran");
+    let wrong: Vec<(u64, &str)> = lost
+        .iter()
+        .filter(|(_, at)| passed(*at))
+        .map(|(e, at)| (*at, causes[&hex::encode(e.id.0)].as_str()))
+        .filter(|(_, cause)| *cause != "expired")
+        .collect();
+    assert_eq!(wrong, [], "{started} to {ended}");
+}
+
 // Property: a relay that kept the events that their author asked to delete, and that later drops the kind whole, has the
 // horizon of the kind, also when an audit can not ask for each of them: one that waits for its turn is not an event that
 // the relay holds, and no other event of the kind is a hole for it. Oracles: the relay holds none of the kind;

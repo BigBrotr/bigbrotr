@@ -45,6 +45,7 @@
         {
           "change": "gone",
           "at_ms": 1796224200000,
+          "ended_ms": 1796224289000,
           "session": 81630044,
           "cause": "unexplained",
           "method": null
@@ -54,6 +55,7 @@
         "transition": {
           "change": "gone",
           "at_ms": 1796224200000,
+          "ended_ms": 1796224289000,
           "session": 81630044,
           "cause": "unexplained",
           "method": null

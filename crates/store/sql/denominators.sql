@@ -76,7 +76,7 @@ WITH
   -- the relay deleted at the start of a month makes a horizon too, of a few seconds
   gone AS (
     SELECT canonical AS r, groupArray((t_from, t_min)) AS horizons FROM retention
-    WHERE at < cut AND t_from < t_min AND kind IS NULL GROUP BY r),
+    WHERE ended < cut AND t_from < t_min AND kind IS NULL GROUP BY r),
   -- those of one kind alone say it of that kind: of each relay and month the kinds, as runs. A relay that drops many kinds
   -- has a row of each in every audit, so no month carries the rows
   dropped AS (
@@ -84,7 +84,7 @@ WITH
     FROM (
       SELECT r, k, x.1 AS m
       FROM (SELECT canonical AS r, assumeNotNull(kind) AS k, t_from AS a, max(t_min) AS b FROM retention
-            WHERE at < cut AND t_from < t_min AND kind IS NOT NULL GROUP BY r, k, a)
+            WHERE ended < cut AND t_from < t_min AND kind IS NOT NULL GROUP BY r, k, a)
       ARRAY JOIN arrayFilter(x -> a < x.4 AND b > greatest(x.3, {since:UInt64}), months) AS x
       GROUP BY r, k, x
       HAVING intervalLengthSum(greatest(a, x.3, {since:UInt64}), least(b, x.4)) > 0.1 * x.5)

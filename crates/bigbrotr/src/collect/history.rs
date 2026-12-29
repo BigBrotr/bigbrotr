@@ -2437,6 +2437,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                audit: run.revisit.as_ref().is_some_and(|r| r.audit),
                 present: run.part == Part::Present,
                 sync: matches!(run.part, Part::Sync(_)),
                 retry: e.retry.is_some(),
@@ -2631,8 +2632,9 @@ impl Runner {
             }
             let _read = reads.acquire().await;
             audited.reads();
+            let held = std::mem::take(&mut audited.held);
             let (have, claims) = (&audited.have, (access, &audited.kinds, ended_ms));
-            let proved = removals::gone(&store, relay, window, have, &audited.held, claims).await;
+            let proved = removals::gone(&store, relay, window, have, held, claims).await;
             let proved = match proved {
                 Ok(p) => Some(audited.proves(p)),
                 Err(e) => {
@@ -3171,13 +3173,8 @@ async fn relay_set(
     window: Window,
     of: (RelayId, Access),
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
-    let mut set = Vec::new();
-    for span in read_spans(window) {
-        let read = (span.t_from, span.t_to);
-        let part = dedupe::relay_ids(store, read, of, None, usize::MAX).await?;
-        set.extend(part.ids);
-    }
-    Ok(set)
+    let spans = read_spans(window).map(|span| (span.t_from, span.t_to));
+    dedupe::relay_set(store, (window.t_from, window.t_to), spans, of).await
 }
 
 /// The local set of a NIP-77 session of `relay` that asks only `kinds`: the ids of the newest part of `window` that has at

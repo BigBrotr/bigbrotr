@@ -107,10 +107,12 @@ CREATE TABLE IF NOT EXISTS sessions (
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
--- One row per ok audit (a neg session over a month that history covered) that found a horizon
+-- One row per ok audit (a neg session over a month that history covered) that found a horizon. The key is the whole row, so
+-- only equal ones merge, and a new column goes into the hash (docs/spec/data.md#retention-key): read with FINAL
 CREATE TABLE IF NOT EXISTS retention (
   relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at      DateTime64(3)  COMMENT 'End of the session.' CODEC(ZSTD(3)),
+  at      DateTime64(3)  COMMENT 'Start of the session.' CODEC(ZSTD(3)),
+  ended   DateTime64(3)  DEFAULT at COMMENT 'End of the session.' CODEC(ZSTD(3)),
   session UInt64         COMMENT 'sessions.id of the audit session.' CODEC(ZSTD(3)),
   access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
   t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
@@ -120,7 +122,9 @@ CREATE TABLE IF NOT EXISTS retention (
   kind    Nullable(UInt16) MATERIALIZED if(arraySum(k -> toUInt32(k.2) - k.1 + 1, skipped) = 65535, toUInt16(if(skipped[1].1 = 1, 0, skipped[1].2 + 1)), NULL)
                          COMMENT 'The kind of a row of one kind alone; NULL: the row is of every kind but skipped.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
-) ENGINE = MergeTree ORDER BY (relay, at)
+) ENGINE = ReplacingMergeTree
+PRIMARY KEY (relay, at)
+ORDER BY (relay, at, sipHash64(tuple(ended, session, access, t_from, t_min, n, skipped, kind, ins)))
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1, storage_policy = 'record';
 
 -- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
@@ -129,7 +133,8 @@ CREATE TABLE IF NOT EXISTS transitions (
   created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
   id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
   relay      UInt32                        COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
-  at         DateTime64(3)                 COMMENT 'End of the session that found the change.' CODEC(ZSTD(3)),
+  at         DateTime64(3)                 COMMENT 'Start of the session that found the change.' CODEC(ZSTD(3)),
+  ended      DateTime64(3) DEFAULT at      COMMENT 'End of that session.' CODEC(ZSTD(3)),
   state      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.' CODEC(ZSTD(3)),
   session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3)),
   ins        UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
@@ -1019,7 +1024,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- Ids gone from a relay and back on it, by removal cause (docs/spec/statistics.md#relay-removal-month)
 CREATE TABLE IF NOT EXISTS relay_removal_month (
   relay       UInt32 COMMENT 'The canonical relay.',
-  month       UInt32 COMMENT 'Month of the audit day, YYYYMM.',
+  month       UInt32 COMMENT 'Month in which the audit began, YYYYMM.',
   w_month     UInt32 COMMENT 'Month of the created_at window that the rows fall in, YYYYMM.',
   ins         UInt16 COMMENT 'The day of the audit.',
   retention   UInt64 COMMENT 'Ids gone by the retention of the relay.',

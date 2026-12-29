@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
@@ -22,6 +23,7 @@ use tokio::task::JoinHandle;
 use super::super::Resolver;
 use super::super::flow::changed;
 use super::super::metrics::Verdict;
+use super::super::requests;
 use super::super::scheduler::samples::Known;
 use super::*;
 use crate::date::now_ms;
@@ -481,6 +483,62 @@ async fn a_deletion_request_waits_from_its_arrival() {
     }
 }
 
+// Property: of the deletion requests that a relay sends now, those that name by id alone events that are not stored come last,
+// so 100 of them take no place of the others: one that names a stored event, first or after one that is not stored, one
+// that names a version and one for every event of an author. Source of truth:
+// docs/spec/collect.md#spot-checks ("Deleted targets") and the events of this test.
+#[tokio::test]
+async fn requests_for_stored_events_go_first() {
+    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    hub.requests_before(GivenBefore::default(), 81, (0, 0));
+    let key = fixtures::keys().remove(0);
+    let request = |n: u64, kind, tags: &[(&str, &str)]| {
+        let tags = tags
+            .iter()
+            .map(|(name, v)| vec![(*name).to_owned(), (*v).to_owned()]);
+        fixtures::signed(
+            &key,
+            SYNTHETIC_BASE + n,
+            Kind(kind),
+            tags.collect(),
+            String::new(),
+        )
+    };
+    let (a, at) = (RelayId(1), i64::try_from(SYNTHETIC_BASE).unwrap() * 1_000);
+    let note = synthetic(1).remove(0);
+    let stored = hex::encode(note.id.0);
+    let not_stored = |n: u64| format!("{n:064x}");
+    let mut sent = vec![note];
+    for n in 0..100 {
+        sent.push(request(
+            n,
+            5,
+            &[("e", &not_stored(n)), ("e", "no id"), ("k", "1")],
+        ));
+    }
+    let first = [
+        request(200, 5, &[("e", &stored)]),
+        request(201, 5, &[("e", &not_stored(201)), ("e", &stored)]),
+        request(202, 5, &[("a", "30023:aa:post")]),
+        request(203, 62, &[("relay", "ALL_RELAYS")]),
+    ];
+    sent.extend(first.iter().cloned());
+    for e in &sent {
+        assert!(s.take(copy(e, a, 1, Method::Live, at)).await.is_ok());
+    }
+    let due: HashSet<EventId> = hub
+        .requests_due(a, at)
+        .unwrap()
+        .1
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect();
+    assert_eq!(due.len(), requests::NEW);
+    for (n, e) in first.iter().enumerate() {
+        assert!(due.contains(&e.id), "case {n}");
+    }
+}
+
 // Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets
 // no final row that takes what the session proves. Source of truth: the fields of the hub.
 #[tokio::test]
@@ -505,6 +563,81 @@ async fn an_end_with_no_request_leaves_nothing() {
     }
     let state = hub.state();
     assert_eq!((state.proved.len(), state.sessions.len()), (0, 0));
+}
+
+// Property (#2655): a target that the record says the relay lost, and that it serves by id, is back by a row of an `ok`
+// session alone. So after any other end its request waits for the next session, which asks it again; after the `ok` end no
+// session does, and the row of that end says up to when they were asked, as the next start reads it (`targets_to`); the row
+// of the other end does not. Targets with none that is back are asked once, whatever the end. Source of truth:
+// docs/spec/collect.md#spot-checks ("Deleted targets") and the ends written here.
+#[tokio::test]
+async fn a_target_that_is_back_is_asked_until_an_ok_end() {
+    let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
+    let events = synthetic(2);
+    let (target, request) = (&events[0], (events[1].created_at, events[1].id));
+    let (a, b) = (RelayId(3), RelayId(4));
+    hub.requests_before(GivenBefore::default(), 81, (0, 0));
+    for relay in [a, b] {
+        let given = Given {
+            created_at: request.0,
+            id: request.1,
+            at_ms: 6_000,
+        };
+        hub.gave(relay, given, false);
+    }
+    let asked = async |s: &mut Stage, n: u64, relay: RelayId, lost: bool, status: Status| {
+        neg_session(s, &hub, n, relay, false).await;
+        let known = Known {
+            id: target.id,
+            kind: target.kind,
+            created_at: target.created_at,
+        };
+        let targets = Targets {
+            sampled: Sampled(vec![(SpotKind::DeletedTarget, vec![known])]),
+            to_ms: Some(7_000),
+            served: HashSet::new(),
+            missed: HashSet::new(),
+            lost: HashSet::from_iter(lost.then_some(target.id)),
+        };
+        hub.targets(SessionId(n), targets);
+        let came = Report::Targets {
+            session: SessionId(n),
+            ids: vec![CheckedId {
+                id: target.id,
+                outcome: IdOutcome::Served,
+                asked_ms: now_ms(),
+            }],
+        };
+        assert!(s.take(came).await.is_ok());
+        // The end of the actor, then the final one of the runner.
+        for _ in 0..2 {
+            let end = Report::SessionEnd(neg_end(n, relay, status));
+            assert!(s.take(end).await.is_ok());
+            hub.end(SessionId(n));
+        }
+        hub.requests_due(relay, i64::MAX).unwrap()
+    };
+    let (cut, waits, none) = (Status::Interrupted, (0, vec![request]), (7_000, Vec::new()));
+    assert_eq!(asked(&mut s, 1, a, true, cut).await, waits);
+    assert_eq!(asked(&mut s, 2, a, true, Status::Ok).await, none);
+    assert_eq!(asked(&mut s, 3, b, false, cut).await, none);
+    // W passes the ends, so the final rows go.
+    assert!(s.advance(now_ms() + 60_000).await.is_ok());
+    drop(s);
+    let (mut back, mut ends) = (Vec::new(), Vec::new());
+    while let Some(item) = chain.recv().await {
+        match item {
+            Item::Transition(t) => back.push((t.session, t.state, t.id)),
+            Item::Session(row, ..) if row.ended_ms != 0 => {
+                ends.push((row.id, row.filter));
+            }
+            _ => {}
+        }
+    }
+    let asked = r#"{"targets_to":7000}"#;
+    let want = [(1, "{}"), (2, asked), (3, asked)];
+    assert_eq!(ends, want.map(|(n, f)| (SessionId(n), f.to_owned())));
+    assert_eq!(back, [(SessionId(2), TransitionState::Back, target.id)]);
 }
 
 /// The NEG session `n` of `relay`, which the runner runs, opens.

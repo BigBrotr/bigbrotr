@@ -1543,8 +1543,8 @@ async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String,
 }
 
 // Property: a removal of an event on a relay, a `gone` row of any address of the relay or a horizon above its
-// created_at, makes the answer `absent` with its cause and its end from its own millisecond on, until a later `back` or
-// a sighting at or after it, by any method; the newest removal counts, and a horizon is the cause before any other. An
+// created_at, makes the answer `absent` as of the start of its session, with its cause, from the end of that session
+// on, until a later `back` or a sighting at or after that start, by any method; the newest removal counts, and a horizon is the cause before any other. An
 // event at the horizon is not below it. A horizon proves absence also on a relay that never gave the event; a session
 // that proves absence has no cause, and proves none of a replaced version. A kind of the restricted set has no removal
 // and no absence. An event that a prune
@@ -1556,6 +1556,9 @@ async fn presence_reads_removals() {
     let db = TempDb::new().await;
     crate::canon_loader(&db).await;
     let h = |hour: i64| format!("fromUnixTimestamp64Milli({})", S0 + hour * HOUR);
+    // Each session that found something ran for half an hour, up to its hour below.
+    let begin = |hour: i64| S0 + hour * HOUR - HOUR / 2;
+    let began = |hour: i64| format!("fromUnixTimestamp64Milli({})", begin(hour));
     let run = async |sql: String| {
         db.clickhouse()
             .query_raw(&sql)
@@ -1563,7 +1566,7 @@ async fn presence_reads_removals() {
             .await
             .unwrap_or_else(|e| panic!("{sql}: {e}"));
     };
-    // address 4 is an alias of relay 2; relay 3 answered a walk over every second at 2 h
+    // address 4 is an alias of relay 2; relay 3 answered a walk over every second from 1 h to 2 h
     for sql in [
         "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
          (2, 'wss://b.example', 'clearnet', 2), (3, 'wss://c.example', 'clearnet', 3), (4, 'ws://b.example', 'clearnet', 2)"
@@ -1573,7 +1576,8 @@ async fn presence_reads_removals() {
         format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
              VALUES (1, 1, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), (2, 2, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), \
-             (3, 3, 'anon', 'req', '{{\"since\":0,\"until\":{C1}}}', 0, {C1}, {S}, {}, 'ok')",
+             (3, 3, 'anon', 'req', '{{\"since\":0,\"until\":{C1}}}', 0, {C1}, {}, {}, 'ok')",
+            h(1),
             h(2),
             S = h(0),
         ),
@@ -1592,7 +1596,8 @@ async fn presence_reads_removals() {
         (8, 1, 1_600_000_008, "[]"),
         (9, 0, 1_600_000_009, "[]"),
         (10, 1, 1_600_000_010, "[]"),
-        (11, 1, 1_600_000_011, "[['expiration', '1796083200']]"),
+        // it expires a quarter of an hour before the end of the session that finds it gone
+        (11, 1, 1_600_000_011, "[['expiration', '1796100300']]"),
         (12, 1, 1_600_000_012, "[]"),
         (13, 1, 1_600_000_013, "[]"),
         (14, 1, 1_600_000_014, "[]"),
@@ -1660,10 +1665,11 @@ async fn presence_reads_removals() {
         (14, 1, "gone", 7, 105),
     ] {
         run(format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({}, unhex('{}'), {relay}, {}, '{state}', {session})",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             VALUES ({}, unhex('{}'), {relay}, {}, {}, '{state}', {session})",
             ca(n),
             removed_id(n),
+            began(hour),
             h(hour)
         ))
         .await;
@@ -1671,11 +1677,14 @@ async fn presence_reads_removals() {
     for sql in [
         // the horizons of relay 1, the second lower than the first, and one of relay 2 at its alias
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-             (1, {}, 200, 'anon', 1700000000, 1700001000, 3), (1, {}, 201, 'auth', 1700000000, 1700000999, 0), \
-             (4, {}, 202, 'anon', 1700000000, 1700001000, 0)",
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n) VALUES \
+             (1, {}, {}, 200, 'anon', 1700000000, 1700001000, 3), (1, {}, {}, 201, 'auth', 1700000000, 1700000999, 0), \
+             (4, {}, {}, 202, 'anon', 1700000000, 1700001000, 0)",
+            began(8),
             h(8),
+            began(10),
             h(10),
+            began(8),
             h(8)
         ),
         // a newer profile, a request to delete event 10, and the prune of the events 12 and 13 at 2 h
@@ -1699,14 +1708,16 @@ async fn presence_reads_removals() {
 
     let gone = |hour: i64, session: u64, cause: &str, method: &str| {
         format!(
-            r#"{{"transition":{{"change":"gone","at_ms":{},"session":{session},"cause":"{cause}"}},"served_before":{{"method":"{method}","first_seen_ms":{}}}}}"#,
+            r#"{{"transition":{{"change":"gone","at_ms":{},"ended_ms":{},"session":{session},"cause":"{cause}"}},"served_before":{{"method":"{method}","first_seen_ms":{}}}}}"#,
+            begin(hour),
             S0 + hour * HOUR,
             S0 + HOUR
         )
     };
     let below = |hour: i64, session: u64, access: &str, t_min: u64, before: &str| {
         format!(
-            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
+            r#"{{"retention":{{"at_ms":{},"ended_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
+            begin(hour),
             S0 + hour * HOUR
         )
     };
@@ -1725,7 +1736,7 @@ async fn presence_reads_removals() {
             1,
             5,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1733,7 +1744,7 @@ async fn presence_reads_removals() {
             1,
             9,
             -1,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1749,7 +1760,7 @@ async fn presence_reads_removals() {
             1,
             12,
             0,
-            "absent - unexplained 12",
+            "absent - unexplained 11.5",
             "unknown not_asked - -",
             gone(12, 102, "unexplained", "req"),
         ),
@@ -1757,7 +1768,7 @@ async fn presence_reads_removals() {
             2,
             6,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1789,7 +1800,7 @@ async fn presence_reads_removals() {
             4,
             7,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown not_asked - -",
             gone(5, 100, "unexplained", "req"),
         ),
@@ -1797,24 +1808,24 @@ async fn presence_reads_removals() {
             4,
             8,
             0,
-            "absent - retention 8",
-            "absent - retention 8",
+            "absent - retention 7.5",
+            "absent - retention 7.5",
             below(8, 200, "anon", 1_700_001_000, &req),
         ),
         (
             4,
             10,
             0,
-            "absent - retention 10",
-            "absent - retention 8",
+            "absent - retention 9.5",
+            "absent - retention 7.5",
             below(10, 201, "auth", 1_700_000_999, &req),
         ),
         (
             5,
             10,
             0,
-            "absent - retention 8",
-            "absent - retention 8",
+            "absent - retention 7.5",
+            "absent - retention 7.5",
             below(8, 200, "anon", 1_700_001_000, &req),
         ),
         (
@@ -1846,7 +1857,7 @@ async fn presence_reads_removals() {
             6,
             0,
             "unknown not_asked - -",
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             String::new(),
         ),
         (
@@ -1869,7 +1880,7 @@ async fn presence_reads_removals() {
             9,
             5,
             0,
-            "absent - superseded 5",
+            "absent - superseded 4.5",
             "unknown not_asked - -",
             gone(5, 100, "superseded", "neg"),
         ),
@@ -1877,7 +1888,7 @@ async fn presence_reads_removals() {
             10,
             5,
             0,
-            "absent - deleted 5",
+            "absent - deleted 4.5",
             "unknown not_asked - -",
             gone(5, 100, "deleted", "req"),
         ),
@@ -1885,7 +1896,7 @@ async fn presence_reads_removals() {
             11,
             5,
             0,
-            "absent - expired 5",
+            "absent - expired 4.5",
             "unknown not_asked - -",
             gone(5, 100, "expired", "req"),
         ),
@@ -1909,7 +1920,7 @@ async fn presence_reads_removals() {
             13,
             6,
             0,
-            "absent - unexplained 5",
+            "absent - unexplained 4.5",
             "unknown removed - -",
             String::new(),
         ),
@@ -1925,7 +1936,7 @@ async fn presence_reads_removals() {
             14,
             8,
             0,
-            "absent - unexplained 7",
+            "absent - unexplained 6.5",
             "unknown not_asked - -",
             gone(7, 105, "unexplained", "req"),
         ),
@@ -1946,7 +1957,7 @@ async fn presence_reads_removals() {
             12 | 13 => "unknown removed - -",
             // The record holds a newer profile, so the walk of the relay says nothing of this one.
             9 => "unknown not_provable - -",
-            _ => "absent - - 2",
+            _ => "absent - - 1",
         };
         let want = [
             format!("wss://a.example {a}"),
@@ -1994,6 +2005,54 @@ async fn relay_removal_month_one_pass() {
     );
 }
 
+// Property: the key of `retention` holds every column, so two horizons of one audit that differ in one column alone, `n` or
+// `skipped` too, are two rows of bb.retention, before and after a full merge, and each that is there twice is one. Source of
+// truth: docs/spec/data.md#retention-key; the rows written here by hand; the columns and the key in `system.columns` and
+// `system.tables`.
+#[tokio::test]
+async fn near_horizons_stay_apart() {
+    use statistics_views::{read, run};
+    let db = statistics_views::database().await;
+    let left_out = "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'retention' \
+                    AND NOT has((SELECT splitByRegexp('[^a-z0-9_]+', sorting_key) FROM system.tables \
+                                 WHERE database = currentDatabase() AND name = 'retention'), name)";
+    assert_eq!(fixture::rows(&db, left_out).await, [""; 0]);
+
+    run(&db, "SYSTEM STOP MERGES retention").await;
+    let near = [
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [])",
+        "(3, 5, 7, 8, 'anon', 100, 200, 4, [])",
+        "(1, 6, 7, 8, 'anon', 100, 200, 4, [])",
+        "(1, 5, 6, 8, 'anon', 100, 200, 4, [])",
+        "(1, 5, 7, 9, 'anon', 100, 200, 4, [])",
+        "(1, 5, 7, 8, 'auth', 100, 200, 4, [])",
+        "(1, 5, 7, 8, 'anon', 101, 200, 4, [])",
+        "(1, 5, 7, 8, 'anon', 100, 201, 4, [])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 5, [])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(4, 4)])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(0, 3), (5, 65535)])",
+        "(1, 5, 7, 8, 'anon', 100, 200, 4, [(0, 4), (6, 65535)])",
+    ];
+    let columns = "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES";
+    for row in near.iter().chain(&near) {
+        run(&db, &format!("{columns} {row}")).await;
+    }
+    let stored = "SELECT toString(count()) FROM retention";
+    assert_eq!(fixture::rows(&db, stored).await, ["24"]);
+    let mut before = read(&db, "retention").await;
+    before.sort();
+    let mut distinct = before.clone();
+    distinct.dedup();
+    assert_eq!((before.len(), distinct.len()), (12, 12), "{before:?}");
+
+    run(&db, "SYSTEM START MERGES retention").await;
+    run(&db, "OPTIMIZE TABLE retention FINAL").await;
+    assert_eq!(fixture::rows(&db, stored).await, ["12"]);
+    let mut after = read(&db, "retention").await;
+    after.sort();
+    assert_eq!(after, before);
+}
+
 // Property: a row of `transitions` or of `retention` written twice reads as one row of its view; the rows of an alias address name its
 // canonical relay in bb.transition, bb.retention and bb.presence; bb.delay_first and bb.relay_lag give their tables
 // summed over the insert days up to the checkpoint, each bucket by its two bounds, with the arrivals before created_at
@@ -2004,6 +2063,7 @@ async fn v05_scan_views_canonical() {
     let db = statistics_views::database().await;
     let id = format!("{:064x}", 0xab);
     run(&db, "SYSTEM STOP MERGES transitions").await;
+    run(&db, "SYSTEM STOP MERGES retention").await;
     for sql in [
         "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')".to_owned(),
         format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
@@ -2023,15 +2083,17 @@ async fn v05_scan_views_canonical() {
     for _ in 0..2 {
         run(
             &db,
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])",
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) \
+             VALUES (2, '2026-12-03 00:00:00.500', '2026-12-03 00:00:00.750', 8, 'auth', 1500000000, 1600000001, 4, \
+                     [(4, 4), (20000, 29999)])",
         )
         .await;
         run(
             &db,
             &format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', 'gone', 7), \
-                 (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', 'back', 9)"
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
+                 (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', '2026-12-02 00:00:00.750', 'gone', 7), \
+                 (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', '2026-12-02 00:00:00.625', 'back', 9)"
             ),
         )
         .await;
@@ -2039,15 +2101,19 @@ async fn v05_scan_views_canonical() {
     assert_eq!(
         read(&db, "transition").await,
         [
-            format!("{id} 1600000000 wss://a.example gone 2026-12-02 00:00:00.500 7"),
-            format!("{id} 1600000000 wss://b.example back 2026-12-02 00:00:00.500 9"),
+            format!(
+                "{id} 1600000000 wss://a.example gone 2026-12-02 00:00:00.500 2026-12-02 00:00:00.750 7"
+            ),
+            format!(
+                "{id} 1600000000 wss://b.example back 2026-12-02 00:00:00.500 2026-12-02 00:00:00.625 9"
+            ),
         ]
     );
     assert_eq!(
         read(&db, "retention").await,
         [
             // of the whole relay, so of no kind alone
-            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \\N \
+            "wss://a.example auth 2026-12-03 00:00:00.500 2026-12-03 00:00:00.750 8 1500000000 1600000001 4 \\N \
              [(4,4),(20000,29999)]"
         ]
     );

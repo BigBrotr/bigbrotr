@@ -68,6 +68,15 @@ impl ListRoom {
         self.count.borrow().used
     }
 
+    /// The bytes of the permits out above the size of now.
+    pub fn above(&self) -> u64 {
+        let count = *self.count.borrow();
+        let ids = count.used.saturating_sub(count.size);
+        u64::try_from(ids)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(ID_BYTES)
+    }
+
     /// Room for `ids` ids, at most the whole room, when it is free now and no one waits for it.
     pub(crate) fn try_take(&self, ids: usize) -> Option<ListPermit> {
         let _first = self.turn.try_lock().ok()?;

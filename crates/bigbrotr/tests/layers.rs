@@ -679,6 +679,39 @@ fn record_insert_findings(root: &Path) -> Vec<String> {
     found
 }
 
+/// The setting of a tree that makes a `GROUP BY` stream, where it does nothing: inside a subquery or a view. ClickHouse
+/// takes it from the statement alone (docs/spec/api.md#sql-streams).
+fn idle_setting_findings(root: &Path) -> Vec<String> {
+    const SETTING: &str = "optimize_aggregation_in_order = ";
+    let mut sources = files(root, "crates", &["rs", "sql"]);
+    sources.retain(|(p, _)| p.contains("/src/") || p.contains("/sql/"));
+    sources.extend(files(root, "migrations", &["sql"]));
+    let mut found = Vec::new();
+    for (path, text) in sources {
+        for (i, _) in text.match_indices(SETTING) {
+            // up to the end of the statement: that of its literal, or its semicolon
+            let rest = &text[i..];
+            let rest = &rest[..rest.find(['"', ';']).unwrap_or(rest.len())];
+            let mut depth = 0;
+            let is_in_subquery = rest.chars().any(|c| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth < 0
+            });
+            // the schema files ask nothing: what they hold of it is in a view
+            if is_in_subquery || path.starts_with("migrations/") {
+                let line = text[..i].matches('\n').count() + 1;
+                found.push(format!("{path}:{line}"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
 /// The lookups that a source of the binary calls beside the query core, as `lookup::relay(…)`.
 fn lookup_findings(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
@@ -744,6 +777,15 @@ fn only_the_writer_inserts_events_and_sightings() {
     );
 }
 
+#[test]
+fn a_setting_stands_on_its_statement() {
+    let found = idle_setting_findings(&workspace_root());
+    assert!(
+        found.is_empty(),
+        "optimize_aggregation_in_order inside a subquery or a view does nothing: {found:?}"
+    );
+}
+
 /// The scanners find a planted violation and pass on clean code (fixtures in a temporary tree).
 #[test]
 fn scanners_find_planted_violations() {
@@ -763,7 +805,8 @@ fn scanners_find_planted_violations() {
     );
     write(
         "crates/jobs/sql/kind_day.sql",
-        "INSERT INTO bigbrotr.kind_day SELECT kind FROM bigbrotr.events_x;\n",
+        "INSERT INTO bigbrotr.kind_day SELECT kind FROM (SELECT any(kind) AS kind FROM bigbrotr.events_x GROUP BY id)\n\
+         SETTINGS optimize_aggregation_in_order = 1, max_block_size = 1024;\n",
     );
     write(
         "crates/core/src/event.rs",
@@ -781,6 +824,7 @@ fn scanners_find_planted_violations() {
     assert!(lookup_findings(&root).is_empty());
     assert!(core_io_findings(&root).is_empty());
     assert!(record_insert_findings(&root).is_empty());
+    assert!(idle_setting_findings(&root).is_empty());
     assert!(fuzz_findings(&root, fuzzed).is_empty());
 
     write(
@@ -803,6 +847,16 @@ fn scanners_find_planted_violations() {
         "crates/bigbrotr/src/event.rs",
         "let doc = lookup::event(store, &id).await;\n",
     );
+    write(
+        "crates/store/src/held.rs",
+        "const Q: &str = \"SELECT max(n) FROM (SELECT count() AS n FROM t GROUP BY id \\\n\
+         SETTINGS optimize_aggregation_in_order = 1)\";\n",
+    );
+    write(
+        "migrations/clickhouse/0001_record.sql",
+        "CREATE VIEW v AS SELECT id FROM t GROUP BY id\nSETTINGS optimize_aggregation_in_order = 1;\n",
+    );
+    let idle = idle_setting_findings(&root);
     let lookups = lookup_findings(&root);
     let io = core_io_findings(&root);
     let ins = record_insert_findings(&root);
@@ -813,6 +867,13 @@ fn scanners_find_planted_violations() {
         vec![
             "crates/core/src/nip19.rs: decode has no row in FUZZED".to_owned(),
             "crates/core/fuzz/fuzz_targets/event_parse.rs does not call parse".to_owned(),
+        ]
+    );
+    assert_eq!(
+        idle,
+        [
+            "crates/store/src/held.rs:2",
+            "migrations/clickhouse/0001_record.sql:2"
         ]
     );
     assert_eq!(lookups, ["crates/bigbrotr/src/event.rs:1: lookup::event"]);

@@ -93,7 +93,8 @@ WITH
              OR (created_at, id, relay, session) IN (
                SELECT created_at, id, relay, session FROM samples FINAL
                WHERE claim = 'deleted_target' AND outcome = 'served' AND ins <= {d:UInt16}
-                 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})))) AS rows
+                 AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})),
+             ended)) AS rows
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
@@ -106,22 +107,25 @@ WITH
     GROUP BY created_at, id, r),
   -- every one, as the first says whether a target was gone when its request came
   horizons AS (
-    SELECT r, k_from, groupArray((at, t_from, t_min, auth)) AS rows
+    SELECT r, k_from, groupArray((at, t_from, t_min, auth, ended)) AS rows
     FROM horizon_ranges(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}, every = 1) GROUP BY r, k_from),
   audits AS (
-    SELECT relay AS r, groupArray((ended, t_from, t_to, skipped, auth)) AS rows
+    SELECT relay AS r, groupArray((asked_at, t_from, t_to, skipped, auth, ended)) AS rows
     FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)
 SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), countIf(class = 3), {d:UInt16}
 FROM (
   SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca, arrayMax(h.seen) AS last_seen,
          -- the horizons that prove something of the target (docs/spec/data.md#silence)
-         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.4 OR h.open), horizons.rows)) AS below,
+         arrayMap(z -> (z.1, z.5), arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.4 OR h.open), horizons.rows)) AS below,
          -- 2 a sighting, 1 a removal, 0 a back, 3 that the relay served the target by id or to a walk, and 4 an audit
-         -- that asked for the target, after the marks of its time
-         arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen),
-                               arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 1, t.3, 3, 0)), moves.rows),
-                               arrayMap(t -> (t, 1), below), arrayMap(c -> (c.1, 3), arrayFilter(c -> c.2, checks.rows)),
-                               arrayMap(w -> (w.1, 4), arrayFilter(
+         -- that asked for the target, after the marks of its time. A removal has its place at the start of its session, a
+         -- back at the end, and neither is known before the end (docs/spec/data.md#two-times): the last number. An audit has
+         -- its place at the end too, after its own rows, and the last number is its start: what it says is of that time
+         arraySort(arrayConcat(arrayMap(t -> (t, 2, t), h.seen),
+                               arrayMap(t -> if(t.2 = 'gone', (t.1, 1, t.4), (t.4, if(t.3, 3, 0), t.4)), moves.rows),
+                               arrayMap(t -> (t.1, 1, t.2), below),
+                               arrayMap(c -> (c.1, 3, c.1), arrayFilter(c -> c.2, checks.rows)),
+                               arrayMap(w -> (w.6, 4, w.1), arrayFilter(
                                  w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4)
                                       AND (w.5 OR h.open), audits.rows)))) AS marks,
          -- each audit as the last mark before it: a removal is in force at a time when that mark is 1. A lambda over the
@@ -131,10 +135,10 @@ FROM (
          arrayConcat(
            arrayMap(c -> (c.1, if(c.2, 1, 3)), checks.rows),
            arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 3, t.3, 1, 2)), moves.rows),
-           arrayMap(t -> (t, 3), below),
+           arrayMap(t -> (t.1, 3), below),
            -- an audit that finds no removal says no more than the relay said before: one that serves the target can leave
            -- it out of its list. Its silence about a replaced version is no announcement (docs/spec/data.md#silence)
-           arrayMap((k, s) -> (k.1, multiIf(k.2 != 4, 0, s.2 = 1, 3, s.2 = 3, 1, h.superseded, 0, 2)), marks, states)) AS said,
+           arrayMap((k, s) -> (k.3, multiIf(k.2 != 4, 0, s.2 = 1, 3, s.2 = 3, 1, h.superseded, 0, 2)), marks, states)) AS said,
          -- what the relay said an hour after the request or later, and no removal that a sighting came after
          arrayLast(e -> 1, arraySort(arrayFilter(
            e -> e.2 != 0 AND e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > last_seen), said))).2 AS class
@@ -145,7 +149,7 @@ FROM (
   LEFT JOIN horizons ON horizons.r = h.r AND horizons.k_from = q.k_from
   LEFT JOIN audits ON audits.r = h.r
   -- a target that was gone when the request came is not one that the relay held
-  WHERE arrayLast(k -> k.1 <= t_req, states).2 != 1)
+  WHERE arrayLast(k -> k.3 <= t_req, states).2 != 1)
 GROUP BY r, kind
 -- a target carries each audit and each horizon of its relay: small blocks bound them
 SETTINGS max_block_size = 1024, max_joined_block_size_rows = 1024
