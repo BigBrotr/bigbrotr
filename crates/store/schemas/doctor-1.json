@@ -795,6 +795,11 @@
           "const": "not_yet"
         },
         {
+          "description": "The job tried to count it, and failed: it tries again.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
           "type": "string",
           "const": "not_kept_per_insert_day"
@@ -1258,7 +1263,7 @@
         },
         "value": {
           "title": "Value",
-          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "description": "What gave the verdict: the value of the reason, or why nothing is known. With `ok` it is the statistic that failed and that maintain tries again by itself; null when there is none.",
           "type": [
             "string",
             "null"

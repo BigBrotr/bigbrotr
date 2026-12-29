@@ -22,12 +22,17 @@ pub(super) struct Surfaces {
     /// That of `doctor`, which checks the record with the login of the operator.
     admin: Env,
     pub(super) addr: SocketAddr,
-    _role: Role,
+    pub(super) role: Role,
 }
 
 impl Surfaces {
     pub(super) async fn new(db: &TempDb) -> Surfaces {
-        let (folder, env) = installed(db, "").await;
+        Surfaces::of(db, "").await
+    }
+
+    /// With `serve` in its `[serve]`.
+    pub(super) async fn of(db: &TempDb, serve: &str) -> Surfaces {
+        let (folder, env) = installed(db, serve).await;
         let (role, addr, _) = serving(&env).await;
         wait_until("serve has its row", &role, || async {
             super::status_row(db).await.is_some()
@@ -39,7 +44,7 @@ impl Surfaces {
             admin: with(&env, &[("BIGBROTR_CLICKHOUSE_URL", &admin)]),
             env,
             addr,
-            _role: role,
+            role,
         }
     }
 

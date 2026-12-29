@@ -52,7 +52,12 @@ async fn a_failed_month_is_said() {
     .into_iter()
     .map(|(n, at)| {
         let ev = Ev::new(1, &rig::hex32(b'p', 1), at, &rig::hex32(b'e', n), D);
-        ev.seen(1, "live", rig::T, D).seen(2, "live", rig::T, D)
+        let ev = ev.seen(1, "live", rig::T, D);
+        if n % 2 == 1 {
+            ev.seen(2, "live", rig::T, D)
+        } else {
+            ev
+        }
     })
     .collect();
     rig.write(&events).await;
@@ -60,12 +65,22 @@ async fn a_failed_month_is_said() {
     monthly_rows(&rig).await;
     assert_eq!(standing(&rig).await, [""; 0]);
 
-    let store = limited(&rig, "max_memory_usage = 1000000").await;
+    // A row of November takes 160 MB while it is written, and nothing else here comes near the limit.
+    let wide = "length(range(toUInt64(20000000 + month % 1))) > 0";
+    rig.ch(&format!(
+        "ALTER TABLE overlap ADD CONSTRAINT wide CHECK month != {MONTH} OR {wide}"
+    ))
+    .await;
+    let store = limited(&rig, "max_memory_usage = 100000000").await;
     let session = Session::open(rig.job()).await.unwrap();
     let fails = async || {
         let job = rig.job_on(&store);
         let ran = rig::month(job, &session, table("overlap"), MONTH, 1_000).await;
-        assert!(ran.is_err(), "{ran:?}");
+        let error = ran.unwrap_err();
+        assert!(
+            error.to_string().contains("MEMORY_LIMIT_EXCEEDED"),
+            "{error:?}"
+        );
     };
     fails().await;
     assert_eq!(
@@ -85,21 +100,23 @@ async fn a_failed_month_is_said() {
     assert_eq!(state(&rig, "overlap").await, "failed");
     let waits = overlap::run(&rig, "replication_month", MONTH, 1_000).await;
     assert!(waits.is_err(), "{waits:?}");
-    rig.ch("ALTER TABLE replication ADD CONSTRAINT none CHECK events = 0 AND month = 0")
+    rig.ch("ALTER TABLE seen_only_here ADD CONSTRAINT none CHECK month = 0")
         .await;
-    let refused = overlap::run(&rig, "replication", MONTH, 1_000).await;
+    let refused = overlap::run(&rig, "seen_only_here", MONTH, 1_000).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(
         standing(&rig).await,
         [
             format!("monthly overlap - [2026-11] 2: {MEMORY}"),
-            format!("monthly replication - [2026-11] 1: {REFUSED}"),
+            format!("monthly seen_only_here - [2026-11] 1: {REFUSED}"),
             format!("monthly replication_month overlap [2026-11] 1: {MEMORY}"),
         ]
     );
 
-    rig.ch("ALTER TABLE replication DROP CONSTRAINT none").await;
-    for name in ["overlap", "replication", "replication_month"] {
+    rig.ch("ALTER TABLE overlap DROP CONSTRAINT wide").await;
+    rig.ch("ALTER TABLE seen_only_here DROP CONSTRAINT none")
+        .await;
+    for name in ["overlap", "seen_only_here", "replication_month"] {
         overlap::run(&rig, name, MONTH, 1_000).await.unwrap();
         assert_eq!(state(&rig, name).await, "ok", "{name}");
     }
@@ -114,15 +131,22 @@ async fn a_failed_day_is_said() {
     let rig = Rig::new().await;
     let ev = Ev::new(1, &rig::hex32(b'p', 1), START + 5, &rig::hex32(b'e', 1), D);
     rig.write(&[ev.seen(1, "live", rig::T, D)]).await;
-    rig.ch("ALTER TABLE relay_day ADD CONSTRAINT none CHECK relay = 0 AND ins = 0")
+    rig.ch("ALTER TABLE author_day ADD CONSTRAINT none CHECK day = '1970-01-01'")
         .await;
     let report = rig.run_k(D, ONE).await;
     assert!(!report.failed.is_empty());
     let failed = standing(&rig).await;
-    assert_eq!(failed[0], format!("statistics relay_day - [] 1: {REFUSED}"));
-    let waits = |line: &String| line.contains(" relay_day [] 1: ") && line.ends_with(REFUSED);
+    assert_eq!(
+        failed[0],
+        format!("statistics author_day - [] 1: {REFUSED}")
+    );
+    let waits = |line: &String| line.contains(" author_day [] 1: ") && line.ends_with(REFUSED);
     assert!(
         failed.len() > 1 && failed[1..].iter().all(waits),
+        "{failed:?}"
+    );
+    assert!(
+        failed.iter().any(|line| line.contains(" active_authors ")),
         "{failed:?}"
     );
     assert!(
@@ -130,7 +154,7 @@ async fn a_failed_day_is_said() {
         "{failed:?}"
     );
 
-    rig.ch("ALTER TABLE relay_day DROP CONSTRAINT none").await;
+    rig.ch("ALTER TABLE author_day DROP CONSTRAINT none").await;
     rig.run(D).await;
     assert_eq!(standing(&rig).await, [""; 0]);
 }

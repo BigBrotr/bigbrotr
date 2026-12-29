@@ -15,9 +15,12 @@ use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
+use super::common::role::wait_until;
 use super::one_count::{Surfaces, words};
 use super::record::{self, DAY, R};
 use super::{page, states_matrix};
+
+const MEMORY: &str = "there was not enough memory for it";
 
 /// The next try of each failure here.
 const NEXT_MS: i64 = 17 * 60_000 + 30_000;
@@ -109,18 +112,29 @@ async fn a_failed_statistic_is_said_everywhere() {
         }
     }
     states_matrix::day_ended(&db).await;
-    let surfaces = Surfaces::new(&db).await;
+    let surfaces = Surfaces::of(&db, "access = \"public\"").await;
 
-    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 12000000";
+    // a row of these two tables takes 160 MB while it is written, and nothing else here comes near the limit
+    let ch = async |sql: &str| record::ch(&db, sql).await;
+    let wide = "ADD CONSTRAINT wide CHECK length(range(toUInt64(20000000 + month % 1))) > 0";
+    ch(&format!("ALTER TABLE overlap {wide}")).await;
+    let wide = wide.replace("month", "kind");
+    ch(&format!("ALTER TABLE kind_day {wide}")).await;
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
     rebuilds(&db, &db.store_limited(small).await).await;
     let standing = tick(&db).await;
-    let whys: BTreeSet<&str> = (standing.iter()).map(|f| f.table.reason.as_str()).collect();
-    assert_eq!(whys, BTreeSet::from(["there was not enough memory for it"]));
-    assert!(
-        standing.iter().any(|f| f.table.table == "overlap"),
-        "{standing:?}"
-    );
-    assert!(standing.iter().all(|f| f.job == "rebuilds"), "{standing:?}");
+    let own: BTreeSet<&str> = (standing.iter())
+        .filter(|f| f.table.waits_for.is_none())
+        .map(|f| f.table.table.as_str())
+        .collect();
+    assert_eq!(own, BTreeSet::from(["kind_day", "overlap"]), "{standing:?}");
+    for f in &standing {
+        let (why, reason) = (f.table.why, f.table.reason.as_str());
+        assert_eq!(
+            (why, reason, f.job),
+            (FailedWhy::Memory, MEMORY, "rebuilds")
+        );
+    }
     for (surface, text) in texts(&surfaces) {
         for says in ["failed: there was not enough memory for it", "try since "] {
             assert!(text.contains(says), "{surface} does not say {says}: {text}");
@@ -139,6 +153,15 @@ async fn a_failed_statistic_is_said_everywhere() {
         detail.contains("; the next try is at ") && !detail.contains("counted now"),
         "{detail}"
     );
+    // a visitor reads the same, and nothing of the state of the installation
+    let (_, _, visitor) = page(surfaces.addr, "/v1/stats/overlap", &[]);
+    let visitor: Value = serde_json::from_str(&visitor).unwrap();
+    assert_eq!(visitor["detail"], problem["detail"]);
+    let (status, _, text) = page(surfaces.addr, "/v1/status", &[]);
+    assert!(
+        status >= 400 && !text.contains("overlap"),
+        "{status} {text}"
+    );
     let wait = problem["retry_after_s"].as_i64().unwrap();
     assert!((0..=NEXT_MS / 1000).contains(&wait), "{wait}");
     let shown = words(&surfaces.served("/stats/overlap"));
@@ -156,11 +179,9 @@ async fn a_failed_statistic_is_said_everywhere() {
     assert!(home.contains("The first count failed"), "{home}");
 
     // every row of the table breaks the constraint, and the engine quotes the row in its error
-    record::ch(
-        &db,
-        "ALTER TABLE overlap ADD CONSTRAINT none CHECK events = 0 AND month = 0",
-    )
-    .await;
+    ch("ALTER TABLE kind_day DROP CONSTRAINT wide").await;
+    ch("ALTER TABLE overlap DROP CONSTRAINT wide").await;
+    ch("ALTER TABLE overlap ADD CONSTRAINT none CHECK month = 0").await;
     rebuilds(&db, db.store()).await;
     let standing = tick(&db).await;
     let tables: Vec<(&str, Option<&str>)> = (standing.iter())
@@ -187,24 +208,55 @@ async fn a_failed_statistic_is_said_everywhere() {
     let maintain = &served["roles"]["maintain"]["failed"];
     assert_eq!(maintain[0]["table"], "overlap");
     assert_eq!(maintain[1]["waits_for"], "overlap");
-    let replication: Value =
-        serde_json::from_str(&surfaces.served("/v1/stats/replication")).unwrap();
-    assert_eq!(
-        replication["failed"]["table"], "replication_month",
-        "{replication}"
-    );
-    assert_eq!(replication["failed"]["waits_for"], "overlap");
-    let shown = words(&surfaces.served("/stats/replication"));
-    let says = format!("replication_month waits for overlap, which failed: {reason}.");
+    // Its older months would stay, but this table has none yet, so the question waits with it.
+    let groups = "/v1/stats/replication?count_by=content_groups";
+    let problem: Value = serde_json::from_str(&surfaces.served(groups)).unwrap();
+    let says =
+        format!("replication_month waits for overlap, which failed: {reason}; 2 tries since ");
     assert!(
-        shown.contains("The last count of these numbers failed") && shown.contains(&says),
-        "{shown}"
+        problem["detail"].as_str().unwrap().contains(&says),
+        "{problem}"
     );
     let events: Value = serde_json::from_str(&surfaces.served("/v1/stats/events")).unwrap();
     assert_eq!(events["failed"], Value::Null, "{events}");
     assert!(events["complete_to"].is_string());
 
-    record::ch(&db, "ALTER TABLE overlap DROP CONSTRAINT none").await;
+    ch("ALTER TABLE overlap DROP CONSTRAINT none").await;
+    rebuilds(&db, db.store()).await;
+    assert_eq!(tick(&db).await, []);
+    let is_whole = async |path: &'static str| {
+        wait_until(path, &surfaces.role, || async {
+            let doc: Value = serde_json::from_str(&surfaces.served(path)).unwrap();
+            doc["failed"].is_null() && doc["complete_to"].is_string()
+        })
+        .await;
+    };
+    is_whole("/v1/stats/overlap").await;
+    is_whole(groups).await;
+    let numbers = |doc: &Value| (doc["items"].clone(), doc["complete_to"].clone());
+    let before: Value = serde_json::from_str(&surfaces.served("/v1/stats/overlap")).unwrap();
+
+    // a rebuild that fails leaves the numbers of the table that it was to replace
+    ch("ALTER TABLE overlap ADD CONSTRAINT none CHECK month = 0").await;
+    let queued = "INSERT INTO job (name, state) VALUES ('rebuild:overlap', 'queued')";
+    record::pg(&db, queued).await;
+    rebuilds(&db, db.store()).await;
+    assert_eq!(tick(&db).await[0].table.table, "overlap");
+    wait_until("the answer names the failure", &surfaces.role, || async {
+        let doc: Value = serde_json::from_str(&surfaces.served("/v1/stats/overlap")).unwrap();
+        doc["failed"]["table"] == "overlap" && numbers(&doc) == numbers(&before)
+    })
+    .await;
+    let shown = words(&surfaces.served("/stats/overlap"));
+    let says = format!("overlap failed: {reason}.");
+    assert!(
+        shown.contains("The last count of these numbers failed") && shown.contains(&says),
+        "{shown}"
+    );
+    let (exit, out, err) = surfaces.run(&["stats", "overlap"]);
+    assert_eq!(exit, Some(0), "{out}{err}");
+
+    ch("ALTER TABLE overlap DROP CONSTRAINT none").await;
     rebuilds(&db, db.store()).await;
     assert_eq!(tick(&db).await, []);
     for (surface, text) in texts(&surfaces) {
@@ -212,17 +264,6 @@ async fn a_failed_statistic_is_said_everywhere() {
             assert!(!text.contains(says), "{surface} says {says}: {text}");
         }
     }
-    // the look at the state of the tables is 10 s old at most
-    let (paths, mut answer) = (["overlap", "replication"], Value::Null);
-    for path in paths {
-        for _ in 0..60 {
-            answer = serde_json::from_str(&surfaces.served(&format!("/v1/stats/{path}"))).unwrap();
-            if answer["failed"].is_null() && answer["complete_to"].is_string() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        }
-        assert_eq!(answer["failed"], Value::Null, "{answer}");
-        assert!(answer["complete_to"].is_string(), "{answer}");
-    }
+    is_whole("/v1/stats/overlap").await;
+    is_whole(groups).await;
 }

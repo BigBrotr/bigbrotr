@@ -532,6 +532,11 @@
           "const": "not_yet"
         },
         {
+          "description": "The job tried to count it, and failed: it tries again.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
           "type": "string",
           "const": "not_kept_per_insert_day"

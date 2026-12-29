@@ -48,12 +48,16 @@ pub async fn run(job: Job<'_>, now: SystemTime) -> Result<Option<Vec<Day>>, Erro
     if !session.try_lock(REBUILD).await? {
         return Ok(None);
     }
-    let ran = days(job, &session, now).await;
-    if let Err(error) = &ran {
-        failed::note(&session, TABLE, Piece::Day, error).await;
+    match days(job, &session, now).await {
+        Ok(days) => {
+            session.unlock(REBUILD).await?;
+            Ok(Some(days))
+        }
+        Err(error) => {
+            failed::note(&session, TABLE, Piece::Day, &error).await;
+            Err(error)
+        }
     }
-    session.unlock(REBUILD).await?;
-    ran.map(Some)
 }
 
 /// The work of `run`, under the lock of the table.

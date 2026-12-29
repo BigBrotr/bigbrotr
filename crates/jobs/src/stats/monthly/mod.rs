@@ -459,10 +459,17 @@ async fn months_of(
     let mut of_pass = Vec::new();
     for &table in steps {
         // A month that is kept needs no events.
-        if table.relays() && source_removed(job, table, month).await?.is_none() {
-            of_pass.push(table);
-        } else {
-            took(job, session, table, month, None, k, ran).await;
+        let removed = match table.relays() {
+            true => source_removed(job, table, month).await.map(Some),
+            false => Ok(None),
+        };
+        match removed {
+            Ok(Some(None)) => of_pass.push(table),
+            Ok(_) => took(job, session, table, month, None, k, ran).await,
+            Err(error) => {
+                failed(job, session, table, month, &error).await;
+                ran.failed.push((table.name, error));
+            }
         }
     }
     if of_pass.is_empty() {

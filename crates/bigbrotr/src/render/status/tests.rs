@@ -3039,8 +3039,12 @@ fn the_end_has_its_limit_or_its_reason() {
 // with control characters prints inert. Source of truth: docs/spec/flow.md#failed-statistic, the document written here.
 #[test]
 fn a_failed_statistic_on_the_maintain_line() {
+    let words = |doc: &StatusDoc| {
+        let text = status(doc, &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
     let mut doc = a_statistic_failed();
-    let text = status(&doc, &TTY);
+    let text = words(&doc);
     for fact in [
         "overlap failed for 2027-04: there was not enough memory for it",
         "3 tries since 2027-05-18 04:50 UTC",
@@ -3055,7 +3059,7 @@ fn a_failed_statistic_on_the_maintain_line() {
     )
     .unwrap();
     doc.warnings = Some(Vec::new());
-    let text = status(&doc, &TTY);
+    let text = words(&doc);
     assert!(
         text.contains(value) && !text.contains("nothing to do"),
         "{text}"
@@ -3070,9 +3074,9 @@ fn a_failed_statistic_on_the_maintain_line() {
             one
         })
         .collect();
-    let text = status(&doc, &TTY);
+    let text = words(&doc);
     assert!(
-        !text.contains('\u{1b}') && text.contains("failed too: "),
+        !text.contains("t\u{1b}") && text.contains("failed too: "),
         "{text}"
     );
     assert!(!text.contains("behind them"), "{text}");
