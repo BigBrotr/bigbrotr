@@ -1337,7 +1337,12 @@ fn piped_index(doc: &StatsIndexDoc, style: &Style) -> String {
 /// The first day of an installation: when its first numbers are there, and what answers until then.
 pub(crate) fn first_day(first: &FirstCount, style: &Style) -> String {
     let mut s = String::new();
-    for line in words(&sentence(&first.when()), WIDTH) {
+    let said = match first.failed {
+        // it begins with the name of a table, which keeps its letters
+        Some(_) => inert_line(&format!("{}.", first.when())),
+        None => sentence(&first.when()),
+    };
+    for line in words(&said, WIDTH) {
         let _ = writeln!(s, "{line}");
     }
     let mut screen = Screen::new(style, LABEL);
