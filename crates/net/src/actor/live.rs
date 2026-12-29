@@ -433,18 +433,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
             // clears the flag (docs/spec/collect.md#class); nor does one that refuses to be read.
-            let (mut broad, mut shut) = (self.ctx.broad.subscribe(), self.ctx.shut.subscribe());
-            // A probe can set the flag while the live part waits on a ladder: that wait is over now.
-            if *broad.borrow() || *shut.borrow() {
+            let mut no_live = self.ctx.no_live.subscribe();
+            while no_live.borrow_and_update().is_some() {
+                // A probe can set the flag while the live part waits on a ladder: that wait is over now.
                 self.socket(SocketState::Probe, None);
-            }
-            tokio::select! {
-                () = async {
-                    cleared(&mut broad).await;
-                    cleared(&mut shut).await;
-                } => {}
-                () = stop_signal(&mut self.stopped) => return,
-                () = self.ctx.sink.closed() => return,
+                tokio::select! {
+                    _ = no_live.changed() => {}
+                    () = stop_signal(&mut self.stopped) => return,
+                    () = self.ctx.sink.closed() => return,
+                }
             }
             if let Some(at_ms) = self.not_before_ms.take()
                 && self.waited_until(at_ms).await.is_none()
@@ -654,12 +651,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     async fn read_on(&mut self, c: &mut Conn) -> After {
-        let mut broad = self.ctx.broad.subscribe();
+        let mut no_live = self.ctx.no_live.subscribe();
         loop {
             if self.ctx.sink.is_closed() {
                 return After::Stopped;
             }
-            if *broad.borrow_and_update() {
+            if no_live.borrow_and_update().is_some() {
                 return self.broad_refused(c).await;
             }
             if self.tick(c).await.is_err() {
@@ -710,7 +707,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 },
                 () = stop_signal(&mut self.stopped) => return self.goodbye(c).await,
                 // The loop ends the socket at its next turn.
-                _ = broad.changed() => continue,
+                _ = no_live.changed() => continue,
             };
             let frame = match next {
                 Next::Frame(frame) => frame,
@@ -901,11 +898,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             .filter(|&t| t > now)
             .fold(c.ping.next, Duration::min)
     }
-}
-
-/// Ends when `flag` is off.
-async fn cleared(flag: &mut watch::Receiver<bool>) {
-    let _ = flag.wait_for(|on| !*on).await;
 }
 
 /// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had `silent`

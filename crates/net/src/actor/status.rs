@@ -51,6 +51,18 @@ impl Socket {
     }
 }
 
+/// Why the live part has no live socket and dials none until a probe of the relay passes: the relay refuses what live asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoLive {
+    /// It lets nobody read without a login, or not this key (docs/spec/collect.md#backoff, rule 8).
+    AuthRequired,
+    /// It closed the last live `REQ` with `blocked:`, on the open filter, the only one that the kind levels ask (the same
+    /// rule). One answer can be of the moment: collect stores none, so a new start asks again.
+    Blocked,
+    /// The last probe flagged it `broad filters refused` (docs/spec/collect.md#class).
+    BroadFiltersRefused,
+}
+
 /// The kinds that a `REQ` asks: of live (docs/spec/collect.md#live-filter), and of history (#class, "The second
 /// filter").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +180,8 @@ pub struct Status {
     /// The relay refused to be read without a login: the last live `REQ` of each filter, or step 1 of the last probe.
     /// `None` before either said something.
     pub auth_required: Option<bool>,
+    /// `None`: the live part has its socket, or goes for one.
+    pub no_live: Option<NoLive>,
     /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
     /// last probe.
     pub page: Option<u32>,
@@ -215,6 +229,7 @@ impl Status {
             credit_bytes: 0,
             broad_filters_refused: None,
             auth_required: None,
+            no_live: None,
             page: None,
             limit_zero_ignored: false,
             live_since_ms: None,

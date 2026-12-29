@@ -57,6 +57,7 @@ pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
     lookup::Collect {
         runs: config.collects(),
         relays: config.measured(),
+        networks: config.networks.clone(),
         own_hosts: config.own_hosts.clone(),
     }
 }
@@ -142,10 +143,10 @@ fn candidates(page: &Page, out: &Out) -> u8 {
 /// The filter of the lookup from the arguments.
 pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
     RelayFilter {
-        scope: match args.scope {
-            Some(Scope::Known) => lookup::Scope::Known,
-            Some(Scope::Collected) | None => lookup::Scope::Collected,
-        },
+        scope: args.scope.map(|s| match s {
+            Scope::Known => lookup::Scope::Known,
+            Scope::Collected => lookup::Scope::Collected,
+        }),
         state: args.state.iter().map(|s| relay_state(*s)).collect(),
         health: args.health.iter().map(|h| health(*h)).collect(),
         socket: args.socket.iter().map(|s| socket(*s)).collect(),
@@ -160,14 +161,15 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         country: args.country.clone(),
         url: None,
         q: args.q.clone(),
-        sort: match args.sort {
-            Some(Sort::Events30d) | None => lookup::Sort::Events30d,
-            Some(Sort::Relay) => lookup::Sort::Relay,
-            Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
-            Some(Sort::ReachableShare) => lookup::Sort::ReachableShare,
-            Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
-            Some(Sort::UnexplainedShare) => lookup::Sort::UnexplainedShare,
-        },
+        sort: args.sort.map(|s| match s {
+            Sort::Events30d => lookup::Sort::Events30d,
+            Sort::Events => lookup::Sort::Events,
+            Sort::Relay => lookup::Sort::Relay,
+            Sort::OpenP50Ms => lookup::Sort::OpenP50Ms,
+            Sort::ReachableShare => lookup::Sort::ReachableShare,
+            Sort::LastCheckMs => lookup::Sort::LastCheckMs,
+            Sort::UnexplainedShare => lookup::Sort::UnexplainedShare,
+        }),
     }
 }
 

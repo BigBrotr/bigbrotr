@@ -7,6 +7,10 @@ of its last tick.
 not live  2 relays read each hour or each day
   wss://small.example.net · over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address
+refuse    3 relays refuse what live asks: the next probe asks again
+  wss://members.example.org · lets only a known key read
+  wss://narrow.example.org · refuses a question for all events
+  wss://moody.example.org · blocked the last live question
 waiting   2 hosts that refused
   relay.example.com · waits (rate limit) · 429 · ends in 12 min · 1 relay
   filter.example.org · refuses this installation · 403 · ends in 21 h 30 min

@@ -7,9 +7,9 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::pace::{HostPlan, OwnHosts, host_part};
-use bigbrotr_core::relay_state::{self, Relay, Words};
+use bigbrotr_core::relay_state::{self, NotAsked, Relay, Words, is_imported};
 use bigbrotr_core::unix_ms;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{self, RelayUrl};
 use bigbrotr_core::{Class, RelayId};
 use tokio_postgres::Row as PgRow;
 use tokio_postgres::types::ToSql;
@@ -18,16 +18,18 @@ use super::relay::system_time;
 use crate::census_reads::{Word, get};
 use crate::pg::Again;
 use crate::pg::rows::health;
-use crate::pg::rows::relay_status::{RevisitReason, Socket};
+use crate::pg::rows::relay_status::{NoLive, Socket};
 use crate::{Error, Store, pg_error};
 
 /// What `[collect]` says of the relays (docs/spec/api.md#res-relays, `collected`; docs/spec/census.md#scope): whether
-/// the collect role runs, and which relays `[collect] relays` holds. The census follows the same key, so it also says
-/// which relays the census measures.
+/// the collect role runs, which relays `[collect] relays` holds, and which networks are on. The census follows the same
+/// keys, so they also say which relays the census measures.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Collect {
     pub runs: bool,
     pub relays: Relays,
+    /// `[collect] networks`: no role contacts a relay of another network.
+    pub networks: Vec<url::Network>,
     /// `[resources] own_hosts`: the census gives their relays no longer interval for their number.
     pub own_hosts: OwnHosts,
 }
@@ -59,17 +61,28 @@ pub enum Relays {
 }
 
 impl Collect {
-    /// `[collect] relays` holds the relay: the census measures it when it is `active` or `dormant`.
-    pub(super) fn holds(&self, url: &str) -> bool {
-        match &self.relays {
-            Relays::Discovered => true,
-            Relays::List(list) => list.iter().any(|u| u.as_str() == url),
-        }
+    /// `[collect] relays` holds the relay and its network is on: the census measures it when it is `active` or `dormant`.
+    pub(super) fn holds(&self, url: &str, network: &str) -> bool {
+        self.is_on(network)
+            && match &self.relays {
+                Relays::Discovered => true,
+                Relays::List(list) => list.iter().any(|u| u.as_str() == url),
+            }
     }
 
-    /// Collect reads the relay `url` now: the role runs, the relay is `active` and `[collect] relays` holds it.
-    pub fn collects(&self, url: &str, is_active: bool) -> bool {
-        self.runs && is_active && self.holds(url)
+    fn network_names(&self) -> Vec<&'static str> {
+        self.networks.iter().map(|on| on.as_str()).collect()
+    }
+
+    /// `[collect] networks` holds the network of the name `network`.
+    fn is_on(&self, network: &str) -> bool {
+        self.network_names().contains(&network)
+    }
+
+    /// Collect reads the relay `url` of the network `network` now: the role runs, the relay is `active`, `[collect] relays`
+    /// holds it and its network is on.
+    pub fn collects(&self, url: &str, network: &str, is_active: bool) -> bool {
+        self.runs && is_active && self.holds(url, network)
     }
 }
 
@@ -82,6 +95,8 @@ pub(super) struct Registered {
     pub(super) state: RelayState,
     /// The word that every surface shows (`rows::health`); `None`: no census measures the relay.
     pub(super) health: Option<Health>,
+    /// Why no role asks the relay; of no use from `Log::LeftOut`.
+    pub(super) not_asked: Option<NotAsked>,
     /// The word of the last judged round, whatever its age: what the census plans its next check from.
     pub(super) judged: Health,
     /// The reason of the newest row of `relay_state_log` that changed the state; `""` with none.
@@ -96,7 +111,7 @@ pub(super) struct Registered {
     pub(super) discovered_source: String,
     /// The status row of collect: none before collect wrote one.
     pub(super) socket: Option<Socket>,
-    pub(super) revisit_reason: Option<RevisitReason>,
+    pub(super) no_live: Option<NoLive>,
     /// The copies so far of each open session, by its id, as collect counted them at its last tick.
     pub(super) open_found: BTreeMap<u64, u64>,
     pub(super) class: Option<Class>,
@@ -119,7 +134,22 @@ pub(super) struct Registered {
 impl Registered {
     /// Collect reads the relay now, by `Collect::collects`.
     pub(super) fn is_collected(&self, collect: &Collect) -> bool {
-        collect.collects(&self.url, self.state == RelayState::Active)
+        let is_active = self.state == RelayState::Active;
+        collect.collects(&self.url, self.network.as_str(), is_active)
+    }
+
+    /// The row as an installation with `collect` shows it.
+    fn shown(self, collect: &Collect) -> Registered {
+        let is_on = collect.is_on(self.network.as_str());
+        let was_asked = self.silent_since_ms.is_some() || self.refused_since_ms.is_some();
+        Registered {
+            not_asked: NotAsked::of(
+                self.state,
+                is_on,
+                is_imported(&self.state_reason) && !was_asked,
+            ),
+            ..self
+        }
     }
 
     /// The words of the run of refusals that the census wrote (`refused_since`), with the facts of its refused
@@ -160,7 +190,7 @@ pub(super) enum Log {
     LeftOut,
 }
 
-/// `SELECT` of the columns that `registered` reads, from every relay `r` with a host; `$1` and `$2` are those of
+/// `SELECT` of the columns that `registered` reads, from every relay `r` with a host; `$1` to `$3` are those of
 /// `health::word`.
 fn select(log: Log) -> String {
     let (reason, silent, of_log) = match log {
@@ -177,7 +207,7 @@ fn select(log: Log) -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.revisit_reason, s.page, r.alias_at, \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.no_live, s.page, r.alias_at, \
            coalesce(s.open_found, '{{}}')::text \
          FROM relay r \
          JOIN host h ON h.id = r.host \
@@ -187,43 +217,55 @@ fn select(log: Log) -> String {
     )
 }
 
-/// Every relay of the registry at `now_ms`, with the words of a census that measures `relays`, the pseudo relays of the
-/// imports left out (they have no host), in id order.
+/// Every relay of the registry at `now_ms`, with the words of a census that measures the relays of `collect`, the pseudo
+/// relays of the imports left out (they have no host), in id order.
 pub(super) async fn all(
     store: &Store,
-    relays: &Relays,
+    collect: &Collect,
     now_ms: i64,
     log: Log,
 ) -> Result<Vec<Registered>, Error> {
     let at = "read the registry";
     let rows = store
         .postgres_run(Again::Always, |c| async move {
-            let words: [&(dyn ToSql + Sync); 2] = [&system_time(now_ms), &relays.urls()];
+            let words: [&(dyn ToSql + Sync); 3] = [
+                &system_time(now_ms),
+                &collect.relays.urls(),
+                &collect.network_names(),
+            ];
             c.query(&format!("{} ORDER BY r.id", select(log)), &words)
                 .await
                 .map_err(pg_error(at))
         })
         .await?;
-    rows.iter().map(|r| registered(r, at)).collect()
+    rows.iter()
+        .map(|r| Ok(registered(r, at)?.shown(collect)))
+        .collect()
 }
 
 /// The relay of `url` at `now_ms`, as `all` reads it; `None` when the registry has no such relay.
 pub(super) async fn one(
     store: &Store,
     url: &str,
-    relays: &Relays,
+    collect: &Collect,
     now_ms: i64,
 ) -> Result<Option<Registered>, Error> {
     let at = "read a relay of the registry";
     let row = store
         .postgres_run(Again::Always, |c| async move {
-            let words: [&(dyn ToSql + Sync); 3] = [&system_time(now_ms), &relays.urls(), &url];
-            c.query_opt(&format!("{} WHERE r.url = $3", select(Log::Read)), &words)
+            let words: [&(dyn ToSql + Sync); 4] = [
+                &system_time(now_ms),
+                &collect.relays.urls(),
+                &collect.network_names(),
+                &url,
+            ];
+            c.query_opt(&format!("{} WHERE r.url = $4", select(Log::Read)), &words)
                 .await
                 .map_err(pg_error(at))
         })
         .await?;
-    row.map(|r| registered(&r, at)).transpose()
+    row.map(|r| Ok(registered(&r, at)?.shown(collect)))
+        .transpose()
 }
 
 /// The keys of the rows of a relay.
@@ -232,6 +274,7 @@ pub(super) struct Found {
     pub(super) url: String,
     pub(super) host: u32,
     pub(super) state: RelayState,
+    pub(super) network: Network,
 }
 
 /// The keys of the relay of `url`; `None` when the registry has no such relay.
@@ -239,7 +282,7 @@ pub(super) async fn found(store: &Store, url: &str) -> Result<Option<Found>, Err
     let at = "find a relay of the registry";
     let row = store
         .postgres_run(Again::Always, |c| async move {
-            let sql = "SELECT id, url, host, state FROM relay WHERE url = $1 AND host IS NOT NULL";
+            let sql = "SELECT id, url, host, state, network FROM relay WHERE url = $1 AND host IS NOT NULL";
             c.query_opt(sql, &[&url]).await.map_err(pg_error(at))
         })
         .await?;
@@ -249,6 +292,7 @@ pub(super) async fn found(store: &Store, url: &str) -> Result<Option<Found>, Err
             url: get(&r, 1, at)?,
             host: get::<i32>(&r, 2, at)?.cast_unsigned(),
             state: get::<Word<RelayState>>(&r, 3, at)?.0,
+            network: get::<Word<Network>>(&r, 4, at)?.0,
         })
     })
     .transpose()
@@ -304,6 +348,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         network: get::<Word<Network>>(r, 2, at)?.0,
         state: get::<Word<RelayState>>(r, 3, at)?.0,
         health: get::<Option<Word<Health>>>(r, 4, at)?.map(|w| w.0),
+        not_asked: None,
         state_reason: get(r, 5, at)?,
         alias_of: get(r, 6, at)?,
         alias_at_ms: ms(25)?,
@@ -322,7 +367,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         next_attempt_ms: ms(20)?,
         last_error: get(r, 21, at)?,
         silent_since_ms: ms(22)?,
-        revisit_reason: get(r, 23, at)?,
+        no_live: get(r, 23, at)?,
         open_found: serde_json::from_str(&get::<String>(r, 26, at)?).unwrap_or_default(),
         page: get::<Option<i32>>(r, 24, at)?.map(i32::unsigned_abs),
     })

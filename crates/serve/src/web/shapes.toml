@@ -347,7 +347,7 @@ document = "event"
 "every kind lean" = { says = ["content not kept for kind 1 (level lean)"] }
 "every kind meta" = { missing = ["not_measured"], says = ["content not kept for kind 1 (level meta)", "what cites it: not measured by this installation"] }
 "one kind skip" = { missing = ["not_collected"], says = ["what cites it: not collected"] }
-"imported" = { says = ["Which relays had it: not collected", "never seen live: it came with an import"] }
+"imported" = { says = ["of 2 relays had it", "never seen live: it came with an import"] }
 "monitor only" = { answers = 404, refused = "not-found" }
 "empty" = { answers = 404, refused = "not-found" }
 

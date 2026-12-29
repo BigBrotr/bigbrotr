@@ -34,6 +34,7 @@ const LIMITS: Limits = Limits {
     rules: &[],
     disk: || None,
     relays: Relays::Discovered,
+    networks: Vec::new(),
 };
 
 /// The row that the governor writes where no collect is to run.

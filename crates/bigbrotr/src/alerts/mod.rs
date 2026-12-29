@@ -73,7 +73,7 @@ const DERIVED_MS: i64 = DAY_MS;
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
 const KILLS: i64 = 2;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
-const DISK_DAYS: u64 = 14;
+pub(crate) const DISK_DAYS: u64 = 14;
 
 /// One rule. `says` and `fix` are the cells of its row in docs/spec/flow.md#alerts, with the commands as code spans.
 #[derive(Debug)]
@@ -1121,17 +1121,7 @@ pub(crate) fn inputs(
         .is_some_and(|g| g.live != Live::Closed);
     let live = collect.filter(|_| open).and_then(|c| {
         let r = &c.relays;
-        let others = [
-            r.beyond_live_budget,
-            r.beyond_traffic,
-            r.connecting,
-            r.spent,
-            r.backoff,
-            r.paused,
-            r.refusing,
-        ];
-        let live = u64::from(r.live);
-        let asked = others.iter().fold(live, |sum, n| sum + u64::from(*n));
+        let (live, asked) = (u64::from(r.live), r.collected());
         let starts = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
         (asked > 0 || !starts).then_some((live, asked))
     });

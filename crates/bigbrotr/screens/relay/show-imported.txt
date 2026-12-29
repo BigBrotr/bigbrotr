@@ -1,0 +1,13 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay was brought by an import, and nothing has checked it.
+relay       wss://relay.example.com
+            204 · clearnet
+state       ○ dormant   not asked by this installation
+discovered  2024-03-11 08:02:51 UTC · source import:1
+live        not collected
+keeps       not collected
+access      not collected
+writes      not collected
+declared    not collected
+more:       bigbrotr stats relay wss://relay.example.com
+            bigbrotr relay show wss://relay.example.com -v

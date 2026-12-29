@@ -103,6 +103,8 @@ pub enum Network {
 }
 
 impl Network {
+    pub const ALL: [Network; 4] = [Network::Clearnet, Network::Tor, Network::I2p, Network::Loki];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Network::Clearnet => "clearnet",

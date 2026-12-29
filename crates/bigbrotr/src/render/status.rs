@@ -517,8 +517,19 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
         .collect();
     let none = pending(style, doc, NOTHING_LIVE);
     let none = (!none.is_empty()).then(|| format!("no relay answers{none}"));
+    let shut = u64::from(c.relays.no_live.all());
+    let shut = (shut > 0).then(|| {
+        let of = counted(
+            style,
+            shut,
+            "relay that refuses it",
+            "relays that refuse it",
+        );
+        format!("no live connection to {of}: the next probe asks again")
+    });
     vec![
         relay_facts(style, &c.relays),
+        shut.into_iter().collect(),
         none.into_iter().collect(),
         c.auth_clock_off_s.map(unsigned).into_iter().collect(),
         work,
@@ -562,6 +573,21 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
             (r.backoff, "does not connect now", "do not connect now"),
             (r.paused, "waits", "wait"),
             (r.refusing, "refuses", "refuse"),
+            (
+                r.no_live.auth_required,
+                "lets only a known key read",
+                "let only a known key read",
+            ),
+            (
+                r.no_live.broad_filters_refused,
+                "refuses a question for all events",
+                "refuse a question for all events",
+            ),
+            (
+                r.no_live.blocked,
+                "blocked the last live question",
+                "blocked the last live question",
+            ),
             (
                 r.beyond_live_budget,
                 "is read each hour or each day",
@@ -1080,6 +1106,10 @@ pub(super) fn network(
             style.attention()
         )]);
         groups.push(vec!["one relay at a time tries it".to_owned()]);
+        // Then the relays of the canary are down, and the path is not.
+        groups.push(vec![
+            "if other programs do connect: bigbrotr status census -v".to_owned(),
+        ]);
     }
     let max = count(style, n.connections_per_s_max.into());
     if n.connections_per_s < n.connections_per_s_max {

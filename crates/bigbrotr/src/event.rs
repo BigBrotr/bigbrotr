@@ -228,10 +228,11 @@ fn refused(e: &ReadError, input: Option<&Input>) -> Failure {
             what: Sought::Relay,
         } => Failure::not_found(
             Sought::Relay,
-            "not found: collect reads no relay with this URL".into(),
-            "the presence of an event is known for the relays that collect read up to that instant"
+            "not found: collect never read this relay, and no import names it for this event".into(),
+            "the presence of an event is known for the relays that collect read up to that instant, and for those that an \
+             import says had it"
                 .into(),
-            vec!["bigbrotr relay list prints the collected relays".into()],
+            vec!["bigbrotr relay list prints the relays".into()],
         ),
         ReadError::NotFound { what } => {
             let by = match what {

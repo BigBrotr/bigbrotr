@@ -1443,7 +1443,12 @@ mod cycle {
 
         let now = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
         let read = store
-            .census_status(&Relays::Discovered, now, false)
+            .census_status(
+                &Relays::Discovered,
+                &bigbrotr_core::url::Network::ALL,
+                now,
+                false,
+            )
             .await
             .unwrap();
         let mut pools = Pools::new(&[], &[]);

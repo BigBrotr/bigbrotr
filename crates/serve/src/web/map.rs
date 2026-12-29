@@ -62,11 +62,6 @@ pub(super) async fn map(
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let (q, budget) = (visit.query(), visit.budget());
     let here = q.collection().await?;
-    let scope = scope.unwrap_or(match here.roles.contains(&CollectionRole::Collect) {
-        true => RelayScope::Collected,
-        // the scope of what is collected holds no relay here, as in the list
-        false => RelayScope::Known,
-    });
     let every = RelayFilter {
         scope,
         ..RelayFilter::default()

@@ -121,6 +121,10 @@ pub(crate) fn why(part: Part, layout: &Layout, split: &Split) -> String {
     match part {
         _ if is_set => format!("set in [resources.memory_parts]{ranking}"),
         Part::Collect if !layout.collects => "collect does not run".to_owned(),
+        Part::Collect if split.collect == layout.most => "all that its relays can use".to_owned(),
+        Part::ClickHouse if split.collect == layout.most => {
+            format!("{} GB to work, and all that is left", gb(layout.need(part)))
+        }
         Part::ClickHouse | Part::Collect => format!(
             "{} GB to work, and {}% of what is left",
             gb(layout.need(part)),

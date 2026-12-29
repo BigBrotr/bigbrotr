@@ -110,7 +110,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
-        "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
+        "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
                     "refusing": 3, "history": 1812, "history_done": 1211, "history_begun": 598 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
@@ -748,13 +748,14 @@ fn network_names_its_pace_and_its_connections() {
     assert_eq!(doc.unwrap().broken, Some(Broken::All));
     assert_eq!(
         text,
-        "network   takes no new connection now !\n          one relay at a time tries it"
+        "network   takes no new connection now !\n          one relay at a time tries it\n          \
+         if other programs do connect: bigbrotr status census -v"
     );
     // It goes on over IPv6.
     let (doc, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
     assert_eq!(doc.unwrap().broken, Some(Broken::V4));
-    let v4 =
-        "network   takes no new connection over IPv4 now !\n          one relay at a time tries it";
+    let v4 = "network   takes no new connection over IPv4 now !\n          one relay at a time tries it\n          \
+         if other programs do connect: bigbrotr status census -v";
     assert!(text.starts_with(v4), "{text}");
     assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
     let (doc, text) = of(path::Path::Broken, Some((1, 2)), Some(320), 20);
@@ -1164,16 +1165,6 @@ async fn one_builder() {
         let g = governor(now, Some(collect));
         row::upsert(db.postgres(), &g).await.unwrap();
         let limits = derived.limits();
-        let mut c = Coordination::connect(&url).await.unwrap();
-        let core = Query::status(&mut c, &limits, at(now)).await.unwrap();
-        assert_eq!(
-            (
-                &core.config_hash,
-                core.config_applied,
-                core.generated_current
-            ),
-            (&None, None, None)
-        );
         let mut command = Source {
             part: None,
             // the core has read no ClickHouse
@@ -1188,6 +1179,19 @@ async fn one_builder() {
         let Ok(Reading::First(doc)) = command.read().await else {
             panic!("the command gives no first screen");
         };
+        // At the time of the command: what is late depends on it, and a slow host reads late.
+        let mut c = Coordination::connect(&url).await.unwrap();
+        let core = Query::status(&mut c, &limits, at(doc.as_of_ms))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                &core.config_hash,
+                core.config_applied,
+                core.generated_current
+            ),
+            (&None, None, None)
+        );
         assert_eq!(timeless(&doc), timeless(&core));
     }
 }

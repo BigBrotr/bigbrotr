@@ -222,7 +222,7 @@ impl Query {
         kinds.try_for_each(|kind| periods.known(&self.kinds, *kind, Of::Events))
     }
 
-    /// The page of the collected relays of the event at `at` that `filter` names, with the summary of all of them, after the
+    /// The page of the relays of the event at `at` that `filter` names, with the summary of all of them, after the
     /// cursor `after`, a `next` of this event, filter and `at`. Its cost is also that of `event_found`.
     pub async fn event_relays(
         &self,
@@ -406,6 +406,7 @@ mod tests {
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,
+                networks: bigbrotr_core::url::Network::ALL.to_vec(),
                 own_hosts: Default::default(),
                 relays: Relays::Discovered,
             },

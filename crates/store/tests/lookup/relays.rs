@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
     RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
-use bigbrotr_core::relay_state::{self, CheckReason, Failing};
+use bigbrotr_core::relay_state::{self, CheckReason, Failing, NotAsked};
 use bigbrotr_core::session::Status as SessionStatus;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::{Access, Method};
@@ -263,10 +263,22 @@ async fn relay_twin_and_counts() {
     // collect off: no relay is collected, so no relay is counted paused or refusing either
     let off = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
-    let list = lookup::relays(&store, &off, &RelayFilter::default(), 100, None, NOW)
+    let every = lookup::relays(&store, &off, &RelayFilter::default(), 100, None, NOW).await;
+    let every = every.unwrap();
+    // a list that names no scope holds every relay then
+    assert_eq!(
+        (every.scope, every.matching),
+        (Scope::Known, every.counts.known)
+    );
+    let read = RelayFilter {
+        scope: Some(Scope::Collected),
+        ..RelayFilter::default()
+    };
+    let list = lookup::relays(&store, &off, &read, 100, None, NOW)
         .await
         .unwrap();
     assert_eq!(
@@ -317,8 +329,8 @@ async fn relay_list_shows_thirty_days() {
     .await;
     let store = reader(&db).await;
     let filter = RelayFilter {
-        scope: Scope::Known,
-        sort: Sort::LastCheckMs,
+        scope: Some(Scope::Known),
+        sort: Some(Sort::LastCheckMs),
         ..RelayFilter::default()
     };
     let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW)
@@ -584,7 +596,7 @@ async fn refusal_words() {
         &store,
         &collect,
         &RelayFilter {
-            scope: Scope::Known,
+            scope: Some(Scope::Known),
             ..RelayFilter::default()
         },
         100,
@@ -759,10 +771,11 @@ async fn the_word_holds_until_its_time() {
         let collect = Collect {
             runs: true,
             relays: relays.clone(),
+            networks: bigbrotr_core::url::Network::ALL.to_vec(),
             own_hosts: Default::default(),
         };
         let all = RelayFilter {
-            scope: Scope::Known,
+            scope: Some(Scope::Known),
             state: vec![RelayState::Active],
             ..RelayFilter::default()
         };
@@ -793,7 +806,10 @@ async fn the_word_holds_until_its_time() {
         let [up, down, unknown, refusing] = parts;
         assert_eq!(["up", "down", "unknown"].map(part), [up, down, unknown]);
         assert_eq!(by.total, up + down + unknown);
-        let found = words.relay_words(&relays, now).await.unwrap();
+        let found = words
+            .relay_words(&relays, &bigbrotr_core::url::Network::ALL, now)
+            .await
+            .unwrap();
         let want = Words {
             up,
             down,
@@ -801,7 +817,10 @@ async fn the_word_holds_until_its_time() {
             refusing,
         };
         assert_eq!(found, Some(want));
-        let found = census.census_status(&relays, now, false).await.unwrap();
+        let found = census
+            .census_status(&relays, &bigbrotr_core::url::Network::ALL, now, false)
+            .await
+            .unwrap();
         let of = |word| {
             let of = found.relays.iter().filter(move |c| c.health == Some(word));
             of.filter(|c| c.state == RelayState::Active)
@@ -818,7 +837,9 @@ async fn the_word_holds_until_its_time() {
         (NOW, "stopped", None),
     ] {
         role(&db, "census", at, state).await;
-        let found = words.relay_words(&Relays::Discovered, now).await;
+        let found = words
+            .relay_words(&Relays::Discovered, &bigbrotr_core::url::Network::ALL, now)
+            .await;
         let found = found.unwrap().map(|w| [w.up, w.down, w.unknown]);
         assert_eq!(found, want, "{state}");
     }
@@ -850,7 +871,7 @@ async fn no_health_without_a_census() {
     world::checks(&db, &rows).await;
     let collect = discovered();
     let filter = RelayFilter {
-        sort: Sort::Relay,
+        sort: Some(Sort::Relay),
         ..RelayFilter::default()
     };
     // the words of wss://down and wss://up in the list, then in the show
@@ -1144,7 +1165,7 @@ async fn checks_in_any_order_and_twice() {
     rows.push(Chk::census("open", 3, 3, NOW - 90 * MIN, "fail").reason("timeout"));
     rows.push(Chk::census("read", 3, 3, NOW - 90 * MIN, "skip").reason("dependency"));
     let filter = RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         ..RelayFilter::default()
     };
     let mut said = Vec::new();
@@ -1259,7 +1280,7 @@ async fn relay_list_filters() {
     let store = reader(&db).await;
     let collect = discovered();
     let known = |f: RelayFilter| RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         ..f
     };
     let auth = id_list(
@@ -1404,7 +1425,7 @@ async fn relay_list_filters() {
         ),
         (
             RelayFilter {
-                sort: Sort::Relay,
+                sort: Some(Sort::Relay),
                 ..RelayFilter::default()
             },
             urls_of(&db, "r.state = 'active'").await,
@@ -1463,7 +1484,7 @@ async fn relay_list_filters() {
         (Sort::LastCheckMs, order(&last, false)),
     ] {
         let filter = known(RelayFilter {
-            sort,
+            sort: Some(sort),
             ..RelayFilter::default()
         });
         let (got, _) = walk(&store, &collect, &filter, 7).await;
@@ -1505,6 +1526,7 @@ async fn relay_list_filters() {
     // collect off: no relay is collected
     let off = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
@@ -1513,11 +1535,18 @@ async fn relay_list_filters() {
         .unwrap();
     assert_eq!(page.matching, 50);
     assert!(page.items.iter().all(|i| !i.collected));
-    let (got, _) = walk(&store, &off, &RelayFilter::default(), 7).await;
+    let read = RelayFilter {
+        scope: Some(Scope::Collected),
+        ..RelayFilter::default()
+    };
+    let (got, _) = walk(&store, &off, &read, 7).await;
     assert_eq!(got, Vec::<String>::new());
+    let (got, _) = walk(&store, &off, &RelayFilter::default(), 7).await;
+    assert_eq!(got.len(), 50);
     // a list collects its active relays only: 3 is active, 7 dormant
     let listed = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::List(vec![url("wss://r03.example"), url("wss://r07.example")]),
     };
@@ -1531,7 +1560,7 @@ async fn relay_list_filters() {
         .next
         .unwrap();
     let other = RelayFilter {
-        sort: Sort::LastCheckMs,
+        sort: Some(Sort::LastCheckMs),
         ..RelayFilter::default()
     };
     let got = lookup::relays(&store, &collect, &other, 3, Some(&next), NOW).await;
@@ -2046,6 +2075,7 @@ async fn relay_pace_and_alerts() {
     let store = reader(&db).await;
     let listed = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::List(
             [
@@ -2080,6 +2110,7 @@ async fn relay_pace_and_alerts() {
     );
     assert_eq!(big.pace.as_ref().map(|p| p.host_ceiling_per_h), Some(10));
     let own = Collect {
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: OwnHosts::new(["big.example".to_owned()]),
         ..listed.clone()
     };
@@ -2127,6 +2158,7 @@ async fn relay_pace_and_alerts() {
     assert_eq!(pace(&doc("wss://out.example", listed.clone()).await), None);
     let off = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };
@@ -2203,6 +2235,89 @@ async fn relay_links_follow_the_relay_path() {
     }
 }
 
+// Property (#2749): a relay whose network is not in `[collect] networks` is not collected, has no health, whatever an old
+// round said, and has the one word `network_off`, in the list, in the counts and in its document; with the network on it
+// is a relay as any other. A dormant relay that an import brought has `imported` until a failed round, and one that the
+// census took down has none. Source of truth: docs/spec/api.md#res-relays, the rows below.
+#[tokio::test]
+async fn relays_that_nothing_asks() {
+    let db = fixture::database().await;
+    let onion = format!("ws://{}.onion", "a".repeat(56));
+    let relays = [
+        R::active(1, "wss://up.example", 1, "up"),
+        R::active(2, &onion, 2, "up"),
+        R::active(3, "wss://brought.example", 3, "unknown").state("dormant"),
+        R::active(4, "wss://failed.example", 4, "unknown").state("dormant"),
+        R::active(5, "wss://asleep.example", 5, "unknown").state("dormant"),
+    ];
+    registry(&db, &relays).await;
+    for (relay, reason) in [(3, "import:1"), (4, "import:1"), (5, "down-7d")] {
+        let sql = format!(
+            "INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES ({relay}, to_timestamp({}), 'dormant', '{reason}')",
+            (NOW - 9 * DAY) / 1000
+        );
+        pg(&db, &sql).await;
+    }
+    for relay in [4, 5] {
+        round_log(&db, relay, NOW - DAY, "down", "failed").await;
+    }
+    let store = reader(&db).await;
+    let (on, off) = (
+        discovered(),
+        Collect {
+            networks: vec![bigbrotr_core::url::Network::Clearnet],
+            ..discovered()
+        },
+    );
+    let every = RelayFilter {
+        scope: Some(RelayScope::Known),
+        ..RelayFilter::default()
+    };
+    let live = RelayFilter::default();
+    for (collect, of_onion) in [
+        (&on, (true, Some(Health::Up), None)),
+        (&off, (false, None, Some(NotAsked::NetworkOff))),
+    ] {
+        let list = lookup::relays(&store, collect, &every, 100, None, NOW).await;
+        let list = list.unwrap();
+        assert_eq!(list.counts.collected, 1 + u64::from(of_onion.0));
+        let want = [
+            (&*relays[0].url, (true, Some(Health::Up), None)),
+            (&*onion, of_onion),
+            (
+                "wss://brought.example",
+                (false, None, Some(NotAsked::Imported)),
+            ),
+            ("wss://failed.example", (false, None, None)),
+            ("wss://asleep.example", (false, None, None)),
+        ];
+        for (relay, want) in want {
+            let item = list.items.iter().find(|i| i.url == relay).unwrap();
+            let doc = lookup::relay(&store, &url(relay), collect, NOW)
+                .await
+                .unwrap();
+            assert_eq!(
+                (item.collected, item.not_asked),
+                (want.0, want.2),
+                "{relay}"
+            );
+            assert_eq!((doc.collected, doc.not_asked), (want.0, want.2), "{relay}");
+            assert_eq!(item.health, doc.health, "{relay}");
+            // a check that never comes has no interval
+            assert_eq!(
+                doc.pace.is_none(),
+                want.2 == Some(NotAsked::NetworkOff),
+                "{relay}"
+            );
+            if want.1.is_some() || want.2 == Some(NotAsked::NetworkOff) {
+                assert_eq!(item.health, want.1, "{relay}");
+            }
+        }
+        let up = lookup::relay_counts(&store, collect, &live, RelaysBy::Health, NOW);
+        assert_eq!(up.await.unwrap().total, 1 + u64::from(of_onion.0));
+    }
+}
+
 // Property: `failing` counts the checks of an `up` relay from its first failed one of the last 24 h, the same in the list
 // and in the document of the relay: an answered and a failed check count, a refused, a skipped and an `unknown` one do
 // not; it is null with no failed check in 24 h, and for a relay that is not `up`. `down_since_ms` is the first failed
@@ -2263,7 +2378,7 @@ async fn failed_checks_and_silence() {
     }
     let store = reader(&db).await;
     let every = RelayFilter {
-        scope: RelayScope::Known,
+        scope: Some(RelayScope::Known),
         ..RelayFilter::default()
     };
     let list = lookup::relays(&store, &discovered(), &every, 100, None, NOW)

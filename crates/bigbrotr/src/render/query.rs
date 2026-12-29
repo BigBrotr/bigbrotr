@@ -184,8 +184,14 @@ pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
     let to = doc.read_to.filter(|_| n < usize::from(limit))?;
     let to = created(to);
     let read = if n == 0 { "no events" } else { "read" };
+    let faster = doc.fix.iter().flatten().map(String::as_str);
+    let faster = faster.collect::<Vec<_>>().join(", ");
+    let faster = match faster.is_empty() {
+        true => faster,
+        false => format!("; to get there in fewer requests: {faster}"),
+    };
     Some(format!(
-        "{read} down to {to}, where the budget of the request ended; the walk goes on"
+        "{read} down to {to}, where the budget of the request ended; the walk goes on{faster}"
     ))
 }
 

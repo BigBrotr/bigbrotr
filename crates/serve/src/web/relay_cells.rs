@@ -155,8 +155,8 @@ pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
 pub(super) fn no_other_split(o: &SeenOnNoOther) -> String {
     let d = &o.declared;
     format!(
-        "{} events: the author declares the relay for {}, does not for {}, unknown for {}",
-        fmt::count(o.events),
+        "{}: the author declares the relay for {}, does not for {}, unknown for {}",
+        fmt::counted(o.events, "event"),
         fmt::count(d.yes),
         fmt::count(d.no),
         fmt::count(d.unknown)
@@ -409,7 +409,7 @@ pub(super) fn retention(entries: &[RetentionEntry]) -> Option<String> {
             Some(s) => format!("{} s", fmt::count(s)),
         });
         let count = entry.count.flatten();
-        let count = count.map(|n| format!("at most {} events", fmt::count(n)));
+        let count = count.map(|n| format!("at most {}", fmt::counted(n, "event")));
         let kept: Vec<String> = time.into_iter().chain(count).collect();
         let of = entry
             .kinds

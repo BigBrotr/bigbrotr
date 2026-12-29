@@ -16,7 +16,7 @@ use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Tr
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, Outcome, ReqFilter, RevisitReason, Socket, Tick,
+    self, Class, NoLive, Outcome, ReqFilter, Socket, Tick,
 };
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -420,7 +420,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         invalid: Some(json!({"bad_sig": 1})),
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
-        revisit_reason: Some(RevisitReason::AddressCap),
+        no_live: Some(NoLive::AddressCap),
         history: Some(HistoryState::RefusedAuth),
         open_found: Some(json!({"4118022": 5})),
     }

@@ -72,6 +72,7 @@ fn collects(runs: bool, relays: Relays) -> Collect {
     Collect {
         runs,
         relays,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
     }
 }

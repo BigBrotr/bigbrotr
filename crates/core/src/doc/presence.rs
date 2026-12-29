@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// The counts of a presence summary as given; `Presence::try_from` checks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PresenceCounts {
-    /// The collected relays at `at`.
+    /// The relays that collect had read by `at`, and each other one with a sighting of the event, as an import brings it.
     pub relays: u64,
     /// The relays that sent the event.
     pub served: u64,

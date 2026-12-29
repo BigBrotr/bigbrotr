@@ -349,6 +349,7 @@ impl Query {
                 marks_to: None,
                 until: f.until,
                 read_to: None,
+                fix: None,
                 behind_ms: None,
                 page: Page {
                     next: None,
@@ -371,6 +372,8 @@ impl Query {
             // a page by arrival has no `created_at` down to which it is whole
             if page.plan != Plan::Arrival {
                 doc.read_to = page.next.map(|key| key.at);
+                let is_cut = page.items.is_empty() && page.next.is_some();
+                doc.fix = is_cut.then(|| walk::fix(f));
             } else {
                 // not `as_of_ms`: it stands with the chain that holds the walk, while the other lane stores more
                 let newest = self.store.newest_epoch().await?.unwrap_or(0);

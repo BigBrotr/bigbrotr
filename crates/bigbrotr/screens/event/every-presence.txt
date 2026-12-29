@@ -11,7 +11,7 @@ cited by 14 notes · 31 reactions · 3 reposts · 2 zap receipts
 
 on 3 of the author's 4 write relays
   their kind 10002 5c1e88a0…a0b2 of 2026-10-01, the list at created_at
-of 1,482 collected relays, at 2026-12-09 10:42:17 UTC
+of 1,482 relays, at 2026-12-09 10:42:17 UTC
   ● served    24
   ◐ announced 2
   ○ absent    1,204 · at the last check · gone 1: unexplained 1

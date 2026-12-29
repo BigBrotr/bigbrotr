@@ -2,15 +2,20 @@ $ bigbrotr status relays
 verdict   warn · BackupLate: last backup 31 h ago
           more: bigbrotr status backup
 Relays rate-limit or block this installation; coverage falls where they do.
-1,804 of 1,812 relays are read live now: 1 has no new connection left, 2 do not
-connect now, 1 waits, 2 refuse, 2 are read each hour or each day. Each of these
-is asked again by itself.
+1,664 of 1,812 relays are read live now: 1 has no new connection left, 2 do not
+connect now, 1 waits, 2 refuse, 104 let only a known key read, 35 refuse a
+question for all events, 1 blocked the last live question, 2 are read each hour
+or each day. Each of these is asked again by itself.
 alert     RefusedHigh
           131 of 1204 hosts refused this installation more than once today
           more: bigbrotr relay list --socket refused
 not live  2 relays read each hour or each day
   wss://small.example.net · over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address
+refuse    3 relays refuse what live asks: the next probe asks again
+  wss://members.example.org · lets only a known key read
+  wss://narrow.example.org · refuses a question for all events
+  wss://moody.example.org · blocked the last live question
 waiting   2 hosts that refused
   relay.example.com · waits (rate limit) · 429 · ends in 12 min · 1 relay
   filter.example.org · refuses this installation · 403 · ends in 21 h 30 min

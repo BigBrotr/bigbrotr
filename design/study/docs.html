@@ -241,9 +241,9 @@ x-request-id: 01MQJ7860TF5KZNWJ47TAN9ZT2
   "type": "/docs/problems#query-too-broad",
   "title": "The filter needs more than one request budget",
   "status": 422,
-  "detail": "the plan would read about 216 M rows; the budget is 200 M rows or 10 s",
+  "detail": "to read the events in the order of their date takes about 216,000,000 rows; the budget is 200,000,000 rows or 10 s",
   "budget": { "max_rows_to_read": 200000000, "max_time_ms": 10000 },
-  "estimate": { "rows": 216000000, "plan": "events_key" },
+  "estimate": { "rows": 216000000, "plan": "by_time" },
   "fix": ["add authors", "narrow since/until", "use SQL for scans"],
   "request_id": "01MQJ7860TF5KZNWJ47TAN9ZT2"
 }

@@ -27,6 +27,8 @@ use crate::status::stages::{
 const OWN: &str = "bigbrotr status history";
 /// The key of the memory of every service.
 const MEMORY: &str = "memory under [resources]";
+/// The key of the memory of collect alone: beyond its most a higher `memory` gives it nothing.
+const OF_COLLECT: &str = "collect under [resources.memory_parts]";
 /// The column of the values of the limits, after an indent of two spaces.
 const VALUE: usize = 14;
 /// A value that the last tick did not read (docs/spec/api.md#res-status).
@@ -177,6 +179,17 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
     }
 }
 
+/// Why history has no relay to ask, as in the first minute, and for as long as no relay gives its past; `None` while it
+/// has one. `asks`: the file has a history to ask for.
+pub(super) fn asks_nobody(c: &CollectStatus, asks: bool) -> Option<&'static str> {
+    (c.relays.history == 0).then_some(match asks {
+        true => {
+            "History asks no relay yet: one that gives its past joins by itself after its first probe."
+        }
+        false => "There is no history to fetch: the file asks for none.",
+    })
+}
+
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
 /// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
 /// the chain of history as a share of its epoch; `connections`: those of history that are open, and the most; `broken`:
@@ -191,6 +204,9 @@ pub(super) fn why_no_faster(
 ) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
     const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
+    // Beyond the most of collect a higher `memory` gives it nothing (docs/spec/config.md#collect-most).
+    const MORE_MEMORY: &str = "A higher memory, or collect under [resources.memory_parts], in bigbrotr.toml makes it \
+                               faster.";
     let w = &c.history.waits;
     let wait = |n: u32| {
         let wait = if n == 1 { "waits" } else { "wait" };
@@ -202,7 +218,7 @@ pub(super) fn why_no_faster(
         Some("transfer") => {
             "History waits: it has used the traffic that transfer_per_month gives it.".to_owned()
         }
-        Some("memory") => format!("History is as fast as the memory allows. {MEMORY}"),
+        Some("memory") => format!("History is as fast as the memory allows. {MORE_MEMORY}"),
         Some("database") => {
             format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
         }
@@ -235,7 +251,8 @@ pub(super) fn why_no_faster(
             });
             format!(
                 "History is as fast as its connections allow: {open}{} for one. More bandwidth or memory in \
-                 bigbrotr.toml gives it more, or a higher connections where the file sets it.",
+                 bigbrotr.toml gives it more, or collect under [resources.memory_parts], or a higher connections where \
+                 the file sets it.",
                 wait(w.sockets)
             )
         }
@@ -558,13 +575,7 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         let why = "History waits with collect for a prune, and goes on by itself when it ends.";
         return (why.to_owned(), Next::Nothing);
     }
-    if c.relays.history == 0 {
-        let why = match doc.asks {
-            true => {
-                "History has asked no relay yet: each one waits for its first probe, and joins by itself."
-            }
-            false => "There is no history to fetch: the file asks for none.",
-        };
+    if let Some(why) = asks_nobody(c, doc.asks) {
         return (why.to_owned(), Next::Nothing);
     }
     let why = held(doc);
@@ -592,6 +603,12 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
                 Raise(key) if !raise.contains(key) => raise.push(key),
                 Raise(_) => {}
             }
+        }
+        if [Input::Cold, Input::Memory]
+            .iter()
+            .any(|i| doc.held_by.contains(i))
+        {
+            raise.push(OF_COLLECT);
         }
         let mut more = String::new();
         if !raise.is_empty() {

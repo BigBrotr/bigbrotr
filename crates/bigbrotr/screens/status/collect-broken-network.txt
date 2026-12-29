@@ -7,6 +7,7 @@ relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect no
 open      1,744 of 1,812 connections for live · 397 of 400 for history
 network   takes no new connection over IPv4 now !
           one relay at a time tries it
+          if other programs do connect: bigbrotr status census -v
           opens 1 connection/s, set to 20 · 20/s broke it 2 h ago
           it rises by itself, to 20/s in 22 h
 events    34.7 stored/s · 336.0 received/s

@@ -913,19 +913,20 @@ def has_guide(root, tag):
                           capture_output=True).returncode == 0
 
 
-TAG = re.compile(r"v(\d+)\.(\d+)\.0")
-
-
-def tag_version(tag):
-    m = TAG.fullmatch(tag)
-    if not m:
-        raise SystemExit("build: %s is not a tag vX.Y.0" % tag)
-    return "%s.%s" % m.groups()
+TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 
 
 def number(tag):
-    """The version of a tag, as it is compared: 0.10 comes after 0.9."""
-    return tuple(map(int, tag_version(tag).split(".")))
+    """The version of a tag, as it is compared: 0.10.0 comes after 0.9.1."""
+    m = TAG.fullmatch(tag)
+    if not m:
+        raise SystemExit("build: %s is not a tag vX.Y.Z" % tag)
+    return tuple(map(int, m.groups()))
+
+
+def tag_version(tag):
+    """The version of the documents of a tag: a patch release takes the place of the one before it."""
+    return "%d.%d" % number(tag)[:2]
 
 
 def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, released=()):
@@ -942,12 +943,14 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, released=()):
         tmp = Path(tmp)
         # Built beside OUT and moved at the end: a failed build leaves the earlier site whole.
         site = tmp / "out"
-        versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
-                          key=lambda v: [int(n) for n in v.split(".")], reverse=True)
+        tags = sorted(tags, key=lambda t: number(t[0]))
+        # The documents of a version are those of its newest patch.
+        books = {tag_version(tag): (tag, tag_binary) for tag, tag_binary in tags if has_guide(root, tag)}
+        versions = [*reversed(books)]
         newest = max(released, key=number, default=None)
         front.build(root, site, commit, tmp / "site", mdbook_bin, url, versions, bool(newest))
-        built = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
-        known = [number(tag) for tag in git(root, "tag", "-l", "v*.*.0").split() if TAG.fullmatch(tag)]
+        built = [(number(tag), tag_binary) for tag, tag_binary in tags]
+        known = [number(tag) for tag in git(root, "tag", "-l", "v*").split() if TAG.fullmatch(tag)]
 
         def before(version):
             """The binary of the newest tag before the version; a path with no file where the build got none of them."""
@@ -955,19 +958,19 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, released=()):
             return earlier[-1] if earlier else tmp / "no-binary" if any(v < version for v in known) else None
 
         build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before((float("inf"),)))
-        for tag, tag_binary in tags:
-            version = tag_version(tag)
+        for tag, _ in tags:
             if not has_guide(root, tag):
-                print("build: %s has no docs/guide/: no /docs/%s/" % (tag, version))
-                continue
+                print("build: %s has no docs/guide/: no /docs/%s/" % (tag, tag_version(tag)))
+        for version, (tag, tag_binary) in books.items():
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
-                     mdbook_bin, before(number(tag)))
-            if tag == newest:
-                # GitHub Pages names the type of a file by its suffix: a browser shows only the second one.
-                for name in ("install", "install.txt"):
-                    shutil.copyfile(tree / "deploy/install.sh", site / name)
+                     mdbook_bin, before(number(tag)[:2]))
+        if newest:
+            script = subprocess.run(["git", "-C", str(root), "show", newest + ":deploy/install.sh"], capture_output=True, check=True)
+            # GitHub Pages names the type of a file by its suffix: a browser shows only the second one.
+            for name in ("install", "install.txt"):
+                (site / name).write_bytes(script.stdout)
         # The binary names the documents of its version (https://bigbrotr.com/docs/0.1/backup): until the release of
         # that version, those of dev answer there.
         coming = workspace_version(root).rpartition(".")[0]
@@ -995,9 +998,9 @@ def main_build(argv):
     p = argparse.ArgumentParser(prog="docs/guide/build", description="Build the documentation site into OUT.")
     p.add_argument("out", help="the output folder, replaced")
     p.add_argument("--bin", help="the bigbrotr binary of this tree (default: $BIGBROTR_BIN, else bigbrotr on PATH)")
-    p.add_argument("--tag", action="append", default=[], metavar="vX.Y.0=BIN",
-                   help="also build /docs/X.Y/ from the tag's tree and this binary of the tag (repeatable)")
-    p.add_argument("--released", action="append", default=[], metavar="vX.Y.0",
+    p.add_argument("--tag", action="append", default=[], metavar="vX.Y.Z=BIN",
+                   help="also build /docs/X.Y/ from the tree of the tag and this binary of it; the newest patch wins (repeatable)")
+    p.add_argument("--released", action="append", default=[], metavar="vX.Y.Z",
                    help="a --tag whose release is public: the newest one gives /install (repeatable)")
     p.add_argument("--mdbook", help="the mdBook binary (default: $MDBOOK, else mdbook on PATH)")
     p.add_argument("--url", default=URL, help="the address where the site will be (default: %(default)s)")
@@ -1008,7 +1011,7 @@ def main_build(argv):
     for t in a.tag:
         tag, _, path = t.partition("=")
         if not path or not Path(path).is_file():
-            raise SystemExit("--tag %s: give the binary of the tag, as vX.Y.0=BIN" % t)
+            raise SystemExit("--tag %s: give the binary of the tag, as vX.Y.Z=BIN" % t)
         tags.append((tag, Path(path).resolve()))
     for tag in a.released:
         if tag not in dict(tags):

@@ -9,3 +9,4 @@ wss://busy.example.com  ● active  up      refused         5  12-09 11:34
 collected 1,812 · known 21,604
 wait (rate limit) 5 · refuse this installation 3
 candidates 1,184 (--candidates) · aliases 27 (--scope known --state alias)
+more: bigbrotr relay list -v

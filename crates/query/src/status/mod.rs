@@ -22,6 +22,7 @@ use bigbrotr_core::path::Kept;
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
+use bigbrotr_core::url;
 use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
@@ -760,6 +761,8 @@ pub struct Limits {
     pub records_relays: bool,
     /// The relays that the census measures.
     pub relays: Relays,
+    /// The networks that it dials.
+    pub networks: Vec<url::Network>,
     /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that
     /// does not see it.
     pub disk: fn() -> Option<Volume>,
@@ -931,7 +934,9 @@ pub async fn view(
         writer: limits.writer(),
     })?;
     if let Some(census) = &mut view.doc.roles.census
-        && let Some(words) = c.relay_words(&limits.relays, instant(now_ms)).await?
+        && let Some(words) = c
+            .relay_words(&limits.relays, &limits.networks, instant(now_ms))
+            .await?
     {
         let whole = |n: u64| Some(u32::try_from(n).unwrap_or(u32::MAX));
         let of = &mut census.relays;

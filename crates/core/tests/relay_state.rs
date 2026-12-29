@@ -8,10 +8,11 @@
 
 #![allow(clippy::unwrap_used)] // the helpers convert small round numbers
 
-use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, Network, RelayState};
 use bigbrotr_core::relay_state::{
-    Attempt, Change, ChangeReason, CheckReason, Failing, Open, Outcome, Read, Relay, Round, Slice,
-    Standing, Words, Writer, evidence_ms, judge, sentence, skipped_ms, words,
+    Attempt, Change, ChangeReason, CheckReason, Failing, NotAsked, Open, Outcome, Read, Relay,
+    Round, Slice, Standing, Words, Writer, evidence_ms, is_imported, judge, sentence, skipped_ms,
+    words,
 };
 use proptest::prelude::*;
 
@@ -727,12 +728,67 @@ fn says(r: &Relay, checks: &[Round]) -> String {
         state: r.state,
         reason: "",
         health: Some(r.health),
+        not_asked: None,
         copy_of: Some("wss://real.example"),
         silent_since_ms: tried.iter().find(|c| c.1).map(|c| c.0),
         refused: r.refused_since_ms.map(|since| (since, "HTTP 402")),
         login: false,
         failing: Failing::of(&tried),
     })
+}
+
+/// A relay that nothing asks has one word for it, and no sentence that speaks of its answers, whatever an old row says of
+/// its health: brought by an import and never checked, or on a network that `[collect] networks` does not hold. A failed
+/// round, a turn of the network or `relay unblock` ends the first; an alias and a blocked relay keep their own
+/// sentence. Source of truth: docs/spec/census.md#sentence.
+#[test]
+fn not_asked_has_one_word() {
+    use RelayState::{Active, Alias, Blocked, Dormant};
+    let (import, off) = (Some(NotAsked::Imported), Some(NotAsked::NetworkOff));
+    let cases = [
+        (Dormant, "import:3", true, false, import),
+        (Dormant, "import:3", true, true, None),
+        (Dormant, "import:3", false, false, off),
+        (Dormant, "down-7d", true, true, None),
+        (Dormant, "down-7d", true, false, None),
+        (Dormant, "refused-30d", true, false, None),
+        (Dormant, "relay-unblock", true, false, None),
+        (Dormant, "", true, false, None),
+        (Active, "import:3", true, false, None),
+        (Active, "validated", false, false, off),
+        (Active, "validated", false, true, off),
+        (Alias, "import:3", false, false, None),
+        (Blocked, "import:3", false, false, None),
+    ];
+    for (state, reason, is_on, was_asked, want) in cases {
+        let not_asked = NotAsked::of(state, is_on, is_imported(reason) && !was_asked);
+        assert_eq!(not_asked, want, "{state:?} {reason} {is_on} {was_asked}");
+        let Some(why) = not_asked else { continue };
+        for health in [None, Some(Health::Up), Some(Health::Unknown)] {
+            let said = sentence(&Standing {
+                state,
+                reason,
+                health,
+                not_asked: Some((why, Network::Tor)),
+                copy_of: None,
+                silent_since_ms: was_asked.then_some(T0),
+                refused: Some((T0, "HTTP 403")),
+                login: true,
+                failing: None,
+            });
+            assert_eq!(said, why.says(Network::Tor));
+        }
+    }
+    let says = NotAsked::Imported.says(Network::Clearnet);
+    assert_eq!(says, "not asked by this installation");
+    let turns_on = "[collect] networks turns it on";
+    let says = |network| NotAsked::NetworkOff.says(network).contains(turns_on);
+    let turns = [Network::Tor, Network::I2p, Network::Loki].map(says);
+    assert_eq!(
+        turns,
+        [true, false, false],
+        "a network of a later release has no key"
+    );
 }
 
 /// Health has the words `up`, `down` and `unknown`. A relay that fails every second round stays `up`, and what it is
@@ -804,6 +860,7 @@ fn three_words() {
         state: RelayState::Active,
         reason: "",
         health: None,
+        not_asked: None,
         copy_of: None,
         silent_since_ms: None,
         refused: None,
@@ -820,6 +877,7 @@ fn three_words() {
             state: RelayState::Active,
             reason: "",
             health,
+            not_asked: None,
             copy_of: None,
             silent_since_ms: None,
             refused: None,
@@ -839,6 +897,7 @@ fn three_words() {
             state,
             reason: "relay-unblock",
             health,
+            not_asked: None,
             copy_of: None,
             silent_since_ms,
             refused: None,
