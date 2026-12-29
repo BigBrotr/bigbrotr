@@ -303,6 +303,8 @@ jobs:
           red=0; for i in 0 1 2 3; do wait -n || red=1; done
           ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} .*/\1/p' "$RUNNER_TEMP"/site-?.log | awk '{ n += $1 } END { print n + 0 }')
           echo "$ran of $(wc -l < "$RUNNER_TEMP/site-tests") tests"
+          # The merge train puts the end of this step on the PR: the failed tests stand there.
+          [ "$red" = 0 ] || sed -n '/^\(FAIL\|ERROR\): /,/^Ran /p' "$RUNNER_TEMP"/site-?.log
           [ "$ran" = "$(wc -l < "$RUNNER_TEMP/site-tests")" ] && [ "$ran" -gt 0 ] && exit "$red"
       - name: What the tests of the site said, also when one of them hangs
         if: ${{ !cancelled() }}
