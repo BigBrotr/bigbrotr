@@ -23,13 +23,12 @@ const HISTORY_PER_MBS: u64 = 80;
 /// The relays that collect takes memory for with `relays = "discovered"`: the file does not say how many the registry
 /// has, and one that grows gets its live sockets (start value; staging had 1,767 active ones on 28 December 2026).
 pub(crate) const DISCOVERED: u64 = 4_000;
-/// The least that the pools of the most of collect hold, about what the whole network has at `"7GB"` (start value).
-const POOLS_LEAST: u64 = GB / 2;
-/// And so much for each relay (start value; staging held 0.03 GB of its 0.81 with 1,204 live relays).
-const POOLS_PER_RELAY: u64 = 400_000;
+/// Relays count in such steps for the most of collect: one more in a list gives no engine another limit.
+const RELAYS_STEP: u64 = 1_000;
 const MB: u64 = 1_000_000;
-/// The most cold bytes of one relay in a lane (`Collect::cold_per_relay`).
+/// The most cold bytes of one relay in a lane (`Collect::cold_per_relay`), and its part of the pools.
 pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
+const COLD_PARTS: u64 = 128;
 /// The least: four events of the largest size (`max_event_size` is at most 512 KiB), so a relay over its quota has
 /// sent more than a few events of old months.
 const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
@@ -723,15 +722,13 @@ pub(crate) fn room(share: u64) -> u64 {
     share.saturating_sub(FIXED_PARTS) / SOCKET
 }
 
-/// The most memory that collect turns into something with `relays` (docs/spec/config.md#shares): its fixed parts, for each
-/// relay a live and a history socket, and the pools. No key but `relays` moves it, so a new `bandwidth` or `connections`
-/// changes the part of no service.
+/// The most memory that collect turns into something with `relays` (docs/spec/config.md#collect-most): its fixed parts, for
+/// each relay a live and a history socket, and the pools up to where a relay has its most cold bytes. No key but `relays`
+/// moves it, so a new `bandwidth` or `connections` changes the part of no service.
 pub(crate) fn most(relays: u64) -> u64 {
-    let sockets = relays.saturating_mul(2 * SOCKET);
-    let pools = POOLS_LEAST.max(relays.saturating_mul(POOLS_PER_RELAY));
-    (MESSAGE_POOL + WORKING_MEMORY)
-        .saturating_add(sockets)
-        .saturating_add(pools)
+    let steps = relays.div_ceil(RELAYS_STEP).max(1);
+    let sockets = steps.saturating_mul(RELAYS_STEP * 2 * SOCKET);
+    (MESSAGE_POOL + WORKING_MEMORY + COLD_PARTS * COLD_PER_RELAY).saturating_add(sockets)
 }
 
 /// The part of collect by hand that holds `sockets`, for where no `memory` does by itself, and the `memory` for it, in
@@ -777,8 +774,12 @@ pub(crate) fn best_list(
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let sockets = sockets_of_need(len(n), bandwidth);
-        let of_index = index_need(seeds.rate(n), text_per_event, layout);
-        let need = need(sockets, layout)?.max(of_index);
+        let layout = Layout {
+            most: most(len(n)),
+            ..*layout
+        };
+        let of_index = index_need(seeds.rate(n), text_per_event, &layout);
+        let need = need(sockets, &layout)?.max(of_index);
         (need <= memory).then_some((n, need))
     })
 }
@@ -1045,6 +1046,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    // Property: at its most collect has pools that give a relay the most cold bytes that it ever gets, also with every
+    // socket of its relays open, and one GB less of pools gives fewer; a relay more in a list moves the most only at a
+    // whole thousand. Source of truth: `CollectShare::split`, which cuts the pools, and docs/spec/config.md#collect-most.
+    #[test]
+    fn the_most_is_where_the_pools_end() {
+        for relays in [1, 100, 1_000, 2_000, DISCOVERED] {
+            let cold = |bytes: u64| {
+                let share = CollectShare {
+                    bytes,
+                    bandwidth: None,
+                    connections: Connections::Auto,
+                };
+                share.split(Demand::of(relays)).cold_per_relay
+            };
+            assert_eq!(cold(most(relays)), COLD_PER_RELAY, "{relays}");
+            let of_no_relay = relays.div_ceil(1_000) * 1_000 - relays;
+            let all_open = most(relays) - of_no_relay * 2 * SOCKET;
+            assert_eq!(cold(all_open), COLD_PER_RELAY, "{relays}");
+            assert!(cold(all_open - GB) < COLD_PER_RELAY, "{relays}");
+        }
+        assert_eq!(most(1), most(1_000));
+        assert_eq!(most(1_001) - most(1_000), 1_000 * 2 * SOCKET);
+        assert_eq!(most(1_001), most(2_000));
     }
 
     // Property: the memory of the text index gives ClickHouse its part, and 1 MB less does not, on both sides of the most

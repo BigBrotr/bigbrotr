@@ -1549,9 +1549,7 @@ fn data_folder_in_env() {
 /// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
 /// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
 /// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 5.3 M events a day are 50.1
-/// GB of text of every kind a month, above its first row, and the index of its last row takes 2.14 GB, half of the part
-/// of ClickHouse: of 7 GB that part is 4.81 GB beside the most of collect for 400 relays, 1.45 GB, and of 6 GB 3.81 GB.
-/// The first 332 lines are
+/// GB of text of every kind a month, above its first row, whose last row takes `memory = "8GB"`. The first 332 lines are
 /// under it with 0.957 + 32 × 0.043 / 1512 = 95.791 % of them (the curve of the fixture from line 300 to 1,812): × 5.3 M
 /// events × 30.4 days × 311 B = 47.999 GB, and one line more has 48.0007 GB; and the arithmetic of docs/spec/config.md#init-files at 3 M events a day and the default
 /// kinds: 673 GB of history and 120 GB for the search, 1.1 G events in 365 days.
@@ -1576,14 +1574,14 @@ fn need_of_the_text_index() {
     let list = ["--relays", "seeds:400"];
 
     let (with, text) = of(&list, large, wide);
-    assert_eq!(with, 7 * GB);
-    let row = "memory 7GB, the computed need, that of the text index";
+    assert_eq!(with, 8 * GB);
+    let row = "memory 8GB, the computed need, that of the text index";
     assert!(text.contains(row), "{text}");
     let (without, text) = of(&[&list[..], &["--search", "off"]].concat(), large, wide);
-    assert!(without < 7 * GB, "{without}");
+    assert!(without < 8 * GB, "{without}");
     assert!(!text.contains("text index"), "{text}");
 
-    let (_, text) = of(&list, 6 * GB, wide);
+    let (_, text) = of(&list, 7 * GB, wide);
     let says =
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
     assert!(text.contains(says), "{text}");

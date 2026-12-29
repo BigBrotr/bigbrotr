@@ -155,7 +155,7 @@ fn memory_goes_where_it_is_used() {
     let [clickhouse, collect, ..] = limits(&relays[1], "\"64GB\"", by_hand);
     assert_eq!(
         (gb(clickhouse), gb(collect)),
-        ("9.00".into(), "1.16".into())
+        ("9.00".into(), "5.61".into())
     );
 }
 
@@ -249,7 +249,7 @@ fn engine_settings_follow_the_machine() {
             3,
             [3, 1, 4],
             Some(256 << 20),
-            50,
+            49,
         ),
         (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None, 64),
         (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None, 64),
@@ -262,7 +262,7 @@ fn engine_settings_follow_the_machine() {
             4,
             [5, 2, 6],
             Some(256 << 20),
-            64,
+            58,
         ),
         (
             11,
@@ -272,7 +272,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            64,
+            58,
         ),
         (
             11,
@@ -282,7 +282,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            64,
+            58,
         ),
     ] {
         let case = format!("{memory}GB, cores = {cores} of {machine}");

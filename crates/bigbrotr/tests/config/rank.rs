@@ -408,7 +408,7 @@ fn rank_publish_check_block() {
 /// what the two need, and is in the memory that a fix names; with none each part is as before. All parts together are
 /// `memory`, and every service that takes a number from the split takes the same. Source of truth:
 /// docs/spec/config.md#shares by hand: 6 GB / 16 = 375 MB; of the 2,383,510,912 B that the needs and twice the bound
-/// leave, collect takes what its most for one relay is above its need, and ClickHouse the rest.
+/// leave, 69% to ClickHouse and 31% to collect.
 #[test]
 fn shares_with_rank_bound() {
     let seeded = format!("[rank]\nseeds = [\"{SEED}\"]\n");
@@ -424,8 +424,8 @@ fn shares_with_rank_bound() {
     assert_eq!(
         parts,
         [
-            ("clickhouse", 1_342_177_280 + 2_383_510_912 - 281_944_832),
-            ("collect", 786_114_304 + 281_944_832),
+            ("clickhouse", 1_342_177_280 + 1_644_622_530),
+            ("collect", 786_114_304 + 738_888_382),
             ("postgres", 268_435_456),
             ("serve", 268_435_456 + 375_000_000),
             ("census", 134_217_728),
@@ -452,12 +452,7 @@ fn shares_with_rank_bound() {
     let (plain, _) = checked(&path, &folder, None);
     let p = plain.memory.as_ref().unwrap();
     assert_eq!((p.rank_bytes, p.bytes("maintain")), (0, 67_108_864));
-    // One relay: collect has its most in both, so ClickHouse gives the bound of the two services.
-    assert_eq!(p.bytes("collect"), m.bytes("collect"));
-    assert_eq!(
-        p.bytes("clickhouse"),
-        m.bytes("clickhouse") + 2 * 375_000_000
-    );
+    assert!(p.bytes("collect") > m.bytes("collect"));
     // What a fix names holds the bound beside the need of each service, to the last bytes: 8/7 of the need without it.
     let need = |doc: ConfigCheckDoc| doc.collect.unwrap().need_bytes;
     let (with, without) = (need(doc), need(plain));

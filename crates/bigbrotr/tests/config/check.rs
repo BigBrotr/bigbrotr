@@ -325,9 +325,9 @@ fn parts(doc: &Value) -> Vec<(String, u64, String)> {
 }
 
 /// Property (#2774): a part of `[resources.memory_parts]` is kept to the byte and says that the file sets it, the other
-/// services keep what they need, collect gets its most for one relay, and what is left goes to ClickHouse; in the text each
-/// part stands on a line with its reason. The key prints with its line, and `"auto"` is the default. Source of truth:
-/// docs/spec/config.md#collect-most, by hand: 8 GB less the needs without PostgreSQL and less its 1 GB.
+/// services keep what they need, and what is left goes to ClickHouse and collect; in the text each part stands on a line
+/// with its reason. The key prints with its line, and `"auto"` is the default. Source of truth:
+/// docs/spec/config.md#shares, by hand: 8 GB less the needs without PostgreSQL and less its 1 GB.
 #[test]
 fn part_by_hand_is_kept() {
     let file = |parts: &str| {
@@ -355,13 +355,9 @@ fn part_by_hand_is_kept() {
             "set in [resources.memory_parts]".into()
         )
     );
-    // 64 MiB, 0.5 GB and 0.5 GB, and two sockets of 464 KiB.
-    let most = (64 << 20) + 1_000_000_000 + 2 * (464 << 10);
-    assert_eq!(of("collect").1, most);
-    assert_eq!(
-        of("clickhouse").1,
-        1_342_177_280 + left - (most - 786_114_304)
-    );
+    let to_collect = left * 31 / 100;
+    assert_eq!(of("collect").1, 786_114_304 + to_collect);
+    assert_eq!(of("clickhouse").1, 1_342_177_280 + left - to_collect);
     assert_eq!(
         (of("serve").1, of("census").1, of("maintain").1),
         (256 << 20, 128 << 20, 64 << 20)
@@ -394,10 +390,14 @@ fn part_by_hand_is_kept() {
         "set in [resources.memory_parts], 0.13 GB of it for the ranking"
     );
 
-    // ClickHouse by hand: collect has its most, and nobody takes the rest.
+    // ClickHouse by hand: all of the rest is for collect, below its most.
     let (_, doc) = check(&file("memory_parts = { clickhouse = \"2GB\" }\n"), &[]);
     let of = |service: &str| parts(&doc).into_iter().find(|p| p.0 == service).unwrap();
-    assert_eq!((of("clickhouse").1, of("collect").1), (2_000_000_000, most));
+    let left = 8_000_000_000 - (2_866_489_088 - 1_342_177_280) - 2_000_000_000;
+    assert_eq!(
+        (of("clickhouse").1, of("collect").1),
+        (2_000_000_000, 786_114_304 + left)
+    );
 }
 
 /// Property (#2774): the parts of the file and the needs of the other services together above `memory` are one error; it
@@ -1120,8 +1120,8 @@ fn relays_file(name: &str, n: usize, memory: &str, connections: Option<usize>) -
 
 /// Property: a file is refused for its collect share only when `connections` is above the socket room, whatever the
 /// relays and the memory; each fix that the error names passes once applied, and one socket more than the largest it
-/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (2,084, and 633 for
-/// the most of collect with one relay), and its rule for a `connections` number.
+/// names does not. Source of truth: the socket room of docs/spec/config.md#shares, by hand for 6 GB (2,084) and
+/// for the most of collect with one relay (10,199), and its rule for a `connections` number.
 #[test]
 fn connections_above_the_room_are_refused() {
     let pass = |name: &str, relays: usize, memory: &str, connections: Option<usize>| {
@@ -1170,9 +1170,9 @@ fn connections_above_the_room_are_refused() {
         let (code, doc) = check(&path, &[]);
         assert_eq!(code, 0, "{message}: {doc}");
     };
-    for (relays, x) in [(2_000, 2_084), (1, 633)] {
-        pass("room", relays, "6GB", Some(x));
-        assert_eq!(room(&refused(relays, "6GB", x + 1)), x);
+    for (relays, memory, x) in [(1, "6GB", 2_084), (1, "64GB", 10_199)] {
+        pass("room", relays, memory, Some(x));
+        assert_eq!(room(&refused(relays, memory, x + 1)), x);
     }
     for memory in ["3GB", "9GB", "16GB"] {
         for relays in [1, 528, 4_000] {
@@ -2478,7 +2478,7 @@ fn the_connections_follow_the_registry() {
 
 /// Property: with `clickhouse` by hand the memory that no service takes has a note that says how much it is and which key
 /// gives it to whom; with every part `"auto"` there is none. Source of truth: docs/spec/config.md#shares, point 4, by
-/// hand: 64 GB less 9 GB, less the 0.74 GB of the four other services, less the most of collect for one relay, 1.07 GB.
+/// hand: 64 GB less 9 GB, less the 0.74 GB of the four other services, less the most of collect for one relay, 5.61 GB.
 #[test]
 fn memory_of_no_service_is_named() {
     let notes = |resources: &str| {
@@ -2499,7 +2499,7 @@ fn memory_of_no_service_is_named() {
         panic!("{named:?}");
     };
     assert!(
-        note.starts_with("53.19 GB of memory go to no service: clickhouse is set by hand")
+        note.starts_with("48.65 GB of memory go to no service: clickhouse is set by hand")
             && note.contains("clickhouse = \"auto\""),
         "{note}"
     );

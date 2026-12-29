@@ -163,7 +163,7 @@ COMPOSE_PROFILES=
 # BIGBROTR_DOMAIN=bigbrotr.example.org      # the public name, for the proxy profile (v0.6)
 # >>> bigbrotr config env · generated · do not edit between these lines
 COMPOSE_FILE=compose.yaml:deploy/compose.yaml
-BIGBROTR_MEM_CLICKHOUSE=6954299809          # the memory limits in bytes, from memory: bigbrotr config check
+BIGBROTR_MEM_CLICKHOUSE=6954299810          # the memory limits in bytes, from memory: bigbrotr config check
 BIGBROTR_MEM_POSTGRES=268435456
 BIGBROTR_MEM_COLLECT=3307502686
 BIGBROTR_MEM_CENSUS=134217728
