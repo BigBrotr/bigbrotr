@@ -2083,15 +2083,17 @@ async fn v05_scan_views_canonical() {
     for _ in 0..2 {
         run(
             &db,
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])",
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) \
+             VALUES (2, '2026-12-03 00:00:00.500', '2026-12-03 00:00:00.750', 8, 'auth', 1500000000, 1600000001, 4, \
+                     [(4, 4), (20000, 29999)])",
         )
         .await;
         run(
             &db,
             &format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', 'gone', 7), \
-                 (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', 'back', 9)"
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
+                 (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', '2026-12-02 00:00:00.750', 'gone', 7), \
+                 (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', '2026-12-02 00:00:00.625', 'back', 9)"
             ),
         )
         .await;
@@ -2099,15 +2101,19 @@ async fn v05_scan_views_canonical() {
     assert_eq!(
         read(&db, "transition").await,
         [
-            format!("{id} 1600000000 wss://a.example gone 2026-12-02 00:00:00.500 7"),
-            format!("{id} 1600000000 wss://b.example back 2026-12-02 00:00:00.500 9"),
+            format!(
+                "{id} 1600000000 wss://a.example gone 2026-12-02 00:00:00.500 2026-12-02 00:00:00.750 7"
+            ),
+            format!(
+                "{id} 1600000000 wss://b.example back 2026-12-02 00:00:00.500 2026-12-02 00:00:00.625 9"
+            ),
         ]
     );
     assert_eq!(
         read(&db, "retention").await,
         [
             // of the whole relay, so of no kind alone
-            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \\N \
+            "wss://a.example auth 2026-12-03 00:00:00.500 2026-12-03 00:00:00.750 8 1500000000 1600000001 4 \\N \
              [(4,4),(20000,29999)]"
         ]
     );
