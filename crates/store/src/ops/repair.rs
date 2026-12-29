@@ -310,7 +310,7 @@ async fn take_out(
             .fetch_one::<u8>()
             .await;
         match good {
-            Ok(good) if good == 1 => {}
+            Ok(1) => {}
             Ok(_) => damaged.push(part),
             // A merge took it, which had to read it whole.
             Err(e) if says_no_part(&e) => {}
