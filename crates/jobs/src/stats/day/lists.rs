@@ -79,6 +79,24 @@ impl Written {
     }
 }
 
+/// The spans of one statement of `list_span`: those of the keys `named` in the lists of `authors`.
+#[derive(Clone, Copy, Debug)]
+struct Spans {
+    authors: Keys,
+    named: Keys,
+}
+
+impl Spans {
+    fn bounds(self) -> Vec<(&'static str, Value)> {
+        let mut bounds = self.authors.bounds();
+        bounds.extend([
+            ("s", hex::encode(self.named.p).into()),
+            ("t", hex::encode(self.named.q).into()),
+        ]);
+        bounds
+    }
+}
+
 /// The lists that one fill reads: those of the kinds `kinds` up to the insert day `d2`, of the authors with a new
 /// version in `day_new`, or from the insert day 0 on of every author.
 ///
@@ -180,6 +198,35 @@ impl<'a> Lists<'a> {
         Ok(())
     }
 
+    /// Fills `list_span_slice` for each of `parts`, and for the halves of one that does not fit: between two of its authors
+    /// or, for one author, between two of the keys that the lists name. A span is of one key, so no half cuts one.
+    async fn write_spans(&self, target: Target, parts: &[Keys]) -> Result<(), Error> {
+        let statement = Statement {
+            target,
+            sql: sql::load("list_span")?,
+            params: &self.params,
+        };
+        for &authors in parts {
+            let cut = |part: Spans| -> Cut<'_, Spans> {
+                Box::pin(async move {
+                    let authors = self.cut(part.authors).await?;
+                    if !authors.is_empty() {
+                        let of = |authors| Spans { authors, ..part };
+                        return Ok(authors.into_iter().map(of).collect());
+                    }
+                    let of = |named| Spans { named, ..part };
+                    Ok(part.named.halves().into_iter().map(of).collect())
+                })
+            };
+            let whole = Spans {
+                authors,
+                named: Keys::ALL,
+            };
+            in_parts(self.job, self.session, statement, whole, Spans::bounds, cut).await?;
+        }
+        Ok(())
+    }
+
     /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one
     /// that does not fit.
     async fn send(&self, file: &str, target: Target, parts: &[Keys]) -> Result<(), Error> {
@@ -227,7 +274,7 @@ pub(super) async fn spans(
     let lists = Lists::new(job, session, kinds, days);
     let parts = lists.parts(k).await?;
     lists.versions(&parts).await?;
-    lists.send(TABLE, Target::Next(TABLE), &parts).await?;
+    lists.write_spans(Target::Next(TABLE), &parts).await?;
     place::renew(job.store, VERSIONS).await
 }
 

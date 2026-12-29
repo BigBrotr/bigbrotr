@@ -814,8 +814,8 @@ async fn a_day_reads_the_lists_of_its_authors() {
     assert!(read.iter().all(|(_, rows)| *rows < 45_000), "{read:?}");
 }
 
-// Property: a day of 60,000 events, whose join of the working tables does not fit one statement, gives both tables the
-// rows of a run with no limit: the whole slice fails with code 241, and the statements that end well name parts that do
+// Property: a day of 100,000 events, whose join of the working tables does not fit one statement, gives both tables the
+// rows of a run with no limit: the whole slice is refused its memory, and the statements that end well name parts that do
 // not overlap. Source of truth: the run with no limit, the two direct queries, and `system.query_log`.
 #[tokio::test]
 async fn a_join_over_the_limit_is_cut() {
@@ -827,7 +827,7 @@ async fn a_join_over_the_limit_is_cut() {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
          SELECT 1, unhex('{}'), {T} - 40 * (number % 9000), toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {D} \
-         FROM numbers(60000)",
+         FROM numbers(100000)",
         hex32(1, 1)
     ))
     .await;
@@ -849,18 +849,18 @@ async fn a_join_over_the_limit_is_cut() {
         whole.push(rows);
     }
 
-    // Measured: the whole slice of either table fails in each run up to 26 MB, and that of `delay_first` ends well at 28.
-    // Between 22 and 23 MB a refusal starts to come as code 734 in place of 241. The step cuts the slice for either, but
-    // this test asks the log for 241: 20 MB stays clear of both borders. Most of the time goes to the cuts of the day
-    // pass, whose `day_pairs` takes 85 MB: a lower limit makes more of them.
-    let store = limited(&rig, &memory(20_000_000)).await;
+    // Measured: the whole slice of either table fails in each run up to 30 MB, and that of `delay_first` ends well at 34. A
+    // slice of one event of `relay_lag` takes 22 MB. A refusal can come as code 734 in place of 241, and the step cuts the
+    // slice for either. Most of the time goes to the cuts of the day pass, whose `day_pairs` takes 85 MB: a lower limit
+    // makes more of them.
+    let store = limited(&rig, &memory(27_000_000)).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     let failed = report.unwrap().unwrap().failed;
     assert!(failed.is_empty(), "{failed:?}");
     for ((table, rows), whole) in tables.into_iter().zip(whole) {
         assert_eq!(rig.read(rows).await, whole, "{table}");
         let sent = sent(&rig, table, 4).await;
-        assert_eq!(sent[1].code, 241, "{table}");
+        assert!(sent[1].code != 0 && sent[1].whole_or_cut(), "{table}");
         let done = sent[1..].iter().filter(|s| s.code == 0);
         let parts: Vec<_> = done.map(|s| slice(&s.query)).collect();
         assert!(parts.len() > 1, "{table}");

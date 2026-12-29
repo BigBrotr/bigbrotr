@@ -8,6 +8,7 @@ use bigbrotr_core::rank::Stop;
 use bigbrotr_jobs::graph::{self, View};
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::monthly::whole;
+use bigbrotr_jobs::stats::rebuild::Removed;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_jobs::stats::{day, rebuild};
 use bigbrotr_store::Store;
@@ -21,7 +22,7 @@ use crate::horizons::STATEMENT;
 use crate::overlap::{MONTH, START};
 use crate::rebuild::rig as whole_rig;
 use crate::rig::{D, DAY, Ev, Rig, T, after, hex32};
-use crate::run::{limited, memory};
+use crate::run::{limited, memory, sent};
 
 /// K at `memory = "3GB"`, the smallest installation (docs/spec/statistics.md#slices).
 const K: u64 = 1_200_000;
@@ -79,6 +80,12 @@ impl Worst {
     }
 
     async fn write(&self, rig: &Rig, nth: usize) {
+        let from = START + 10 * DAY + 1_000 * u64::try_from(nth).unwrap();
+        self.write_at(rig, nth, from).await;
+    }
+
+    /// Writes them with the ids of the `nth` group, the first one at `from`.
+    async fn write_at(&self, rig: &Rig, nth: usize, from: u64) {
         let Worst {
             author,
             n,
@@ -89,7 +96,6 @@ impl Worst {
             content,
         } = self;
         let author = hex32(*author, 1);
-        let from = START + 10 * DAY + 1_000 * u64::try_from(nth).unwrap();
         rig.ch(&format!(
             "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
              SELECT {kind}, unhex('{author}'), {from} + {second}, \
@@ -110,31 +116,44 @@ impl Worst {
     }
 }
 
+/// A part of the harms, so that no test takes the time of all of them.
+struct Harms {
+    of: fn() -> Vec<Worst>,
+    /// The rows that the relay lists have in `write_relay_span`, and the lists.
+    rows: &'static str,
+}
+
+/// What names many ids, keys and relays: the requests and the lists. A row for each relay of the 31 lists of 19,000, and
+/// one for each list.
+const LISTS: Harms = Harms {
+    of: || [requests(), lists()].into_iter().flatten().collect(),
+    rows: "589031 31",
+};
+
+/// Many tags, long texts, and many events of one second. Of its relay list one relay is no URL, and one has a marker that is
+/// no marker.
+const TEXTS: Harms = Harms {
+    of: || {
+        let harms = [long_tags(), long_values(), one_second()];
+        harms.into_iter().flatten().collect()
+    },
+    rows: "2 1",
+};
+
 /// The record of one author who means harm, with two notes of the month beside it: one of the same author and one of
 /// another, whose counts are the source of truth. It has a registry of 19,000 relays and the memory of the smallest
 /// installation.
-async fn harmed() -> (Rig, Store) {
+async fn harmed(harms: &Harms) -> (Rig, Store) {
     let rig = whole_rig().await;
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network) SELECT 100 + number, {}, 'clearnet' FROM numbers({REGISTRY})",
-        url("number")
-    ))
-    .await;
+    registry(&rig).await;
     let [own, other] = [hex32(HARM, 1), hex32(0xa1, 1)];
     rig.write(&[
         Ev::new(1, &own, START, &hex32(1, 1), D),
         Ev::new(1, &other, START, &hex32(1, 2), D),
     ])
     .await;
-    // `requests` first: one of them names its notes by their place.
-    let worst = [
-        requests(),
-        long_tags(),
-        long_values(),
-        one_second(),
-        lists(),
-    ];
-    for (nth, events) in worst.iter().flatten().enumerate() {
+    // `requests` is the first of its part: one of them names its notes by their place.
+    for (nth, events) in (harms.of)().iter().enumerate() {
         events.write(&rig, nth).await;
     }
     let store = limited(&rig, &memory(STATEMENT)).await;
@@ -149,27 +168,78 @@ fn none(faults: &[String]) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-// Property: the pass of the day, the tables of the month, the rebuild of each locator, the discovery and the ranking end
-// with every table `ok`, and each view of `bb` answers a visitor.
+// Property: the pass of the day and the tables of the month end with every table `ok`.
 #[tokio::test]
-async fn the_day_and_the_month_end() {
-    let (rig, store) = Box::pin(harmed()).await;
+async fn the_day_and_the_month_end_with_lists() {
+    the_day_and_the_month_end(&LISTS).await;
+}
+
+#[tokio::test]
+async fn the_day_and_the_month_end_with_texts() {
+    the_day_and_the_month_end(&TEXTS).await;
+}
+
+async fn the_day_and_the_month_end(harms: &Harms) {
+    let (rig, store) = Box::pin(harmed(harms)).await;
     let mut faults = days(&rig, &store).await;
     faults.extend(months(&rig, &store).await);
-    faults.extend(right(&rig, "the pass of the day", 2).await);
+    faults.extend(right(&rig, harms, "the pass of the day", 2).await);
+    none(&faults);
+}
+
+// Property: a rebuild of every table ends with every table `ok`.
+#[tokio::test]
+async fn a_rebuild_ends_with_lists() {
+    a_rebuild_ends(&LISTS).await;
+}
+
+#[tokio::test]
+async fn a_rebuild_ends_with_texts() {
+    a_rebuild_ends(&TEXTS).await;
+}
+
+async fn a_rebuild_ends(harms: &Harms) {
+    let (rig, store) = Box::pin(harmed(harms)).await;
+    rig.pg("DELETE FROM derived").await;
+    let mut faults = again(&rig, &store).await;
+    faults.extend(right(&rig, harms, "the rebuild", 2).await);
+    none(&faults);
+}
+
+// Property: beside the statistics the rebuild of each locator, the discovery and the ranking end, and each view of `bb`
+// answers a visitor.
+#[tokio::test]
+async fn the_other_jobs_and_a_visitor_end_with_lists() {
+    the_other_jobs_and_a_visitor_end(&LISTS).await;
+}
+
+#[tokio::test]
+async fn the_other_jobs_and_a_visitor_end_with_texts() {
+    the_other_jobs_and_a_visitor_end(&TEXTS).await;
+}
+
+async fn the_other_jobs_and_a_visitor_end(harms: &Harms) {
+    let (rig, store) = Box::pin(harmed(harms)).await;
+    let mut faults = days(&rig, &store).await;
     faults.extend(others(&rig, &store).await);
     faults.extend(visits(&rig).await);
     none(&faults);
 }
 
-// Property: a rebuild of every table and the repair after a prune of the author end with every table `ok`.
+// Property: the repair after a prune of the author ends with every table `ok`.
 #[tokio::test]
-async fn a_rebuild_and_a_prune_end() {
-    let (rig, store) = Box::pin(harmed()).await;
-    rig.pg("DELETE FROM derived").await;
-    let mut faults = again(&rig, &store).await;
-    faults.extend(right(&rig, "the rebuild", 2).await);
+async fn a_prune_ends_with_lists() {
+    a_prune_ends(&LISTS).await;
+}
 
+#[tokio::test]
+async fn a_prune_ends_with_texts() {
+    a_prune_ends(&TEXTS).await;
+}
+
+async fn a_prune_ends(harms: &Harms) {
+    let (rig, store) = Box::pin(harmed(harms)).await;
+    let mut faults = days(&rig, &store).await;
     let action = Action::Author(key());
     let name = action.name();
     if let Err(e) = Box::pin(prune::apply(&store, action, Some(&name), false)).await {
@@ -177,17 +247,92 @@ async fn a_rebuild_and_a_prune_end() {
     }
     faults.extend(again(&rig, &store).await);
     faults.extend(months(&rig, &store).await);
-    faults.extend(right(&rig, "the prune", 1).await);
+    faults.extend(right(&rig, harms, "the prune", 1).await);
     none(&faults);
+}
+
+/// The relays that the installation knows.
+async fn registry(rig: &Rig) {
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network) SELECT 100 + number, {}, 'clearnet' FROM numbers({REGISTRY})",
+        url("number")
+    ))
+    .await;
+}
+
+// Property: a note under many lists of its author counts by the one that held, in the memory of that one: on its day,
+// when the last 100 lists are of one second, and in a rebuild, whose slices are of every insert day. Source of truth: the
+// 10 relays that gave the note live, each named by every list.
+#[tokio::test]
+async fn the_list_that_held_is_read_alone() {
+    const TABLES: [&str; 2] = ["relay_lag", "relay_first"];
+    let rig = crate::delays::rig(&TABLES, D).await;
+    registry(&rig).await;
+    let own = hex32(HARM, 1);
+    rig.ch(&format!(
+        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+         SELECT unhex('{own}'), arrayJoin(arrayConcat([''], arrayMap(i -> {}, range({REGISTRY})))), '', \
+                {T} + least(number, 100), unhex({}), \
+                if(number = 199, 18446744073709551615, {T} + least(number + 1, 100)), 1, {D} \
+         FROM numbers(200) SETTINGS max_block_size = 4",
+        url("i"),
+        some("number")
+    ))
+    .await;
+    Worst::many(1, 1, "[]".to_owned())
+        .write_at(&rig, 0, T + 200)
+        .await;
+    let store = limited(&rig, &memory(90 << 20)).await;
+    let counted = async |after: &str| {
+        let sums = "SELECT (SELECT sum(n) FROM relay_lag FINAL), \
+                           (SELECT sum(arrived_live) FROM relay_first FINAL WHERE declared = 'yes')";
+        assert_eq!(rig.read(sums).await, ["10 10"], "{after}");
+    };
+    none(&days(&rig, &store).await);
+    counted("the day").await;
+    let run = Box::pin(rebuild::run(
+        rig.job_on(&store),
+        &TABLES,
+        Removed::Keep,
+        after(D),
+        K,
+    ));
+    let report = rig.beside_collect(run).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    counted("the rebuild").await;
+}
+
+// Property: the lists of one author can name more keys, and more relays, than the memory of a statement holds, and each key
+// has its span and each relay its row. Source of truth: the lists written here, no key in two of them, and
+// `system.query_log`.
+#[tokio::test]
+async fn the_lists_of_one_author_are_cut() {
+    let rig = crate::delays::rig(&["list_span", "write_relay_span"], D).await;
+    Worst::many(500, 3, tags(500, "p", &some("(number, i)")))
+        .write(&rig, 0)
+        .await;
+    Worst::many(100, 10_002, tags(5_000, "r", &url("(i + number)")))
+        .write(&rig, 1)
+        .await;
+    let store = limited(&rig, &memory(90 << 20)).await;
+    none(&days(&rig, &store).await);
+    let spans = "SELECT count(), uniqExact(target), countIf(target = toFixedString('', 32)) FROM list_span FINAL";
+    assert_eq!(rig.read(spans).await, ["250500 250001 500"]);
+    let relays = "SELECT count(), uniqExact(list), uniqExact(url), countIf(url = '') FROM write_relay_span FINAL";
+    assert_eq!(rig.read(relays).await, ["500100 100 5100 100"]);
+    for table in ["list_span", "write_relay_span"] {
+        let sent = sent(&rig, table, 3).await;
+        assert!(sent.iter().any(|sent| sent.code != 0), "{table}: {sent:?}");
+    }
 }
 
 fn key() -> PubKey {
     PubKey(hex::decode(hex32(HARM, 1)).unwrap().try_into().unwrap())
 }
 
-/// The views that a visitor of the smallest installation can be refused, by the limit that says so: two list whole
-/// events, 100 of 500 KB; the third has 2.9 million rows of one author (not built yet: #2794).
-const REFUSED: [&str; 3] = ["bb_event", "bb_events_of", "bb_write_relay_span"];
+/// The view that a visitor of the smallest installation can be refused, by the limit that says so: it lists whole events,
+/// 100 of 500 KB.
+const REFUSED: &str = "bb_event";
 
 /// The reads of a visitor: each view of `bb`, for the author, a relay, each kind, the event of the most bytes and
 /// the one of the most tags.
@@ -258,19 +403,23 @@ async fn visits(rig: &Rig) -> Vec<String> {
         ));
     }
     reads.push("SELECT * FROM bb_relay_reach(days = 30)".to_owned());
-    let mut faults = Vec::new();
-    for read in reads {
+    let visitor = async |read: &String| -> Option<String> {
         let sql = format!(
             "{read} FORMAT Null SETTINGS max_memory_usage = 268435456, max_threads = 2, max_untracked_memory = 0, \
              max_execution_time = 600"
         );
-        let went = rig.db.clickhouse().query_raw(&sql).execute().await;
-        if let Err(e) = went.map_err(|e| e.to_string()) {
-            let view = read.split([' ', '(']).nth(3).unwrap();
-            if !(REFUSED.contains(&view) && e.contains("Code: 241")) {
-                faults.push(format!("{read}: {e}"));
-            }
-        }
+        let e = rig.db.clickhouse().query_raw(&sql).execute().await.err()?;
+        let (e, view) = (e.to_string(), read.split([' ', '(']).nth(3).unwrap());
+        let is_refused = view == REFUSED && e.contains("Code: 241");
+        (!is_refused).then(|| format!("{read}: {e}"))
+    };
+    let mut faults = Vec::new();
+    for some in reads.chunks(3) {
+        let (first, others) = some.split_first().unwrap();
+        let none = String::from("SELECT 1");
+        let [second, third] = [0, 1].map(|i| others.get(i).unwrap_or(&none));
+        let went = tokio::join!(visitor(first), visitor(second), visitor(third));
+        faults.extend([went.0, went.1, went.2].into_iter().flatten());
     }
     faults
 }
@@ -382,7 +531,7 @@ async fn months(rig: &Rig, store: &Store) -> Vec<String> {
 }
 
 /// What is wrong `after` a step: a table that is not `ok`, or a count of the `notes`.
-async fn right(rig: &Rig, after: &str, notes: u64) -> Vec<String> {
+async fn right(rig: &Rig, harms: &Harms, after: &str, notes: u64) -> Vec<String> {
     let sql = "SELECT coalesce(string_agg(tbl || ' ' || state, ', '), '') FROM derived WHERE state != 'ok'";
     let bad: String = rig.db.postgres().query_one(sql, &[]).await.unwrap().get(0);
     let mut faults = Vec::new();
@@ -390,11 +539,9 @@ async fn right(rig: &Rig, after: &str, notes: u64) -> Vec<String> {
         faults.push(format!("after {after}: {bad}"));
     }
     if notes == 2 {
-        // A row for each relay of the 151 lists of 19,000, and one for each list; the list of the long values has one
-        // relay that is no URL and one with a marker that is no marker.
         let rows = "SELECT count(), uniqExact(list) FROM write_relay_span FINAL";
         let found = rig.read(rows).await;
-        if found != ["2869153 152"] {
+        if found != [harms.rows] {
             faults.push(format!(
                 "after {after}: the rows and the lists are {found:?}"
             ));
@@ -434,17 +581,17 @@ fn requests() -> Vec<Worst> {
     let addresses = format!("concat('30023:', {}, ':x')", some("(number, i)"));
     vec![
         // To vanish from every relay of the registry, by name, and from one of them 10,000 times.
-        Worst::many(20, 62, tags(REGISTRY.into(), "relay", &url("i"))),
+        Worst::many(10, 62, tags(REGISTRY.into(), "relay", &url("i"))),
         Worst::one(62, tags(10_000, "relay", &url("7"))),
         // Each from other relays.
-        Worst::many(20, 62, tags(18_000, "relay", &url("(i + 1000 + number)"))),
+        Worst::many(10, 62, tags(18_000, "relay", &url("(i + 1000 + number)"))),
         Worst::one(5, tags(7_000, "e", &some("(number, i)"))),
         Worst::one(5, tags(6_000, "a", &addresses)),
         // Of the notes below, and of one id 7,000 times.
         Worst::one(5, tags(7_000, "e", &some("(6, i)"))),
         Worst {
             relays: 2,
-            ..Worst::many(1_000, 1, "[]".to_owned())
+            ..Worst::many(200, 1, "[]".to_owned())
         },
         Worst::one(5, tags(7_000, "e", &some("'one'"))),
     ]
@@ -452,10 +599,12 @@ fn requests() -> Vec<Worst> {
 
 fn lists() -> Vec<Worst> {
     vec![
-        Worst::many(100, 3, tags(7_000, "p", &some("(number, i)"))),
+        Worst::many(40, 3, tags(7_000, "p", &some("(number, i)"))),
         Worst::one(10_002, tags(REGISTRY.into(), "r", &url("i"))),
+        // A note under it.
+        Worst::one(1, "[]".to_owned()),
         Worst::many(
-            150,
+            30,
             10_002,
             tags(REGISTRY.into(), "r", &url("((i + number * 127) % 38000)")),
         ),

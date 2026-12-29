@@ -1,8 +1,8 @@
--- What the versions of day_new changed in list_span, for the lists of the kinds {kinds} of the authors {p} to {q}
--- (docs/spec/statistics.md#list-span), from list_versions: the spans of now that were not there before {d1}, or that
--- end at another time, and with gone = 1 the spans of before that begin at another version now. A span is the unbroken
--- run of versions that name a key; with the zero key each version is a span of its own. The valid p tags of a version:
--- 64 hex digits, no key of 32 zero bytes and not the author.
+-- What the versions of day_new changed in list_span, for the lists of the kinds {kinds} of the authors {p} to {q} and
+-- the keys {s} to {t} that they name (docs/spec/statistics.md#list-span), from list_versions: the spans of now that
+-- were not there before {d1}, or that end at another time, and with gone = 1 the spans of before that begin at another
+-- version now. A span is the unbroken run of versions that name a key; with the zero key each version is a span of its
+-- own. The valid p tags of a version: 64 hex digits, no key of 32 zero bytes and not the author.
 INSERT INTO list_span_slice
 SELECT kind, target, author, t_from, list, if(is_now, to_now, to_before), ins, known, {d2:UInt16}, NOT is_now
 FROM (
@@ -12,6 +12,7 @@ FROM (
     SELECT kind, toFixedString('', 32) AS target, author, created_at AS t_from, id AS list, ins AS fi, tags_known, now, t_to
     FROM list_versions
     WHERE kind IN {kinds:Array(UInt16)} AND author BETWEEN unhex({p:String}) AND unhex({q:String})
+      AND {s:String} = repeat('0', 64)
     UNION ALL
     SELECT r.kind, r.target, r.author, f.created_at, f.id, f.ins, 1, r.now, l.t_to
     FROM (
@@ -29,7 +30,8 @@ FROM (
             AND (kind, pubkey, created_at, id) IN (
               SELECT kind, author, created_at, id FROM list_versions
               WHERE tags_known = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String}))
-            AND t[1] = 'p' AND match(key, '^[0-9a-f]{64}$') AND key != repeat('0', 64) AND unhex(key) != pubkey
+            AND t[1] = 'p' AND match(key, '^[0-9a-f]{64}$') AND key BETWEEN {s:String} AND {t:String}
+            AND key != repeat('0', 64) AND unhex(key) != pubkey
           SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
         ) AS e
         INNER JOIN (

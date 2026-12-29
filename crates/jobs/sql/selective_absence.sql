@@ -13,27 +13,36 @@ WITH
   limits AS (
     SELECT relay AS r, JSONExtract(facts, 'limitation', 'max_content_length', 'Nullable(UInt64)') AS most FROM nip11_facts),
   -- a relay that holds the event, or that its author declares: one array of them, joined in blocks. An expression that
-  -- looks into the copies once for each relay would hold them k times for an event on k relays
+  -- looks into the copies, the list or the vanished relays once for each relay would hold them k times for an event
+  -- with k relays, and a list or a request to vanish can name every relay. So the relays of the three stand in one
+  -- order, and each looks at the one before it and the one after it: 0 vanished, 1 a copy, 2 declared
   pairs AS (
-    SELECT created_at, id, kind, author, size, vanished, first, declared_on, givers,
-           pair.1 AS r, pair.2 AS given, pair.3 AS served, pair.4 AS cause, pair.5 AS reached
+    SELECT created_at, id, kind, author, size, first, givers,
+           pair.1.1 AS r, pair.1.3 AS given, pair.1.4 AS served, pair.1.5 AS cause, pair.1.6 AS reached,
+           pair.1.2 = 2 OR pair.2 = r AS declared
     FROM (
-      SELECT created_at, id, kind, pubkey AS author, size, vanished, first, write_relays AS declared_on,
-             arrayCount(copies.given) AS givers,
-             arrayConcat(arrayMap((r, given, served, removed) -> (r, given, served, toString(removed), 1),
-                                  copies.relay, copies.given, copies.served, copies.removed),
-                         arrayMap(r -> (r, 0, 0, '', 0), arrayExcept(arrayDistinct(write_relays), copies.relay))) AS all_pairs
+      SELECT created_at, id, kind, pubkey AS author, size, first, arrayCount(copies.given) AS givers,
+             arraySort(arrayConcat(
+               arrayMap(r -> (r, 0, 0, 0, '', 0), arrayDistinct(vanished)),
+               arrayMap((r, given, served, removed) -> (r, 1, given, served, toString(removed), 1),
+                        copies.relay, copies.given, copies.served, copies.removed),
+               arrayMap(r -> (r, 2, 0, 0, '', 0), arrayDistinct(write_relays)))) AS every,
+             arrayPopBack(arrayPushFront(every.1, 0)) AS before,
+             arrayPopFront(arrayPushBack(every.1, 0)) AS after,
+             arrayMap(p -> (p.1, p.2),
+                      arrayFilter((p, b) -> p.1.2 != 0 AND b != p.1.1, arrayZip(every, after), before)) AS all_pairs
       FROM month_events
       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
         -- an event with no body has no author
         AND pubkey != toFixedString('', 32)
-        AND NOT restricted AND NOT superseded AND NOT deleted AND (expires = 0 OR expires >= toUnixTimestamp(cut)))
+        AND NOT restricted AND NOT superseded AND NOT deleted AND (expires = 0 OR expires >= toUnixTimestamp(cut))
+        AND NOT has(vanished, 0))
     ARRAY JOIN all_pairs AS pair
-    WHERE served OR has(declared_on, r))
+    WHERE served OR declared)
 SELECT p.r, p.author, p.kind, p.created_at, p.id,
        multiIf(p.givers - p.given < 3, 'out', NOT p.reached, 'refused_or_never',
                p.cause = 'unexplained' AND p.given AND audited, 'removed', 'present') AS class,
-       arrayExists(w -> w.5, asked) AS audited, has(p.declared_on, p.r) AS declared, p.served, p.reached
+       arrayExists(w -> w.5, asked) AS audited, p.declared, p.served, p.reached
 FROM pairs AS p
 LEFT JOIN windows ON windows.r = p.r
 LEFT JOIN limits ON limits.r = p.r
@@ -43,7 +52,7 @@ ASOF LEFT JOIN horizon_steps(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS 
 -- the sessions that asked for the event an hour after it was first seen anywhere, or later
 WHERE notEmpty(arrayFilter(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 >= p.first + toIntervalHour(1)
                                 AND NOT arrayExists(s -> s.1 <= p.kind AND p.kind <= s.2, w.3), windows.rows) AS asked)
-  AND NOT hasAny(p.vanished, [0, p.r]) AND ifNull(limits.most >= p.size, 1)
+  AND ifNull(limits.most >= p.size, 1)
   -- below a horizon in force: any one, for a relay that never gave the event
   AND p.cause != 'retention' AND (p.reached OR s.last = toDateTime64(0, 3, 'UTC'))
 SETTINGS max_block_size = 8192
