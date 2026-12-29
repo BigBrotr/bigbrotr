@@ -93,8 +93,9 @@ async fn both(
 // before them, is done in 7 history sessions, of 1, 2, 4, 8, 16, 32 and 22 months, by pages and by NIP-77 alike, and
 // gives every event, also those in the first and in the last second of a month. An installation that asks one month at
 // a time takes 85. Restricted: the record holds events of another relay in an empty month, so the check of the range
-// asks them, each once. Source of truth: docs/spec/collect.md#ranges; the months counted by hand; `sessions FINAL`, the
-// request logs.
+// asks them, each once. Each of the 85 months is read once for both relays, and no session asks the record what its relay
+// gave or lost, as the relay gave nothing before it (docs/spec/collect.md#given-months). Source of truth:
+// docs/spec/collect.md#ranges; the months counted by hand; `sessions FINAL`, the request logs, `system.query_log`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn empty_months_are_asked_together() {
     let db = TempDb::new().await;
@@ -141,6 +142,33 @@ async fn empty_months_are_asked_together() {
         assert_eq!(of_held.len(), 20, "{i}");
         assert_eq!(of_held.iter().collect::<BTreeSet<_>>().len(), 20, "{i}");
     }
+    let log = "FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish'";
+    // The known ids of a relay, those that it gave of a list, its horizons and its transitions.
+    let of_a_relay = [
+        "SELECT created_at, id FROM sightings",
+        "SELECT created_at, id, any(kind) AS held_kind",
+        "SELECT greatest(t_from",
+        "SELECT 1::UInt8 FROM transitions",
+    ]
+    .map(|begins| format!("startsWith(query, '{begins}')"))
+    .join(" OR ");
+    // Each read of months by the months that it asks, of 7 at most: the second relay finds what the first one read.
+    let of_months: Vec<String> = db
+        .query_log(
+            &format!(
+                "SELECT arrayStringConcat(arraySort(extractAll(query, '\\'(\\\\d+)\\'')), ' ') {log} \
+                 AND startsWith(query, 'SELECT relay, toUInt32(_partition_id) AS month')"
+            ),
+            7,
+        )
+        .await;
+    let read: Vec<&str> = of_months.iter().flat_map(|m| m.split(' ')).collect();
+    let once: BTreeSet<&&str> = read.iter().collect();
+    assert_eq!((read.len(), once.len()), (85, 85), "{of_months:?}");
+    let reads: Vec<String> = db
+        .query_log(&format!("SELECT query {log} AND ({of_a_relay})"), 0)
+        .await;
+    assert_eq!(reads, [""; 0]);
 }
 
 // walk::event_in_the_first_second_of_a_month. Property: a relay whose only event lies in the first second of a month is

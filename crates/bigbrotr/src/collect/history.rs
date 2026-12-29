@@ -433,6 +433,7 @@ pub(super) struct Runner {
     failed: BTreeMap<RelayId, u64>,
     /// Held by each read of the ids of step 4 of a probe.
     probe_reads: Arc<Semaphore>,
+    popular: Arc<probe::Popular>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
     /// The audits whose final row waits (`Closing`), and those whose rows are read.
@@ -513,6 +514,7 @@ impl Runner {
             unreached: Ladder::default(),
             failed: BTreeMap::new(),
             probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
+            popular: Arc::default(),
             probed_tx,
             probed_rx,
             closing: HashMap::new(),
@@ -555,7 +557,10 @@ impl Runner {
             hub: self.parts.hub.clone(),
             actors: Arc::clone(&self.parts.actors),
             provenance: self.setup.provenance,
-            pools: Elsewhere::new(Arc::clone(&self.parts.store), spread.hash_one("pools")),
+            pools: Elsewhere::new(
+                (Arc::clone(&self.parts.store), self.parts.hub.clone()),
+                spread.hash_one("pools"),
+            ),
             spread,
         };
         // A set aborts its task when it is dropped: the checker never outlives the runner.
@@ -1531,11 +1536,12 @@ impl Runner {
             Arc::clone(&self.parts.actors),
         );
         let (reads, tx) = (Arc::clone(&self.probe_reads), self.probed_tx.clone());
+        let popular = Arc::clone(&self.popular);
         let seed = self.spread.hash_one(relay.0);
         tokio::spawn(async move {
             let ids = {
                 let _read = reads.acquire().await;
-                probe::step_ids(&store, Some(relay), now, seed).await
+                probe::step_ids((&store, &popular), Some(relay), now, seed).await
             };
             let probed = match ids {
                 Ok(ids) => {
@@ -1927,6 +1933,15 @@ impl Runner {
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
         hub.run(session);
+        // Before its first copy: a read after it finds in the record what the session itself brought.
+        if local.is_none() && self.setup.provenance {
+            let (store, hub) = (Arc::clone(&self.parts.store), hub.clone());
+            tokio::spawn(async move {
+                if let Err(e) = hub.months().read(&store, relay, window).await {
+                    tracing::debug!(error = %e, relay_id = relay.0, "months of a walk not read; its check reads them");
+                }
+            });
+        }
         // An audit goes on with nothing.
         if class == Class::Nip77 && !revisit.as_ref().is_some_and(|r| r.audit) {
             self.forget(hub.goes_on(relay, revisit.is_some(), session));
@@ -2192,7 +2207,7 @@ impl Runner {
             return;
         }
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.set_reads));
-        let provenance = self.setup.provenance;
+        let (provenance, hub) = (self.setup.provenance, self.parts.hub.clone());
         let asks = read_actors(&self.parts.actors)
             .get(&relay)
             .map(|h| match coming.part {
@@ -2204,10 +2219,20 @@ impl Runner {
                 let _ = tx.send((relay, coming, Ready::Nothing, charge));
                 return;
             };
-            let _read = reads.acquire().await;
-            let ready = match newest_set(&store, window, relay, provenance, asks.kinds(), most)
-                .await
-            {
+            let set = async {
+                if provenance {
+                    hub.months().read(&store, relay, window).await?;
+                    if hub.months().given().none(relay, window, i64::MAX) {
+                        return Ok(NewestIds {
+                            from: window.t_from,
+                            ids: Vec::new(),
+                        });
+                    }
+                }
+                let _read = reads.acquire().await;
+                newest_set(&store, window, relay, provenance, asks.kinds(), most).await
+            };
+            let ready = match set.await {
                 Ok(set) => {
                     let from = window.t_from.max(set.from);
                     let part = Window {
@@ -3031,11 +3056,22 @@ impl Checker {
         let window = check.stretch.settled();
         let seed = self.spread.hash_one((check.session.0, window.t_from));
         let of_neg = check.of_neg.as_ref();
+        let months = self.hub.months();
+        months
+            .read(&self.store, check.relay, check.stretch.window)
+            .await?;
+        // What came since the session began is no id that it misses, and none that the relay lost before.
+        let gave_none = |of| {
+            let given = months.given();
+            given.none(check.relay, of, check.stretch.given_by())
+        };
         let gone = match of_neg {
             Some(neg) => neg.have.clone(),
             None if window.is_empty() => Vec::new(),
             None => {
-                let of_relay = relay_set(&self.store, window, (check.relay, check.access)).await?;
+                let given = |span| !gave_none(span);
+                let of = (check.relay, check.access);
+                let of_relay = relay_set(&self.store, window, of, given).await?;
                 check.stretch.missing(&of_relay).copied().collect()
             }
         };
@@ -3067,7 +3103,11 @@ impl Checker {
             self.hub.missing_known(check.session, count);
             known
         };
-        let back = self.returned(check).await?;
+        let back = if gave_none(check.stretch.window) {
+            Vec::new()
+        } else {
+            self.returned(check).await?
+        };
         if !back.is_empty() {
             self.hub.proves(check.session, |p| p.back.extend(back));
         }
@@ -3166,14 +3206,19 @@ fn read_length(window: Window) -> u64 {
 }
 
 /// The ids that `relay` gave this installation in `window`, with their `created_at`, in that order: one read of each span
-/// of `read_spans`, which gets the rows of this relay alone. Only with provenance `all`: with `off` the record holds no
-/// ids of a relay.
+/// of `read_spans` that `given` says the relay gave something of, which gets the rows of this relay alone. Only with
+/// provenance `all`: with `off` the record holds no ids of a relay.
 async fn relay_set(
     store: &Store,
     window: Window,
     of: (RelayId, Access),
+    given: impl Fn(Window) -> bool,
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
-    let spans = read_spans(window).map(|span| (span.t_from, span.t_to));
+    let spans = read_spans(window).filter(|span| given(*span));
+    let spans: Vec<(u64, u64)> = spans.map(|span| (span.t_from, span.t_to)).collect();
+    if spans.is_empty() {
+        return Ok(Vec::new());
+    }
     dedupe::relay_set(store, (window.t_from, window.t_to), spans, of).await
 }
 

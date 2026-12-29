@@ -78,6 +78,12 @@ pub(crate) const AGAIN: Duration = Duration::from_secs(7 * 86_400);
 /// Step 4 asks the newest known id with `created_at` at most this far before now: step 3 asked nothing newer
 /// (docs/spec/collect.md#class).
 const BEFORE_S: u64 = 3_600;
+/// The ids of `Popular` (start value): five samples, so that a relay cannot know the ones that it is asked.
+const POPULAR: usize = 100;
+/// The time that the first read of them holds (start value).
+const POPULAR_FIRST: Duration = Duration::from_secs(60);
+/// The longest one (start value).
+const POPULAR_KEPT: Duration = Duration::from_secs(3_600);
 
 /// The probe gives up after this long with no class (exit 1). A silent relay ends each step at its open timeout (10 s)
 /// and silence (30 s), 160 s for four steps. A relay that keeps a step alive with bytes and never ends it, or a NIP-77
@@ -453,7 +459,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             return Ok(Err((NoClass::Interrupted, counts.is_some())));
         };
         let seed = RandomState::new().hash_one(url.as_str());
-        let ids = step_ids(&store, relay, now, seed)
+        let ids = step_ids((&store, &Popular::default()), relay, now, seed)
             .await
             .map_err(Fail::Store)?;
         let policy = config.kinds.policy();
@@ -636,12 +642,50 @@ async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, 
     }))
 }
 
+/// The most replicated ids of the last 24 h, for every relay that gave nothing here (docs/spec/collect.md#class, step 4).
+#[derive(Default)]
+pub(crate) struct Popular(tokio::sync::Mutex<Option<PopularRead>>);
+
+struct PopularRead {
+    ids: Vec<samples::Known>,
+    until: SystemTime,
+    kept: Duration,
+}
+
+impl Popular {
+    /// At most `SAMPLE` of the ids for one relay, drawn by `seed`. The first read holds for `POPULAR_FIRST` and each later one
+    /// for twice as long, up to `POPULAR_KEPT`: a young record has an id from few relays, and from many minutes later.
+    async fn sample(
+        &self,
+        store: &Store,
+        now: SystemTime,
+        seed: u64,
+    ) -> Result<Vec<EventId>, Error> {
+        let mut read = self.0.lock().await;
+        // A clock that was set back makes it old too.
+        let holds = |r: &&PopularRead| r.until > now && r.until <= now + POPULAR_KEPT;
+        if read.as_ref().filter(holds).is_none() {
+            let kept = read.as_ref().map_or(POPULAR_FIRST, |r| r.kept * 2);
+            let kept = kept.min(POPULAR_KEPT);
+            let window = samples::probe_window(unix_s(now).saturating_sub(BEFORE_S));
+            let held = store.most_held(window, (POPULAR, u64::MAX), seed).await?;
+            *read = Some(PopularRead {
+                ids: samples::elsewhere(&held, window, seed),
+                until: now + kept,
+                kept,
+            });
+        }
+        let ids = read.as_ref().map_or(&[][..], |r| &r.ids);
+        let sample = samples::random(ids, seed).into_iter();
+        Ok(sample.map(|k| k.id).collect())
+    }
+}
+
 /// The ids that step 4 of a probe of `relay` at `now` asks (docs/spec/collect.md#class): the newest id that the relay
 /// gave here with `created_at` at or below `now` - 1 h; of a relay that gave none, or of one that the registry does
-/// not hold (`None`), ids of the last 24 h that other relays gave, the most replicated first (`samples::elsewhere`).
-/// `seed` must be one that the relay cannot guess.
+/// not hold (`None`), those of `popular`. `seed` must be one that the relay cannot guess.
 pub(crate) async fn step_ids(
-    store: &Store,
+    (store, popular): (&Store, &Popular),
     relay: Option<RelayId>,
     now: SystemTime,
     seed: u64,
@@ -652,13 +696,7 @@ pub(crate) async fn step_ids(
     {
         return Ok(vec![id]);
     }
-    let window = samples::probe_window(until);
-    let limit = u32::try_from(samples::SAMPLE).unwrap_or(u32::MAX);
-    // No relay has the number 0: the ids of the numbers start at 1.
-    let relay = relay.unwrap_or(RelayId(0));
-    let held = store.held_elsewhere(relay, window, limit, seed).await?;
-    let ids = samples::elsewhere(&held, window, seed);
-    Ok(ids.iter().map(|k| k.id).collect())
+    popular.sample(store, now, seed).await
 }
 
 /// The fields of `relay_status` that the probe `p` gives at `at`.
@@ -1566,6 +1604,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeSet;
     use std::net::{IpAddr, Ipv4Addr};
     use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1590,11 +1629,12 @@ pub(crate) mod tests {
     use tokio::time::Instant;
 
     use super::{
-        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, ProbeDoc, Sent, admitted, document,
-        guarded, probe, step_ids, without_class,
+        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, POPULAR, Popular, ProbeDoc, Sent,
+        admitted, document, guarded, probe, step_ids, without_class,
     };
     use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
+    use crate::date::unix_s;
     use crate::render::screens::{PIPE, Reference};
     use bigbrotr_core::doc::{CheckItem, Nip11Version};
 
@@ -1967,9 +2007,14 @@ pub(crate) mod tests {
         let copies: Vec<(&Event, RelayId)> = of_own.chain(of_other).collect();
         sightings_by_writer(&db, &copies).await;
         let store = db.store_as("collect").await;
-        let ids = step_ids(&store, Some(relays[0]), SystemTime::now(), 7)
-            .await
-            .unwrap();
+        let ids = step_ids(
+            (&store, &Popular::default()),
+            Some(relays[0]),
+            SystemTime::now(),
+            7,
+        )
+        .await
+        .unwrap();
         let newest = versions[3].id;
 
         let hostile = Some(Hostile::EmptyAnswer);
@@ -1980,6 +2025,77 @@ pub(crate) mod tests {
             (Some(Class::Live), Some(true))
         );
         assert_eq!(ids, [newest]);
+    }
+
+    // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each
+    // relay, from one read. A read holds for 1 min, the next for 2, then 4, up to an hour, so a record that fills is not asked
+    // for its first ids alone; one from a later time than now, by a clock that was set back, is made again. Boundary: the
+    // empty record of a first start, the second at which a read is over. Source of truth: docs/spec/collect.md#class
+    // (step 4), and the copies written here.
+    #[tokio::test]
+    async fn new_relays_share_one_read() {
+        let db = TempDb::new().await;
+        let mut of = Vec::new();
+        for url in ["wss://a.example.org", "wss://b.example.org"] {
+            let url = canonical(url).unwrap();
+            of.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let store = db.store_as("collect").await;
+        let popular = Popular::default();
+        let start = SystemTime::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let ask = async |s: u64, seed: u64| {
+            step_ids((&store, &popular), None, at(s), seed)
+                .await
+                .unwrap()
+        };
+        assert_eq!(ask(0, 1).await, []);
+
+        // 100 ids of two relays, and 50 of one
+        let first = unix_s(start) - 7_200;
+        let note = |n: u64| {
+            let key = &fixtures::keys()[0];
+            fixtures::signed(key, first + n, Kind(1), Vec::new(), n.to_string())
+        };
+        let events: Vec<Event> = (0..150).map(note).collect();
+        let twice = events[..POPULAR].iter().map(|e| (e, of[1]));
+        let copies: Vec<(&Event, RelayId)> =
+            events.iter().map(|e| (e, of[0])).chain(twice).collect();
+        sightings_by_writer(&db, &copies).await;
+        assert_eq!(ask(59, 1).await, [], "the first read holds");
+        let most: BTreeSet<EventId> = events[..POPULAR].iter().map(|e| e.id).collect();
+        let mut samples = BTreeSet::new();
+        for seed in 1..=5 {
+            let ids: BTreeSet<EventId> = ask(60, seed).await.into_iter().collect();
+            assert!(ids.len() == 20 && ids.is_subset(&most), "{ids:?}");
+            samples.insert(ids);
+        }
+        assert_eq!(samples.len(), 5, "each relay is asked others");
+
+        let reads = async |n: usize| {
+            let sql = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                       AND query LIKE '%groupArraySorted(100)%' AND query NOT LIKE '%query_log%'";
+            db.query_log::<String>(sql, n).await.len()
+        };
+        assert_eq!(reads(2).await, 2);
+        // The second read holds for 2 min, the third for 4; then an hour is the most.
+        let mut n = 2;
+        for (s, is_read) in [
+            (179, false),
+            (180, true),
+            (419, false),
+            (420, true),
+            (420 + 480, true),
+            (900 + 960, true),
+            (1_860 + 1_920, true),
+            (3_780 + 3_599, false),
+            (3_780 + 3_600, true),
+            (0, true),
+        ] {
+            ask(s, 1).await;
+            n += usize::from(is_read);
+            assert_eq!(reads(n).await, n, "at {s} s");
+        }
     }
 
     // Property: a hostile relay gives a class or a probe with no class, never a panic, and the probe ends inside
