@@ -422,6 +422,9 @@ async fn the_answers_stay_without_postgres() {
     };
     let run = Ranking::of(1, vec![key(1), key(2)], vec![([1; 32], [2; 32])]);
     run.write(&db).await;
+    let maintain = "INSERT INTO role_status (role, at, state, since, fields) \
+                    VALUES ('maintain', now(), 'running', now(), '{\"failed\": []}')";
+    db.postgres().batch_execute(maintain).await.unwrap();
     let mut before = Vec::new();
     for target in targets {
         before.push(document(addr, target).await);

@@ -178,7 +178,7 @@ async fn list_document() {
     let seed = nip19::encode(&nip19::Input::Author(PubKey(key(1))));
     let expected = json!({
         "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "seed_names": [null],
-        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "failed": null, "algorithm": 1, "nodes": 12,
+        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
         "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });

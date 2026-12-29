@@ -17,16 +17,13 @@ const RANK: &str = "rank";
 
 impl Query {
     /// The tables that failed and those that wait behind them, as maintain last said it. They are beside the numbers of an
-    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or a row of maintain that does not say
-    /// it, `None`, and the answer is given without them.
+    /// answer, which are in ClickHouse: with PostgreSQL gone, as while it restarts, or no row of maintain that says it,
+    /// `None`, and the answer is given without them.
     pub(crate) async fn failed(&self, rest: Rest) -> Option<Vec<FailedTable>> {
         let roles = async { Ok(self.coordination.lock().await.role_statuses().await?) };
         let roles = rest.half().within(roles).await.ok()?;
-        match roles.iter().find(|r| r.role == Role::Maintain) {
-            Some(row) => field(row, FAILED),
-            // with no maintain no run could fail
-            None => Some(Vec::new()),
-        }
+        let maintain = roles.iter().find(|r| r.role == Role::Maintain)?;
+        field(maintain, FAILED)
     }
 
     /// The run of the ranking that failed, or that waits for a table that did, by the rule of `failed`.

@@ -1631,8 +1631,11 @@
         },
         "failed": {
           "title": "Failed",
-          "description": "The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them; empty when every one is made.",
-          "type": "array",
+          "description": "The statistics tables whose last run failed, the oldest failure first, and those that wait behind one of them; empty when every one is made, null while maintain has not read them.",
+          "type": [
+            "array",
+            "null"
+          ],
           "items": {
             "$ref": "#/$defs/FailedTable"
           }
