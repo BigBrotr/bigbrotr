@@ -211,6 +211,11 @@ async fn removal_causes_equal_direct() {
          (3, toDateTime64({audited}, 3, 'UTC'), 1, 'anon', {november}, {T}, 5)"
     ))
     .await;
+    // Each can be there twice (docs/spec/data.md#equal-rows).
+    for table in ["retention", "transitions"] {
+        rig.ch(&format!("INSERT INTO {table} SELECT * FROM {table}"))
+            .await;
+    }
     rig.run(D + 1).await;
 
     let causes = "SELECT lower(hex(id)), cause FROM gone_causes(a = 0, b = 18446744073709551615, i = repeat('00', 32), \

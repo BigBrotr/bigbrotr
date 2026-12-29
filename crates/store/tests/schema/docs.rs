@@ -206,7 +206,7 @@ async fn reader_reads_what_admin_reads() {
         .find(|v| v.name == "relay_check_latest")
         .unwrap();
     assert!(
-        latest.comment.ends_with("bigbrotr.checks."),
+        latest.comment.contains(": bigbrotr.checks, with DISTINCT,"),
         "{}",
         latest.comment
     );

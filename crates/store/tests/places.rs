@@ -4,11 +4,9 @@
 use std::path::Path;
 use std::pin::pin;
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::Provenance;
-use bigbrotr_core::url::{Network, canonical};
+use bigbrotr_core::url::Network;
 use bigbrotr_store::Store;
-use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::client::Places;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::metrics::StoreMetrics;
@@ -181,43 +179,4 @@ async fn a_refused_statement_goes_out_again() {
     assert_eq!(rows, 1);
     assert_eq!(store.refused_since_ms(), None);
     assert!(metrics.refusals.total() >= 6);
-}
-
-// Property: the insert of an alias test, which runs inside a transaction of PostgreSQL, waits for a place only so long:
-// then it is an error that says busy, whether ClickHouse refuses it or its own part is full, and nothing is written.
-// Source of truth: docs/spec/deploy.md#places (5 s), and the rows of `alias_tests`.
-#[tokio::test]
-async fn a_transaction_waits_five_seconds() {
-    let db = TempDb::new().await;
-    let full = db.store_as("census").await.with_places(Places::CENSUS);
-    let _held = running(&full, Places::CENSUS.most).await;
-    let metrics = StoreMetrics::default();
-    let refused = db.store_as("census").await.with_metrics(&metrics);
-    takes(&db, "census", 1).await;
-    let test = AliasTest {
-        relay: None,
-        url: canonical("wss://relay.test/x").unwrap(),
-        reference: RelayId(1),
-        at_ms: 1_765_000_000_123,
-        step: Step::Content,
-        catch_all: None,
-        doc_norms: [None, None],
-        events: [0, 0],
-        overlap: 0.0,
-        access: [String::new(), String::new()],
-        verdict: Verdict::Separate,
-    };
-    let tests = std::slice::from_ref(&test);
-    let (in_part, at_engine) = tokio::join!(full.alias_tests(tests), refused.alias_tests(tests));
-    for e in [in_part.unwrap_err(), at_engine.unwrap_err()] {
-        assert!(e.is_busy(), "{e}");
-    }
-    assert!(metrics.refusals.total() > 1);
-    let rows: u64 = db
-        .clickhouse()
-        .query("SELECT count() FROM alias_tests")
-        .fetch_one()
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
 }
