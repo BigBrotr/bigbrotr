@@ -26,8 +26,8 @@ ask for its deletion. For each relay:
 | gave no answer to it | 12 |
 | did not open the connection | 5 |
 
-16 of the 241 said `duplicate:`. We had not sent them the note before, so another relay had carried it there. They are
-counted as taken.
+16 of the 241 said `duplicate:`, although we had not sent them the note before. Another relay had carried it there, or two
+names lead to one database. They are counted as taken.
 
 ## Most refusals are about who you are
 
@@ -56,11 +56,11 @@ A relay can publish an information document
 ([NIP-11](https://github.com/nostr-protocol/nips/blob/master/11.md)). Its field `restricted_writes` says that some condition
 must be met before the relay takes events. Where it is there, it is a good guide:
 
-| `restricted_writes` | Took the note |
-|---|---:|
-| `true` | 3 of 213 (1 %) |
-| `false` | 94 of 120 (78 %) |
-| not in the document, or no document | 144 of 462 (31 %) |
+| `restricted_writes` | Relays | Took the note | Share |
+|---|---:|---:|---:|
+| `true` | 213 | 3 | 1 % |
+| `false` | 120 | 94 | 78 % |
+| not stated | 462 | 144 | 31 % |
 
 None of the 20 relays with `payment_required: true` took it. But more than half of the relays say nothing about their
 writes, and for those the only way to know is to try.
