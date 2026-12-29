@@ -46,6 +46,8 @@ document today (`--json`). Two of them can also be counted from the record: the
 The folder can prove itself. `MANIFEST.json` has the SHA-256 of each file, and `MANIFEST.sig` is signed with the key of the
 installation, the `npub` of the line. So publish the whole folder, and cite the line with the place where the folder is.
 
+On its first day an installation has no whole day to export: the command says so, and from when on it has one.
+
 A folder that leaves your machine: write it with `--public`, which takes the secret paths of paid relays out.
 
 ## Events of others
