@@ -672,13 +672,12 @@ async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
         .collect()
 }
 
-// Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` that two inserts filled and
-// that `settle` made one part, and an
-// attach from an empty one changes nothing; `replace_partition` leaves no row of the old month, drops the month with no
-// new row and leaves the other months; `exchange` puts the new table in place and drops the old one; a `<table>_next`
-// left with other columns than the table, or with rows, is dropped and made again, and the attach succeeds. Source of
-// truth: the rows that the test writes, read by its own client, `system.parts`, and `system.query_log`: the statements
-// that changed each table.
+// Property: each step goes in place with one statement. `attach` adds the rows of a `<table>_next` that two inserts
+// filled and that `settle` made one part, and an attach from an empty one changes nothing; `replace_partition`
+// leaves no row of the old month, drops the month with no new row and leaves the other months; `exchange` puts the
+// new table in place and drops the old one; a `<table>_next` left with other columns than the table, or with rows,
+// is dropped and made again, and the attach succeeds. Source of truth: the rows that the test writes, read by its
+// own client, `system.parts`, and `system.query_log`: the statements that changed each table.
 #[tokio::test]
 async fn place_is_one_statement() {
     let db = TempDb::new().await;
@@ -780,8 +779,8 @@ async fn settings(db: &TempDb, table: &str) -> BTreeSet<String> {
 
 // Property: no insert into a `<table>_next`, nor into the `<table>_slice` that is made as it, syncs a file; `settle` then
 // syncs every file of the one part that it leaves, also when an earlier merge left one part. In place the table has that
-// part alone, none that the merge replaced, and the settings that it had, so the next insert into it is synced. Source of
-// truth: the counters `FileSync` and `DirectorySync` of each statement in `system.query_log`, `system.parts`, and the
+// part alone, none that the merge replaced, and the settings that it had, so the next insert into it is synced. The
+// `<table>_whole` of a run that stopped goes when the next step begins. Source of truth: the counters `FileSync` and `DirectorySync` of each statement in `system.query_log`, `system.parts`, and the
 // settings of the table before the step.
 #[tokio::test]
 async fn the_rows_of_a_step_are_synced_once() {
@@ -802,7 +801,12 @@ async fn the_rows_of_a_step_are_synced_once() {
         )
         .await;
     };
+    // A run that stopped after its exchange left the old table.
+    exec(&db, "CREATE TABLE day_whole AS day").await;
     let next = place::next(store, "day").await.unwrap();
+    let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'day_whole'";
+    let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
+    assert_eq!(left, 0);
     exec(&db, "CREATE TABLE day_slice AS day_next").await;
     for table in ["day_next", "day_slice"] {
         for k in 0..3 {

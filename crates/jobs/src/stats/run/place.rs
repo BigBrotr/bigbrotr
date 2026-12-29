@@ -79,6 +79,8 @@ const LOOSE: &str = "SETTINGS fsync_after_insert = 0, fsync_part_directory = 0, 
 /// but for the syncs, and no row of an earlier step. The name is one of the program, never an input: the engine takes no
 /// parameter as the source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
 pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
+    // A run that stopped in `exchange` left it: the old table, or parts of the `<table>_next` that goes here.
+    drop_aside(store, table, "whole").await?;
     empty_copy(store, table, table, "next", LOOSE).await?;
     Ok(Next { table })
 }
