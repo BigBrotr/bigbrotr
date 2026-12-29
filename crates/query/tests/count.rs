@@ -632,9 +632,9 @@ async fn days_that_are_not_of_now() {
     assert!(doc.count.is_some_and(|n| n < 4_200), "{fits}: {doc:?}");
 }
 
-// Property: of a record that only imports have written the number of `kind_day` is the one of now while no writer has an
-// epoch after its last insert day, also with an import in the last hour of that day. An epoch after it that nobody has
-// counted ends that, of an import or of collect, whatever the arrivals say; and so does a record with no epoch at all.
+// Property: of a record that only imports have written the number of `kind_day` is the one of now while no import has an
+// epoch after its last insert day, also with one in the last hour of that day. An import after it ends that, whatever the
+// arrivals say; so does an epoch of collect that nobody has counted, also one of the day; and so does no epoch at all.
 // Source of truth: docs/spec/api.md#counts, and the rows written here.
 #[tokio::test]
 async fn a_record_of_imports_alone() {
@@ -672,7 +672,7 @@ async fn a_record_of_imports_alone() {
     let none = format!("DELETE FROM batch WHERE epoch = {later}");
     db.postgres().batch_execute(&none).await.unwrap();
     is_of_now("no import after it", true).await;
-    common::acknowledge(&db, &[later]).await;
+    common::acknowledge(&db, &[near - 1]).await;
     is_of_now("an epoch of collect that nobody has counted", false).await;
     let none = "DELETE FROM batch";
     db.postgres().batch_execute(none).await.unwrap();
