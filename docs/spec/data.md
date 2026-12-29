@@ -330,7 +330,8 @@ PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (created_at, id, relay, method, src)
 PRIMARY KEY (created_at, id)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
+SETTINGS index_granularity = 2048,           -- collect asks for the relays of single ids
+         fsync_after_insert = 1, fsync_part_directory = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -348,6 +349,19 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
 | `kind` | Copied from the event, so counts per kind and relay need no join. |
 
 **What reads do with `src`.** Local evidence is `src = 0`. Presence, the relay statistics and `bb.sighting` count imported rows as evidence that the relay had the event and name them "imported" ([#presence](#presence), [#views](#views)). Every time statistic (delay, lead, spread) reads only `src = 0` rows of method `live`: a time from another installation or an archive is not an arrival here ([statistics.md#delay-first](statistics.md#delay-first)). The first and last times seen on a relay (`relay_span`) read only `src = 0` rows ([statistics.md#relay-span](statistics.md#relay-span)). Sessions are local only, so absence is local evidence only.
+
+**Granularity.** 2,048 rows per granule, in blocks of 64 KiB and more (the default of the engine). "Who had this id?" is the read that collect makes most, and each id opens a granule in each part of its month. Measured (ClickHouse 26.8.73, 9 M rows of one month in 3 parts, one thread, the files in memory, half of the ids absent; bytes from the files and CPU, medians; two values are two tables with the same settings):
+
+| Rows of a granule, smallest block | 200 ids | 2,000 ids | Export of all, `FINAL` | Merge into one part | Disk |
+|---|---|---|---|---|---|
+| 8,192, 64 KiB | 39 MB, 72 and 78 ms | 55 MB, 185 and 187 ms | 1.13 and 1.08 s | 1.91 and 2.02 s | 96.2 MiB |
+| **2,048, 64 KiB** | 17 MB, 36 ms | 54 MB, 167 ms | 1.01 s | 2.03 s | 104.4 MiB |
+| 2,048, 16 KiB | 16 MB, 37 ms | 54 MB, 138 ms | 0.99 s | 2.20 s | 107.3 MiB |
+| 1,024, 64 KiB | 13 MB, 38 ms | 53 MB, 150 ms | 1.09 s | 2.36 s | 107.7 MiB |
+| 1,024, 16 KiB | 9 MB, 28 ms | 51 MB, 139 ms | 1.09 s | not measured | 111.4 MiB |
+| 8,192, 16 KiB | 39 MB, 66 ms | 55 MB, 181 ms | 1.11 s | not measured | 96.5 MiB |
+
+The reads by time cost the CPU that they did and a third to a half of the rows: an hour of a busy relay 18,432 rows for 40,960, a day of a quiet one 128,000 for 303,104. An insert of 20,000 events with their 120,000 sightings takes 56 ms of CPU, as it did (56 and 57 ms, 60 runs each). The key in memory takes about 33 bytes a granule (measured on a month of real rows): 330 MB at 20 G sightings, for 85 MB with 8,192 and 630 MB with 1,024 (estimate). `relay_set` (below) has a set for each granule, so the newest sighting of one relay reads 2.2 MB in place of 1.4, 14 ms in place of 10.
 
 **The reads of one relay.** The key starts with `created_at`, so the rows of one relay lie in every month. The skip index `relay_set` keeps the set of relays of each granule, and a read `WHERE relay = R` skips the granules without R, in its estimate too ([api.md#read-paths](api.md#read-paths)). Measured on one month of 31.2 M rows and 1,300 relays, the newest 101 rows of one relay:
 
@@ -1025,7 +1039,8 @@ CREATE TABLE bigbrotr.id_index (
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (id8, created_at, kind, pk4)
-SETTINGS index_granularity = 256, storage_policy = 'derived';
+SETTINGS index_granularity = 256, min_compress_block_size = 4096,  -- a block for each granule, not for 32
+         storage_policy = 'derived';
 
 CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP-01)
   name       FixedString(1) CODEC(ZSTD(3)),
@@ -1059,7 +1074,7 @@ CREATE TABLE bigbrotr.by_author (                -- everything of an author, new
 ) ENGINE = ReplacingMergeTree
 PARTITION BY restricted
 ORDER BY (pk8, created_at, kind, id8)
-SETTINGS index_granularity = 1024, storage_policy = 'derived',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384, storage_policy = 'derived',
          primary_key_ratio_of_unique_prefix_values_to_skip_suffix_columns = 1;
 ```
 
@@ -1077,6 +1092,18 @@ Rules:
 - **`tags` holds single-letter tags only.** Multi-letter tags (`expiration`, `client`, `bolt11`) are read from the body. The third element of a tag (NIP-10 marker, relay hint) stays in the body: a thread is a multi-hop read anyway.
 - <a id="restricted-partition"></a>**The restricted kinds are a partition of `id_index`, `tags` and `by_author`**, and of `author_relay` and `author_kind` ([statistics.md#author-relay](statistics.md#author-relay), [statistics.md#author-kind](statistics.md#author-kind)). The rule: a table that a reader without a token reads by an id or a person, and that holds these kinds, is cut by `restricted`. The keys of the five start with an id or a person and hold the kind late or not at all, so in one partition the rows of a read would tell such a reader that an id is stored, or how many hidden events a person has ([api.md#restricted-cost](api.md#restricted-cost)). The engine computes `restricted` from `kind`, so no writer names it but in `author_relay`, which has no kind, and its row policy closes the partition 1. A statement of that reader has no `FINAL` on them: there the engine reads the partition 1 too, unless `restricted` is in the key, as in `author_relay` (measured on 26.8.73, a receiver in `tags`: 24,597 rows with it, 16,389 without). Nor does one name `_part_offset`: in a table with no cut it counts the hidden rows too (measured: 0 and 4 for two public rows with 3 hidden ones between them; 0 and 1 with the cut). Other tables need no cut, but for one: in one whose key starts with the kind (`events`, `by_time`, `current`, `list_span`) the policy closes a range of the key; `sightings` is read by an id only at the `created_at` of an event that the reader already has; the rest holds no row of these kinds, or that reader has no grant on it ([security.md#public-mode](security.md#public-mode)). The one is `by_arrival`, whose key is the epoch and then the id. A walk by arrival asks it only for ids that the reader may see, but a cursor written by hand is a position in that key, and the rows of the walk change where it passes a hidden row that starts a block of 1,024 or ends a part. What a visitor can learn from that is accepted ([api.md#arrival-cost](api.md#arrival-cost)), because of the price of a cut there: every live epoch writes this table, a synced insert of 1,338 rows took 140 ms without a cut and 280 ms with one (p50 of 200, 26.8.73, 4 cores, a busy disk, so rough), and the parts are twice as many. A read of the five by a user with no policy, as one with a token or the known read of collect, takes up to one granule more for a person and one in each part more for an id, and an insert with both sorts of kinds makes two parts; the limit of 300 parts and the thresholds of the governor are of a partition, as before. Measured on `id_index` with 107 M rows, 17% of them of these kinds, one table without and one with the cut (26.8.73, 4 cores, a loaded host): an insert of an epoch of 1,338 rows 9 and 15 ms at p50 (server time), 6.3 and 8.8 ms of CPU; an id with a token 5.3 and 8.2 ms, without one 9.1 and 9.0 ms; 1.73 GB both. A change of the set is a new table and a rebuild. Tests: `rebuild::locator_equals_events` (the rows of these kinds, and they alone, are the partition 1 after a rebuild), `chain::locator_parts_are_of_a_partition` (160 parts in each partition skip no insert), `public::a_key_of_an_id_or_a_person_is_cut` (a table that gets the grant is red until it has the partition), `public::hidden_rows_move_no_granule`.
 - **The index of `tags` and `by_author` has every column of the key.** By default the engine leaves the later ones out of the index in memory when the first ones differ in 90% of the granules; then a slice of time of a person with many events reads all of them. Measured on 26.8.73, 2% of the time of a receiver of 1,000,000 events: 24,576 rows with the setting, 1,007,616 without; the index of `by_author` for 11 M rows grows from 87 to 282 KB. Test `public::a_slice_of_a_person_is_a_slice`.
+- <a id="lookup-blocks"></a>**The blocks fit the read by one key.** The engine unpacks a whole compressed block, and by default closes none under 64 KiB: 32 granules of `id_index`. Measured (ClickHouse 26.8.73, 18 M rows in 3 parts, one thread, the files in memory; bytes from the files and CPU, medians; two values are two tables with the same settings):
+
+  | Table, smallest block | Read by keys | Merge into one part | Disk |
+  |---|---|---|---|
+  | `id_index`, 64 KiB | 200 ids 37 MB, 61 and 57 ms; 2,000 ids 172 MB, 274 and 281 ms | 5.71 and 5.67 s | 262.4 MiB |
+  | `id_index`, 16 KiB | 13 MB, 32 ms; 106 MB, 188 ms | 5.74 s | 254.8 MiB |
+  | **`id_index`, 4 KiB** | 4 MB, 22 ms; 50 MB, 128 ms | 6.62 s | 258.5 MiB |
+  | `by_author`, 64 KiB | 200 authors in one day 27 MB, 66 and 71 ms | 3.47 and 3.32 s | 204.1 MiB |
+  | **`by_author`, 16 KiB** | 10 MB, 41 ms | 3.70 s | 204.4 MiB |
+  | `by_author`, 4 KiB | 6 MB, 27 ms | 3.95 s | 207.0 MiB |
+
+  A merge of `id_index` costs 16% more CPU than with 64 KiB. That is little beside the lookups of collect: in three hours of a running installation its merges took 54 s of CPU and its lookups 2,938 s. `by_author` is read by the lists of the API, so its merge decides. An insert costs the same with each of them (20,000 rows, 60 runs each: 7.8 to 8.0 ms and 6.4 to 6.7 ms). `tags` and [`transitions`](#transitions) keep the default: their granules of 8,192 rows fill a block of 64 KiB in most columns, and no block made a read of 200 keys faster.
 - **Prefix collisions.** A prefix only narrows the range. `pk4` collides (about 11,600 pairs at 10 M authors, estimate), so the full pubkey and id in `events` decide what a page shows. A count takes the key of a locator for the event, and 8 bytes for an author ([api.md#counts](api.md#counts)).
 
 **`by_arrival`** (v0.4) is the locator of the walk `sort=arrived_ms` ([api.md#arrival](api.md#arrival)): one row per body that arrives, of every writer, keyed by `(epoch, id8)`, with the number of the epoch that holds the row ([flow.md#epoch-number](flow.md#epoch-number)). It is never skipped. The chain of collect writes it beside `events` and synced, and an epoch is not acknowledged without it ([flow.md#epoch](flow.md#epoch), step 2); after a crash between the two, the journal row of the epoch gives the rows of the bodies that landed back at the next start, and none to a body that was stored before the epoch. A block of an import has no journal row, so it writes its `by_arrival` rows first, then its bodies ([#import](#import)). So no body stays without its row, the bodies of an import are on the walk as those of collect, and a client that keeps its cursor gets every row once, also across a skip of the other locators and across a power loss. Cost: 15.6 B per event (measured on 2.6 M events of the test corpus with under one row an epoch; a longer epoch costs less) and one more synced part per epoch or block. It has no marked days: a gap in it needs the whole rebuild. A rebuild (after a restore, after the engine set a part aside, after a migration, or by hand) cannot know the epoch of an old row, so it keys each row with the last epoch of its insert day `ins` (from `batch`, of any writer; a day with no epoch gets the last number of all): a client then gets the rows of the day of its cursor again. The rows of a broken part whose day is behind a client's cursor do not reach that client: to get them it walks again from that day. A writer can write the rows before the bodies, so the rebuild waits, after it emptied the table, until each number that was open then is acknowledged or its writer has stopped ([#writer-stopped](#writer-stopped)); only then it reads the bodies. While the table is incomplete every page by arrival is `503 index-incomplete` ([api.md#read-paths](api.md#read-paths)) (tests `rebuild::by_arrival_rebuild_epochs`, `rebuild::by_arrival_waits_for_an_epoch_in_flight`). Test `arrival_walk_survives_locator_skip` (v0.4): force a skip of the other locators and a crash, and check that a client that polled across them got every id once ([code.md#tests](code.md#tests)).

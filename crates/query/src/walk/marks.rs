@@ -12,7 +12,7 @@ use bigbrotr_core::policy::KindClass;
 use bigbrotr_store::periods::{PeriodRow, Periods};
 
 use super::estimate::of_keys;
-use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now, seen};
+use super::{Beside, Body, FINAL, Group, Item, OF_MARK, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, VANISH};
@@ -352,7 +352,7 @@ impl Reads<'_> {
         version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
     ) -> Result<Vec<T>, ReadError> {
         let reads = winners(rows.iter().filter_map(&version));
-        self.expect(&reads, f, of_keys(rows.len(), OF_SEEN)).await?;
+        self.expect(&reads, f, of_keys(rows.len(), OF_MARK)).await?;
         let winners = self.winners(f, &reads).await?;
         rows.retain(|row| version(row).is_none_or(|v| !v.is_replaced(&winners)));
         Ok(rows)
@@ -363,7 +363,8 @@ impl Reads<'_> {
         let most = seen::PAGE_SEEN.saturating_sub(self.seen).max(1);
         let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, most, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
-        // two keys of `deletion`, one more there and one in `current` for a coordinate, and one of `sightings`
+        // two keys of `deletion`, one more there and one in `current` for a coordinate, and one of `sightings`, which has the
+        // smaller granule
         let keys =
             |b: &&Body| 2 + 2 * usize::from(b.version().is_some()) + usize::from(f.with_relays);
         let keys = rows.iter().map(keys).sum();
@@ -371,7 +372,7 @@ impl Reads<'_> {
             .fitting(
                 f,
                 &groups,
-                (TERMS.into(), of_keys(keys, OF_SEEN)),
+                (TERMS.into(), of_keys(keys, OF_MARK)),
                 |n, _| {
                     let (requests, winners) = reads(&rows[..n]);
                     let reads = requests.into_iter().chain(winners);

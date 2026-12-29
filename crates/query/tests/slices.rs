@@ -547,7 +547,7 @@ async fn key_order_reads_little() {
 
 // Property: the page of a relay with 3 events, hours apart among those of the other relays, reads the granules that
 // hold them and nothing else, in one statement, under a budget that the range of all the relays does not fit. Source of
-// truth: `system.query_log`, as admin, with the granule of 8,192 rows of the DDL of `sightings` (150,003 rows in one
+// truth: `system.query_log`, as admin, with the granule of 2,048 rows of the DDL of `sightings` (150,003 rows in one
 // part), and a direct query over `events`.
 #[tokio::test]
 async fn quiet_relay_reads_its_granules() {
@@ -584,7 +584,7 @@ async fn quiet_relay_reads_its_granules() {
     assert_eq!(ids_of(&page), expected);
     let reads = reads.of(&db, "sightings").await;
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(rows(&reads) <= 3 * 8_192, "{reads:?}");
+    assert!(rows(&reads) <= 3 * 2_048, "{reads:?}");
 }
 
 // Property: a read that the engine sorts takes its newest hour first, also when the whole range fits the budget: every

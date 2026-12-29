@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
-use crate::plan::{self, Path, SEEN, Table};
+use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
 use crate::{ReadError, TooBroad};
 
@@ -29,6 +29,9 @@ const MATCHING_ROWS: u64 = 16;
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
+
+/// The rows that the files of a part are worth which an estimate opens (start value).
+const OPENED: u64 = 8_192;
 
 /// What a read takes, as the engine says before it.
 #[derive(Clone, Copy)]
@@ -84,10 +87,10 @@ impl Cost {
         }
     }
 
-    /// Whether its sets are most of it, and more than a granule of `sightings` in each part: then a range many times as long
-    /// costs about the same, and saves more than the files that its estimate opens.
+    /// Whether its sets are most of it, and more than the files are worth that the estimate of a longer range opens: that
+    /// range costs about the same.
     fn is_of_sets(self) -> bool {
-        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(SEEN)
+        self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(OPENED)
     }
 
     /// Whether it is at most twice `other`.

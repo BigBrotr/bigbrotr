@@ -47,7 +47,7 @@ use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
 use crate::party::Share;
-use crate::plan::{self, BODY as OF_BODY, Path, SEEN as OF_SEEN, Table};
+use crate::plan::{self, BODY as OF_BODY, MARK as OF_MARK, Path, SEEN as OF_SEEN, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
