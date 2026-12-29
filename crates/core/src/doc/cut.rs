@@ -367,7 +367,7 @@ pub struct FirstCount {
     pub meanwhile: String,
     /// The table whose count failed: then `at_ms` is the next try, null while it is due or runs, and the first numbers
     /// are there when a try ends well. Null while nothing failed.
-    pub failed: Option<FailedTable>,
+    pub failed: Option<Box<FailedTable>>,
 }
 
 impl FirstCount {

@@ -132,7 +132,7 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
 async fn count(db: &TempDb) {
     day_ended(db).await;
     let _collect = db.store().collect_lock().await.unwrap();
-    beside_collect(db, passes(db)).await;
+    beside_collect(db, Box::pin(passes(db))).await;
 }
 
 /// Both lanes of collect have an epoch of today, so yesterday is closed.
@@ -146,9 +146,8 @@ pub(super) async fn day_ended(db: &TempDb) {
 }
 
 /// `work` of the jobs while the test stands for a collect that ticks.
-pub(super) async fn beside_collect(db: &TempDb, work: impl Future<Output = ()>) {
+pub(super) async fn beside_collect(db: &TempDb, mut work: impl Future<Output = ()> + Unpin) {
     tick(db).await;
-    let mut work = Box::pin(work);
     loop {
         tokio::select! {
             () = &mut work => return,

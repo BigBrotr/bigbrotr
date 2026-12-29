@@ -71,7 +71,7 @@ fn with(first: FirstCount, failed: FailedTable, now_ms: i64) -> FirstCount {
     FirstCount {
         at_ms,
         in_s: wait.map_or(COUNTING_S, |wait| wait.max(1)),
-        failed: Some(failed),
+        failed: Some(Box::new(failed)),
         ..first
     }
 }

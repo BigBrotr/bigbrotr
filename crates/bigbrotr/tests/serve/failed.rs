@@ -68,7 +68,7 @@ async fn rebuilds(db: &TempDb, store: &Store) {
             }
         }
     };
-    states_matrix::beside_collect(db, work).await;
+    states_matrix::beside_collect(db, Box::pin(work)).await;
 }
 
 /// The text of each surface that has the state of the whole installation.

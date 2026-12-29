@@ -491,7 +491,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(unfinished(&counted.complete));
+        notices.extend(unfinished(counted.complete));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
