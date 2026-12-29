@@ -432,6 +432,90 @@ async fn a_busy_author_on_a_quiet_relay_opens_no_month_in_vain() {
     }
 }
 
+// Property: a relay with an author of few events reads the bodies of those that the relay had, and no other: 20 of 300.
+// Of two ids with one second and the same first 8 bytes the list has the one that the relay had, and a reader with no token
+// gets no event of a restricted kind, with no body read for one. Source of truth: a direct query over `events` and
+// `sightings`, and `system.query_log`, as admin, with the granule of 256 rows of the DDL of `events`.
+#[tokio::test]
+async fn an_author_of_few_events_is_asked_at_the_relay_first() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{} - number * 400000", now() - 60);
+    bodies(&db, "few", 300, ["1", &author, &at, "[]"]).await;
+    // so many of others that the relay is the dearer way
+    let others = format!("{} - number * 1200", now() - 60);
+    let of_others = "SHA256(toString(number % 500))";
+    bodies(&db, "others", 100_000, ["1", of_others, &others, "[]"]).await;
+    bodies(&db, "hidden", 5, ["4", &author, &at, "[]"]).await;
+    let second = now() - 5_000_000;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, {author}, {second}, unhex(concat(repeat('ab', 8), leftPad(toString(number), 48, '0'))), \
+             unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS} FROM numbers(2)"
+        ),
+    )
+    .await;
+    seen_on_one_relay(&db).await;
+    // 19 of the few, one of the twins, the hidden ones, and half of the others
+    let on_two = format!(
+        "id IN (SELECT SHA256(concat('few', toString(number * 15))) FROM numbers(19)) \
+         OR id = unhex(concat(repeat('ab', 8), repeat('0', 47), '1')) \
+         OR id IN (SELECT id FROM events WHERE kind = 4 OR pubkey != {author} AND cityHash64(id) % 2 = 0)"
+    );
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings SELECT * REPLACE (2 AS relay) FROM sightings WHERE {on_two}"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_author", "by_time", "sightings"]).await;
+    let f = filter(&format!(
+        r#"{{"relay": "wss://r2.example.com", "authors": ["{A1}"], "limit": 100}}"#
+    ));
+    let on_relay =
+        format!("id IN (SELECT id FROM sightings WHERE relay = 2) AND pubkey = {author}");
+    let (all, open) = (
+        direct(&db, &on_relay).await,
+        direct(&db, &format!("{on_relay} AND kind != 4")).await,
+    );
+    assert_eq!((all.len(), open.len()), (25, 20));
+    for (q, expected) in [(query(&db).await, all), (anonymous(&db).await, open)] {
+        let reads = Reads::from_now(&db).await;
+        let count = RowCount::new(ANSWER.max_rows_to_read);
+        let page = count
+            .over(q.events(&f, Newest::OfAnyDate, None, ANSWER))
+            .await
+            .unwrap();
+        assert_eq!(
+            (ids_of(&page), page.page.plan.as_str()),
+            (expected.clone(), "by_author")
+        );
+        let sent = reads.all_so_far(&db).await;
+        // the statements of a reader with no token have no name in the log
+        if sent.is_empty() {
+            continue;
+        }
+        let bodies: u64 = sent
+            .iter()
+            .filter(|r| r.reads("events"))
+            .map(|r| r.rows)
+            .sum();
+        let most = 2 * 256 * expected.len() as u64;
+        assert!(
+            bodies > 0 && bodies <= most,
+            "{bodies} rows for {} bodies",
+            expected.len()
+        );
+    }
+}
+
 // Property: the page of a relay, alone or with another field, reads and estimates no month of `sightings` and of `events`
 // that it has not reached, and finds the places of its events
 // among their neighbours in `by_time`: the newest 100 of 2,400 events of 24 months. The largest pages after each other
