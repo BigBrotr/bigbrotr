@@ -29,7 +29,7 @@ use serde::Deserialize;
 
 use crate::ops::prune::Select;
 use crate::writer::unseen;
-use crate::{Error, IN_ORDER, Store, ch_error};
+use crate::{Error, Store, ch_error};
 
 pub use deletion::{Given, GivenBefore, Target, is_old, place};
 pub use denominators::{Count, Denominators, denominators, weighed};
@@ -262,8 +262,8 @@ impl Store {
 
     /// The ids of `held_elsewhere` for no relay in particular: of the ids of `window` that this installation got from
     /// any relay, the `most` most replicated of each stretch of `every_s` seconds. The statement groups the window in the
-    /// key order of `sightings`, one id at a time, and holds the `most` best of each stretch: `IN_ORDER` stands at its end,
-    /// for the engine takes no such setting from a subquery.
+    /// key order of `sightings`, one id at a time, and holds the `most` best of each stretch: the settings stand at its end,
+    /// for the engine takes none of them from a subquery.
     pub async fn most_held(
         &self,
         window: Window,
@@ -278,7 +278,8 @@ impl Store {
                      (-toInt64(n), sipHash64(id, toUInt64(?)), id, held_kind, created_at))) AS best \
                    FROM (SELECT id, any(kind) AS held_kind, created_at, uniqExact(relay) AS n FROM sightings \
                      WHERE created_at >= ? AND created_at < ? AND src = 0 AND {CHECKED} GROUP BY created_at, id) \
-                   GROUP BY intDiv(created_at, ?)) SETTINGS {IN_ORDER}",
+                   GROUP BY intDiv(created_at, ?)) \
+                 SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000",
             ))
             .bind(seed)
             .bind(window.t_from)

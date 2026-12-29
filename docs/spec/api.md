@@ -153,6 +153,8 @@ The temporary file holds the answer in the form that the client gets, compressed
 
 SQL is the path of a research scan, which is over the budget of a resource read by design. At full density (one month of 433 M events and 10 G sightings, measured): `bb.event` for one month, all kinds, 21.3 s; `bb.sighting` for one month, 254 s; one day of sightings with `FINAL`, 85 ms on one part and 2.5 s on 10 parts or more. A resource read that would scan that much gets `422 query-too-broad`; SQL and the export are the paths for it. `event --scan --since D` is the one read of the core under the limits of SQL (no row limit, 600 s, 4 GB): `created_at` is the third column of the key of `events`, so it reads whole months from the month of `D` on, and a row limit would refuse the one way to an event while `id_index` is rebuilt. A scan that one of these limits stops gets `422 query-too-broad` with no `budget`, and `fix` asks for a later `since`.
 
+<a id="sql-streams"></a>**A long question for `bb.sighting`** can end with `SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000`. Its groups then stay in memory (300 MiB for a month of 19.4 M rows, measured), where they go to the disk at half of the memory cap without it. It helps where the disk is busy or small, and costs up to twice the CPU where the groups fit in memory. ClickHouse takes the two from the end of the statement, and from no view and no subquery (test `layers::a_setting_stands_on_its_statement`).
+
 The budgets are tuned with the read-load and public-load tests ([code.md](code.md#load-test)).
 
 Why a budget and not a timeout: a timeout spends the work and returns nothing; a budget refuses each statement before it starts, so a request reads at most its budget and never takes CPU from the writer ([Read paths](#read-paths), "Slices").
@@ -2119,25 +2121,7 @@ Code: 159. DB::Exception: Timeout exceeded: elapsed 600.000312 seconds, maximum:
 - **`slow`.** A read of the events or of the sightings that neither a `kind` nor a `created_at` range narrows reads the table whole; the text then says "slow: add a kind and a created_at range". The plan of the engine says it (`EXPLAIN json = 1, indexes = 1`: the columns that each index of the read uses), not a search of the text, so it holds for a view, a raw table, a join and a subquery. This second statement goes out only when the estimate names one of the two tables; it evaluates the subqueries once more, and `subquery_rows` counts both.
 - **What has no estimate.** A syntax error is refused at its place in the statement, before the estimate, by the same parser query as for a run (`formatQuery`). A statement that is no `SELECT` (`INSERT`, `SET`, `SHOW`) has no estimate. Both, like two statements at once, are `sql-failed` with exit 1 ([cli.md#sql](cli.md#sql)).
 
-<a id="sql-streams"></a>**A long range of `bb.sighting` groups in the order of its key.** The view has one group for nearly each row that it reads, and a statement holds them in memory: about 80 bytes for each row, and at half of `max_memory_usage` they go to the disk. In the order of the key (`optimize_aggregation_in_order = 1`) it holds those of the blocks that it reads and no more. Measured (26.8.73, 18 parts of a month, "copies by relay"):
-
-| Rows, cap | In memory | In the order of the key |
-|---|---|---|
-| 2.8 M, 1 GB | 0.5 to 0.6 s of CPU, 260 MiB | 1.3 to 1.9 s, 260 to 290 MiB |
-| 8.3 M, 1 GB | 3.3 s, 600 MiB, 22 files spilled | 3.7 to 4.2 s, 280 MiB, none |
-| 19.4 M, 1 GB | 8.7 to 11.1 s, 640 MiB, 58 files spilled | 9.4 s, 300 MiB, none |
-| 19.4 M, 4 GB | 4.7 to 6.0 s, 1.5 GiB | 11.4 s, 290 MiB |
-
-So the order pays only where the groups do not fit. A statement whose condition leaves few groups, as one with a `relay`, never comes to the disk, and over the bound it takes half as much CPU again (recipe 13, 19.4 M rows, 1 GB: 1.0 and 1.5 s): no plan of the engine says how many groups there will be. `bigbrotr sql` asks first: for a statement that names a view or a table of the sightings it sends `EXPLAIN ESTIMATE` with `max_rows_to_read` at one row for each 170 bytes of the cap (start value). The engine then refuses the statement before it reads a row, also for what a subquery would read, in 10 to 40 ms; and a refused one runs with the setting. To plan a statement the engine runs its `IN` and scalar subqueries, so the question has at most 1 s, and a statement that is not planned then runs as it is. `aggregation_in_order_max_block_bytes = 1000000` goes with it: without it the engine holds up to 50 MB of each part, and these 18 parts do not fit 1 GB. A statement that names one of the two settings keeps its own. Another client of the user `reader` adds both by hand where a statement spills:
-
-```sql
-SELECT relay, count() FROM bb.sighting WHERE created_at >= 1793491200 GROUP BY relay
-SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1000000;
-```
-
-They stand at the end of the statement: ClickHouse takes them from no view and no subquery (test `layers::a_setting_stands_on_its_statement`).
-
-Tests: `sql::a_month_of_sightings_spills_nothing`, `sql::dry_run_reads_no_row` (for a scan of `bb.event` with and without a kind and a range, the printed rows equal the engine's estimate, and `system.query_log` holds no statement that read a table; for a statement with a subquery, the output names the rows that the subquery read, and the statement itself did not run), `sql::dry_run_marks_a_scan`, `sql::dry_run_document`, `sql::dry_run_refusals`.
+Tests: `sql::dry_run_reads_no_row` (for a scan of `bb.event` with and without a kind and a range, the printed rows equal the engine's estimate, and `system.query_log` holds no statement that read a table; for a statement with a subquery, the output names the rows that the subquery read, and the statement itself did not run), `sql::dry_run_marks_a_scan`, `sql::dry_run_document`, `sql::dry_run_refusals`.
 
 `bigbrotr sql` adds a hint to a timeout: "add kind and a created_at range, or raise max_execution_time for this statement (SETTINGS max_execution_time = 3600 at its end)". Each `bigbrotr sql` is one request with no session, so a `SET` holds for nothing after it. With `readonly = 2` the user can raise the time up to the profile maximum; memory, result size, the workload and every overflow mode stay fixed ([#overflow](#overflow)).
 

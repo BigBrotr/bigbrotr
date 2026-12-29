@@ -7,7 +7,6 @@
 
 mod cell;
 mod estimate;
-mod spill;
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -29,8 +28,6 @@ use serde_json::Value;
 pub use self::cell::Cell;
 use self::cell::{Shape, json_string};
 pub use self::estimate::{Estimate, Limits, TableEstimate};
-#[cfg(feature = "testkit")]
-pub use self::spill::{in_order, is_over};
 use crate::client::{Bytes, Client, Query};
 use crate::migrations::secret::read_secret;
 use crate::{Error, Store, interrupt};
@@ -163,17 +160,13 @@ pub async fn run(
 ) -> Result<SqlAnswer, Error> {
     let reader = reader(store, password);
     // A statement that ClickHouse does not parse goes on: the run gives the syntax error in the words of the engine.
-    let canonical = canonical(&reader, "formatQueryOrNull", statement)
-        .await
-        .map_err(statement_error)?;
-    refuse_own_form(&canonical)?;
+    refuse_own_form(
+        &canonical(&reader, "formatQueryOrNull", statement)
+            .await
+            .map_err(statement_error)?,
+    )?;
     let connection = connection(store).await?;
-    let whole = whole_answers(&reader);
-    let whole = match spill::spills(&whole, &canonical, statement).await? {
-        true => spill::in_order(whole),
-        false => whole,
-    };
-    let query = whole.query_raw(statement);
+    let query = whole_answers(&reader).query_raw(statement);
     let body = match format {
         Format::Rows => Body::Rows(Box::new(Rows::open(query).await?)),
         Format::Csv(path) => Body::Written(
