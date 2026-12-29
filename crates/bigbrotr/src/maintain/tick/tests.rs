@@ -1323,6 +1323,60 @@ async fn a_row_of_an_hour_says_what_the_tick_saw() {
     unlock(m).await;
 }
 
+// Property: a collect of less than ten minutes gives the hour no memory and no delay, whatever it says of now, and the
+// first tick after that gives both, also in a maintain that began meanwhile; a delay that no tick had yet comes with the
+// first live event. What the first tick saw stays: the size of the tables and the count of the events, from which the hour
+// is counted, and a sample that is there. Source of truth: docs/spec/flow.md#hours, the rows written here, and the first
+// hour of an installation of 29 December 2026, which kept 3 MB for ever.
+#[tokio::test]
+async fn a_young_collect_does_not_speak_for_its_hour() {
+    const MIN: i64 = 60_000;
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let start = (NOW / HOUR) * HOUR + 5 * MIN;
+    let run = async |m: &mut Maintain<'_>, after: i64, used: u64, delay_s: f64| {
+        let mut g = collect(start + after, start + after);
+        let part = &mut g.stages["collect"];
+        part["since_ms"] = start.into();
+        part["memory"]["used_bytes"] = used.into();
+        part["lag"]["live_p95_s"] = serde_json::json!(delay_s);
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(start + after)).await;
+        let rows = m.coordination.hours(hour_of(at(start))).await.unwrap();
+        let [row] = rows[..] else {
+            panic!("one row: {rows:?}")
+        };
+        row
+    };
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let first = run(&mut m, 10_000, 3_000_000, 0.4).await;
+    assert_eq!((first.memory, first.delay_ms), (None, None));
+    assert!(first.disk_free.is_some());
+    let seen = seen::Added {
+        events: 3_300,
+        relays: vec![1],
+        ins: u16::try_from(start / DAY_MS).unwrap(),
+        at: at(start + MIN),
+    };
+    seen::add(db.postgres(), Lane::Live, &seen).await.unwrap();
+    assert_eq!(run(&mut m, 9 * MIN, 610_000_000, 0.4).await, first);
+    unlock(m).await;
+
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    run(&mut m, 9 * MIN + 30_000, 615_000_000, 0.4).await;
+    let sampled = run(&mut m, 10 * MIN, 620_000_000, 0.0).await;
+    let with = |memory, delay_ms| Hour {
+        memory: Some(memory),
+        delay_ms,
+        ..first
+    };
+    assert_eq!(sampled, with(620_000_000, None));
+    let whole = with(620_000_000, Some(1_250));
+    assert_eq!(run(&mut m, 11 * MIN, 700_000_000, 1.25).await, whole);
+    assert_eq!(run(&mut m, 12 * MIN, 800_000_000, 9.0).await, whole);
+    unlock(m).await;
+}
+
 // alerts::posts_leave_a_read_only_postgres. Property: with a PostgreSQL that takes no write (its session is read-only,
 // as a server that protects a full disk makes it) the tick writes nothing, and still evaluates the rules it can read,
 // posts `ClockOffset` once and sends the heartbeat; the first tick with a PostgreSQL that takes writes stores the

@@ -340,8 +340,8 @@ async fn no_ranking_says_why() {
         "/rank",
         &[
             "No ranking",
-            "no ranking: set [rank] seeds, for example your own key",
             "Ways forward:",
+            "set [rank] seeds in bigbrotr.toml, for example your own key",
         ],
     )
     .await;
