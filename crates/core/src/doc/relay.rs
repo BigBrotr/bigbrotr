@@ -715,6 +715,7 @@ impl Live {
 
 /// What a relay with this word of `Live::no_live` refuses, for a person; `None` for one that a limit keeps out of live, or
 /// nothing.
+// Not a parser: `no_live` is a word that collect wrote in a column with a CHECK, compared with three constants.
 pub fn refuses_live(no_live: Option<&str>) -> Option<&'static str> {
     match no_live? {
         "auth_required" => Some("lets only a known key read"),

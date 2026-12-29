@@ -142,6 +142,7 @@ pub const UNBLOCKED: &str = "relay-unblock";
 pub const IMPORTED: &str = "import:";
 
 /// Whether `reason` of the state of a relay says that an import brought it.
+// Not a parser: `reason` is one that a role or a command of this program wrote, compared with one constant.
 pub fn is_imported(reason: &str) -> bool {
     reason.starts_with(IMPORTED)
 }
