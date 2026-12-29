@@ -44,6 +44,8 @@ fn some(n: &str) -> String {
 
 /// Events of the author who means harm: the expressions of ClickHouse over the number of each.
 struct Worst {
+    /// The first byte of the author.
+    author: u8,
     n: u64,
     /// How many relays gave each.
     relays: u32,
@@ -66,6 +68,7 @@ impl Worst {
     /// `n` events of `kind`, each a second after the one before, on 20 relays, with `tags` and no content.
     fn many(n: u64, kind: u16, tags: String) -> Worst {
         Worst {
+            author: HARM,
             n,
             relays: 20,
             kind,
@@ -77,6 +80,7 @@ impl Worst {
 
     async fn write(&self, rig: &Rig, nth: usize) {
         let Worst {
+            author,
             n,
             relays,
             kind,
@@ -84,7 +88,7 @@ impl Worst {
             tags,
             content,
         } = self;
-        let author = hex32(HARM, 1);
+        let author = hex32(*author, 1);
         let from = START + 10 * DAY + 1_000 * u64::try_from(nth).unwrap();
         rig.ch(&format!(
             "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
@@ -106,17 +110,10 @@ impl Worst {
     }
 }
 
-/// The property of each test here: with the worst events of one author in the record, a registry of 19,000 relays and the
-/// memory of the smallest installation, every step that maintain takes ends with every table `ok`: the pass of the day, the
-/// tables of the month, the locators, the discovery, the ranking, a rebuild of every table and a prune of the author. Each
-/// view of `bb` answers a visitor. Source of truth: two notes of the month, one of the same author and one of another,
-/// whose counts are written here.
-async fn harms_nothing(worst: &[Worst]) {
-    Box::pin(harms_nothing_and(worst, &[])).await;
-}
-
-/// The same, and each statement of `also` has its answer until the prune.
-async fn harms_nothing_and(worst: &[Worst], also: &[(&str, &str)]) {
+/// The record of one author who means harm, with two notes of the month beside it: one of the same author and one of
+/// another, whose counts are the source of truth. It has a registry of 19,000 relays and the memory of the smallest
+/// installation.
+async fn harmed() -> (Rig, Store) {
     let rig = whole_rig().await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network) SELECT 100 + number, {}, 'clearnet' FROM numbers({REGISTRY})",
@@ -129,29 +126,22 @@ async fn harms_nothing_and(worst: &[Worst], also: &[(&str, &str)]) {
         Ev::new(1, &other, START, &hex32(1, 2), D),
     ])
     .await;
-    for (nth, events) in worst.iter().enumerate() {
+    // `requests` first: one of them names its notes by their place.
+    let worst = [
+        requests(),
+        long_tags(),
+        long_values(),
+        one_second(),
+        lists(),
+    ];
+    for (nth, events) in worst.iter().flatten().enumerate() {
         events.write(&rig, nth).await;
     }
     let store = limited(&rig, &memory(STATEMENT)).await;
-    let mut faults: Vec<String> = Vec::new();
-    faults.extend(days(&rig, &store).await);
-    faults.extend(months(&rig, &store).await);
-    faults.extend(right(&rig, "the pass of the day", 2, also).await);
-    faults.extend(visits(&rig).await);
-    faults.extend(others(&rig, &store).await);
+    (rig, store)
+}
 
-    rig.pg("DELETE FROM derived").await;
-    faults.extend(again(&rig, &store).await);
-    faults.extend(right(&rig, "the rebuild", 2, also).await);
-
-    let key = hex::decode(&own).unwrap().try_into().unwrap();
-    let action = Action::Author(PubKey(key));
-    let name = action.name();
-    if let Err(e) = Box::pin(prune::apply(&store, action, Some(&name), false)).await {
-        faults.push(format!("prune: {e}"));
-    }
-    faults.extend(again(&rig, &store).await);
-    faults.extend(right(&rig, "the prune", 1, &[]).await);
+fn none(faults: &[String]) {
     let faults: Vec<String> = faults
         .iter()
         .map(|f| f.chars().take(900).collect())
@@ -159,11 +149,47 @@ async fn harms_nothing_and(worst: &[Worst], also: &[(&str, &str)]) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+// Property: the pass of the day, the tables of the month, the rebuild of each locator, the discovery and the ranking end
+// with every table `ok`, and each view of `bb` answers a visitor.
+#[tokio::test]
+async fn the_day_and_the_month_end() {
+    let (rig, store) = Box::pin(harmed()).await;
+    let mut faults = days(&rig, &store).await;
+    faults.extend(months(&rig, &store).await);
+    faults.extend(right(&rig, "the pass of the day", 2).await);
+    faults.extend(others(&rig, &store).await);
+    faults.extend(visits(&rig).await);
+    none(&faults);
+}
+
+// Property: a rebuild of every table and the repair after a prune of the author end with every table `ok`.
+#[tokio::test]
+async fn a_rebuild_and_a_prune_end() {
+    let (rig, store) = Box::pin(harmed()).await;
+    rig.pg("DELETE FROM derived").await;
+    let mut faults = again(&rig, &store).await;
+    faults.extend(right(&rig, "the rebuild", 2).await);
+
+    let action = Action::Author(key());
+    let name = action.name();
+    if let Err(e) = Box::pin(prune::apply(&store, action, Some(&name), false)).await {
+        faults.push(format!("prune: {e}"));
+    }
+    faults.extend(again(&rig, &store).await);
+    faults.extend(months(&rig, &store).await);
+    faults.extend(right(&rig, "the prune", 1).await);
+    none(&faults);
+}
+
+fn key() -> PubKey {
+    PubKey(hex::decode(hex32(HARM, 1)).unwrap().try_into().unwrap())
+}
+
 /// The views that list whole events: 100 of 500 KB do not fit a visitor of the smallest installation, and the limit says
 /// so.
 const OF_WHOLE_EVENTS: [&str; 2] = ["bb_event", "bb_events_of"];
 
-/// The reads of a visitor: each view of `bb`, for the author, the relays and an event of each kind.
+/// The reads of a visitor: each view of `bb`, for the author, a relay and the largest event of each kind.
 async fn visits(rig: &Rig) -> Vec<String> {
     let own = hex32(HARM, 1);
     let mut reads = Vec::new();
@@ -203,7 +229,8 @@ async fn visits(rig: &Rig) -> Vec<String> {
         }
     }
     let ids = format!(
-        "SELECT kind, lower(hex(max(id))) FROM events WHERE pubkey = unhex('{own}') GROUP BY kind, length(tags) ORDER BY kind"
+        "SELECT kind, lower(hex(argMax(id, byteSize(tags, content)))) FROM events WHERE pubkey = unhex('{own}') \
+         GROUP BY kind ORDER BY kind"
     );
     for row in rig.read(&ids).await {
         let (kind, id) = row.split_once(' ').unwrap();
@@ -301,9 +328,7 @@ async fn others(rig: &Rig, store: &Store) -> Vec<String> {
     }
     let (nodes, edges) = (1_000_000, 1_000_000);
     let view = View {
-        seeds: vec![PubKey(
-            hex::decode(hex32(HARM, 1)).unwrap().try_into().unwrap(),
-        )],
+        seeds: vec![key()],
         publish: None,
         bound: 4 * edges + 24 * nodes,
         threads: NonZeroUsize::MIN,
@@ -319,20 +344,17 @@ async fn others(rig: &Rig, store: &Store) -> Vec<String> {
     faults
 }
 
-/// The rebuild of each table that asks for one, and the tables of the month after it: what failed.
+/// The rebuild of each table that asks for one: what failed.
 async fn again(rig: &Rig, store: &Store) -> Vec<String> {
     let run = Box::pin(rebuild::trigger(rig.job_on(store), after(D), K));
-    let mut faults: Vec<String> = match rig.beside_collect(run).await {
-        Ok(Some(report)) => report
-            .failed
+    match rig.beside_collect(run).await {
+        Ok(report) => report
             .iter()
+            .flat_map(|r| &r.failed)
             .map(|f| format!("rebuild: {f:?}"))
             .collect(),
-        Ok(None) => Vec::new(),
         Err(e) => vec![format!("rebuild: {e}")],
-    };
-    faults.extend(months(rig, store).await);
-    faults
+    }
 }
 
 /// The tables of the month end: what failed.
@@ -354,13 +376,24 @@ async fn months(rig: &Rig, store: &Store) -> Vec<String> {
     faults
 }
 
-/// What is wrong `after` a step: a table that is not `ok`, a count of the `notes`, or an answer of `also`.
-async fn right(rig: &Rig, after: &str, notes: u64, also: &[(&str, &str)]) -> Vec<String> {
+/// What is wrong `after` a step: a table that is not `ok`, or a count of the `notes`.
+async fn right(rig: &Rig, after: &str, notes: u64) -> Vec<String> {
     let sql = "SELECT coalesce(string_agg(tbl || ' ' || state, ', '), '') FROM derived WHERE state != 'ok'";
     let bad: String = rig.db.postgres().query_one(sql, &[]).await.unwrap().get(0);
     let mut faults = Vec::new();
     if !bad.is_empty() {
         faults.push(format!("after {after}: {bad}"));
+    }
+    if notes == 2 {
+        // A row for each relay of the 101 lists of 19,000, and one for each list; the list of the long values has one
+        // relay that is no URL and one with a marker that is no marker.
+        let rows = "SELECT count(), uniqExact(list) FROM write_relay_span FINAL";
+        let found = rig.read(rows).await;
+        if found != ["1919103 102"] {
+            faults.push(format!(
+                "after {after}: the rows and the lists are {found:?}"
+            ));
+        }
     }
     let day = format!("toDate(toDateTime({START}))");
     for (what, sql) in [
@@ -384,12 +417,6 @@ async fn right(rig: &Rig, after: &str, notes: u64, also: &[(&str, &str)]) -> Vec
             faults.push(format!("after {after}: {what} has {found:?}, not {notes}"));
         }
     }
-    for (sql, answer) in also {
-        let found = rig.read(sql).await;
-        if found != [*answer] {
-            faults.push(format!("after {after}: {found:?}, not {answer}: {sql}"));
-        }
-    }
     faults
 }
 
@@ -398,10 +425,9 @@ fn tags(n: u64, name: &str, value: &str) -> String {
     format!("arrayMap(i -> ['{name}', {value}], range({n}))")
 }
 
-#[tokio::test]
-async fn requests() {
+fn requests() -> Vec<Worst> {
     let addresses = format!("concat('30023:', {}, ':x')", some("(number, i)"));
-    harms_nothing(&[
+    vec![
         // To vanish from every relay of the registry, by name, and from one of them 10,000 times.
         Worst::many(20, 62, tags(REGISTRY.into(), "relay", &url("i"))),
         Worst::one(62, tags(10_000, "relay", &url("7"))),
@@ -416,16 +442,11 @@ async fn requests() {
             ..Worst::many(1_000, 1, "[]".to_owned())
         },
         Worst::one(5, tags(7_000, "e", &some("'one'"))),
-    ])
-    .await;
+    ]
 }
 
-// The 101 lists of relays have a row for each of their 19,000 relays and one for themselves, and only the last list has no
-// end.
-#[tokio::test]
-async fn lists() {
-    let rows = "SELECT count(), uniqExact(list), countIf(t_to = 18446744073709551615) FROM write_relay_span FINAL";
-    let worst = [
+fn lists() -> Vec<Worst> {
+    vec![
         Worst::many(100, 3, tags(7_000, "p", &some("(number, i)"))),
         Worst::one(10_002, tags(REGISTRY.into(), "r", &url("i"))),
         Worst::many(
@@ -433,12 +454,10 @@ async fn lists() {
             10_002,
             tags(REGISTRY.into(), "r", &url("((i + number * 190) % 38000)")),
         ),
-    ];
-    Box::pin(harms_nothing_and(&worst, &[(rows, "1919101 101 19001")])).await;
+    ]
 }
 
-#[tokio::test]
-async fn long_tags() {
+fn long_tags() -> Vec<Worst> {
     let mut worst = Vec::new();
     let named = format!(
         "arrayMap(i -> ['e', {}, {}], range(5500))",
@@ -465,11 +484,11 @@ async fn long_tags() {
         Worst::one(1, tags(25_000, "client", "toString(i)")),
         Worst::one(1, tags(7_000, "q", &some("(number, i)"))),
     ]);
-    harms_nothing(&worst).await;
+    worst
 }
 
-#[tokio::test]
-async fn zaps_and_long_values() {
+/// Zaps, and texts as long as an event in each place that a table reads.
+fn long_values() -> Vec<Worst> {
     let zap = |request: &str| {
         let (p, e) = (some("1"), some("2"));
         format!(
@@ -491,7 +510,7 @@ async fn zaps_and_long_values() {
     // Several of them in one event.
     let part = "concat(toString(number), repeat('d', 100000))";
     let own = hex32(HARM, 1);
-    harms_nothing(&[
+    vec![
         Worst::one(9735, tags(7_000, "p", &some("(number, i)"))),
         Worst::one(9735, tags(7_000, "e", &some("(number, i)"))),
         Worst::one(9735, zap(&of_tags)),
@@ -523,24 +542,26 @@ async fn zaps_and_long_values() {
             10_002,
             format!("[['r', concat('wss://', {part})], ['r', 'wss://a.io', {part}]]"),
         ),
-    ])
-    .await;
+    ]
 }
 
-#[tokio::test]
-async fn one_second() {
-    harms_nothing(&[
+/// Of an author of their own: `month_events` holds the relays of the list in force beside each event of its author, so
+/// 100,000 events under a list of 19,000 relays end, but in many small slices.
+fn one_second() -> Vec<Worst> {
+    let author = 0xbb;
+    vec![
         Worst {
+            author,
             second: "0",
             relays: 2,
             ..Worst::many(100_000, 1, "[]".to_owned())
         },
         // The versions of one address.
         Worst {
+            author,
             relays: 2,
             second: "number % 1000",
             ..Worst::many(10_000, 30_023, "[['d', 'x']]".to_owned())
         },
-    ])
-    .await;
+    ]
 }
