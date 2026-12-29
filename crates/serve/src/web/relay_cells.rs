@@ -3,8 +3,9 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Asks, DmWithoutAuth, Health, History, KindRange, Network, OpenSuccess, Reach, RelayAccess,
-    RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage, software_name,
+    Asks, DmWithoutAuth, Health, History, HistoryReach, KindRange, Network, OpenSuccess, Reach,
+    RelayAccess, RelayKeeps, RelayReach, Removals, RetentionEntry, SeenOnNoOther, Vantage,
+    software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
@@ -154,8 +155,8 @@ pub(super) fn no_other(o: &SeenOnNoOther) -> Html {
 pub(super) fn no_other_split(o: &SeenOnNoOther) -> String {
     let d = &o.declared;
     format!(
-        "{} events: the author declares the relay for {}, does not for {}, unknown for {}",
-        fmt::count(o.events),
+        "{}: the author declares the relay for {}, does not for {}, unknown for {}",
+        fmt::counted(o.events, "event"),
         fmt::count(d.yes),
         fmt::count(d.no),
         fmt::count(d.unknown)
@@ -181,20 +182,24 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
     })
 }
 
-/// The part of the wanted past that history sessions covered, and its oldest month.
-pub(super) fn history(history: Option<&History>) -> Option<Html> {
-    let Some(history) = history else {
-        return Some(state::unknown("not asked"));
-    };
-    let share = history.covered_share.map(fmt::share)?;
-    let from = history.t_from.map(bigbrotr_core::time::created_day);
-    Some(match from {
-        Some(day) => {
-            let month = day.get(..7).unwrap_or(&day);
-            based(share, with("from {}", fmt::said(month)), None)
-        }
-        None => share,
-    })
+/// How far back history has read the relay, and whether it goes on.
+pub(super) fn history(history: Option<&History>) -> Html {
+    how_far(&history.map(|h| h.reach).unwrap_or_default(), None)
+}
+
+/// The words of `of`: what is read, and under it what comes next, with `more`.
+pub(super) fn how_far(of: &HistoryReach, more: Option<Html>) -> Html {
+    let (read, next) = of.words();
+    if of.t_from.is_none() && next.is_none() && more.is_none() {
+        return state::unknown(&read);
+    }
+    let read = fmt::said(&read);
+    let next = next.map(|next| fmt::said(&next));
+    let under: Vec<Html> = next.into_iter().chain(more).collect();
+    if under.is_empty() {
+        return read;
+    }
+    based(read, dotted(&under), None)
 }
 
 pub(super) fn not_audited() -> Html {
@@ -229,21 +234,34 @@ pub(super) fn cut(text: &str, most: usize) -> String {
     }
 }
 
+/// The declared NIPs of a relay on a page: the JSON has them all.
+const NIPS: usize = 60;
+
 /// The NIPs that a relay declares and those that this installation saw work, which are strong.
 pub(super) fn nips(declared: Option<&[u16]>, tested: &[u16]) -> Option<Html> {
     #[derive(Template)]
     #[template(
-        source = r#"<span class="nips d">{% for (nip, is_tested) in nips %}{% if !loop.first %} {% endif %}{% if *is_tested %}<b>{{ nip }}</b>{% else %}{{ nip }}{% endif %}{% endfor %}</span>"#,
+        source = r#"<span class="nips d">{% for (nip, is_tested) in nips %}{% if !loop.first %} {% endif %}{% if *is_tested %}<b>{{ nip }}</b>{% else %}{{ nip }}{% endif %}{% endfor %}</span>{% if more > 0 %} and {{ fmt::number(more) }} more{% endif %}"#,
         ext = "html"
     )]
     struct Nips {
         nips: Vec<(u16, bool)>,
+        more: usize,
     }
     let all = declared.unwrap_or_default().iter().chain(tested);
     let mut all: Vec<(u16, bool)> = all.map(|nip| (*nip, tested.contains(nip))).collect();
     all.sort_unstable();
     all.dedup();
-    (!all.is_empty()).then(|| Html::of(&Nips { nips: all }))
+    // a relay can state every number that there is; one that was seen to work always stands
+    let mut left = NIPS;
+    let count = all.len();
+    all.retain(|(_, is_tested)| {
+        let stands = *is_tested || left > 0;
+        left -= usize::from(stands && !is_tested);
+        stands
+    });
+    let more = count - all.len();
+    (!all.is_empty()).then(|| Html::of(&Nips { nips: all, more }))
 }
 
 /// The health word beside its lens; half a lens for a relay that is up and does not answer every check.
@@ -391,7 +409,7 @@ pub(super) fn retention(entries: &[RetentionEntry]) -> Option<String> {
             Some(s) => format!("{} s", fmt::count(s)),
         });
         let count = entry.count.flatten();
-        let count = count.map(|n| format!("at most {} events", fmt::count(n)));
+        let count = count.map(|n| format!("at most {}", fmt::counted(n, "event")));
         let kept: Vec<String> = time.into_iter().chain(count).collect();
         let of = entry
             .kinds
@@ -446,5 +464,10 @@ mod tests {
             "{shown}"
         );
         assert!(nips(None, &[]).is_none());
+        // one that was seen to work stands also behind the declared ones that the page has
+        let every: Vec<u16> = (0..=u16::MAX).collect();
+        let most = nips(Some(&every), &[60_000]).unwrap().to_string();
+        assert!(most.contains(" 59 <b>60000</b></span> and"), "{most}");
+        assert!(most.ends_with(">65,475</span> more"), "{most}");
     }
 }

@@ -80,7 +80,7 @@ impl Install {
     }
 
     /// `bigbrotr.toml` with `line` in `[census]`.
-    fn census(&self, line: &str) {
+    pub(super) fn census(&self, line: &str) {
         self.memory("11GB");
         let toml = self.read("bigbrotr.toml");
         self.write("bigbrotr.toml", &format!("{toml}[census]\n{line}\n"));
@@ -1990,7 +1990,7 @@ fn two_runs_take_turns() {
     install.memory("20GB");
     drop(held);
     assert!(waiter.wait().unwrap().success());
-    let limit = "BIGBROTR_MEM_CLICKHOUSE=13164299809 ";
+    let limit = "BIGBROTR_MEM_CLICKHOUSE=13648421632 ";
     assert!(
         install.read(".env").contains(limit),
         "{}",

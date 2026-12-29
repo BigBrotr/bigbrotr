@@ -7,15 +7,14 @@
 //! - the history pool gives a permit only up to the governor's credit, and to none while the cold total holds; the
 //!   governor's value stays meanwhile, so history does not climb from 0 again after the hold;
 //! - a relay at its part of the cold total (`ChainOut::cold_per_relay`) is not read until its cold rows go out;
-//! - the live state of the governor closes the live subscriptions: every one at `closed`, the relays above the
-//!   seen-on-no-other value at `no_other_closed`; each opens again, with its gap asked as `req`, when the state allows
-//!   it.
+//! - the live state `closed` of the governor closes every live subscription; each opens again, with its gap asked as
+//!   `req`, when the state allows it.
 //!
 //! At each tick the relay status rows go first, then the stage summary of the same instant (`stages`), then the
 //! governor row that carries it: the summary counts the socket states that those rows hold.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Deref;
@@ -34,7 +33,6 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_store::chain::Quota;
 use bigbrotr_store::governor::{self, Clock, Governor, Live};
-use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
@@ -224,16 +222,6 @@ impl Shares {
         }
     }
 
-    /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
-    pub(super) fn above(&self, share: f64, now_ms: i64) -> HashSet<RelayId> {
-        self.of(now_ms)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|&(_, s)| s > share)
-            .map(|(relay, _)| relay)
-            .collect()
-    }
-
     /// What the part of collect says of the sample at `now_ms`.
     pub(super) fn sample(&self, now_ms: i64) -> NoOther {
         let enough = self.of(now_ms).is_some();
@@ -390,6 +378,11 @@ pub(super) struct Acting {
 }
 
 impl Acting {
+    /// Its cold rows of history are at their part, so it is asked nothing new (`Steer::cold`).
+    pub(super) fn is_history_held(&self) -> bool {
+        self.held.of(Lane::Bulk).load(Ordering::Relaxed)
+    }
+
     fn new(handle: Handle, live: bool) -> Acting {
         Acting {
             handle,
@@ -457,7 +450,6 @@ pub(super) struct Steer {
     /// Wakes the history runner (`Steer::credit`).
     pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
-    pub(super) shares: Shares,
     /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
     cold_per_relay: Quota,
     live: Live,
@@ -469,7 +461,6 @@ impl Steer {
         wanted: Credit,
         wake: watch::Sender<()>,
         actors: Actors,
-        shares: Shares,
         cold_per_relay: Quota,
     ) -> Steer {
         Steer {
@@ -477,7 +468,6 @@ impl Steer {
             wanted,
             wake,
             actors,
-            shares,
             cold_per_relay,
             live: Live::Reading,
         }
@@ -507,17 +497,12 @@ impl Steer {
         }
     }
 
-    /// The live state of the governor at `now_ms`: `closed` closes every live subscription, `no_other_closed` those of
-    /// the relays above `SEEN_ON_NO_OTHER_HIGH`, `reading` none. A subscription that the state no longer closes opens
-    /// again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
-    pub(super) fn live(&mut self, live: Live, now_ms: i64) {
-        let no_other = match live {
-            Live::Reading | Live::Closed => HashSet::new(),
-            Live::NoOtherClosed => self.shares.above(SEEN_ON_NO_OTHER_HIGH, now_ms),
-        };
+    /// The live state of the governor: `closed` closes every live subscription, `reading` none. A subscription that the
+    /// state no longer closes opens again, and its actor asks the gap as `req` (docs/spec/collect.md#live, rule 4).
+    pub(super) fn live(&mut self, live: Live) {
+        let close = live == Live::Closed;
         let mut closed = 0;
-        for (relay, actor) in read_actors(&self.actors).iter() {
-            let close = live == Live::Closed || no_other.contains(relay);
+        for actor in read_actors(&self.actors).values() {
             if close != actor.closed.swap(close, Ordering::Relaxed) {
                 actor.live(if close { LiveSub::Close } else { LiveSub::Open });
             }
@@ -980,9 +965,7 @@ impl Flow {
         gauges
             .live_lag_seconds
             .set(self.summary.tally.live_lag_s(unix_ms(at)));
-        gauges
-            .relays_without_live
-            .set((part.relays.beyond_live_budget + part.relays.beyond_traffic).into());
+        gauges.set_without_live(&part.relays);
         gauges.dedupe_hit_ratio.set(part.ingest.dedupe_hit_share);
         match serde_json::to_value(&part) {
             Ok(v) => {
@@ -992,7 +975,7 @@ impl Flow {
         }
         self.transfer.count(&self.summary.net);
         match self.governor.tick(store, at).await {
-            Ok(state) => self.steer.live(state.live, unix_ms(at)),
+            Ok(state) => self.steer.live(state.live),
             Err(e) => {
                 tracing::warn!(error = %e, "governor row not written; the next tick writes it");
             }
@@ -1029,6 +1012,8 @@ impl Flow {
             memory_hold: self.memory.held(),
             map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
+            opens: self.summary.table.opens(),
+            gap: self.summary.table.gap(),
         }
     }
 }

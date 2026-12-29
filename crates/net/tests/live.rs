@@ -28,7 +28,7 @@ mod live {
     use bigbrotr_core::{
         Access, Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
     };
-    use bigbrotr_net::actor::status::{ReqFilter, Socket};
+    use bigbrotr_net::actor::status::{NoLive, ReqFilter, Socket};
     use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionOpen, Stop, Stored};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
@@ -698,8 +698,9 @@ mod live {
 
     /// Property: with no key, a relay that answers `auth-required:` gets one live `REQ`, then no live connection for as
     /// long as no probe passes: not on the failure ladder, and not after a restart of collect, whose actor starts from
-    /// the stored `auth_required`. A probe that the relay refuses too changes nothing; the probe whose step 1 passes
-    /// brings the live subscription back. With lists of kinds each filter is asked once, on the one connection. Source
+    /// the stored `auth_required`. A probe that the relay refuses too changes nothing, nor does one whose step 1 gets
+    /// another answer that is no pass; the probe whose step 1 passes brings the live subscription back. Until then the
+    /// status names the cause (`no_live`), from the first moment of a restart, and not after. With lists of kinds each filter is asked once, on the one connection. Source
     /// of truth: the connections and the requests that the relay got; docs/spec/collect.md#backoff, rule 8.
     #[tokio::test(start_paused = true)]
     async fn auth_required_waits_for_probe() {
@@ -717,22 +718,29 @@ mod live {
             assert_eq!(s.socket, Socket::Probe);
             assert_eq!(s.next_attempt_ms, None);
             assert_eq!(s.auth_required, Some(true));
+            assert_eq!(s.no_live, Some(NoLive::AuthRequired));
             assert_eq!(run.table.paused(&run.url), None);
             run.stop(Stop::Clean).await;
 
             // The restart: no live request at all, also after a probe that is refused.
             let stored = Stored {
-                shut: true,
+                no_live: Some(NoLive::AuthRequired),
                 ..Stored::default()
             };
             let mut run = spawn_stored(Some(tap.addr), stored, None, live);
+            assert_eq!(run.actor.status().no_live, Some(NoLive::AuthRequired));
             tokio::time::sleep(10 * DAY).await;
             assert_eq!(run.metrics.connections_opened.get(), 0);
-            let refused = run.actor.probe(Vec::new()).await.unwrap();
-            assert!(refused.probe.auth_required);
-            tokio::time::sleep(DAY).await;
-            assert_eq!(relay.live(), Vec::<String>::new());
-            assert_eq!(run.actor.status().auth_required, Some(true));
+            for says in [NO, "error: come back later"] {
+                relay.say(Some(says));
+                let refused = run.actor.probe(Vec::new()).await.unwrap();
+                assert!(refused.probe.auth_required, "{says}");
+                tokio::time::sleep(DAY).await;
+                assert_eq!(relay.live(), Vec::<String>::new());
+                let s = run.actor.status();
+                assert_eq!(s.auth_required, Some(true), "{says}");
+                assert_eq!(s.no_live, Some(NoLive::AuthRequired), "{says}");
+            }
 
             relay.say(None);
             let passed = run.actor.probe(Vec::new()).await.unwrap();
@@ -741,9 +749,37 @@ mod live {
             assert_eq!(relay.live().len(), 1);
             let s = run.actor.status();
             assert_eq!(
-                (s.socket, s.auth_required),
-                (Socket::Connected, Some(false))
+                (s.socket, s.auth_required, s.no_live),
+                (Socket::Connected, Some(false), None)
             );
+            run.stop(Stop::Clean).await;
+        }
+    }
+
+    /// Property: where live asks the open filter alone, one `blocked:` to it waits for the next probe too, and the status
+    /// says that and no login. A new start of the actor asks again at once, as one answer can be of the moment, and a
+    /// probe that passes brings live back. Source of truth: the live `REQ`s that the relay got;
+    /// docs/spec/collect.md#backoff, rule 8.
+    #[tokio::test(start_paused = true)]
+    async fn blocked_open_filter_waits_for_probe() {
+        let net = replay(config(fixtures::synthetic(3), 1, Vec::new())).await;
+        let (tap, relay) = scripted(&net, Some("blocked: not now")).await;
+        for passes in [false, true] {
+            relay.say(Some("blocked: not now"));
+            let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, None);
+            tokio::time::sleep(10 * DAY).await;
+            assert_eq!(relay.live().len(), 1);
+            let s = run.actor.status();
+            assert_eq!(
+                (s.socket, s.no_live, s.auth_required),
+                (Socket::Probe, Some(NoLive::Blocked), None)
+            );
+            if passes {
+                relay.say(None);
+                run.actor.probe(Vec::new()).await.unwrap();
+                next_live(&mut run).await;
+                assert_eq!(run.actor.status().no_live, None);
+            }
             run.stop(Stop::Clean).await;
         }
     }

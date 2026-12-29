@@ -6,6 +6,7 @@
   "state": "active",
   "state_reason": "validated",
   "health": "up",
+  "not_asked": null,
   "down_since_ms": null,
   "failing": null,
   "seen_up_by": null,
@@ -54,7 +55,7 @@
   },
   "live": {
     "socket": "connected",
-    "revisit_reason": null,
+    "no_live": null,
     "sockets": {
       "live": 1,
       "history": 1
@@ -285,8 +286,11 @@
       "share": 0.341
     },
     "history": {
+      "state": "asking",
+      "state_ms": 1796812930000,
       "t_from": 1609459200,
-      "covered_share": 0.98,
+      "uncovered_s": 259200,
+      "oldest_event": 1609459207,
       "last_status": "ok"
     },
     "days": [

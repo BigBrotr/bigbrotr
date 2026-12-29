@@ -634,15 +634,23 @@ fn repaired(s: &mut Screen<'_>, doc: &ReconcileDoc, style: &Style) {
         )]],
     );
     let r = &doc.relays;
-    let mut relays = vec![vec![
-        format!("{} copied to clickhouse", count(style, r.to_clickhouse)),
-        format!("{} copied to postgres", count(style, r.to_postgres)),
-    ]];
+    let mut relays = Vec::new();
+    if r.to_clickhouse > 0 || r.to_postgres > 0 || !style.tty {
+        relays.push(vec![
+            format!("{} copied to clickhouse", count(style, r.to_clickhouse)),
+            format!("{} copied to postgres", count(style, r.to_postgres)),
+        ]);
+    }
     if !r.conflicts.is_empty() {
         let ids: Vec<String> = r.conflicts.iter().map(u32::to_string).collect();
         relays.push(vec![
             format!("not copied: relay {}", names(&ids, style)),
             "postgres has another number for the URL or the host".to_owned(),
+        ]);
+    }
+    if relays.is_empty() {
+        relays.push(vec![
+            "each one is in both engines, with one number".to_owned(),
         ]);
     }
     s.row("relays", &relays);

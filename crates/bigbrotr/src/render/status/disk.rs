@@ -1,19 +1,24 @@
-//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, what stops at which
-//! free space, what a prune can drop now, and the ways forward.
+//! `bigbrotr status disk` (docs/spec/cli.md#errors, docs/spec/flow.md#disk): whether there is room, which tables take it,
+//! what stops at which free space, what a prune can drop now, and the ways forward.
 
 use bigbrotr_core::doc::RoleState;
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
-use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
+use super::super::form::{
+    Columns, DASH, DOT, age_between, bytes, count, disk_size, percent_whole, ratio, table, whole,
+    word,
+};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::{Screen, words};
 use super::{
-    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, state_mark,
+    LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, fires, last_tick, late, runs,
+    state_mark, told,
 };
+use crate::alerts::DISK_DAYS;
 use crate::cli::Style;
 use crate::site::docs;
-use crate::status::parts::{DiskDoc, Months};
+use crate::status::parts::{DiskDoc, Fires, Months};
 use crate::status::{PRUNE, STALE_MS};
 
 /// The columns of the table of thresholds, after an indent of two spaces.
@@ -21,11 +26,23 @@ const WHEN: usize = 21;
 const WHAT: usize = 37;
 /// The column of what a way forward does.
 const EFFECT: usize = 22;
+/// The tables that a terminal names.
+const NAMED: usize = 8;
 
 pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc);
+    let others: Vec<Fires> = doc
+        .alerts
+        .iter()
+        .flatten()
+        .filter(|a| a.name != LOW)
+        .cloned()
+        .collect();
+    let sentence = told(&others) + &sentence;
     super::answer(&mut s, Some(&doc.verdict), super::DISK, &sentence, next);
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    fires(&mut s, style, &doc.verdict, alerts, super::DISK);
     let mark = if doc.free_bytes < doc.collection_guard_bytes {
         format!(" {}", style.fail())
     } else if doc.free_bytes < doc.alert_bytes {
@@ -64,14 +81,123 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
         ]],
     );
     s.row("growth", &[growth(doc)]);
+    // While there is room, nobody has to make some: a terminal has the two free spaces that matter, and `-v` the rest.
+    if style.tty && !style.detail && has_room(doc) {
+        let below = |what: &str, at: u64| format!("{what} below {} free", disk_size(at));
+        s.row(
+            "stops",
+            &[vec![
+                below("history", doc.history_guard_bytes),
+                below("live", doc.collection_guard_bytes),
+            ]],
+        );
+        s.gap();
+        tables(&mut s, style, doc);
+        s.gap();
+        s.more(DETAIL);
+        return s.end();
+    }
     s.text(&label(style, "guard"), &setting(doc));
     s.gap();
     thresholds(&mut s, style, doc);
     s.gap();
     months(&mut s, style, doc.months.as_ref());
     s.gap();
+    tables(&mut s, style, doc);
+    s.gap();
     ways(&mut s, style, doc);
     s.end()
+}
+
+/// The command of the whole screen.
+const DETAIL: &str = "bigbrotr status disk -v";
+
+/// The alert of the disk, whose sentence is that of the numbers.
+const LOW: &str = "DiskLow";
+
+/// The alert fires, also while every threshold is far: the growth reaches the first one in some days.
+fn is_low(doc: &DiskDoc) -> bool {
+    doc.alerts.iter().flatten().any(|a| a.name == LOW)
+}
+
+/// The growth reaches the history guard as soon as the alert says, also while no maintain evaluates it.
+fn fills(doc: &DiskDoc) -> bool {
+    let days = doc.days_to_history_guard;
+    is_low(doc) || days.is_some_and(|days| u64::from(days) < DISK_DAYS)
+}
+
+/// No threshold is reached, none holds, and none is near.
+fn has_room(doc: &DiskDoc) -> bool {
+    doc.free_bytes >= doc.alert_bytes && !history_stops(doc) && !fills(doc)
+}
+
+/// What each table holds, the largest first; without `-v` a terminal names the first ones and sums the others.
+fn tables(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
+    let Some(all) = &doc.tables else {
+        s.line("the sizes of the tables: not read");
+        return;
+    };
+    if all.is_empty() {
+        s.line("no table has a row yet");
+        return;
+    }
+    let size = |n: u64| {
+        if style.tty { bytes(n) } else { n.to_string() }
+    };
+    let named = if style.tty && !style.detail {
+        NAMED
+    } else {
+        usize::MAX
+    };
+    let mut rows: Vec<Vec<String>> = all
+        .iter()
+        .take(named)
+        .map(|t| {
+            vec![
+                inert_line(&t.table),
+                count(style, t.rows),
+                size(t.bytes),
+                each_row(t.bytes, t.rows),
+            ]
+        })
+        .collect();
+    let others = all.get(named..).unwrap_or_default();
+    if !others.is_empty() {
+        let bytes = others.iter().map(|t| t.bytes).sum();
+        let others = u64::try_from(others.len()).unwrap_or(u64::MAX);
+        let name = format!("{} more", count(style, others));
+        rows.push(vec![name, String::new(), size(bytes), String::new()]);
+    }
+    if !style.tty {
+        for row in rows {
+            s.line(&format!("table\t{}", row.join("\t")));
+        }
+        return;
+    }
+    let columns = Columns {
+        header: &["TABLE", "ROWS", "SIZE", "EACH ROW"],
+        right: &[1, 2, 3],
+        cut: Some(0),
+        ..Columns::default()
+    };
+    let mut text = String::new();
+    table(&mut text, style, "  ", &columns, &rows);
+    for line in text.lines() {
+        s.line(line);
+    }
+}
+
+/// `270 B`, `8.6 B`: what a row takes; `—` for a table with no row.
+fn each_row(bytes: u64, rows: u64) -> String {
+    if rows == 0 {
+        return DASH.to_owned();
+    }
+    let each = ratio(bytes, rows);
+    if each < 99.95 {
+        format!("{each:.1} B")
+    } else {
+        super::super::form::bytes(whole(each.round()))
+    }
 }
 
 /// Whether there is room, and what the disk stops now.
@@ -97,10 +223,20 @@ fn answer(doc: &DiskDoc) -> (String, Next) {
             disk_size(doc.history_guard_bytes)
         );
         (text, Next::Said)
+    } else if fills(doc) {
+        let when = match doc.days_to_history_guard {
+            None => ".".to_owned(),
+            Some(0) => ": at this growth history stops within a day.".to_owned(),
+            Some(days) => {
+                let days = days_words(days);
+                format!(": at this growth history stops in about {days}.")
+            }
+        };
+        let text = format!("The disk fills up{when} Make room: the ways are below.");
+        (text, Next::Said)
     } else {
         let left = doc
             .days_to_history_guard
-            .filter(|days| *days > 0)
             .map(|days| format!(", for about {} at this growth", days_words(days)));
         let text = format!("The disk has room{}.", left.unwrap_or_default());
         (text, Next::Nothing)
@@ -191,8 +327,12 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     let rows = [
         (
             doc.alert_bytes,
-            "alert DiskLow",
-            room(doc.alert_bytes, doc.free_bytes < doc.alert_bytes, "firing"),
+            "nothing yet: the alert fires",
+            room(
+                doc.alert_bytes,
+                doc.free_bytes < doc.alert_bytes || is_low(doc),
+                "firing",
+            ),
         ),
         (
             doc.history_guard_bytes,
@@ -258,7 +398,7 @@ fn months(s: &mut Screen<'_>, style: &Style, months: Option<&Months>) {
             format!("sightings {}", disk_size(sightings)),
         ];
         if style.tty {
-            s.line(&format!("  {name:<13}{}", facts.join(DOT)));
+            s.line(&format!("  {name:<11}  {}", facts.join(DOT)));
         } else {
             s.line(&format!("month\t{name}\t{}", facts.join("\t")));
         }

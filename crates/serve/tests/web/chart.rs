@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
     self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, PartOf,
-    Period, Plot, Rank, Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
+    Period, Plot, Rank, Ranking, Rest, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
     sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
@@ -42,7 +42,12 @@ with_numbers! {
     series(frame: &Frame<'_>, plot: &Plot<'_>, lines: &[Series<'_>]);
     small(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
     stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]);
-    timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]);
+}
+
+/// The timeline of a page that read every sighting, with its numbers.
+fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> String {
+    let drawn = chart::timeline(frame, created_at, sightings, Rest::default());
+    format!("{}{}", drawn.figure.as_str(), drawn.numbers.as_str())
 }
 
 /// What a drawing says in its attributes.
@@ -1948,6 +1953,7 @@ async fn tables_open() {
                 &frame("h"),
                 1_795_874_591,
                 &[arrival("wss://a.example", Method::Live, 3_100)],
+                Rest::default(),
             ),
             chart::bands(
                 &frame("i"),
@@ -2225,7 +2231,10 @@ fn bands_table_twin() {
     };
     assert_eq!((years("g"), years("use")), (1, drawings.len() - 1));
     let text = words(&found);
-    assert!(text.contains("41.4\u{a0}% covered") && text.contains("0\u{a0}% covered"));
+    assert!(
+        text.contains("41.4\u{a0}% of the asked time covered")
+            && text.contains("0\u{a0}% of the asked time covered")
+    );
     assert_eq!(
         key(&found),
         pairs_of(&[
@@ -2587,7 +2596,8 @@ fn timeline_live_only() {
 }
 
 // Property: a delay under 2 s has one place, a sighting later than a day has its mark on an axis that goes on, one
-// before `created_at` stands at the start with a minus, 500 sightings all have a mark in a drawing that stays short, and
+// before `created_at` stands at the start with a minus, of 500 sightings each has a mark on its place or less than half a
+// percent of the axis from it, in a drawing that stays short, with the first ten in the numbers, and
 // an event with no live sighting has no axis. Source of truth: "under 2 s is one value" of docs/spec/api.md#conventions
 // and the page limit of the resource.
 #[test]
@@ -2620,13 +2630,17 @@ fn timeline_of_odd_delays() {
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let rug = marks(&found, form, width);
         let rug = rug.iter().filter(|m| m.class.starts_with("line"));
-        assert_eq!(dots(&found, form).len() + rug.count(), 500, "{form}");
+        let (own, shared) = (dots(&found, form).len(), rug.count());
+        assert!(
+            own == 10 && (50..=250).contains(&shared),
+            "{form}: {own}, {shared}"
+        );
         let from = found.iter().position(|t| t.is(form)).unwrap();
         let svg = found[from..].iter().find(|t| t.name == "svg").unwrap();
         assert!(svg.px("height") < 1_100.0, "{form}");
     }
-    assert!(words(&found).contains("476 more sightings"));
-    assert_eq!(table(&found).len(), 500);
+    assert!(words(&found).contains("490 more sightings"));
+    assert_eq!(table(&found).len(), 10);
 
     let found = draw(&[arrival("wss://a.example", Method::Req, 0)]);
     assert!(found.iter().any(|t| t.text == "No live sighting to draw."));

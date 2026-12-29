@@ -2,9 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_store::chain::{Clock, Wall};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -27,6 +30,15 @@ async fn document(addr: SocketAddr, target: &str) -> Value {
         doc.as_object_mut().unwrap().remove(volatile);
     }
     doc
+}
+
+/// The text of a statement of a read in the seconds `during`, with `now` in the place of such a second: an open session
+/// has no end, so its statement has the time of the read.
+fn at_now(sql: &str, during: &RangeInclusive<i64>) -> String {
+    let seconds = during.clone();
+    seconds.fold(sql.to_owned(), |sql, at| {
+        sql.replace(&at.to_string(), "now")
+    })
 }
 
 // Property (`http::equal_questions_are_one_read`): four equal questions at one time and one after them send the
@@ -54,7 +66,10 @@ async fn equal_questions_are_one_read() {
     }
     let mark = "SELECT 'the next serve'";
     let next = async || db.clickhouse().query(mark).execute().await.unwrap();
+    let second = || Wall.now_ms() / 1_000;
+    let mut spans = Vec::new();
     for (target, kept) in targets.into_iter().zip(serves) {
+        let from = second();
         next().await;
         let one = document(plain, target).await;
         next().await;
@@ -64,6 +79,7 @@ async fn equal_questions_are_one_read() {
         for doc in [four.0, four.1, four.2, four.3, after] {
             assert_eq!(doc, one, "{target}");
         }
+        spans.push(from..=second());
     }
     next().await;
     let sent: Vec<String> = db
@@ -74,20 +90,17 @@ async fn equal_questions_are_one_read() {
         )
         .await;
     let of_the_answer = |sql: &&String| !sql.contains("sipHash64");
-    let runs: Vec<BTreeMap<&String, usize>> = sent
-        .split(|sql| sql.starts_with(mark))
-        .skip(1)
-        .map(|sent| {
-            let mut times = BTreeMap::new();
-            for sql in sent.iter().filter(of_the_answer) {
-                *times.entry(sql).or_default() += 1;
-            }
-            times
-        })
-        .collect();
+    let runs: Vec<&[String]> = sent.split(|sql| sql.starts_with(mark)).skip(1).collect();
     let (pairs, _) = runs.as_chunks::<2>();
     assert_eq!(pairs.len(), targets.len());
-    for (target, [plain, kept]) in targets.iter().zip(pairs) {
+    for ((target, during), pair) in targets.iter().zip(&spans).zip(pairs) {
+        let [plain, kept] = pair.map(|sent| {
+            let mut times: BTreeMap<String, usize> = BTreeMap::new();
+            for sql in sent.iter().filter(of_the_answer) {
+                *times.entry(at_now(sql, during)).or_default() += 1;
+            }
+            times
+        });
         assert!(!plain.is_empty(), "{target}");
         assert_eq!(kept, plain, "{target}");
     }
@@ -133,6 +146,58 @@ async fn questions_share_their_coverage() {
         .collect();
     // each document of the first half was asked twice of the serve that keeps nothing, and those of the second one once
     assert_eq!(reads, [6, 3 + 1]);
+}
+
+// Property (`http::history_is_read_once_a_tick`): between two ticks of collect the sessions of one relay are read once for
+// its page and for the coverage, and those of every relay once for the list, whoever asks and one after the other. A new
+// tick is read again, and so is the end of the ticks, so nobody reads "asking" of a collect that stopped. Source of truth:
+// docs/spec/api.md#kept, the statements that ClickHouse logged, and the rows written here.
+#[tokio::test]
+async fn history_is_read_once_a_tick() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let asking = "INSERT INTO relay_status (relay, at, socket, attempts, history) \
+                  VALUES (1, now(), 'connected', 0, 'asking') \
+                  ON CONFLICT (relay) DO UPDATE SET history = EXCLUDED.history";
+    assert_eq!(db.postgres().execute(asking, &[]).await.unwrap(), 1);
+    let targets = [
+        ("/v1/coverage?limit=1", "/items/0/history"),
+        ("/v1/relays/wss/r1.example", "/collection/history"),
+        ("/v1/relays?relay=wss://r1.example", "/items/0/history"),
+    ];
+    let mark = "SELECT 'the next tick'";
+    // a tick later than now does not grow old while the test runs
+    let later = Wall.now_ms() + 3_600_000;
+    let ticks = [(0, false), (10_000, false), (10_000, true)];
+    for (after, stopped) in ticks {
+        let at_ms = later + after;
+        let mut row = common::tick();
+        row.stages = json!({ "collect": { "at_ms": at_ms, "stopped": stopped } });
+        governor::upsert(db.postgres(), &row).await.unwrap();
+        db.clickhouse().query(mark).execute().await.unwrap();
+        for (target, at) in [targets, targets].concat() {
+            let doc = document(addr, target).await;
+            let Some(history) = doc.pointer(at) else {
+                panic!("{target} has no {at}: {doc}");
+            };
+            let state = if stopped { "stopped" } else { "asking" };
+            assert_eq!(
+                (&history["state"], &history["state_ms"]),
+                (&json!(state), &json!(at_ms)),
+                "{target}"
+            );
+        }
+    }
+    let sent: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND (query LIKE '% AS audited %.sessions FINAL%' OR query LIKE 'SELECT \\'the next tick%') \
+             AND query NOT LIKE '%query_log%' ORDER BY query_start_time_microseconds",
+            ticks.len() * 3,
+        )
+        .await;
+    let reads = sent.split(|sql| sql.starts_with(mark)).skip(1);
+    assert_eq!(reads.map(<[String]>::len).collect::<Vec<_>>(), [2, 2, 2]);
 }
 
 // Property (`http::a_new_state_is_read`): an answer stands while the state of the tables stands, and the first question

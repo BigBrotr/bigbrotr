@@ -1,15 +1,15 @@
 //! `bigbrotr status relays` (docs/spec/cli.md#status, "Parts"): the relays that collect does not read live now, in
-//! four groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
+//! five groups, each with its reason. A terminal shows the first of a long group, a pipe every record.
 
-use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::doc::{RoleState, refuses_live};
 use bigbrotr_core::service::Service;
 
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, reads_nothing, relay_facts,
-    relays as relay_count, runs,
+    LABEL, NO_COLLECT, Next, fires, last_tick, reads_nothing, relay_facts, relays as relay_count,
+    runs, told,
 };
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, Spent};
@@ -17,19 +17,18 @@ use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit,
 /// What a relay of socket state `spent` waits for (docs/spec/collect.md#limits).
 pub(crate) const SPENT: &str = "the shared budget of new connections is spent";
 
+/// The command of the screen.
+const OWN: &str = "bigbrotr status relays";
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
 
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     let (sentence, next) = answer(doc, style);
-    super::answer(
-        &mut s,
-        Some(&doc.verdict),
-        "bigbrotr status relays",
-        &sentence,
-        next,
-    );
+    let alerts = doc.alerts.as_deref().unwrap_or_default();
+    let sentence = told(alerts) + &sentence;
+    super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
+    fires(&mut s, style, &doc.verdict, alerts, OWN);
     // The pause of a host holds for the census too; the other groups are of the sockets of collect.
     if doc.collects {
         group(
@@ -41,6 +40,21 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
                 relay_count(style, n(doc.revisit.len()))
             ),
             doc.revisit.iter().map(revisit),
+        );
+        group(
+            &mut s,
+            style,
+            "refuse",
+            &format!(
+                "{} what live asks: the next probe asks again",
+                counted(
+                    style,
+                    n(doc.no_live.len()),
+                    "relay refuses",
+                    "relays refuse"
+                )
+            ),
+            doc.no_live.iter().map(shut),
         );
     }
     group(
@@ -108,7 +122,7 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
         };
         return (format!("{why}{old}"), next);
     }
-    let all = collected(of);
+    let all = of.collected();
     let live = u64::from(of.live);
     if all == 0 {
         return (
@@ -126,9 +140,10 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
             "No relay is read live now, of {}: {others}.",
             relay_count(style, all)
         );
-        // A relay with a spent budget had its connections, and one before its first waits for its turn: only one that
-        // cannot connect can be a fault of this host.
-        let waits = of.first_dial > 0 || of.spent > 0 && of.connecting == 0;
+        // A relay with a spent budget had its connections, one before its first waits for its turn, and one that refuses
+        // what live asks has answered: only one that cannot connect can be a fault of this host.
+        let answered = of.spent > 0 || of.no_live.all() > 0;
+        let waits = of.first_dial > 0 || answered && of.connecting == 0;
         if waits && of.backoff == 0 {
             let why = format!("{none} Each of these is asked by itself.");
             return (why, Next::Nothing);
@@ -190,6 +205,12 @@ pub(crate) fn beyond(reason: Option<&str>) -> &'static str {
 fn revisit(r: &Revisit) -> Item {
     let reason = beyond(r.reason.as_deref()).to_owned();
     (inert(&r.url), vec![reason])
+}
+
+fn shut(r: &Revisit) -> Item {
+    let why = refuses_live(r.reason.as_deref());
+    let why = why.unwrap_or("refuses what live asks").to_owned();
+    (inert(&r.url), vec![why])
 }
 
 fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {

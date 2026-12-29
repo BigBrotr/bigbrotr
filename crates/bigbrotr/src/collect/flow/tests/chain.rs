@@ -230,8 +230,9 @@ async fn slow_chain_keeps_reading() {
 // rows, far under 8,192; the chain clock never reaches 300 s, so only the hold sends a buffer out; the partitions by
 // ClickHouse; `sessions FINAL` by SQL. Hostile: relays that spread their events over every month. Race: the live
 // rows of old months reach the chain while the first history pages of the same relays come, the rows in flight when
-// the hold begins, and the rows still on their way to the writer when the last walk ends, so the hold can begin after
-// it.
+// the hold begins, a page that the hold cuts in the middle, so the next walk asks a smaller one and leaves the oldest
+// months to another range, and the rows still on their way to the writer when the last walk ends, so the hold can begin
+// after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cold_total_holds_history() {
     const RELAYS: usize = 40;
@@ -314,24 +315,24 @@ async fn cold_total_holds_history() {
             n.publish(0, e);
         }
     }
-    // Each relay walks every partition; a walk that the hold ends `no_credit` is asked again after the hold, as the
-    // runner asks the rest of a window again.
-    let window = bigbrotr_core::Window {
-        t_from: 0,
-        t_to: 2_300_000_000,
-    };
+    // Each relay walks every partition. What a walk did not cover is asked by the next one, as the runner does: what is
+    // left after one that the hold ends `no_credit`, and the months below after one that ends `ok` above them, as its
+    // events do not fit in one page (docs/spec/collect.md#ranges, "An answer that does not fit").
     let mut asked = 0;
-    let mut ask = |role: &Role, relay: RelayId| {
+    let mut ask = |role: &Role, relay: RelayId, below: u64| {
         asked += 1;
         read_actors(&role.actors)[&relay].history(
-            window,
+            bigbrotr_core::Window {
+                t_from: 0,
+                t_to: below,
+            },
             bigbrotr_core::Class::Paged,
             SessionId(1_000_000 + asked),
             None,
         );
     };
     for (relay, _) in &relays {
-        ask(&role, *relay);
+        ask(&role, *relay, 2_300_000_000);
     }
 
     // The hold is sent out by epochs; outside it the cold rows wait. The run ends when every relay has walked its
@@ -384,8 +385,8 @@ async fn cold_total_holds_history() {
             .await;
             continue;
         }
-        for relay in again.drain(..) {
-            ask(&role, relay);
+        for (relay, below) in again.drain(..) {
+            ask(&role, relay, below);
         }
         tokio::select! {
             s = next(&mut role.saw) => {
@@ -394,10 +395,16 @@ async fn cold_total_holds_history() {
                     "a live session ended: {s:?}"
                 );
                 match (s.method, s.status) {
-                    (Method::Req, Status::Ok) => {
+                    (Method::Req, Status::Ok) if s.window.t_from == 0 => {
                         done.insert(s.relay);
                     }
-                    (Method::Req, Status::NoCredit) => again.push(s.relay),
+                    (Method::Req, Status::Ok | Status::NoCredit) => {
+                        assert!(
+                            s.status != Status::Ok || !s.window.is_empty(),
+                            "an ok walk covered nothing: {s:?}"
+                        );
+                        again.push((s.relay, s.window.t_from));
+                    }
                     (Method::Req, Status::Open) => {}
                     _ => panic!("{s:?}"),
                 }

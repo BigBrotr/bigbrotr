@@ -10,12 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, Links,
-    Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
+    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, HistoryReach,
+    Links, Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
     every_key_required, present,
 };
 use crate::num::float;
-use crate::relay_state::{CheckReason, Failing, Words};
+use crate::relay_state::{CheckReason, Failing, NotAsked, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
@@ -33,6 +33,8 @@ costed!(RelaysDoc: cost, SessionsDoc: cost, ChecksDoc: cost, Nip11VersionsDoc: c
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelaysDoc {
     pub format: RelaysFormat,
+    /// Which relays the list holds: that of the filter, or the start value.
+    pub scope: RelayScope,
     /// The exact number of relays that match the filter.
     pub matching: u64,
     pub counts: RegistryCounts,
@@ -149,6 +151,10 @@ pub struct RelayItem {
     pub state_reason: String,
     /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
     pub health: Option<Health>,
+    /// Why no role of this installation asks the relay: `imported` (an import brought it, and nothing has checked it) or
+    /// `network_off` (its network is not in `[collect] networks`); null for a relay that is asked, for an alias and for a
+    /// blocked relay.
+    pub not_asked: Option<NotAsked>,
     /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
     pub down_since_ms: Option<i64>,
     /// The failed checks of the last 24 h of a relay that is `up`; null with none.
@@ -195,6 +201,15 @@ pub struct RelayItem {
     /// The events of the last 30 days that this installation saw on the relay.
     #[schemars(title = "Seen 30d")]
     pub events_30d: Option<u64>,
+    /// The events of the record that were seen on the relay, those that an import says included, up to the last closed day.
+    /// Only where collect does not run, and with `sort=events`; null there when it is not known, with the word in `missing`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(title = "Seen", with = "Option<u64>")]
+    pub events: Option<Option<u64>>,
     /// The events seen on this relay and on no other in the last complete month; null when they are not counted.
     #[schemars(title = "On no other")]
     pub seen_on_no_other: Option<SeenOnNoOther>,
@@ -347,14 +362,10 @@ impl TryFrom<RemovalFields> for Removals {
 /// The relay's `req` and `neg` sessions in short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
-    /// How far back the covered time goes with no gap from the oldest `created_at` that history covered; null with none. A
-    /// window that the operator asked apart from it does not count.
-    pub t_from: Option<u64>,
-    /// The part of the window from `[collect] since` to now that closed sessions covered; null when `since` asks for no
-    /// history.
-    pub covered_share: Option<f64>,
-    /// The status of the latest closed history session, which no window that the operator asked is.
-    pub last_status: Status,
+    #[serde(flatten)]
+    pub reach: HistoryReach,
+    /// The status of the latest closed history session, which no window that the operator asked is; null with none.
+    pub last_status: Option<Status>,
 }
 
 /// The relay's item of `/v1/stats/relay-reach` with the default read parameters.
@@ -388,6 +399,10 @@ pub struct RelayDoc {
     pub state_reason: String,
     /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
     pub health: Option<Health>,
+    /// Why no role of this installation asks the relay: `imported` (an import brought it, and nothing has checked it) or
+    /// `network_off` (its network is not in `[collect] networks`); null for a relay that is asked, for an alias and for a
+    /// blocked relay.
+    pub not_asked: Option<NotAsked>,
     /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
     pub down_since_ms: Option<i64>,
     /// The failed checks of the last 24 h of a relay that is `up`; null with none.
@@ -681,13 +696,33 @@ impl std::error::Error for RuleError {}
 pub struct Live {
     /// The socket state of its `relay_status` row.
     pub socket: String,
-    /// Why the state is `revisit`: `live_budget`, `address_cap` or `traffic_limit`; null in every other state.
-    pub revisit_reason: Option<String>,
+    /// Why collect keeps no live connection to it, by rule: a limit, `live_budget`, `address_cap` or `traffic_limit`; or what
+    /// it refuses, until a probe says otherwise, `auth_required`, `blocked` or `broad_filters_refused`; else null.
+    pub no_live: Option<String>,
     pub sockets: Sockets,
     /// The open live session; null when none is open.
     pub session: Option<u64>,
     /// The start of the open live session, in Unix milliseconds; null when none is open.
     pub since_ms: Option<i64>,
+}
+
+impl Live {
+    /// What the relay refuses, so that no live connection goes out before its next probe: `lets only a known key read`.
+    pub fn refuses(&self) -> Option<&'static str> {
+        refuses_live(self.no_live.as_deref())
+    }
+}
+
+/// What a relay with this word of `Live::no_live` refuses, for a person; `None` for one that a limit keeps out of live, or
+/// nothing.
+// Not a parser: `no_live` is a word that collect wrote in a column with a CHECK, compared with three constants.
+pub fn refuses_live(no_live: Option<&str>) -> Option<&'static str> {
+    match no_live? {
+        "auth_required" => Some("lets only a known key read"),
+        "blocked" => Some("blocked the last live question"),
+        "broad_filters_refused" => Some("refuses a question for all events"),
+        _ => None,
+    }
 }
 
 /// The live and history subscriptions open to the relay, at most one of each.
@@ -1200,7 +1235,7 @@ pub struct Collection {
     /// The events of the last complete month that came from the relay first; null also for a relay that delivered none
     /// live.
     pub arrived_first: Option<ArrivedFirst>,
-    /// Null for a relay that was never asked.
+    /// Null for a relay that was never asked, while collect has said nothing of it.
     pub history: Option<History>,
     /// New (event, relay) pairs per `created_at` day, the 30 days up to `complete_to`; a day with none is absent.
     pub days: Option<Vec<DayEvents>>,

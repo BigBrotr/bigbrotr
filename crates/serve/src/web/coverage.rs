@@ -7,9 +7,10 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CollectionRole, CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage,
-    StatusDoc, Window,
+    CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
+    RelayCoverage, StatusDoc, Window,
 };
+use bigbrotr_core::num;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
 use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
@@ -26,6 +27,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay;
+use super::relay_cells as cells;
 use super::state::{self, Lens};
 use crate::http::api::coverage::filter;
 use crate::http::params::{self, Params};
@@ -112,14 +114,19 @@ pub(super) async fn coverage(
         (months, relays) => (months?, relays?, None),
     };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
-    let (so_far, collects) = if months.iter().chain(&relays).any(is_counted) {
-        (None, true)
-    } else {
-        // the months are counted once a day: before the first time the status says how far history is
-        let status = app.installation.status().await.ok();
-        let roles = q.collection().await?.roles;
-        (status, roles.contains(&CollectionRole::Collect))
+    let has_rows = |doc: &CoverageDoc| match &doc.items {
+        CoverageItems::Relays(relays) => !relays.is_empty(),
+        CoverageItems::Months(months) => !months.is_empty(),
     };
+    // the months are counted once a day: before the first time the status says how far history is
+    let so_far = if months.iter().chain(&relays).any(is_counted) {
+        None
+    } else {
+        app.installation.status().await.ok()
+    };
+    // what an earlier collect asked stays here
+    let collects = months.iter().chain(&relays).any(has_rows)
+        || (q.collection().await?.roles).contains(&CollectionRole::Collect);
     let base = visit.page("Coverage");
     let lists = Lists {
         of_page,
@@ -161,11 +168,13 @@ fn so_far(status: &StatusDoc) -> Option<String> {
     if relays.history == 0 {
         return Some("No relay is asked for its past yet.".to_owned());
     }
-    Some(format!(
-        "This installation has asked {} of {} for all that it wants of the past so far. It asks the others in turn.",
-        fmt::count(relays.history_done.into()),
-        fmt::counted(relays.history, "relay")
-    ))
+    let goes_on = if relays.history_done < relays.history {
+        " This installation asks the others in turn."
+    } else {
+        ""
+    };
+    let words = relays.history_words(fmt::count);
+    Some(format!("The past: {words}.{goes_on}"))
 }
 
 /// The numbers of the months, the newest first: the table of their chart.
@@ -321,6 +330,8 @@ struct Relay {
     relay: Html,
     method: &'static str,
     band: Html,
+    /// Of a method, the share that it covered of the time that it was asked for; of a relay, how far back it is, with that
+    /// share when a part is missing.
     covered: Option<Html>,
     stopped: Html,
 }
@@ -403,6 +414,7 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
+        history: Option<&'a HistoryReach>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
@@ -412,8 +424,9 @@ pub(super) fn relays(
             band: Band::of_relay(relay),
             relay,
             method: "",
+            history: Some(&relay.history),
             windows: &relay.windows,
-            covered: relay.covered_share,
+            covered: relay.covered_of_asked,
             refused: relay.refused,
         }
     }
@@ -423,12 +436,13 @@ pub(super) fn relays(
                 None,
                 of.method,
                 &of.windows,
-                of.covered_share.unwrap_or_default(),
+                of.covered_of_asked.unwrap_or_default(),
             ),
             relay,
             method: of.method.as_str(),
+            history: None,
             windows: &of.windows,
-            covered: of.covered_share,
+            covered: of.covered_of_asked,
             refused: of.refused,
         })
     }
@@ -469,7 +483,14 @@ pub(super) fn relays(
         relay,
         method: row.method,
         band,
-        covered: row.covered.map(fmt::share),
+        covered: match &row.history {
+            None => row.covered.map(fmt::share),
+            Some(history) => {
+                let part = row.covered.filter(|share| num::is_part(*share));
+                let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
+                Some(cells::how_far(history, part))
+            }
+        },
         stopped,
     });
     Html::of(&Bands {
@@ -669,7 +690,7 @@ impl CoveragePage {
 /// The windows of the first relay of the list by the method that covered the most of it: the view takes one of each.
 fn sql(item: &RelayCoverage) -> Option<String> {
     let is_text = item.relay.contains(['\'', '\\', '…']);
-    let share = |of: &MethodCoverage| of.covered_share.unwrap_or_default();
+    let share = |of: &MethodCoverage| of.covered_of_asked.unwrap_or_default();
     let most = item.methods.iter();
     let most = most.max_by(|a, b| share(a).total_cmp(&share(b)));
     let of = most.filter(|_| !is_text);
@@ -706,8 +727,9 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
     );
     if let Some(from) = from {
         lines.push(format!(
-            "Each band runs from {}, and a thin line marks each new year. Covered: the share of the asked time with an \
-             ok session.",
+            "Each band runs from {}, and a thin line marks each new year. A share is of the time asked for so far: \
+             with none, no asked part is missing, which does not say that all of the past is asked. All of it is all that \
+             the relay gave: a relay can drop old events and not say so.",
             created_day(from)
         ));
     }

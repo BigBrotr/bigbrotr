@@ -25,10 +25,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, PresentLeft};
+use bigbrotr_core::doc::{CollectRelays, HistoryWaits, Ingest, NoLiveRelays, PresentLeft};
+use bigbrotr_core::path::Opens;
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::session::Status;
+use bigbrotr_net::actor::OwnFault;
+use bigbrotr_net::actor::status::Socket;
 use bigbrotr_net::verify::Verify;
+use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::writer::{Ack, Lane, Lanes, UnsureBodies};
 
 use super::rows::Seen;
@@ -138,10 +142,10 @@ pub(super) struct Reading {
     pub(super) map_entries: Option<u64>,
     /// The verify pool of the actors.
     pub(super) verify: Option<Worked>,
+    /// The counts of the dials (`Table::opens`), and the gap of the pace now, which the census can have made longer.
+    pub(super) opens: Opens,
+    pub(super) gap: Duration,
 }
-
-/// The word of `States::count` for `revisit` of the traffic limit.
-pub(super) const TRAFFIC: &str = "traffic_limit";
 
 /// The relays by socket state (docs/spec/collect.md#backoff), as their status rows hold it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -151,7 +155,9 @@ pub(super) struct States {
     pub(super) revisit: u32,
     /// `revisit` for the traffic limit (docs/spec/flow.md#live-cap).
     pub(super) traffic: u32,
+    /// `probe`, but for those with no live connection by rule.
     pub(super) probe: u32,
+    pub(super) no_live: NoLiveRelays,
     pub(super) spent: u32,
     pub(super) backoff: u32,
     /// `refused` with a run of refused rounds shorter than 7 days, or with none known.
@@ -163,17 +169,29 @@ pub(super) struct States {
 }
 
 impl States {
-    /// Counts one relay: its socket state and the start of its run of refused rounds, at `at_ms`.
-    pub(super) fn count(&mut self, socket: &str, refused_since_ms: Option<i64>, at_ms: i64) {
-        let n = match socket {
-            "connected" => &mut self.connected,
-            "revisit" => &mut self.revisit,
-            TRAFFIC => &mut self.traffic,
-            "spent" => &mut self.spent,
-            "backoff" => &mut self.backoff,
-            "refused" if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => &mut self.refusing,
-            "refused" => &mut self.paused,
-            _ => &mut self.probe,
+    /// Counts one relay: its socket state, why it has no live connection by rule, and the start of its run of refused
+    /// rounds, at `at_ms`.
+    pub(super) fn count(
+        &mut self,
+        socket: Socket,
+        why: Option<NoLive>,
+        refused_since_ms: Option<i64>,
+        at_ms: i64,
+    ) {
+        let n = match (socket, why) {
+            (_, Some(NoLive::AuthRequired)) => &mut self.no_live.auth_required,
+            (_, Some(NoLive::Blocked)) => &mut self.no_live.blocked,
+            (_, Some(NoLive::BroadFiltersRefused)) => &mut self.no_live.broad_filters_refused,
+            (_, Some(NoLive::TrafficLimit)) => &mut self.traffic,
+            (Socket::Revisit, _) => &mut self.revisit,
+            (Socket::Connected, _) => &mut self.connected,
+            (Socket::Spent, _) => &mut self.spent,
+            (Socket::Backoff, _) => &mut self.backoff,
+            (Socket::Refused, _) if refused_since_ms.is_some_and(|s| refuses(s, at_ms)) => {
+                &mut self.refusing
+            }
+            (Socket::Refused, _) => &mut self.paused,
+            (Socket::Probe, _) => &mut self.probe,
         };
         *n += 1;
     }
@@ -247,7 +265,7 @@ fn counts<K: std::fmt::Display>(of: &BTreeMap<K, u64>) -> String {
 /// What a relay with history left waits for at the end of a step of the plan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Wait {
-    /// A session or a probe of it runs; the tick knows whether its request waits for the host.
+    /// A session or a probe of it runs; the tick knows whether its request waits for the host or for its cold rows.
     Asked,
     /// The refusal pause of its host.
     Host,
@@ -262,7 +280,7 @@ pub(super) enum Wait {
     /// History has no credit: a disk guard, the quota of the day, or the governor.
     Credit,
     /// A fault of this installation (docs/spec/collect.md#own-fault).
-    Fault,
+    Fault(OwnFault),
 }
 
 /// How far the history of each relay is at a step of the plan.
@@ -272,6 +290,8 @@ pub(super) struct Progress {
     pub(super) relays: BTreeSet<RelayId>,
     /// Those of them with a second left to ask (`plan::left`).
     pub(super) left: BTreeMap<RelayId, Wait>,
+    /// How many of those of `left` had a session of history.
+    pub(super) begun: usize,
     /// The hosts that hold one of those: by their refusal pause, or with no new connection left for it.
     pub(super) holding: BTreeSet<String>,
     pub(super) months: Months,
@@ -286,9 +306,12 @@ impl Progress {
     fn waits(&self, seen: &Seen) -> HistoryWaits {
         let mut waits = HistoryWaits::default();
         for (relay, wait) in &self.left {
-            let dial = seen.dial_waits.contains(relay);
-            let host = *wait == Wait::Host || seen.host_waits.contains_key(relay) && !dial;
+            let cold = *wait == Wait::Asked && seen.cold_full.contains(relay);
+            let dial = !cold && seen.dial_waits.contains(relay);
+            let of_host = !cold && !dial && seen.host_waits.contains_key(relay);
+            let host = *wait == Wait::Host || of_host;
             let n = match wait {
+                _ if cold => &mut waits.memory,
                 _ if host => &mut waits.host_pace,
                 _ if dial => &mut waits.hourly_connections,
                 Wait::Asked | Wait::Host => &mut waits.asked,
@@ -297,9 +320,12 @@ impl Progress {
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
                 Wait::Credit => &mut waits.credit,
-                Wait::Fault => &mut waits.own_fault,
+                Wait::Fault(_) => &mut waits.own_fault,
             };
             *n += 1;
+            let fault = |f| u32::from(!host && !dial && *wait == Wait::Fault(f));
+            waits.own_fault_clock += fault(OwnFault::Clock);
+            waits.own_fault_path += fault(OwnFault::Path);
             if host && *wait != Wait::Host && seen.at_key.contains(relay) {
                 waits.host_pace_at_key += 1;
             }
@@ -339,8 +365,8 @@ impl Run {
     }
 
     /// The seconds until each of the `waiting` relays has had its first dial: at the rate since the first tick that saw
-    /// them wait, as a relay can take two turns of the pace and history takes some too; before one of them went, at one
-    /// relay each `gap`.
+    /// them wait, as a relay can take two turns of the pace and history takes some too; before one of them went, and since
+    /// the pace got slower than that rate, at one relay each `gap`.
     fn first_dial_s(&mut self, at_ms: i64, waiting: u32, gap: Duration) -> Option<u32> {
         if waiting == 0 {
             self.first_dials = None;
@@ -349,10 +375,11 @@ impl Run {
         // More than at the first tick: collect started more relays since.
         let begun = self.first_dials.filter(|(_, most)| waiting <= *most);
         let (from_ms, most) = *self.first_dials.insert(begun.unwrap_or((at_ms, waiting)));
-        let each_ms = match (at_ms - from_ms, most - waiting) {
+        let measured_ms = match (at_ms - from_ms, most - waiting) {
             (ms, gone) if ms > 0 && gone > 0 => float(lag(from_ms, at_ms)) / f64::from(gone),
-            _ => gap.as_secs_f64() * 1000.0,
+            _ => 0.0,
         };
+        let each_ms = measured_ms.max(gap.as_secs_f64() * 1000.0);
         let left = Duration::try_from_secs_f64(f64::from(waiting) * each_ms / 1000.0);
         Some(left.map_or(u32::MAX, |left| {
             u32::try_from(left.as_secs()).unwrap_or(u32::MAX).max(1)
@@ -700,7 +727,7 @@ impl Tally {
         // Copies and bodies of the minute, over its part since the start.
         let per_s = window_s(MINUTE_MS);
         let s = reading.seen.states;
-        let gap = t.gap;
+        let gap = t.gap.max(reading.gap);
         let first_dial_s = t.run.first_dial_s(at_ms, s.first_dial, gap);
         // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
         let mut holding: BTreeSet<&str> =
@@ -731,10 +758,15 @@ impl Tally {
             config_loaded: t.loaded.clone(),
             no_other: reading.seen.no_other,
             auth_clock_off_s: t.clock_off_s,
+            opens: Opens {
+                live: reading.seen.on_path,
+                ..reading.opens
+            },
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,
                 beyond_traffic: s.traffic,
+                no_live: s.no_live,
                 connecting: s.probe,
                 first_dial: s.first_dial,
                 first_dial_s,
@@ -744,6 +776,7 @@ impl Tally {
                 refusing: s.refusing,
                 history: count(t.run.history.relays.len()),
                 history_done: count(t.run.history.relays.len() - t.run.history.left.len()),
+                history_begun: count(t.run.history.begun),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -1045,7 +1078,7 @@ mod tests {
 
     // Property: each relay with history left counts once, by what the step of the plan found; a request that waits for the
     // host at the tick counts for the pace of the host, also of a relay that is asked, but one whose dial waits counts for
-    // the connections, and `host_pace_at_key` is those of
+    // the connections, one that is asked and has its most cold rows for the memory, and `host_pace_at_key` is those of
     // them whose host has all of the pace of the key: a pause is the word of the host. A relay with nothing left counts
     // nowhere. Source of truth: docs/spec/flow.md#history-limit, the relays written here.
     #[test]
@@ -1061,20 +1094,25 @@ mod tests {
             Wait::Memory,
             Wait::Place,
             Wait::Place,
-            Wait::Fault,
+            Wait::Fault(OwnFault::Clock),
             Wait::Asked,
             Wait::Credit,
+            Wait::Fault(OwnFault::Proxy),
+            Wait::Fault(OwnFault::Path),
+            Wait::Asked,
+            Wait::Relay,
         ];
         t.history(Progress {
-            relays: (1..=13).map(RelayId).collect(),
+            relays: (1..=17).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 13].map(host));
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 15, 17].map(host));
         reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
-        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
+        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11, 15].map(RelayId));
+        reading.seen.cold_full = BTreeSet::from([15, 16].map(RelayId));
         let c = t.collect(1, &reading);
         assert_eq!(
             c.history.waits,
@@ -1083,14 +1121,16 @@ mod tests {
                 host_pace: 3,
                 host_pace_at_key: 1,
                 hourly_connections: 2,
-                relay_wait: 1,
-                memory: 1,
+                relay_wait: 2,
+                memory: 2,
                 sockets: 2,
                 credit: 1,
-                own_fault: 1,
+                own_fault: 3,
+                own_fault_clock: 1,
+                own_fault_path: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (13, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (17, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,
@@ -1185,6 +1225,11 @@ mod tests {
                 "{at_ms} {waiting}"
             );
         }
+        // The network broke after 40 s at one each 67 ms, and carries one each 1,334 ms now.
+        let mut run = Run::default();
+        assert_eq!(run.first_dial_s(0, 1_812, gap), Some(121));
+        let slower = Duration::from_millis(1_334);
+        assert_eq!(run.first_dial_s(40_000, 1_212, slower), Some(1_616));
         let slow = Duration::from_secs(3_600);
         assert_eq!(
             Run::default().first_dial_s(0, u32::MAX, slow),
@@ -1284,6 +1329,7 @@ mod tests {
         t.history(Progress {
             relays: BTreeSet::from([RelayId(1), RelayId(2)]),
             left: BTreeMap::from([(RelayId(2), Wait::Host)]),
+            begun: 1,
             holding: BTreeSet::from(["a.example".to_owned()]),
             months: Months { all: 85, done: 3 },
             received: Some(Received {
@@ -1321,6 +1367,7 @@ mod tests {
         assert_eq!(c.lag.live_p95_s, 1.95);
         assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
+        assert_eq!(c.relays.history_begun, 0);
         assert_eq!(c.stages.hosts.holding, 0);
         assert_eq!(c.history.waits, HistoryWaits::default());
         assert_eq!(
@@ -1555,14 +1602,28 @@ mod tests {
         let at = 1_700_000_000_000;
         let mut s = States::default();
         let week = 7 * 86_400_000;
-        s.count("refused", Some(at - week), at);
-        s.count("refused", Some(at - week + 1), at);
-        s.count("refused", None, at);
-        s.count("probe", None, at);
+        s.count(Socket::Refused, None, Some(at - week), at);
+        s.count(Socket::Refused, None, Some(at - week + 1), at);
+        s.count(Socket::Refused, None, None, at);
+        s.count(Socket::Probe, None, None, at);
         assert_eq!((s.refusing, s.paused, s.probe), (1, 2, 1));
-        s.count("revisit", None, at);
-        s.count(TRAFFIC, None, at);
-        assert_eq!((s.revisit, s.traffic, s.probe), (1, 1, 1));
+        for why in [None, Some(NoLive::AddressCap), Some(NoLive::TrafficLimit)] {
+            s.count(Socket::Revisit, why, None, at);
+        }
+        for why in [
+            NoLive::AuthRequired,
+            NoLive::Blocked,
+            NoLive::BroadFiltersRefused,
+        ] {
+            s.count(Socket::Probe, Some(why), None, at);
+        }
+        assert_eq!((s.revisit, s.traffic, s.probe), (2, 1, 1));
+        let NoLiveRelays {
+            auth_required,
+            blocked,
+            broad_filters_refused,
+        } = s.no_live;
+        assert_eq!((auth_required, blocked, broad_filters_refused), (1, 1, 1));
     }
 
     // Property: the memory of this process is above 0, and with no limit of its cgroup the collect share is the limit.

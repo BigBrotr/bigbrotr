@@ -444,6 +444,7 @@ async fn latest_every_type() {
         let shown = latest(&store, relay).await;
         let monitor_only = Collect {
             runs: false,
+            networks: bigbrotr_core::url::Network::ALL.to_vec(),
             own_hosts: Default::default(),
             relays: Relays::List(vec![url(PLAIN), url(OTHER_PORT)]),
         };
@@ -770,8 +771,13 @@ async fn certificate_expiring() {
     round_log(&db, 1, NOW - HOUR, "up", "failed").await;
     let listed = Collect {
         runs: true,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
-        relays: Relays::List(vec![url(PLAIN)]),
+        relays: Relays::List(
+            std::iter::once(url(PLAIN))
+                .chain((0..9).map(|n| url(&format!("wss://quiet{n}.example"))))
+                .collect(),
+        ),
     };
     let rules = [
         (

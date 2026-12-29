@@ -17,9 +17,10 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, SessionId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Closed, Coverage, History, Refused};
+use bigbrotr_store::coverage::{Closed, Coverage, GivenBefore, History, Refused};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::writer::SessionMethod;
+use sha2::{Digest, Sha256};
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
 const AT: i64 = 1_796_774_400_000;
@@ -2023,8 +2024,7 @@ async fn revisits_apart() {
 // more than one of them, or that the relay refused and that asked any part of that month alone. `audited_parts` gives the
 // audit that stopped above the bottom alone. Neither a walk, a revisit of the recent window, a session with another end,
 // one that covered nothing, one that stopped above the bottom, one over two months that was refused, an earlier one nor
-// a session of the present state of people is it. `last_ok` is the newest history session of a relay that ended `ok` and
-// started before an instant, whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand
+// a session of the present state of people is it. Read as the user `collect`. Source of truth: the rows below, by hand
 // from docs/spec/collect.md#audit-schedule and #spot-checks.
 #[tokio::test]
 async fn audits_apart() {
@@ -2136,16 +2136,6 @@ async fn audits_apart() {
         BTreeMap::from([(RelayId(5), of_five)]),
         "the revisit 4 names no window"
     );
-    assert_eq!(
-        collect.last_ok(RelayId(1), hour(7)).await.unwrap(),
-        Some(hour(8))
-    );
-    assert_eq!(
-        collect.last_ok(RelayId(1), hour(10)).await.unwrap(),
-        Some(hour(11))
-    );
-    assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
-    assert_eq!(collect.last_ok(RelayId(7), hour(0)).await.unwrap(), None);
 }
 
 // Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the
@@ -2597,6 +2587,31 @@ async fn read_targets(
     targets_for(store, relay, (from, to), (limit, seed), Access::Anon).await
 }
 
+/// The deletion requests that the addresses of the relay of these tests gave in `(from, to]`, the repeats too: what
+/// collect holds of them, as it sees each one come.
+async fn given(store: &Store, relay: u32, (from, to): (i64, i64)) -> Vec<(u64, EventId)> {
+    let of = [ASKED, ALIAS];
+    let of = if of.contains(&relay) {
+        of.to_vec()
+    } else {
+        vec![relay]
+    };
+    let rows: Vec<(u64, String)> = store
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT created_at, lower(hex(id)) FROM sightings WHERE kind IN (5, 62) AND src = 0 AND has(?, relay) \
+               AND toUnixTimestamp64Milli(first_seen) > ? AND toUnixTimestamp64Milli(first_seen) <= ?",
+        )
+        .bind(of)
+        .bind(from)
+        .bind(to)
+        .fetch_all()
+        .await
+        .unwrap();
+    let id = |hex: String| EventId(hex::decode(hex).unwrap().try_into().unwrap());
+    rows.into_iter().map(|(at, hex)| (at, id(hex))).collect()
+}
+
 /// `read_targets` for a session of `access`.
 async fn targets_for(
     store: &Store,
@@ -2605,8 +2620,9 @@ async fn targets_for(
     cut: (u32, u64),
     access: Access,
 ) -> Vec<Target> {
+    let given = given(store, relay, (from, to)).await;
     let got = store
-        .deletion_targets(RelayId(relay), time(from), time(to), cut, access)
+        .deletion_targets(RelayId(relay), &given, time(from), cut, access)
         .await
         .unwrap();
     let rows: Vec<Target> = got
@@ -3099,9 +3115,131 @@ async fn deletion_targets_span() {
     assert_eq!(cuts.len(), 2, "both seeds gave the same 20 targets");
 }
 
-// Property: the largest inputs of the read. More requests than one statement holds (1,000), and one with 2,000 `e` tags,
-// give every target; one that requests of both statements name is there once; the cut is the head of the whole order,
-// also when the statements give more. Source of truth: the lists of the test, by hand.
+// Property: one read gives, of every relay, the deletion requests that a process finds at its start: those that the relay
+// gave after the newest time up to which a session says that it asked targets, to the millisecond, and since the oldest time
+// of the read; for a relay with no such session, all since then. So a session that says nothing moves nothing, whatever its
+// start and its end, as one that goes on with the pieces of an older one, nor does one of a clock that was ahead. A request
+// of one address is one of the others. Not one of an import nor an event of another kind. Of more than `most` a relay has
+// the lowest by SHA-256 of the seed and the id, of its old ones and of the others each, whatever the other relays have.
+// Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, by hand from docs/spec/collect.md#spot-checks
+// ("Deleted targets"), and a hash made here.
+#[tokio::test]
+async fn deletion_requests_before_the_start() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let oldest = AT - 7 * DAY;
+    let mut r = Record::default();
+    let mut gave = |n: u32, relay: u32, kind: u16, at: i64, src: u16| {
+        let created = if n < 200 { ASKS } else { WROTE - 86_400 };
+        r.event(n, ANN, kind, created, vec![]);
+        r.fact(n, relay, at, Fact::Seen("live", src));
+    };
+    let asked = AT - 5 * H + 123;
+    gave(1, ASKED, 5, asked, 0);
+    gave(2, ASKED, 5, asked + 1, 0);
+    gave(3, ASKED, 62, AT - H, 0);
+    gave(4, ALIAS, 5, AT - 2 * H, 0);
+    gave(5, ASKED, 1, AT - H, 0);
+    gave(6, ASKED, 5, AT - H, 3);
+    gave(7, OTHER_B, 5, oldest, 0);
+    gave(8, OTHER_B, 5, oldest + 1, 0);
+    for n in 100..160 {
+        gave(n, 30, 5, AT - 3 * H, 0);
+    }
+    for n in 200..260 {
+        gave(n, 30, 5, AT - 3 * H, 0);
+    }
+    r.write(&db).await;
+    let session = |id, relay: u32, filter: String, started, status| Row {
+        filter,
+        started_ms: started,
+        ..req(id, relay, 100, 200, started + H / 2, status)
+    };
+    let to = |ms: i64| format!(r#"{{"revisit":true,"targets_to":{ms}}}"#);
+    let rows = [
+        session(1, ASKED, to(asked - DAY), AT - DAY, "ok"),
+        session(2, ASKED, to(asked), AT - 3 * H, "interrupted"),
+        session(3, ASKED, "{}".to_owned(), AT - 2 * H, "ok"),
+        session(4, ASKED, to(AT + DAY), AT + DAY + H, "ok"),
+        session(5, OTHER_B, "{}".to_owned(), AT - 2 * H, "ok"),
+    ];
+    for row in &rows {
+        insert(db.clickhouse(), row).await;
+    }
+
+    let (store, seed) = (db.store_as("collect").await, 0x0102_0304_0506_0708_u64);
+    let read = async |most| -> GivenBefore {
+        let got = store.deletion_requests((time(oldest), time(AT)), (most, seed));
+        got.await.unwrap()
+    };
+    let got = read(50).await;
+    assert_eq!(got.asked, HashMap::from([(RelayId(ASKED), asked)]));
+    let of = |relay| -> BTreeSet<(u32, i64)> {
+        let given = &got.requests[&(RelayId(relay), false)];
+        assert!(given.iter().all(|g| g.created_at == ASKS));
+        let number = |id: &EventId| u32::from_be_bytes(id.0[28..].try_into().unwrap());
+        given.iter().map(|g| (number(&g.id), g.at_ms)).collect()
+    };
+    let of_asked = [(2, asked + 1), (3, AT - H), (4, AT - 2 * H)];
+    assert_eq!(of(ASKED), BTreeSet::from(of_asked));
+    // The alias has no session of its own, so it takes the older one of its relay too.
+    assert_eq!(
+        of(ALIAS),
+        [(1, asked)].into_iter().chain(of_asked).collect()
+    );
+    assert_eq!(of(OTHER_B), BTreeSet::from([(8, oldest + 1)]));
+    let place = |n: &u32| {
+        let text = [&seed.to_be_bytes()[..], &event_id(*n)].concat();
+        <[u8; 32]>::from(Sha256::digest(text))
+    };
+    let few = read(7).await;
+    for (old, numbers) in [(false, 100..160), (true, 200..260)] {
+        let mut many: Vec<u32> = numbers.collect();
+        many.sort_by_key(place);
+        let of_many = |got: &GivenBefore| -> Vec<EventId> {
+            let of = &got.requests[&(RelayId(30), old)];
+            of.iter().map(|g| g.id).collect()
+        };
+        let ids: Vec<EventId> = many.iter().map(|n| EventId(event_id(*n))).collect();
+        assert_eq!(of_many(&got), ids[..50], "old: {old}");
+        assert_eq!(of_many(&few), ids[..7], "old: {old}");
+    }
+    assert_eq!(got.requests.len(), 5);
+}
+
+// Property: a request whose row the locator lacks, as after an insert that was left out, gives its targets as any other,
+// beside one that has its row. Source of truth: the lists of the test, by hand.
+#[tokio::test]
+async fn deletion_targets_of_a_request_with_no_locator() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    for n in 1..=3 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.held(4, BOB, 1, WROTE, vec![]);
+    r.request(101, ANN, 5, TO, vec![e(1)]);
+    r.request(102, ANN, 5, TO, vec![e(2)]);
+    r.request(103, BOB, 5, TO, vec![e(3), e(4)]);
+    r.write(&db).await;
+    let lost = [101, 103].map(|n| format!("unhex('{}')", hex::encode(&event_id(n)[..8])));
+    let sql = format!(
+        "DELETE FROM id_index WHERE id8 IN ({}) SETTINGS mutations_sync = 2",
+        lost.join(", ")
+    );
+    db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    let left = "SELECT count() FROM id_index WHERE kind = 5";
+    let left = db.clickhouse().query(left).fetch_one::<u64>();
+    assert_eq!(left.await.unwrap(), 1);
+    let store = db.store_as("collect").await;
+    let got = read_targets(&store, ASKED, (FROM, TO), 100, 5).await;
+    let got: BTreeSet<[u8; 32]> = got.iter().map(|t| t.0).collect();
+    assert_eq!(got, [1, 2, 4].map(event_id).into());
+}
+
+// Property: the largest inputs of the read. 1,101 requests, many more than collect holds of a relay, and one with 2,000 `e`
+// tags give every target; one that many requests name is there once; the cut is the head of the whole order. Source of
+// truth: the lists of the test, by hand.
 #[tokio::test]
 async fn deletion_targets_many() {
     let db = TempDb::new().await;

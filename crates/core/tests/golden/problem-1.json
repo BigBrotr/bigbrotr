@@ -3,7 +3,7 @@
   "type": "/docs/problems#query-too-broad",
   "title": "The filter needs more than one request budget",
   "status": 422,
-  "detail": "the plan would read about 1.9 G rows; the budget is 200 M rows or 10 s",
+  "detail": "to read the events with these tags takes about 1,900,000,000 rows; the budget is 200,000,000 rows or 10 s",
   "budget": {
     "max_rows_to_read": 200000000,
     "max_time_ms": 10000

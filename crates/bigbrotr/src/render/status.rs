@@ -16,10 +16,11 @@ pub(crate) use history::history;
 pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
-    Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, MissingWord, RankSurface, RoleState, SearchSurface, SetupGap, SetupId, Sightings,
-    StatusDoc, Verdict, VerdictState,
+    Alert, Broken, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState,
+    MaintainStatus, MemoryUse, MissingWord, NetworkPace, RankSurface, RoleState, SearchSurface,
+    SetupGap, SetupId, Sightings, StatusDoc, Verdict, VerdictState,
 };
+use bigbrotr_core::path::KEEP_MS;
 use bigbrotr_core::service::{self, Service, only_reads};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
@@ -32,10 +33,12 @@ use super::form::{
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
+use super::stats::sentence;
 use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
+use crate::status::parts::Fires;
 use crate::status::stages::{LIVE_LAG_S, shared_limit};
 use crate::status::{PRUNE, index_stopped};
 
@@ -95,6 +98,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
         s.row("history", &[history_left(style, doc, c)]);
     }
     traffic(&mut s, style, doc);
+    network(&mut s, style, doc.network.as_ref(), doc.as_of_ms);
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
     migration(&mut s, style, doc);
@@ -159,6 +163,39 @@ pub(crate) fn answer(
         Next::Nothing | Next::Said => Vec::new(),
     };
     s.answer(sentence, &run);
+}
+
+/// What the alerts of a part say, a sentence each with the space after it: it stands before the answer of the numbers,
+/// which do not say it.
+pub(super) fn told(firing: &[Fires]) -> String {
+    let says = |a: &Fires| match a.name.as_str() {
+        // The rule is of every role, up or down; `status collect` tells it of its own restarts alone.
+        alerts::ROLE_DOWN => Some("collect restarts again and again"),
+        name => alerts::rule(name).map(|rule| rule.says),
+    };
+    let said = firing.iter().filter_map(says);
+    said.map(|says| sentence(says) + " ").collect()
+}
+
+/// The alerts that a part tells: the name, what was measured and the ways forward, but for `own`, the command of the
+/// screen. The one of the verdict stands above, and here with `-v` alone.
+pub(super) fn fires(
+    s: &mut Screen<'_>,
+    style: &Style,
+    verdict: &Verdict,
+    alerts: &[Fires],
+    own: &str,
+) {
+    let is_new = |a: &&Fires| style.detail || verdict.reason.as_ref() != Some(&a.name);
+    for alert in alerts.iter().filter(is_new) {
+        s.row(
+            "alert",
+            &[vec![inert_line(&alert.name), inert_line(&alert.value)]],
+        );
+        let mut fixes = inert_all(&alert.fix);
+        fixes.retain(|fix| fix.strip_suffix(" -v").unwrap_or(fix) != own);
+        s.fix(LABEL, &fixes);
+    }
 }
 
 /// `warn`, `BackupLate: last backup 31 h ago`: the state, and the reason with its value.
@@ -480,8 +517,19 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
         .collect();
     let none = pending(style, doc, NOTHING_LIVE);
     let none = (!none.is_empty()).then(|| format!("no relay answers{none}"));
+    let shut = u64::from(c.relays.no_live.all());
+    let shut = (shut > 0).then(|| {
+        let of = counted(
+            style,
+            shut,
+            "relay that refuses it",
+            "relays that refuse it",
+        );
+        format!("no live connection to {of}: the next probe asks again")
+    });
     vec![
         relay_facts(style, &c.relays),
+        shut.into_iter().collect(),
         none.into_iter().collect(),
         c.auth_clock_off_s.map(unsigned).into_iter().collect(),
         work,
@@ -491,7 +539,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
 /// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
 /// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
-    let all = collected(r);
+    let all = r.collected();
     if all == 0 {
         return vec!["no relay is read yet".to_owned()];
     }
@@ -526,6 +574,21 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
             (r.paused, "waits", "wait"),
             (r.refusing, "refuses", "refuse"),
             (
+                r.no_live.auth_required,
+                "lets only a known key read",
+                "let only a known key read",
+            ),
+            (
+                r.no_live.broad_filters_refused,
+                "refuses a question for all events",
+                "refuse a question for all events",
+            ),
+            (
+                r.no_live.blocked,
+                "blocked the last live question",
+                "blocked the last live question",
+            ),
+            (
                 r.beyond_live_budget,
                 "is read each hour or each day",
                 "are read each hour or each day",
@@ -541,23 +604,6 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
         .map(|(n, one, many)| counted(style, n.into(), one, many)),
     );
     facts
-}
-
-/// Every relay that collect has an actor for: the one total of the screens.
-pub(super) fn collected(r: &CollectRelays) -> u64 {
-    [
-        r.live,
-        r.beyond_live_budget,
-        r.beyond_traffic,
-        r.connecting,
-        r.spent,
-        r.backoff,
-        r.paused,
-        r.refusing,
-    ]
-    .iter()
-    .map(|n| u64::from(*n))
-    .sum()
 }
 
 /// The end of a value that the rule `name` judges: ` for 2 min, an alert after 5 min !` until it fires, then the mark
@@ -994,22 +1040,9 @@ pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
     })
 }
 
-/// The relays whose history is done, and those that history does not ask.
+/// `0 of 698 relays done, 357 begun`.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
-    let r = &c.relays;
-    if r.history == 0 {
-        return vec!["no relay asked".to_owned()];
-    }
-    let mut facts = vec![format!(
-        "{} of {} done",
-        count(style, r.history_done.into()),
-        relays(style, r.history.into())
-    )];
-    let other = collected(r).saturating_sub(r.history.into());
-    if other > 0 {
-        facts.push(format!("{} not asked", count(style, other)));
-    }
-    facts
+    vec![c.relays.history_words(|n| count(style, n))]
 }
 
 /// `0.4 of 1.5TB this month`, then which relays the cap leaves live; with `!` that it is reached.
@@ -1025,10 +1058,78 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     } else if let Some(c) = (doc.roles.collect.as_ref()).filter(|c| c.relays.beyond_traffic > 0) {
         let r = &c.relays;
         let [live, out] = [r.live, r.beyond_traffic].map(|n| count(style, n.into()));
-        facts.push(format!("live on {live} of {}", relays(style, collected(r))));
+        facts.push(format!(
+            "live on {live} of {}",
+            relays(style, r.collected())
+        ));
         facts.push(format!("{out} out of live are read each hour or each day"));
     }
     s.row("traffic", &[facts]);
+}
+
+/// The part of a break in the words of a person: nothing for one of every address.
+pub(super) const fn over(broken: Broken) -> &'static str {
+    match broken {
+        Broken::All => "",
+        Broken::V4 => " over IPv4",
+    }
+}
+
+/// `opens 2 connections/s, set to 20 · 20/s broke it 3 h ago · it rises by itself, to 20/s in 21 h`: the pace that the
+/// path carries, and why it is not the one of the configuration; before it, that the network takes no new connection now.
+/// A network that holds fewer connections than there are relays gives no way out but fewer connections, or another
+/// network.
+pub(super) fn network(
+    s: &mut Screen<'_>,
+    style: &Style,
+    network: Option<&NetworkPace>,
+    now_ms: i64,
+) {
+    let Some(n) = network else { return };
+    let mut groups = Vec::new();
+    if let Some(holds) = n.holds {
+        let open = count(style, holds.into());
+        groups.push(vec![format!(
+            "takes no new connection beside {open} open ones {}",
+            style.attention()
+        )]);
+        // The checks of the census need some of them.
+        let most = (holds - holds / 10).max(1);
+        groups.push(vec![
+            format!("set [resources] connections = {most}"),
+            "or use a network that holds more".to_owned(),
+        ]);
+    } else if let Some(broken) = n.broken {
+        let over = over(broken);
+        groups.push(vec![format!(
+            "takes no new connection{over} now {}",
+            style.attention()
+        )]);
+        groups.push(vec!["one relay at a time tries it".to_owned()]);
+        // Then the relays of the canary are down, and the path is not.
+        groups.push(vec![
+            "if other programs do connect: bigbrotr status census -v".to_owned(),
+        ]);
+    }
+    let max = count(style, n.connections_per_s_max.into());
+    if n.connections_per_s < n.connections_per_s_max {
+        let now = n.connections_per_s.into();
+        let pace = counted(style, now, "connection/s", "connections/s");
+        let mut facts = vec![format!("opens {pace}, set to {max}")];
+        if let (Some(broke), Some(at)) = (n.broke_per_s, n.broke_ms) {
+            let broke = count(style, broke.into());
+            let ago = age_between(at, now_ms);
+            let ends = at.saturating_add(KEEP_MS);
+            let ends = match ends > now_ms {
+                true => format!("in {}", age_between(now_ms, ends)),
+                false => "with the next round that passes".to_owned(),
+            };
+            facts.push(format!("{broke}/s broke it {ago} ago"));
+            facts.push(format!("it rises by itself, to {max}/s {ends}"));
+        }
+        groups.push(facts);
+    }
+    s.row("network", &groups);
 }
 
 /// `used` in the unit of the text of `cap`, which stands beside it, so it names no unit of its own.

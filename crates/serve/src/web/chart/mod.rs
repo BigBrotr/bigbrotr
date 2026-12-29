@@ -45,7 +45,7 @@ pub use multiples::{multiples, small};
 pub use ranked::{Compared, Rank, Ranking, Under, Whole, ranked, ranked_over};
 pub use spark::{Sparklines, sparklines};
 pub use stacked::stacked;
-pub use timeline::{Arrival, timeline};
+pub use timeline::{Arrival, Rest, timeline};
 
 /// A value of a chart, or why there is none. A number that is negative, infinite or no number is drawn as a gap too: a
 /// chart states only what was counted.

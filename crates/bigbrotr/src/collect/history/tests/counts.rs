@@ -1,6 +1,8 @@
 //! What the role asks a relay is what its day counters say (docs/spec/collect.md#limits, the refusal measure). The
 //! requests are read from the log of each replay relay, the counters with the SQL of this file.
 
+use bigbrotr_store::writer::Lane;
+
 use super::*;
 
 // counts::requests_match_replay. Property: `requests_day` of a relay is the number of requests that the relay got from
@@ -94,4 +96,46 @@ async fn counts() -> [(&'static str, usize, usize); 2] {
         out[i].2 = usize::try_from(counted.await).unwrap();
     }
     out
+}
+
+// Property: the tick sees the relay whose cold rows of history are at the part of one relay, and no other: not with a
+// byte less, not for its cold rows of live, and not once they went out. Source of truth: docs/spec/flow.md#cold-quota;
+// `config::COLD_PER_RELAY`, the quota of this role, and the cold bytes written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_tick_sees_the_most_cold_rows() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let mut role = Role::start_with(&db, &relays, OCT_1, Wiring::default()).await;
+    let actors = Arc::clone(&role.actors);
+    role.until("both actors run", || async {
+        read_actors(&actors).len() == 2
+    })
+    .await;
+    drop(actors);
+    let rows = role.rows(&db).await;
+    let relay = relays[0].0;
+    let seen = async |lane: Lane, bytes: u64| {
+        let cold = ColdBytes {
+            relays: HashMap::from([(relay, bytes)]),
+            ..ColdBytes::default()
+        };
+        role.steer.cold(lane, &cold);
+        rows.tick(SystemTime::now()).await.cold_full
+    };
+    let most = config::COLD_PER_RELAY;
+    assert_eq!(seen(Lane::Live, most).await, BTreeSet::new());
+    assert_eq!(seen(Lane::Bulk, most - 1).await, BTreeSet::new());
+    assert_eq!(seen(Lane::Bulk, most).await, BTreeSet::from([relay]));
+    assert_eq!(seen(Lane::Bulk, 0).await, BTreeSet::new());
+    role.stop().await;
 }

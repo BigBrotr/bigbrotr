@@ -8,10 +8,12 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{CollectRelays, RoleState, StatusDoc, Verdict, every_key_required};
 use bigbrotr_core::relay_state::refuses;
 use bigbrotr_core::url::canonical;
-use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socket};
+use bigbrotr_store::pg::rows::relay_status::{Listed, NoLive, Outcome, RelayStatus, Socket};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::parts::Fires;
+use crate::alerts::Part;
 use crate::date::unix_ms;
 
 /// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
@@ -23,7 +25,11 @@ pub(crate) struct RelaysDoc {
     pub(crate) as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: a part does not see the faults of the others.
     pub(crate) verdict: Verdict,
-    /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit`, `spent` and `backoff` are empty.
+    /// The alerts that fire for this part and that its lists do not say. `[]`: read, and none; null while no rule was
+    /// evaluated, as in `bigbrotr.status/1`.
+    pub(crate) alerts: Option<Vec<Fires>>,
+    /// `collects` of `bigbrotr.status/1`; `false`: no collect has a socket, so `revisit`, `no_live`, `spent` and `backoff`
+    /// are empty.
     pub(crate) collects: bool,
     /// The state of collect: the lists are those of its last tick. Null before the first one.
     pub(crate) collect: Option<RoleState>,
@@ -35,6 +41,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) relays: Option<CollectRelays>,
     /// The relays without a live socket: the daily `req` revisit reads them.
     pub(crate) revisit: Vec<Revisit>,
+    /// The relays that refuse what live asks: they get no live connection before their next probe.
+    pub(crate) no_live: Vec<Revisit>,
     /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
     pub(crate) paused: Vec<PausedHost>,
     /// The relays whose live socket waits for a new connection, as theirs or those of their host are spent, the first to
@@ -52,8 +60,9 @@ pub(crate) struct Revisit {
     pub(crate) url: String,
     /// Its number in the registry.
     pub(crate) relay_id: i32,
-    // docs/spec/collect.md#relays, rule 3.
-    /// `live_budget`, `address_cap` or `traffic_limit`; null in a row that does not say it.
+    // docs/spec/collect.md#relays, rule 3, and #no-live.
+    /// `live_budget`, `address_cap` or `traffic_limit`, and in `no_live` `auth_required`, `blocked` or
+    /// `broad_filters_refused`; null in a row that does not say it.
     pub(crate) reason: Option<String>,
 }
 
@@ -115,20 +124,21 @@ pub(crate) struct Backoff {
     pub(crate) reason: Option<String>,
 }
 
-/// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
-/// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs.
-/// `status`: that of the same read.
+/// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `is_read`: whether the file has collect read the
+/// relay of a URL, because the row of a relay that left the list, or whose network was turned off, keeps its last state,
+/// as each row does where no collect runs. `status`: that of the same read.
 pub(crate) fn document(
     rows: &[Listed],
-    only: Option<&BTreeSet<String>>,
+    is_read: impl Fn(&str) -> bool,
     status: &StatusDoc,
 ) -> RelaysDoc {
     let (now_ms, collects) = (status.as_of_ms, status.collects);
     let collect = status.roles.collect.as_ref();
+    let alerts = Fires::of(status, Part::Relays);
     let pauses = pauses(rows, now_ms);
     let (paused, free): (Vec<&Listed>, Vec<&Listed>) = rows
         .iter()
-        .filter(|l| only.is_none_or(|urls| urls.contains(&l.url)))
+        .filter(|l| is_read(&l.url))
         .partition(|l| pauses.contains_key(&host(l)));
     let of = |socket: Socket| {
         let free = free.iter().filter(move |_| collects);
@@ -152,23 +162,29 @@ pub(crate) fn document(
         })
         .collect();
     spent.sort_by_key(|s| (s.next_attempt_ms, s.relay_id));
+    let by_rule = |l: &&Listed| Revisit {
+        url: l.url.clone(),
+        relay_id: l.row.tick.relay,
+        reason: l.row.tick.no_live.map(|r| r.as_str().to_owned()),
+    };
+    let shut = |l: &&&Listed| l.row.tick.no_live.is_some_and(NoLive::refuses);
+    let no_live = free.iter().filter(|l| collects && shut(l));
     RelaysDoc {
         format: RelaysFormat::V1,
         ok: true,
         as_of_ms: now_ms,
         verdict: status.verdict.clone(),
+        alerts,
         collects,
         collect: collect.map(|c| c.state),
         heartbeat_age_s: collect.map(|c| c.heartbeat_age_s),
         held_by: collect.and_then(|c| c.held_by.clone()),
         relays: collect.map(|c| c.relays),
         revisit: of(Socket::Revisit)
-            .map(|l| Revisit {
-                url: l.url.clone(),
-                relay_id: l.row.tick.relay,
-                reason: l.row.tick.revisit_reason.map(|r| r.as_str().to_owned()),
-            })
+            .filter(|l| !shut(l))
+            .map(by_rule)
             .collect(),
+        no_live: no_live.map(by_rule).collect(),
         paused: paused_hosts(&paused, &pauses, now_ms),
         spent,
         backoff,

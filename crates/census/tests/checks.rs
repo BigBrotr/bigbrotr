@@ -615,6 +615,51 @@ mod counters {
             assert_eq!((row.get(1), row.get(2)), (takes, takes), "{id:?}");
         }
     }
+
+    // Property: a check of a relay that was up counts among the dials by which the census knows a path that works: one
+    // that the relay answers and one whose port is closed passed. One that made no connection does not count, and neither
+    // does the check of a relay that was down or that nobody checked yet. Source of truth:
+    // docs/spec/collect.md#learned-pace ("The counts"), by hand.
+    #[tokio::test]
+    async fn the_checks_of_relays_that_were_up_are_counted() {
+        let db = TempDb::new().await;
+        let net = Server::spawn(config(2, Vec::new())).await.unwrap();
+        net.kill(1).await;
+        let mut hosts = Fixed::default();
+        for (name, i, health) in [
+            ("answers", 0, "up"),
+            ("closed", 1, "up"),
+            ("nowhere", 0, "up"),
+            ("down", 0, "down"),
+            ("new", 0, "unknown"),
+        ] {
+            let host = format!("{name}.test");
+            let url = format!("ws://{host}:{}", net.addr(i).port());
+            if name != "nowhere" {
+                hosts.0.insert(host, vec![net.addr(i).ip()]);
+            }
+            relay(&db, &url, "active", health).await;
+        }
+        let census = Manual::new(T0);
+        let clock: Arc<dyn Clock> = Arc::new(Virtual::new(&census));
+        let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+        let dialer = Net::new(
+            Guard::default(),
+            hosts,
+            table.clone(),
+            clock,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::from_millis(200),
+        );
+        let store = db.store_as("census").await;
+        let checked = Checks::new(&dialer, STILL, None)
+            .round(&store, &Going(&census), T0, T0 + PERIOD)
+            .await
+            .unwrap();
+        assert_eq!(by_relay(&checked).len(), 5);
+        let fresh = table.opens().fresh;
+        assert_eq!((fresh.asked, fresh.passed), (2, 2));
+    }
 }
 
 /// When a relay is due (docs/spec/census.md#cadence).
@@ -1398,7 +1443,12 @@ mod cycle {
 
         let now = SystemTime::UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
         let read = store
-            .census_status(&Relays::Discovered, now, false)
+            .census_status(
+                &Relays::Discovered,
+                &bigbrotr_core::url::Network::ALL,
+                now,
+                false,
+            )
             .await
             .unwrap();
         let mut pools = Pools::new(&[], &[]);

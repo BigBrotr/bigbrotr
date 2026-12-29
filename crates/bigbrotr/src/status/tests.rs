@@ -2,6 +2,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::path::{self, Kept, Learned};
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
 use bigbrotr_store::coordination::Ledger;
@@ -20,8 +21,8 @@ use bigbrotr_store::writer::Lanes;
 use serde_json::{Value, json};
 
 use bigbrotr_core::doc::{
-    Alert as AlertDoc, AlertSeverity, CensusRelays, Delivery, RoleState, SetupId, Traffic,
-    VerdictState,
+    Alert as AlertDoc, AlertSeverity, Broken, CensusRelays, Delivery, NetworkPace, RoleState,
+    SetupId, Traffic, VerdictState,
 };
 
 use super::*;
@@ -109,8 +110,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
-        "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
-                    "refusing": 3, "history": 1812, "history_done": 1211 },
+        "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
+                    "refusing": 3, "history": 1812, "history_done": 1211, "history_begun": 598 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
@@ -119,7 +120,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
                      "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
-                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "sizes": { "live_connections": 1812, "history_connections": 400, "live_pool_bytes": 152000000,
                    "cold_quota_bytes": 152000000, "cold_per_relay_bytes": 9500000 },
@@ -214,6 +215,7 @@ pub(crate) fn rows(g: Governor) -> Rows {
         backup: BackupStatus::default(),
         seen: None,
         stored: None,
+        path: Kept::default(),
     }
 }
 
@@ -340,6 +342,7 @@ async fn stale_collect() {
 
     let mut done_above = part(NOW);
     done_above["relays"]["history_done"] = json!(1813);
+    done_above["relays"]["history_begun"] = json!(0);
     let mut no_relays = part(NOW);
     no_relays.as_object_mut().unwrap().remove("relays");
     let mut negative = part(NOW);
@@ -541,12 +544,14 @@ fn work_left_from_the_document() {
 #[test]
 fn bottleneck_reads_collects_credit_only() {
     let d = derived();
-    for (age_ms, work_left, want) in [
-        (31_000, false, "none"),
-        (30_001, false, "none"),
-        (31_000, true, "sockets"),
-        (30_000, false, "permits"),
-        (1_000, false, "permits"),
+    let gone = "bottleneck now: not known, collect does not run.\n";
+    let ours = "bottleneck now: permits.\n";
+    for (age_ms, work_left, want, says) in [
+        (31_000, false, "none", gone),
+        (30_001, false, "none", gone),
+        (31_000, true, "sockets", gone),
+        (30_000, false, "permits", ours),
+        (1_000, false, "permits", ours),
     ] {
         let mut p = part(NOW - age_ms);
         if !work_left {
@@ -557,7 +562,7 @@ fn bottleneck_reads_collects_credit_only() {
         let v = build(&rows(job), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
         assert!(
-            stages.ends_with(&format!("bottleneck now: {want}.\n")),
+            stages.ends_with(&format!("\n{says}")),
             "{age_ms} ms, work left {work_left}: {stages}"
         );
         assert_eq!(v.doc.roles.collect.unwrap().bottleneck, want);
@@ -688,6 +693,88 @@ fn traffic_null_without_cap() {
         let doc = serde_json::to_value(&v.doc).unwrap();
         assert_eq!(doc.get("traffic"), Some(&Value::Null), "{cap:?}");
         assert_eq!(first_line(&v, "traffic"), None, "{cap:?}");
+    }
+}
+
+// Property: `status` says what the network carries while that is less than the key: the pace, the key, the pace that broke
+// it and when, and that it is the key again by itself 24 h after that; that the network takes no new connection now, or none
+// over IPv4; and where it holds fewer connections than there are relays, how many it holds and what the person can do: the
+// key, 9/10 of them, or another network. While nothing broke it, or when the key is as low as what it carries, `network` is
+// `null` and has no line. Source of truth: docs/spec/api.md#res-status (`network`), docs/spec/collect.md#learned-pace; the
+// numbers by hand.
+#[test]
+fn network_names_its_pace_and_its_connections() {
+    let now = NOW;
+    let of = |path, learned: Option<(u32, u32)>, holds, key| {
+        let mut rows = rows(governor(now, Some(part(now))));
+        let learned = learned.map(|(pace, broke)| Learned {
+            pace,
+            broke,
+            broke_at_ms: now - 3 * 3_600_000,
+        });
+        let kept = Kept {
+            learned,
+            holds,
+            path,
+        };
+        rows.path = kept;
+        let limits = Limits {
+            new_connections_per_second: key,
+            ..derived().limits()
+        };
+        let v = build(&rows, &limits, now).unwrap();
+        let text = text::status(&v.doc, &TTY);
+        let lines = text.lines().skip_while(|l| !l.starts_with("network"));
+        let mut said = lines.clone().take(1).collect::<Vec<_>>();
+        said.extend(lines.skip(1).take_while(|l| l.starts_with(' ')));
+        (v.doc.network, said.join("\n"))
+    };
+    let (doc, text) = of(path::Path::Works, Some((2, 20)), None, 20);
+    let want = NetworkPace {
+        broken: None,
+        connections_per_s: 2,
+        connections_per_s_max: 20,
+        broke_per_s: Some(20),
+        broke_ms: Some(now - 3 * 3_600_000),
+        holds: None,
+    };
+    assert_eq!(doc, Some(want));
+    assert_eq!(
+        text,
+        "network   opens 2 connections/s, set to 20 · 20/s broke it 3 h ago\n          \
+         it rises by itself, to 20/s in 21 h"
+    );
+    let (doc, text) = of(path::Path::Broken, None, None, 20);
+    assert_eq!(doc.unwrap().broken, Some(Broken::All));
+    assert_eq!(
+        text,
+        "network   takes no new connection now !\n          one relay at a time tries it\n          \
+         if other programs do connect: bigbrotr status census -v"
+    );
+    // It goes on over IPv6.
+    let (doc, text) = of(path::Path::BrokenV4, Some((1, 20)), None, 20);
+    assert_eq!(doc.unwrap().broken, Some(Broken::V4));
+    let v4 = "network   takes no new connection over IPv4 now !\n          one relay at a time tries it\n          \
+         if other programs do connect: bigbrotr status census -v";
+    assert!(text.starts_with(v4), "{text}");
+    assert!(text.contains("opens 1 connection/s, set to 20"), "{text}");
+    let (doc, text) = of(path::Path::Broken, Some((1, 2)), Some(320), 20);
+    assert_eq!(doc.unwrap().holds, Some(320));
+    assert_eq!(
+        text,
+        "network   takes no new connection beside 320 open ones !\n          \
+         set [resources] connections = 288 · or use a network that holds more\n          \
+         opens 1 connection/s, set to 20 · 2/s broke it 3 h ago\n          \
+         it rises by itself, to 20/s in 21 h"
+    );
+    let (doc, text) = of(path::Path::Broken, None, Some(1), 1);
+    assert_eq!(doc.unwrap().connections_per_s, 1);
+    assert!(text.contains("connections = 1 ·"), "{text}");
+    for (learned, key) in [(None, 20), (Some((2, 20)), 2)] {
+        assert_eq!(
+            of(path::Path::Works, learned, None, key),
+            (None, String::new())
+        );
     }
 }
 
@@ -956,7 +1043,12 @@ async fn renders_from_document() {
         let first = text::status(&v.doc, &TTY);
         assert!(first.contains("1,642 of 1,812 relays answer"), "{first}");
         let stages = text::collect(&v.collect_part().unwrap(), &TTY);
-        assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
+        // a tick of 2 min ago is of a collect that does not run
+        let now = match at_ms == NOW - 2_000 {
+            true => "bottleneck now: engine.\n",
+            false => "bottleneck now: not known, collect does not run.\n",
+        };
+        assert!(stages.ends_with(now), "{stages}");
     }
     let (collect, now) = relay_now(&url, &relay_url, false, NOW).await.unwrap();
     // a terminal shows the last error of a socket that is not connected
@@ -1073,16 +1165,6 @@ async fn one_builder() {
         let g = governor(now, Some(collect));
         row::upsert(db.postgres(), &g).await.unwrap();
         let limits = derived.limits();
-        let mut c = Coordination::connect(&url).await.unwrap();
-        let core = Query::status(&mut c, &limits, at(now)).await.unwrap();
-        assert_eq!(
-            (
-                &core.config_hash,
-                core.config_applied,
-                core.generated_current
-            ),
-            (&None, None, None)
-        );
         let mut command = Source {
             part: None,
             // the core has read no ClickHouse
@@ -1097,6 +1179,19 @@ async fn one_builder() {
         let Ok(Reading::First(doc)) = command.read().await else {
             panic!("the command gives no first screen");
         };
+        // At the time of the command: what is late depends on it, and a slow host reads late.
+        let mut c = Coordination::connect(&url).await.unwrap();
+        let core = Query::status(&mut c, &limits, at(doc.as_of_ms))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                &core.config_hash,
+                core.config_applied,
+                core.generated_current
+            ),
+            (&None, None, None)
+        );
         assert_eq!(timeless(&doc), timeless(&core));
     }
 }

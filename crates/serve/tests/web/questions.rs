@@ -19,7 +19,7 @@ use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tic
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D, world_with};
 use crate::status::ROLES;
-use crate::world::ch;
+use crate::world::{self, R, ch};
 
 /// Thirteen months with numbers, 2025-11 to 2026-11, and the start of 2026-12: March 2026 has low coverage. The first
 /// insert day is the one before `D`.
@@ -1174,6 +1174,20 @@ pub(crate) async fn ten_years() -> TempDb {
     }
     more_relays(&db, 120).await;
     fill(&db, 121, 120).await;
+    // the country of none of these relays is known, and each has the name of its URL
+    let long: Vec<R> = (201..=260)
+        .map(|n| {
+            let path = "a".repeat(220);
+            R::active(n, &format!("wss://r{n}.example/{path}"), n, "up")
+        })
+        .collect();
+    world::registry(&db, &long).await;
+    let groups = format!(
+        "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
+         SELECT toDate('2026-11-01'), 'no_other_country', concat('relay:', toString(k)), 0, 1500, 9, 1500, {D} \
+         FROM (SELECT arrayJoin(range(201, 261)) AS k)"
+    );
+    ch(&db, &groups).await;
     db
 }
 
@@ -1208,6 +1222,15 @@ async fn the_largest_address_has_its_budget() {
         "/stats/relay-reach",
         "/stats/overlap?limit=500",
         "/stats/relay-reach?limit=500",
+        "/stats/relay-census?since=2025-11",
+        "/stats/relay-census?since=2025-11&by=software",
+        "/stats/relay-census?since=2025-11&by=software&scope=known",
+        "/stats/relay-census?by=software",
+        "/stats/relay-census?by=version",
+        "/stats/relay-census?since=2026-08&by=tls_issuer&limit=500",
+        "/stats/one-group?since=all",
+        "/stats/one-group?since=all&by=country",
+        "/stats/one-group?since=all&by=software",
         "/stats/spot-checks?limit=500",
         "/relays/wss/r1.example?view=collection",
         "/stats/summary?since=all",

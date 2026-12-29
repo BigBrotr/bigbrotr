@@ -466,12 +466,13 @@ impl StatusPage<'_> {
     }
 
     /// The collected relays by what collect does with them now.
-    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 7] {
+    fn contacts(&self, c: &CollectStatus) -> [(&'static str, u32, &'static str); 10] {
         let r = &c.relays;
         let backoff = "the connection failed; the next try waits longer each time";
         let paused = "the host refused, and is asked again when its pause ends";
         let revisit = "beyond the live budget, the cap of an address or the traffic limit";
         let revisits = r.beyond_live_budget.saturating_add(r.beyond_traffic);
+        let probe = "no live connection; the next probe asks again";
         let spent = "the shared budget of new connections is spent; the next one comes in minutes";
         [
             ("live", r.live, "an open live subscription"),
@@ -485,6 +486,13 @@ impl StatusPage<'_> {
                 "refused rounds for days",
             ),
             ("read each hour or each day", revisits, revisit),
+            ("let only a known key read", r.no_live.auth_required, probe),
+            (
+                "refuse a question for all events",
+                r.no_live.broad_filters_refused,
+                probe,
+            ),
+            ("blocked the last live question", r.no_live.blocked, probe),
         ]
     }
 

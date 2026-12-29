@@ -154,6 +154,18 @@
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
     },
+    "network": {
+      "title": "Network",
+      "description": "What the network carries of new connections, once it carried less than the configuration asks for; null while nothing broke it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NetworkPace"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "not_applied": {
       "title": "Not applied",
       "description": "The services that run something else than the files say, the engines too, which `docker compose up -d` starts again; null when none was compared.",
@@ -315,6 +327,7 @@
     "imported",
     "prune",
     "traffic",
+    "network",
     "lag",
     "disk",
     "memory",
@@ -424,6 +437,21 @@
         "target",
         "last_ok_ms",
         "verify"
+      ]
+    },
+    "Broken": {
+      "description": "The addresses that a broken path does not reach. A closed list.",
+      "oneOf": [
+        {
+          "description": "Every address.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Those of IPv4; the ones of IPv6 answer.",
+          "type": "string",
+          "const": "v4"
+        }
       ]
     },
     "CensusRelays": {
@@ -625,14 +653,21 @@
         },
         "history": {
           "title": "History",
-          "description": "The relays whose history is not done.",
+          "description": "The relays that history asks.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history_begun": {
+          "title": "History begun",
+          "description": "Those of `history` that are not done and had a session of history.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history_done": {
           "title": "History done",
-          "description": "The relays whose history is done.",
+          "description": "Those of `history` with no time left to ask.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -643,6 +678,11 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0
+        },
+        "no_live": {
+          "title": "No live",
+          "description": "No live connection by rule, until the next probe of the relay: it refuses what live asks.",
+          "$ref": "#/$defs/NoLiveRelays"
         },
         "paused": {
           "title": "Paused",
@@ -670,6 +710,7 @@
         "live",
         "beyond_live_budget",
         "beyond_traffic",
+        "no_live",
         "connecting",
         "first_dial",
         "first_dial_s",
@@ -678,7 +719,8 @@
         "paused",
         "refusing",
         "history",
-        "history_done"
+        "history_done",
+        "history_begun"
       ]
     },
     "CollectStatus": {
@@ -1172,14 +1214,28 @@
         },
         "memory": {
           "title": "Memory",
-          "description": "The memory of history has no room for its session.",
+          "description": "The memory of history has no room for its session, or for more of its cold rows.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "own_fault": {
           "title": "Own fault",
-          "description": "The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.",
+          "description": "The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none open, or the clock of its host is off while the relay asks for AUTH.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "own_fault_clock": {
+          "title": "Own fault clock",
+          "description": "Of `own_fault`, the relays that wait for the clock.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "own_fault_path": {
+          "title": "Own fault path",
+          "description": "Of `own_fault`, the relays that wait for the network; those in neither count wait for the proxy.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1208,7 +1264,9 @@
         "memory",
         "sockets",
         "credit",
-        "own_fault"
+        "own_fault",
+        "own_fault_clock",
+        "own_fault_path"
       ]
     },
     "Imported": {
@@ -1740,6 +1798,75 @@
         }
       ]
     },
+    "NetworkPace": {
+      "description": "The new connections that the path of the network carries, as the census learned it from the relays that prove its own network.",
+      "type": "object",
+      "properties": {
+        "broke_ms": {
+          "title": "Broke",
+          "description": "When it broke the path; null when none did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "broke_per_s": {
+          "title": "Broke per",
+          "description": "The pace that broke the path last; null when none did.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "broken": {
+          "title": "Broken",
+          "description": "Of which addresses the network takes no new connection now: a probe of the census reached nothing there, and the dials since then fail. Null while it takes them.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Broken"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connections_per_s": {
+          "title": "Connections per",
+          "description": "The new connections a second of all roles together now.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "connections_per_s_max": {
+          "title": "Connections per s max",
+          "description": "The most of them: `new_connections_per_second`.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "holds": {
+          "title": "Holds",
+          "description": "The connections that were open while the path took no new one at the lowest pace: about as many as the network holds. Null while it takes them.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "broken",
+        "connections_per_s",
+        "connections_per_s_max",
+        "broke_per_s",
+        "broke_ms",
+        "holds"
+      ]
+    },
     "NextJob": {
       "type": "object",
       "properties": {
@@ -1758,6 +1885,38 @@
       "required": [
         "job",
         "at_ms"
+      ]
+    },
+    "NoLiveRelays": {
+      "description": "The relays that refuse what live asks, by what they refuse.",
+      "type": "object",
+      "properties": {
+        "auth_required": {
+          "title": "Auth required",
+          "description": "They let only a known key read.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "blocked": {
+          "title": "Blocked",
+          "description": "They closed the last live question with `blocked:`: one answer, and no rule of the relay.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "broad_filters_refused": {
+          "title": "Broad filters refused",
+          "description": "They refuse a question for all events.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "auth_required",
+        "blocked",
+        "broad_filters_refused"
       ]
     },
     "OpenPrune": {
@@ -2441,7 +2600,7 @@
         },
         "count_at_most": {
           "title": "Count at most",
-          "description": "The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is null then, and never above it. An event that came again from the same relay, by another method or in another session, can be in it twice. Null else.",
+          "description": "The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is null then, and never above it. A pair has more than one row when the event came by another method, by a second address of the relay, or again before the engine merged its rows. Null else.",
           "type": [
             "integer",
             "null"

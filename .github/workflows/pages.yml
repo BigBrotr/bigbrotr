@@ -1,11 +1,13 @@
 name: site
 # The one site (docs/spec/product.md#site): docs/guide/build turns docs/guide/, docs/blog/ and the binary of a green push
-# run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.0.
+# run of ci.yml into the landing page, the blog, /docs/dev/ and /docs/X.Y/ for each tag vX.Y.Z.
 # - After each green push run of ci.yml on dev (workflow_run), from the commit of that run and its artefact
 #   bigbrotr-linux-amd64: the guide and the references come from one commit, never from two.
-# - A tag vX.Y.0: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
+# - A tag vX.Y.Z: the environment github-pages deploys only from dev, so the job "tag" starts this workflow on dev
 #   by hand (workflow_dispatch), which builds every tag. The binary of a tag: its release file
-#   bigbrotr-X.Y.0-x86_64-linux-musl.tar.gz (#565), else the artefact of the green push run of the tagged commit.
+#   bigbrotr-X.Y.Z-x86_64-linux-musl.tar.gz (#565), else the artefact of the green push run of the tagged commit.
+# - A release that becomes public: the same, by the same job. Its image and its files are there from then on, so the site
+#   then has /install from its tag and the landing page shows the short line (docs/spec/deploy.md#one-line).
 # - By hand: gh workflow run pages.yml --ref dev [-f test_tag=v0.3.0]. test_tag tags the head in the runner only, builds
 #   /docs/X.Y/ from it beside /docs/dev/, and deploys nothing.
 # - Each month, from the newest green push run: /.well-known/security.txt ends ten to eleven months after its build. GitHub
@@ -20,13 +22,15 @@ on:
     types: [completed]
     branches: [dev]
   push:
-    tags: ["v*.*.0"]
+    tags: ["v*.*.*"]
+  release:
+    types: [published, released]   # released: also a pre-release that becomes a full release
   schedule:
     - cron: "23 5 3 * *"
   workflow_dispatch:
     inputs:
       test_tag:
-        description: "Build the head also as this tag vX.Y.0, and deploy nothing"
+        description: "Build the head also as this tag vX.Y.Z, and deploy nothing"
         required: false
         default: ""
 permissions:
@@ -35,13 +39,13 @@ env:
   MDBOOK_VERSION: 0.5.4
 jobs:
   tag:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'release'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
       actions: write
     steps:
-      - name: Build the site again on dev, with this tag
+      - name: Build the site again on dev, with this tag or this release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -93,16 +97,6 @@ jobs:
           tool: mdbook@${{ env.MDBOOK_VERSION }}
       - name: Check the design specimen
         run: cd design && python3 study/tools/build.py --check
-      - name: The tests of the site build and of docs/guide/check
-        env:
-          BIGBROTR_BIN: ${{ runner.temp }}/dev/bigbrotr
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          # The test of the offline build needs an unprivileged network namespace, which AppArmor of the runner refuses.
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          docs/guide/test
       - name: Each command of the guide parses, and the image dev-<sha> runs each docs block and each session of an installation
         # Below the limit of the job: a job that its own limit cuts ends as cancelled, and the job "report" is silent.
         timeout-minutes: 33
@@ -114,23 +108,29 @@ jobs:
           GUIDE_SESSION_LOG="$RUNNER_TEMP/session.log" \
             docs/guide/check --bin "$RUNNER_TEMP/dev/bigbrotr" --run-image "$IMAGE"
           grep '^== ' "$RUNNER_TEMP/session.log" || true   # how long each block took
-      # A tag gets /docs/X.Y/ only when its name is vX.Y.0 (the regex of tag_version in docs/guide/guide.py) and its
+      # A tag gets /docs/X.Y/ only when its name is vX.Y.Z (the regex of tag_version in docs/guide/guide.py) and its
       # tree has docs/guide/: the tags before the site have none. A tag whose binary is gone (no release file, and
       # the artefact of its push run is older than the 90 days that the repository keeps) gets a warning and no
       # folder; the rest of the site still builds. Tag names go to the build through a file, never into a script.
-      - name: The binary of each tag vX.Y.0
+      # A tag is --released when its release is public. A call that fails ends the step, and a public release with no binary
+      # the build: the site that is there stays, so /install never goes away.
+      - name: The binary of each tag vX.Y.Z
         env:
           TEST_TAG: ${{ inputs.test_tag }}
         run: |
-          re='^v[0-9]+\.[0-9]+\.0$'
+          re='^v[0-9]+\.[0-9]+\.[0-9]+$'
           if [ -n "$TEST_TAG" ]; then
-            [[ $TEST_TAG =~ $re ]] || { echo "test_tag must be vX.Y.0"; exit 1; }
+            [[ $TEST_TAG =~ $re ]] || { echo "test_tag must be vX.Y.Z"; exit 1; }
             git tag "$TEST_TAG" HEAD
           fi
           : > "$RUNNER_TEMP/tag-args"
-          for tag in $(git tag -l 'v*.*.0'); do
+          public=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+          for tag in $(git tag -l 'v*.*.*'); do
             [[ $tag =~ $re ]] || continue
             git cat-file -e "$tag:docs/guide" 2>/dev/null || { echo "$tag: no docs/guide/, no folder"; continue; }
+            if [ "$tag" = "$TEST_TAG" ] || grep -Fqx "$tag" <<< "$public"; then
+              printf '%s\n' --released "$tag" >> "$RUNNER_TEMP/tag-args"
+            fi
             dir="$RUNNER_TEMP/tags/$tag" && mkdir -p "$dir"
             if [ "$tag" = "$TEST_TAG" ]; then
               cp "$RUNNER_TEMP/dev/bigbrotr" "$dir/bigbrotr"
@@ -183,9 +183,11 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v5
 
+  # Every red run of dev, a tag or a release (after a tag the build is a workflow_dispatch on dev, started by the job "tag").
+  # Not a try: with test_tag, or by hand from a branch other than dev.
   report:
-    if: failure() && github.event_name != 'workflow_dispatch'
-    needs: [build, deploy]
+    if: failure() && !inputs.test_tag && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/dev')
+    needs: [tag, build, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     permissions:

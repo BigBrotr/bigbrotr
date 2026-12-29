@@ -4,8 +4,8 @@
 
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, ArrivalSpreadItem, CollectionOf, CollectionScope, DeletionComplianceDoc,
-    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OverlapDoc, Period,
-    SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
+    DeletionComplianceItem, MissingWord, NoHolderLeftDoc, NoHolderLeftItem, OneGroupDoc,
+    OneGroupItem, OverlapDoc, Period, SelectiveAbsenceDoc, SelectiveAbsenceItem, SpotChecksDoc,
 };
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::Range;
@@ -76,6 +76,10 @@ by_month! {
     NoHolderLeftDoc: |item| match item {
         NoHolderLeftItem::Counted(item) => Some(&*item.month),
         NoHolderLeftItem::NotRecorded(_) => None,
+    };
+    OneGroupDoc: |item| match item {
+        OneGroupItem::Counted(item) => Some(&*item.month),
+        OneGroupItem::NotRecorded(_) => None,
     };
     ArrivalSpreadDoc: |item| match item {
         ArrivalSpreadItem::Counted(item) => Some(&*item.month),
@@ -317,7 +321,9 @@ pub(super) fn not_recorded(month: &str, columns: usize) -> Vec<Cell> {
 /// The relays that the numbers are among, where a list says which ones this installation collects
 /// (docs/spec/web.md#states, "A relay list in place of the registry").
 pub(super) fn of_list(scope: &CollectionScope) -> Option<Html> {
-    let relays = scope.relays.filter(|_| scope.scope == CollectionOf::List)?;
+    // an installation with imported data alone has an empty list, and its numbers are among no list
+    let is_list = |relays: &_| *relays > 0 && scope.scope == CollectionOf::List;
+    let relays = scope.relays.filter(is_list)?;
     let relays = fmt::counted(relays, "relay");
     Some(fmt::said(&format!(
         "Of the {relays} this installation collects"

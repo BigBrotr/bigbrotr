@@ -84,8 +84,8 @@ async fn governor_ticks(db: &TempDb) {
     let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
-        "relays": { "live": 1, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 0, "paused": 0, "refusing": 0,
-                    "history": 1, "history_done": 0 },
+        "relays": { "live": 1, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 0, "paused": 0, "refusing": 0,
+                    "history": 1, "history_done": 0, "history_begun": 0 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },

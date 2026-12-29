@@ -29,7 +29,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::Part as Budget;
 use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
@@ -322,11 +322,11 @@ pub(crate) async fn relay_now(
     Ok((collect, now))
 }
 
-/// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.
+/// The relays out of live at the time of the view `v`, of those that `is_read` (`relays::document`).
 async fn out_of_live(
     postgres_url: &str,
     v: &View,
-    only: Option<&BTreeSet<String>>,
+    is_read: impl Fn(&str) -> bool,
 ) -> Result<relays::RelaysDoc, Failed> {
     let c = Coordination::connect_now(postgres_url)
         .await
@@ -336,7 +336,7 @@ async fn out_of_live(
         .out_of_live(instant(now_ms))
         .await
         .map_err(Failed::Store)?;
-    Ok(relays::document(&rows, only, &v.doc))
+    Ok(relays::document(&rows, is_read, &v.doc))
 }
 
 /// `bigbrotr health` with no role (docs/spec/cli.md#short-commands): exit 0 when the installation is ready; 1 with one
@@ -481,10 +481,10 @@ impl Source {
             let pools = &mut self.pools;
             let postgres = &self.engines.postgres;
             // Both at once: each waits for a dead engine.
-            let (view, doc) = tokio::join!(
-                view,
-                crate::census::document(clickhouse, postgres, pools, outward, &limits.relays)
-            );
+            let (view, doc) = tokio::join!(view, {
+                let measured = (&limits.relays, &*limits.networks);
+                crate::census::document(clickhouse, postgres, pools, outward, measured)
+            });
             // A census answers also where no collect has run.
             let verdict = view.ok().map(|view| view.doc.verdict);
             let doc = doc.map_err(|e| match e {
@@ -503,13 +503,16 @@ impl Source {
                 Reading::History(Box::new(v.history_part().map_err(Failed::Read)?))
             }
             Some(StatusPart::Relays) => {
-                let only = match &config.relays {
+                let listed: Option<BTreeSet<&str>> = match &config.relays {
                     Relays::Discovered => None,
-                    Relays::Listed(urls) => {
-                        Some(urls.iter().map(|u| u.as_str().to_owned()).collect())
-                    }
+                    Relays::Listed(urls) => Some(urls.iter().map(RelayUrl::as_str).collect()),
                 };
-                let doc = out_of_live(&self.engines.postgres, &v, only.as_ref()).await?;
+                let is_on = |url: &RelayUrl| config.networks.contains(&url.network());
+                let is_read = |url: &str| {
+                    listed.as_ref().is_none_or(|urls| urls.contains(url))
+                        && canonical(url).as_ref().map_or(true, is_on)
+                };
+                let doc = out_of_live(&self.engines.postgres, &v, is_read).await?;
                 Reading::Relays(Box::new(doc))
             }
             Some(StatusPart::Disk) => {

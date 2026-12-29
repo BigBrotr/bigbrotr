@@ -17,12 +17,14 @@ use crate::views::{
 /// The first second after `LAST`, the end of the cut of an export on the day after it.
 const CUT_END: u64 = NEXT + DAY;
 
+fn text(page: &str) -> String {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide");
+    std::fs::read_to_string(guide.join(page)).unwrap()
+}
+
 /// The fenced `sql` blocks of a page of the guide, by the name in their first line, `-- NAME. ` or `-- NAME: `.
 pub(crate) fn page(name: &str) -> BTreeMap<String, String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/guide")
-        .join(name);
-    let text = std::fs::read_to_string(path).unwrap();
+    let text = text(name);
     let mut out = BTreeMap::new();
     for block in text.split("```sql\n").skip(1) {
         let (sql, _) = block.split_once("```").unwrap();
@@ -31,6 +33,23 @@ pub(crate) fn page(name: &str) -> BTreeMap<String, String> {
         assert!(out.insert(name.to_owned(), sql.to_owned()).is_none());
     }
     out
+}
+
+// Property: a recipe is found by the number that a page and a command name it by: its heading has the number, and is the
+// place that the links of the pages lead to. Source of truth: the first line of the query, which the tests here read by.
+#[test]
+fn each_recipe_is_found_by_its_number() {
+    let page = text("sql-recipes.md");
+    let mut found = 0;
+    for part in page.split("\n### ").skip(1) {
+        let number = part.split("```sql\n-- ").nth(1).unwrap();
+        let (number, _) = number.split_once(". ").unwrap();
+        let heading = part.lines().next().unwrap();
+        assert!(heading.starts_with(&format!("{number}. ")), "{heading}");
+        assert!(heading.ends_with(&format!(" {{ #{number} }}")), "{heading}");
+        found += 1;
+    }
+    assert_eq!(found, page.matches("```sql\n").count());
 }
 
 /// The query of a block with the values of the fixture in place of the examples, and with no `;`.
@@ -157,6 +176,17 @@ async fn v04_run() {
         .collect();
     assert!(sizes.is_sorted_by(|a, b| a >= b), "{got:?}");
     assert_eq!(sorted(got), sorted(rig.read(&direct(&requests)).await));
+    // before the first day whose requests are read, a mark is not known, and no 0
+    let new = Rig::new().await;
+    new.write(&all_events()).await;
+    let first_day = read_in_order(&new, &query(&page["11"], &month)).await;
+    assert!(!first_day.is_empty());
+    for row in &first_day {
+        assert_eq!(
+            row.split(' ').skip(1).take(2).collect::<Vec<_>>(),
+            [r"\N"; 2]
+        );
+    }
 
     let authors = |cut: i32| {
         format!(

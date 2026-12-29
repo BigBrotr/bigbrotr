@@ -731,7 +731,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             let step = match room {
                 true => {
                     let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));
-                    turn.open(step).await
+                    turn.open(step).await.ok()
                 }
                 false => None,
             };
@@ -851,9 +851,9 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             MESSAGE_MAX,
         ));
         let mut socket = match dialed.await {
-            None => return "its connection would wait for the budget",
-            Some(Ok(dialed)) => dialed.socket,
-            Some(Err(failed)) => {
+            Err(why) => return why,
+            Ok(Ok(dialed)) => dialed.socket,
+            Ok(Err(failed)) => {
                 if let DialError::Http(status) = failed.reason {
                     let retry_after = failed.kept.retry_after.as_deref();
                     self.refused(

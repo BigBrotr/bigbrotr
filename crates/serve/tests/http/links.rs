@@ -146,8 +146,10 @@ async fn any_value_repeats() {
         ),
         (
             "/v1/relays?q=a%26b%23%25+%C3%A8&state=dormant,active&socket=spent,probe,spent&scope=collected",
-            "/v1/relays?q=a%26b%23%25%20%C3%A8&socket=probe,spent&state=active,dormant".to_owned(),
+            "/v1/relays?q=a%26b%23%25%20%C3%A8&socket=probe,spent&state=active,dormant&scope=collected".to_owned(),
         ),
+        ("/v1/relays?state=active&scope=collected", "/v1/relays?state=active".to_owned()),
+        ("/v1/relays?state=dormant&scope=known", "/v1/relays?state=dormant".to_owned()),
         (
             "/v1/relays?writes=stored,kept,stored&software=a%2Bb%26c&requires=payment&nip=40",
             "/v1/relays?nip=40&requires=payment&software=a%2Bb%26c&writes=kept,stored".to_owned(),

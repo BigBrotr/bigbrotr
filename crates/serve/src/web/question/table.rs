@@ -4,8 +4,11 @@ use askama::Template;
 
 use super::count::kind_said;
 use super::over_time::{NEWEST, newest};
+use crate::web::author;
+use crate::web::blocks::First;
 use crate::web::head::Context;
 use crate::web::html::Html;
+use crate::web::person::Person;
 
 /// The head of a column.
 #[derive(Clone, Copy)]
@@ -26,6 +29,11 @@ impl From<Html> for Cell {
 }
 
 impl Cell {
+    /// Its bytes in the HTML of a table.
+    fn bytes(&self) -> usize {
+        self.of.as_str().len() + self.href.as_ref().map_or(0, String::len)
+    }
+
     /// A number, and the page of what it counts.
     pub(super) fn counted(of: Html, href: String) -> Cell {
         Cell {
@@ -37,6 +45,17 @@ impl Cell {
     /// The name of a kind, and its page.
     pub(super) fn kind(context: &Context, kind: u16) -> Cell {
         Cell::name(&kind_said(kind), context.kind(kind))
+    }
+
+    /// The holder of the hex key `pubkey` by the npub, and the page of the author.
+    pub(super) fn author(context: &Context, pubkey: &str) -> Cell {
+        match Person::of(pubkey, None) {
+            Some(person) => {
+                let href = context.leads(author::PATH).then(|| person.path());
+                Cell::name(&person.short(), href)
+            }
+            None => Cell::name(pubkey, None),
+        }
     }
 
     /// A name of a stranger or of this program, and its page.
@@ -64,6 +83,14 @@ impl Table<'_> {
     fn is_number(&self, column: &usize) -> bool {
         matches!(self.heads.get(*column), Some(Head::Number(_)))
     }
+}
+
+/// The first `most` of `rows` that have their room on a page (docs/spec/web.md#first-rows), by the bytes of the name in
+/// their first cell, which is that of a stranger.
+pub(super) fn first(rows: Vec<Vec<Cell>>, most: usize) -> First<Vec<Cell>> {
+    First::of(rows.into_iter(), most, |row| {
+        row.first().map_or(0, Cell::bytes)
+    })
 }
 
 /// The rows of a table of months that a page has room for, with a row for each of 6 kinds (docs/spec/web.md#speed).

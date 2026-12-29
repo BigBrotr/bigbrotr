@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{keys, signed};
 use bigbrotr_replay::tap::{Play, Tap, Up};
+use serde_json::{Value, json};
 
 use super::common::closed_port;
 use super::common::role::{RELAYS_AT, clickhouse_url, env as env_of};
@@ -67,9 +68,10 @@ async fn read(db: &TempDb, env: &[(&str, String)], args: &[&str]) -> Output {
 /// answers such a `REQ` too, for an id that no event has, and the tap turns its answer into the refusal: so the `CLOSED`
 /// comes after the challenge, which the relay sends first on each connection. An answer of the tap alone can overtake
 /// it, and a refusal with no challenge gets the next filter in place of an `AUTH` (docs/spec/collect.md#live-filter).
-async fn members_only(net: &bigbrotr_replay::Handle) -> (Tap, Vec<String>) {
+/// The last value, once true, lets everybody read.
+async fn members_only(net: &bigbrotr_replay::Handle) -> (Tap, Vec<String>, Arc<AtomicBool>) {
     let member = Arc::new(AtomicBool::new(false));
-    let logged_in = member.clone();
+    let (logged_in, open) = (member.clone(), member.clone());
     let play = Play {
         up: Box::new(move |text| {
             if text.starts_with(r#"["AUTH""#) {
@@ -91,7 +93,7 @@ async fn members_only(net: &bigbrotr_replay::Handle) -> (Tap, Vec<String>) {
     };
     let tap = Tap::play(net.addr(0), play).await;
     let url = format!("ws://r0.replay.test:{}", tap.addr.port());
-    (tap, vec![url])
+    (tap, vec![url], open)
 }
 
 /// The text frames of the actor at `tap` that begin with `verb`.
@@ -144,7 +146,7 @@ async fn auth_session_apart() {
     corpus.push(hidden.clone());
     let net = replay(1, corpus, Rate::off()).await;
     net.set_hostile(0, Some(Hostile::AuthorOnly)).unwrap();
-    let (tap, urls) = members_only(&net).await;
+    let (tap, urls, _) = members_only(&net).await;
     let env = env_with(&db, &urls, "auth = \"on\"\nsince = \"3 days\"");
     let c = Collect::spawn(&env, &["-vv"], Stdio::null());
     wait_until("the live session after the login is open", &c, || async {
@@ -191,7 +193,7 @@ async fn auth_session_apart() {
     ] {
         let out = read(&db, &env, args).await;
         assert_eq!(out.status.code(), Some(0), "{out:?}");
-        docs.push(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap());
+        docs.push(serde_json::from_slice::<Value>(&out.stdout).unwrap());
         shown.push_str(&String::from_utf8(out.stdout).unwrap());
     }
     let presence = &docs[0]["presence"];
@@ -216,21 +218,23 @@ async fn auth_session_apart() {
 // Property: with `auth = "off"` the same relay gets one live `REQ`, one session `refused_auth` and no `AUTH`, and
 // collect goes on: `relay show` says that the relay asks for a login, and what the setting would do. Restricted: the
 // relay refuses each of the filters of live, and NIP-77 too: one that lists its ids and refuses their bodies has a
-// history session, which covers its window with those ids `missing`. Source of truth: the frames at the relay;
-// docs/spec/census.md#sentence.
+// history session, which covers its window with those ids `missing`. A restart sends it no live `REQ` and counts it from
+// its first tick as a relay that lets only a known key read: it connects to nothing and waits for no first connection.
+// `status relays` lists it with that cause. Once a probe passes it is read live and has no cause. Source of truth: the
+// frames at the relay; docs/spec/census.md#sentence, docs/spec/collect.md#backoff, rule 8.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_off_refused() {
     let db = record::database().await;
     let net = replay(1, own(1, 3), Rate::off()).await;
     net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
-    let (tap, urls) = members_only(&net).await;
+    let (tap, urls, open) = members_only(&net).await;
     let env = env_with(&db, &urls, "since = \"3 days\"");
     let c = Collect::spawn(&env, &[], Stdio::null());
     wait_until("the relay waits for its next probe", &c, || async {
         let row = db
             .postgres()
             .query_opt(
-                "SELECT 1 FROM relay_status WHERE socket = 'probe' AND auth_required AND probed_at IS NOT NULL",
+                "SELECT 1 FROM relay_status WHERE no_live = 'auth_required' AND probed_at IS NOT NULL",
                 &[],
             )
             .await
@@ -249,11 +253,61 @@ async fn auth_off_refused() {
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert_eq!(live_sessions(&db).await, ["refused_auth anon"]);
     // The recovery beside the live `REQ` ends with its socket.
-    let read = "SELECT count() FROM sessions FINAL WHERE access = 'auth' OR t_from < t_to \
+    let other = "SELECT count() FROM sessions FINAL WHERE access = 'auth' OR t_from < t_to \
                 OR status NOT IN ('refused_auth', 'interrupted')";
-    assert_eq!(count(&db, read).await, 0);
+    assert_eq!(count(&db, other).await, 0);
     assert_eq!(sent(&tap, "AUTH"), 0);
     assert_eq!(net.counters(0).auths.len(), 0);
+
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let since = i64::try_from(since.as_millis()).unwrap();
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    let relays = || async {
+        let sql = "SELECT (stages->'collect'->'relays')::text FROM governor \
+                   WHERE (stages->'collect'->>'since_ms')::bigint >= $1";
+        let row = db.postgres().query_opt(sql, &[&since]).await.unwrap();
+        row.map(|r| serde_json::from_str::<Value>(r.get(0)).unwrap())
+    };
+    let now = std::sync::Mutex::new(Value::Null);
+    wait_until(
+        "the first tick with the relay after a restart",
+        &c,
+        || async {
+            let Some(at_tick) = relays().await else {
+                return false;
+            };
+            let has = at_tick["connecting"] != 0 || at_tick["no_live"]["auth_required"] != 0;
+            *now.lock().unwrap() = at_tick;
+            has
+        },
+    )
+    .await;
+    let now = now.into_inner().unwrap();
+    let one = json!({ "auth_required": 1, "blocked": 0, "broad_filters_refused": 0 });
+    assert_eq!(now["no_live"], one, "{now}");
+    let waits = [&now["connecting"], &now["first_dial"], &now["first_dial_s"]];
+    assert_eq!(waits, [&json!(0), &json!(0), &Value::Null], "{now}");
+    let out = read(&db, &env, &["status", "relays", "--json"]).await;
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["no_live"][0]["relay"], urls[0], "{doc}");
+    assert_eq!(doc["no_live"][0]["reason"], "auth_required", "{doc}");
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(live_sessions(&db).await, ["refused_auth anon"]);
+
+    // It lets everybody read, and its probe is due.
+    net.set_hostile(0, None).unwrap();
+    open.store(true, Ordering::SeqCst);
+    let due = "UPDATE relay_status SET probed_at = now() - interval '8 days'";
+    db.postgres().execute(due, &[]).await.unwrap();
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("the relay is read live", &c, || async {
+        let sql = "SELECT 1 FROM relay_status WHERE socket = 'connected' AND no_live IS NULL AND NOT auth_required";
+        db.postgres().query_opt(sql, &[]).await.unwrap().is_some()
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
 /// The row of a census that runs now and finds the clock of the host `offset_s` ahead.

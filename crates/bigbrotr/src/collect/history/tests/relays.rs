@@ -9,8 +9,7 @@ use bigbrotr_replay::fixtures;
 
 use super::neg::verdicts;
 use super::*;
-use crate::collect::flow::{Sample, Shares, Steer};
-use crate::collect::governor::Live;
+use crate::collect::flow::{Sample, Shares};
 use crate::collect::share::Share;
 
 /// `relays = "discovered"` with a live budget of `live` and the history floor.
@@ -158,6 +157,80 @@ async fn no_rotation() {
     let rows = live_sessions(&db, b).await;
     assert_eq!(rows.len(), 1, "a live socket that nothing took: {rows:?}");
     assert!(live_sessions(&db, out).await.is_empty());
+}
+
+// Property: a relay that refuses what live asks holds no live place: with places for two of three relays, the first of the
+// seed list asks for a login, and the other two are live, also from the start of the next run, which sends it no live
+// `REQ`. When it lets everybody read and its probe says so, it takes no place in use, and gets the first one that is
+// free. Source of truth: docs/spec/collect.md#no-live and #relays, rules 1 and 2; the live subscriptions and the live
+// `REQ`s that the replay relays count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_that_refuses_live_gives_its_place() {
+    use Socket::{Connected, Revisit};
+    let db = TempDb::new().await;
+    let net = replay(3, synthetic(20), ReplayClass::Paged).await;
+    net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
+    let relays = relays(&db, &net).await;
+    let first = relays[0].0;
+    let live = || [0, 1, 2].map(|i| net.live_subscriptions(i));
+    let asked = || {
+        let reqs = net.counters(0).reqs;
+        reqs.iter().filter(|r| r.sub == "live").count()
+    };
+    let start = async || {
+        let wiring = Wiring {
+            seeds: relays.iter().map(|(_, url)| url.clone()).collect(),
+            ..discovered(2)
+        };
+        Role::start_with(&db, &relays, NOV_1, wiring).await
+    };
+    let probe = async |sql: &str| {
+        let id = i32::try_from(first.0).unwrap();
+        db.postgres().query_opt(sql, &[&id]).await.unwrap()
+    };
+    let others = [Some(Revisit), Some(Connected), Some(Connected)];
+
+    let mut role = start().await;
+    role.until("the other two are live", || async { live() == [0, 1, 1] })
+        .await;
+    role.until("the first is probed", || async {
+        let sql = "SELECT 1 FROM relay_status WHERE relay = $1 AND auth_required AND probed_at IS NOT NULL";
+        probe(sql).await.is_some()
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    role.stop().await;
+    let before = asked();
+
+    let mut role = start().await;
+    role.until("the other two are live again", || async {
+        live() == [0, 1, 1]
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    assert_eq!(asked(), before, "a live REQ to a relay that refuses it");
+
+    net.set_hostile(0, None).unwrap();
+    probe("UPDATE relay_status SET probed_at = to_timestamp(0) WHERE relay = $1").await;
+    let actors = Arc::clone(&role.actors);
+    role.until("the probe takes the reason back", || async {
+        let actors = read_actors(&actors);
+        actors.get(&first).is_some_and(|a| {
+            let s = a.status();
+            s.no_live.is_none() && s.auth_required == Some(false)
+        })
+    })
+    .await;
+    role.steps_on().await;
+    assert_eq!(sockets(&role, &relays), others);
+    set_state(&db, relays[1].0, "dormant").await;
+    role.until("the free place goes to it", || async {
+        live() == [1, 0, 1]
+    })
+    .await;
+    role.stop().await;
 }
 
 // Property: a relay whose address has its 32 live sockets gets none, whatever the budget: it is in socket state
@@ -582,13 +655,13 @@ async fn one_actor_at_a_time() {
     }
 }
 
-// Property: a relay that sends stored events again gives nothing new, so its share is 0 and its live subscription stays
-// open past the history guard, where the one of a relay alone on its new events closes. Source of truth:
+// Property: a relay that sends stored events again gives nothing new, so its share is 0, where the one of a relay alone
+// on its new events is 1. Source of truth:
 // docs/spec/flow.md#seen-on-no-other; 1,000 events that a run before stored from a third relay, sent again by the first
 // after the restart, when no map knows them, and 50 new ones of the second; the live subscriptions that the replay
 // relays count.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stored_events_sent_again_keep_live_open() {
+async fn stored_events_sent_again_have_no_share() {
     let db = TempDb::new().await;
     let net = replay(3, Vec::new(), ReplayClass::Paged).await;
     let relays = relays(&db, &net).await;
@@ -637,22 +710,6 @@ async fn stored_events_sent_again_keep_live_open() {
         (of(again), of(alone)) == ([0.0; 2], [1.0; 2])
     })
     .await;
-
-    let mut steer = Steer::new(
-        role.pool.credit(),
-        Pool::new(0, 1, 0).credit(),
-        watch::channel(()).0,
-        Arc::clone(&role.actors),
-        shares,
-        Quota::new(u64::MAX),
-    );
-    steer.live(Live::NoOtherClosed, now_ms());
-    role.until(
-        "the live of the relay alone on its events closed",
-        || async { !live(1) },
-    )
-    .await;
-    assert!(live(0));
     role.stop().await;
 }
 

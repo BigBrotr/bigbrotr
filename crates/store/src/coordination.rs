@@ -21,7 +21,8 @@ use std::time::SystemTime;
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::pace::Pace;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::path::{Kept, Opens};
+use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{RelayId, Window};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
@@ -37,8 +38,11 @@ use crate::pg::rows::job;
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::own_events::{self, Publication};
+use crate::pg::rows::path_pace;
 use crate::pg::rows::registry;
-use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
+use crate::pg::rows::relay_status::{
+    self, Asking, Histories, HostStatus, Listed, RelayStatus, Tick,
+};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
@@ -73,6 +77,8 @@ pub struct Snapshot {
     pub seen: Option<Seen>,
     /// The events that the record has got (`seen::stored`).
     pub stored: Option<u64>,
+    /// The `path_pace` row with its time (`Kept::at`).
+    pub path: Option<(i64, Kept)>,
 }
 
 /// Whether collect and the census run.
@@ -195,6 +201,24 @@ impl Coordination {
         .await
     }
 
+    /// Whether collect asks at `now_ms` (`relay_status::asking`).
+    pub async fn asking(&self, now_ms: i64) -> Result<Asking, Error> {
+        self.run(Again::Always, |c| async move {
+            let row = relay_status::asking(&c, now_ms).await;
+            (c, row)
+        })
+        .await
+    }
+
+    /// Whether history goes on with each relay at `now_ms` (`relay_status::histories`).
+    pub async fn histories(&self, now_ms: i64) -> Result<Histories, Error> {
+        self.run(Again::Always, |c| async move {
+            let rows = relay_status::histories(&c, now_ms).await;
+            (c, rows)
+        })
+        .await
+    }
+
     /// Writes the paces that collect found, by the name of the host (`relay_status::write_paces`).
     pub async fn write_paces(&self, paces: &[(String, Pace)]) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
@@ -225,14 +249,16 @@ impl Coordination {
         Ok(ids.map(RelayId).collect())
     }
 
-    /// The relays that the census measures, by their word at `at` (`health::words`); `None` when no census runs.
+    /// The relays that a census of `relays` on `networks` measures, by their word at `at` (`health::words`); `None` when no
+    /// census runs.
     pub async fn relay_words(
         &self,
         relays: &Relays,
+        networks: &[Network],
         at: SystemTime,
     ) -> Result<Option<Words>, Error> {
         self.run(Again::Always, |c| async move {
-            let words = health::words(&c, relays.urls().as_deref(), at).await;
+            let words = health::words(&c, relays.urls().as_deref(), networks, at).await;
             (c, words)
         })
         .await
@@ -599,6 +625,38 @@ impl Coordination {
         .await
     }
 
+    /// What the census learned of the path of the network, as of `now_ms`.
+    pub async fn path(&self, now_ms: i64) -> Result<Kept, Error> {
+        self.probed_path().await.map(|row| Kept::at(row, now_ms))
+    }
+
+    /// The same with the time of the probe that left it, however old.
+    pub async fn probed_path(&self) -> Result<Option<(i64, Kept)>, Error> {
+        self.run(Again::Always, |c| async move {
+            let row = path_pace::read(&c).await;
+            (c, row)
+        })
+        .await
+    }
+
+    /// What the probe of the census at `at` leaves of it (`path_pace::write`).
+    pub async fn keep_path(&self, kept: Kept, at: SystemTime) -> Result<(), Error> {
+        self.run(Again::Always, |c| async move {
+            let written = path_pace::write(&c, kept, at).await;
+            (c, written)
+        })
+        .await
+    }
+
+    /// The counts of the dials of collect at its last tick (`path_pace::collect_opens`).
+    pub async fn collect_opens(&self) -> Result<Option<Opens>, Error> {
+        self.run(Again::Always, |c| async move {
+            let opens = path_pace::collect_opens(&c).await;
+            (c, opens)
+        })
+        .await
+    }
+
     /// Whether `url` is no relay of the registry yet and waits for the validation of the census.
     pub async fn waits_for_validation(&self, url: &RelayUrl) -> Result<bool, Error> {
         self.run(Again::Always, |c| async move {
@@ -779,6 +837,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
         open_epoch: open_epoch::of_collect(&tx).await?,
         seen: seen::read(&tx).await?,
         stored: seen::stored(&tx).await?,
+        path: path_pace::read(&tx).await?,
     };
     end(tx).await?;
     Ok(snapshot)

@@ -97,7 +97,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   at         timestamptz NOT NULL,
   credit     bigint NOT NULL,            -- history credit, bytes
   cap        bigint NOT NULL,
-  live       text NOT NULL CHECK (live IN ('reading', 'no_other_closed', 'closed')),
+  live       text NOT NULL CHECK (live IN ('reading', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'days', 'pause', 'stop')),
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)
   p          real, m real, l real,       -- the governor signals of flow.md
@@ -107,6 +107,17 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   wanted     bigint NOT NULL,
   reason     text NOT NULL,              -- reason of the last change
   stages     jsonb NOT NULL              -- the stage summary of status collect
+);
+
+CREATE TABLE path_pace (                 -- at most one row, written by the census after each probe, and when dials pass again; no row: the pace of the new connections is the key (collect.md#learned-pace)
+  id       smallint PRIMARY KEY CHECK (id = 1),
+  at       timestamptz NOT NULL,         -- when it was written: 24 h later the row counts for nothing
+  broken   text CHECK (broken IN ('all', 'v4')), -- the last probe reached nothing, over both families or over IPv4 alone, and the dials since fail; NULL: it works
+  pace     integer CHECK (pace > 0),     -- new connections a second of the whole host, under the key; NULL: the key
+  broke    integer CHECK (broke > 0),    -- the pace that broke the path last: for 24 h pace stays at half of it or less
+  broke_at timestamptz,
+  holds    integer,                      -- the live sockets of collect while the path took no new connection at 1 a second; NULL: it takes them
+  CHECK ((pace IS NULL) = (broke IS NULL) AND (pace IS NULL) = (broke_at IS NULL))
 );
 
 CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change
@@ -150,7 +161,8 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   invalid        jsonb,                  -- counts by reject reason today
   silence_closes integer,
   seen_on_no_other real,                 -- share of the bodies that live made new and that no other relay gave, last 24 h
-  revisit_reason text CHECK (revisit_reason IN ('live_budget', 'address_cap', 'traffic_limit')),  -- why socket is 'revisit' (collect.md#relays, rule 3); NULL in every other state
+  no_live        text CHECK (no_live IN ('live_budget', 'address_cap', 'traffic_limit', 'auth_required', 'blocked', 'broad_filters_refused')),  -- why no live connection is kept, by rule: a limit (collect.md#relays, rule 3), or what the relay refuses until a probe says otherwise (collect.md#no-live); NULL when neither holds it
+  history        text CHECK (history IN ('asking', 'done', 'refused_age', 'refused_auth', 'refused_size', 'depth_limit', 'not_asked')),  -- whether history goes on (collect.md#history-asks); NULL = not looked at yet, or collect does not read the relay now
   open_found     jsonb                   -- the copies so far of each session that is open, by its id: sessions.found of a row that is not written yet; NULL with none
 );
 

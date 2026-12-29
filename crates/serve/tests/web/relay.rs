@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::time::created_month;
 use bigbrotr_core::url::canonical;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::chain::Wall;
@@ -153,7 +154,7 @@ async fn relay_page_blocks() {
         format!("Gone with no cause, {month}: {gone} of {audited} ids"),
         format!("Events seen, 30 d: {events}"),
         format!("On no other relay, {month}: {alone_share}"),
-        "History covered: ".to_owned(),
+        "History: ".to_owned(),
     ] {
         assert!(sheet.contains(&fact), "{fact}: {sheet}");
     }
@@ -303,7 +304,7 @@ async fn relay_page_blocks() {
     let methods = coverage["items"][0]["methods"].as_array().unwrap();
     assert_eq!(history.len(), methods.len());
     for (row, item) in history.iter().zip(methods) {
-        let covered = percent(item["covered_share"].as_f64().unwrap());
+        let covered = percent(item["covered_of_asked"].as_f64().unwrap());
         assert!(
             row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
             "{row}"
@@ -470,6 +471,30 @@ async fn relay_unblocked() {
     assert!(page.contains(refuses), "{page}");
     let row = list.rsplit("r4.example").next().unwrap();
     assert!(row.starts_with(refuses), "{row}");
+}
+
+// Property (#2749): a dormant relay that an import brought, and that nothing has checked, is "not asked by this
+// installation" on its page and in the list, and no page says that it is down or checked once a day. Source of truth:
+// docs/spec/census.md#sentence; the row of the log is that of an import.
+#[tokio::test]
+async fn relay_of_an_import() {
+    let db = watched().await;
+    let brought = "DELETE FROM relay_state_log WHERE relay = 19; \
+                   INSERT INTO relay_state_log (relay, at, to_state, reason) VALUES (19, now(), 'dormant', 'import:1')";
+    crate::world::pg(&db, brought).await;
+    let addr = serve(&db).await;
+    let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
+    let said = "dormantnot asked by this installation";
+    let page = of("/relays/wss/r19.example").await;
+    assert!(page.contains(said), "{page}");
+    assert!(
+        !page.contains("once a day") && !page.contains("(down)"),
+        "{page}"
+    );
+    // a state that is never collected needs no scope
+    let list = of("/relays?view=directory&state=dormant&limit=100").await;
+    let row = list.rsplit("r19.example").next().unwrap();
+    assert!(row.starts_with(said), "{row}");
 }
 
 // Property (`web::relay_summary_reads`): the summary names the document of the relay and that of its statistics, and no
@@ -746,9 +771,9 @@ async fn relay_page_before_the_first_closed_day() {
     let tab = shown("?view=collection").await;
     assert!(!words(within(&tab, "removals")).contains("declares"));
     let history = words(within(&tab, "history"));
-    let says = match doc["collection"]["history"]["covered_share"].as_f64() {
+    let says = match doc["collection"]["history"]["t_from"].as_u64() {
         None => "The past of this relay: not asked.".to_owned(),
-        Some(share) => format!("The past of this relay: {} from", percent(share)),
+        Some(from) => format!("The past of this relay: back to {}", created_month(from)),
     };
     assert!(history.contains(&says), "{says}: {history}");
     let both = format!("/relays/compare?r={url}&r=wss://r1.example");
@@ -792,7 +817,7 @@ async fn relay_with_the_census_off() {
     let found = shown(addr, "/relays/wss/r8.example").await;
     let health = words(within(&found, "health"));
     assert!(
-        health.contains("Health: not measured by this installation"),
+        health.contains("Health and reach: not measured by this installation"),
         "{health}"
     );
 }

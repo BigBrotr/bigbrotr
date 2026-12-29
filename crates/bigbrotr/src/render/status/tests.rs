@@ -4,9 +4,9 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, HistoryWaits, Imported, Missing, MissingWord,
-    NextJob, OpenPrune, Pending, PresentLeft, RefetchEnded, RefetchOpen, Refetches, RoleState,
-    Sightings, StatusDoc,
+    Alert, AlertSeverity, Broken, CollectStatus, Delivery, HistoryWaits, Imported, Missing,
+    MissingWord, NetworkPace, NextJob, NoLiveRelays, OpenPrune, Pending, PresentLeft, RefetchEnded,
+    RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -18,14 +18,14 @@ use super::super::census::{self, tests::example as census_doc};
 use super::super::examples::{cli_status, golden};
 use super::super::mark::Mark;
 use super::super::screen::{WIDTH, width};
-use super::super::screens::{PIPE, Reference, TTY};
+use super::super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::*;
-use crate::alerts::rule as rule_of;
+use crate::alerts::{Part, RULES, rule as rule_of};
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
 use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
 use crate::status::parts::{
-    CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
+    CollectDoc, DayTransfer, DiskDoc, Fires, HistoryDoc, Input, Parts as _, StageLimits, TableUse,
 };
 use crate::status::relays::RelaysDoc;
 use crate::status::tests::{NOW, at, derived, firing, governor, monitor_only, part, rows};
@@ -56,8 +56,8 @@ fn first_start() -> StatusDoc {
     }
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
-        "live": 412, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
-        "history": 1812, "history_done": 0
+        "live": 412, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
+        "history": 1812, "history_done": 0, "history_begun": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
     for key in ["days_left", "end"] {
@@ -261,6 +261,25 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
+/// The first minutes behind a network that broke at the key; `broken`: it takes no new connection now, `holds`: beside so
+/// many.
+fn on_a_slow_network(broken: Option<Broken>, holds: Option<u32>) -> StatusDoc {
+    let mut doc = first_start();
+    let now = doc.as_of_ms;
+    // The last quarter of the pace is for the census: 1,380 relays at 1.5 a second, or at 0.75.
+    let (pace, first_dial_s) = broken.map_or((2, 920), |_| (1, 1_840));
+    doc.roles.collect.as_mut().unwrap().relays.first_dial_s = Some(first_dial_s);
+    doc.network = Some(NetworkPace {
+        broken,
+        connections_per_s: pace,
+        connections_per_s_max: 20,
+        broke_per_s: Some(20),
+        broke_ms: Some(now - 60_000),
+        holds,
+    });
+    doc
+}
+
 /// The count of a record with no event, on its first day.
 fn nothing_so_far(at_ms: i64) -> Sightings {
     Sightings {
@@ -394,6 +413,49 @@ fn behind() -> CollectDoc {
     doc
 }
 
+/// The network takes two connections a second, or with `broken` none now; with `holds`, no more than these at one time.
+fn slow_network(broken: Option<Broken>, holds: Option<u32>) -> CollectDoc {
+    let mut doc = stages();
+    doc.network = on_a_slow_network(broken, holds)
+        .network
+        .map(|n| NetworkPace {
+            broke_ms: Some(doc.as_of_ms - 7_200_000),
+            ..n
+        });
+    doc
+}
+
+// Property: with a network that takes no new connection the first sentence of the screen of collect says so, whatever the
+// lag of live is, and names IPv4 when that alone broke: with one that is full it leaves the way out to the row `network`, and says no "Nothing to do". Source
+// of truth: docs/spec/collect.md#learned-pace, docs/spec/cli.md#first-screen (rule 5).
+#[test]
+fn a_network_that_takes_nothing_is_the_answer() {
+    let first = |holds: Option<u32>, broken| {
+        let mut doc = slow_network(None, None);
+        let n = doc.network.as_mut().unwrap();
+        (n.holds, n.broken) = (holds, broken);
+        let text = super::collect(&doc, &TTY);
+        let answer = text.split("collect ").next().unwrap().to_owned();
+        (
+            answer.split_whitespace().collect::<Vec<_>>().join(" "),
+            text,
+        )
+    };
+    let (answer, text) = first(Some(320), Some(Broken::All));
+    assert!(answer.contains("holds about 320 connections"), "{answer}");
+    assert!(!answer.contains("Nothing to do"), "{answer}");
+    assert!(text.contains("set [resources] connections = 288"), "{text}");
+    let (answer, _) = first(None, Some(Broken::All));
+    assert!(answer.contains("takes no new connection now"), "{answer}");
+    let (answer, _) = first(None, Some(Broken::V4));
+    assert!(
+        answer.contains("takes no new connection over IPv4 now"),
+        "{answer}"
+    );
+    let (answer, _) = first(None, None);
+    assert!(answer.starts_with("Collect keeps up"), "{answer}");
+}
+
 /// `collect` as `late_collect` has it.
 fn late(collect: &mut Option<CollectStatus>) {
     let c = collect.as_mut().unwrap();
@@ -492,7 +554,7 @@ fn history_of_profiles() -> HistoryDoc {
         (h["reached"], h["ends"]) = (Value::Null, Value::Null);
         h["present"] = json!({ "before": "2026-11-13", "relays": 12, "alone": true });
         h["waits"] = json!({ "asked": 9, "host_pace": 2, "host_pace_at_key": 0, "hourly_connections": 0,
-                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0 });
+                             "relay_wait": 1, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 });
     });
     doc.since = Some("2026-11-13".to_owned());
     doc
@@ -538,9 +600,22 @@ fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
-            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0
+            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0
         });
     })
+}
+
+/// Most of the relays that are left have no history socket, and the network takes no new connection to IPv4.
+fn history_behind_a_broken_path() -> HistoryDoc {
+    let mut doc = full_speed(|p| {
+        p["history"]["waits"] = json!({
+            "asked": 38, "host_pace": 0, "host_pace_at_key": 0, "hourly_connections": 0,
+            "relay_wait": 138, "memory": 0, "sockets": 0, "credit": 0, "own_fault": 425,
+            "own_fault_clock": 0, "own_fault_path": 425
+        });
+    });
+    doc.network_broken = Some(Broken::V4);
+    doc
 }
 
 /// History in the first minute, before the first probe of a relay.
@@ -607,7 +682,21 @@ pub(in crate::render) fn full_disk() -> DiskDoc {
                 month("2026-12", 23_400_000_000, 5_200_000_000),
                 month("2027-01", 23_100_000_000, 5_100_000_000)
             ]
-        }
+        },
+        "tables": [
+            ["events", 857_204_118_u64, 231_449_111_860_u64],
+            ["sightings", 8_301_557_004_u64, 71_393_390_234_u64],
+            ["id_index", 857_204_118_u64, 41_145_797_664_u64],
+            ["by_author", 857_204_118_u64, 21_430_102_950_u64],
+            ["tags", 2_144_010_295_u64, 19_296_092_655_u64],
+            ["by_arrival", 857_204_118_u64, 13_715_265_888_u64],
+            ["by_time", 857_204_118_u64, 12_858_061_770_u64],
+            ["sessions", 88_120_411_u64, 616_842_877_u64],
+            ["checks", 24_118_903_u64, 96_475_612_u64],
+            ["kind_day", 1_204_118_u64, 2_890_190_u64],
+            ["relays", 21_604_u64, 85_300_u64],
+            ["deletion", 0_u64, 0_u64]
+        ]
     });
     let v = build(&rows(g), &derived().limits(), NOW).unwrap();
     let mut doc = v.disk_part(DiskFreeMin::Auto).unwrap();
@@ -631,6 +720,9 @@ fn room(first: bool) -> DiskDoc {
         doc.months.as_mut().unwrap().count = 0;
         doc.months.as_mut().unwrap().oldest.clear();
         doc.months.as_mut().unwrap().before = None;
+        let tables = doc.tables.as_mut().unwrap();
+        tables.truncate(1);
+        (tables[0].rows, tables[0].bytes) = (371_004, 100_000_000);
     }
     doc
 }
@@ -668,13 +760,18 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
     let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "relay": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
-        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
+        "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(), "alerts": [],
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
-        "relays": { "live": 1804, "beyond_live_budget": 2, "beyond_traffic": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
-                    "history": 1812, "history_done": 1211 },
+        "relays": { "live": 1664, "beyond_live_budget": 2, "beyond_traffic": 0, "no_live": { "auth_required": 104, "blocked": 1, "broad_filters_refused": 35 }, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
+                    "history": 1812, "history_done": 1211, "history_begun": 598 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
             { "relay": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
+        ],
+        "no_live": [
+            { "relay": "wss://members.example.org", "relay_id": 61, "reason": "auth_required" },
+            { "relay": "wss://narrow.example.org", "relay_id": 207, "reason": "broad_filters_refused" },
+            { "relay": "wss://moody.example.org", "relay_id": 958, "reason": "blocked" }
         ],
         "paused": [
             {
@@ -719,6 +816,14 @@ fn a_spent_budget_is_no_fault_of_this_host() {
         let text = said(spent, connecting, backoff);
         assert!(text.contains("Look at the network"), "{text}");
     }
+    // A relay that lets only a known key read has answered.
+    let mut doc = all_live(false);
+    let of = doc.relays.as_mut().unwrap();
+    (of.live, of.no_live.auth_required) = (0, 1);
+    let text = relays_part(&doc, &PIPE);
+    let start = "answer\tNo relay is read live now, of 1 relay: 1 lets only a known key read. ";
+    assert!(text.contains(start), "{text}");
+    assert!(!text.contains("network"), "{text}");
     // Before the first connections nothing has failed.
     let mut doc = all_live(false);
     let of = doc.relays.as_mut().unwrap();
@@ -732,10 +837,10 @@ fn a_spent_budget_is_no_fault_of_this_host() {
 /// Every relay is read live, and the first hour: no tick yet.
 fn all_live(first: bool) -> RelaysDoc {
     let mut doc = out_of_live();
-    (doc.revisit, doc.paused) = (Vec::new(), Vec::new());
+    (doc.revisit, doc.no_live, doc.paused) = (Vec::new(), Vec::new(), Vec::new());
     (doc.spent, doc.backoff) = (Vec::new(), Vec::new());
     let of = doc.relays.as_mut().unwrap();
-    (of.live, of.beyond_live_budget) = (1812, 0);
+    (of.live, of.beyond_live_budget, of.no_live) = (1812, 0, NoLiveRelays::default());
     (of.spent, of.backoff, of.paused, of.refusing) = (0, 0, 0, 0);
     if first {
         (doc.collect, doc.heartbeat_age_s, doc.relays) = (None, None, None);
@@ -878,6 +983,323 @@ fn backup_verdict(rule: &str, value: &str) -> Verdict {
     }
 }
 
+/// The alert `rule` as a part tells it, with the commands of the rule.
+fn fires(rule: &str, value: &str) -> Fires {
+    Fires {
+        name: rule.to_owned(),
+        value: value.to_owned(),
+        fix: rule_of(rule).unwrap().commands(),
+    }
+}
+
+/// `alert` is the reason of the verdict.
+fn because(alert: &Fires) -> Verdict {
+    Verdict {
+        state: VerdictState::Warn,
+        reason: Some(alert.name.clone()),
+        value: Some(alert.value.clone()),
+        fix: alert.fix.clone(),
+    }
+}
+
+/// Collect keeps up, and each commit takes seconds.
+fn slow_commits() -> CollectDoc {
+    let mut doc = stages();
+    let alert = fires("CommitSlow", "a commit gets up to 22.5 s, 5 s is usual");
+    doc.verdict = because(&alert);
+    doc.alerts = Some(vec![alert]);
+    doc
+}
+
+/// The first minute: relays are read live, and none has had its probe, so history has none to ask.
+fn before_probes() -> CollectDoc {
+    let mut doc = stages();
+    let c = doc.collect.as_mut().unwrap();
+    (c.relays.history, c.relays.history_done, c.history.held_by) = (0, 0, None);
+    c.bottleneck = "none".to_owned();
+    let sockets = &mut doc.stages.as_mut().unwrap().sockets;
+    (sockets.history, sockets.history_requests) = (0, 0);
+    (sockets.history_bytes_per_s, sockets.history_bytes_60s) = (0.0, 0);
+    doc
+}
+
+/// Every threshold is far, and the growth reaches the first in ten days.
+fn filling_disk() -> DiskDoc {
+    let mut doc = room(false);
+    doc.growth_bytes_per_day = Some(300_000_000_000);
+    doc.days_to_history_guard = Some(10);
+    let alert = fires("DiskLow", "history guard in 10 days at 300 GB/day");
+    doc.verdict = because(&alert);
+    doc.alerts = Some(vec![alert]);
+    doc
+}
+
+/// Hosts refuse this installation, beside a verdict of another alert.
+fn refused_relays() -> RelaysDoc {
+    let mut doc = out_of_live();
+    let value = "131 of 1204 hosts refused this installation more than once today";
+    doc.alerts = Some(vec![fires("RefusedHigh", value)]);
+    doc.verdict = backup_verdict("BackupLate", "last backup 31 h ago");
+    doc
+}
+
+// render::a_part_tells_its_alerts (row 15). Property: each alert that a part tells stands first in its answer, with
+// the sentence of its rule, also beside numbers that are calm and a verdict of another alert; its value is on the
+// screen, no part says that there is room or nothing to do beside it, and a part with no such alert has no row for one.
+// Source of truth: docs/spec/flow.md#alerts, the parts of each rule by hand.
+#[test]
+fn a_part_tells_its_alerts() {
+    let told = |part: Part| -> Vec<&str> {
+        let rules = RULES.iter();
+        rules
+            .filter(|r| r.tells.contains(&part))
+            .map(|r| r.name)
+            .collect()
+    };
+    let other = backup_verdict("BackupLate", "last backup 31 h ago");
+    let check = |part: Part, names: &[&str], text_of: &dyn Fn(Vec<Fires>) -> String| {
+        let mut all = told(part);
+        all.sort_unstable();
+        assert_eq!(all, names, "{part:?}");
+        assert!(!text_of(Vec::new()).contains("\nalert\t"), "{part:?}");
+        for name in names {
+            let text = text_of(vec![fires(name, "a value of the rule")]);
+            let answer = text
+                .lines()
+                .find_map(|l| l.strip_prefix("answer\t"))
+                .unwrap();
+            let says = sentence(rule_of(name).unwrap().says);
+            let first = match *name {
+                "DiskLow" => "The disk fills up: at this growth",
+                "RoleDown" => {
+                    "Collect restarts again and again. Between two starts a new event is stored 1.9 s after"
+                }
+                _ => &says,
+            };
+            assert!(answer.starts_with(first), "{name}: {answer}");
+            assert!(
+                text.contains(&format!("alert\t{name}\ta value of the rule\n")),
+                "{text}"
+            );
+            let calm = ["has room", "Nothing to do"];
+            let is_calm = *name == "DiskLow" && calm.iter().any(|c| text.contains(c));
+            assert!(!is_calm && !text.contains(calm[1]), "{name}: {text}");
+        }
+    };
+    let of_collect = [
+        "ClickHouseBusy",
+        "ClickHouseRestarts",
+        "ClockOffset",
+        "CommitSlow",
+        "EngineDown",
+        "InsertRejected",
+        "PostgresRestarts",
+        "RoleDown",
+    ];
+    check(Part::Collect, &of_collect, &|alerts| {
+        let verdict = other.clone();
+        collect(
+            &CollectDoc {
+                alerts: Some(alerts),
+                verdict,
+                ..stages()
+            },
+            &PIPE,
+        )
+    });
+    check(Part::Relays, &["RefusedHigh"], &|alerts| {
+        let verdict = other.clone();
+        relays_part(
+            &RelaysDoc {
+                alerts: Some(alerts),
+                verdict,
+                ..out_of_live()
+            },
+            &PIPE,
+        )
+    });
+    check(Part::Disk, &["DiskLow", "InsertRejected"], &|alerts| {
+        let verdict = other.clone();
+        disk(
+            &DiskDoc {
+                alerts: Some(alerts),
+                verdict,
+                ..room(false)
+            },
+            &PIPE,
+        )
+    });
+}
+
+// Property: the table of a disk has a word for a row of the governor with no sizes and for a record with no row, `—` for
+// the row of an empty table, and the sum of what it does not name; a pipe has each table with its bytes. An alert of
+// the growth with no known number of days says no number. Source of truth: docs/spec/cli.md#status, the numbers by hand.
+#[test]
+fn tables_of_the_disk() {
+    let with = |tables: Option<Vec<TableUse>>| DiskDoc {
+        tables,
+        ..room(false)
+    };
+    let text = disk(&with(None), &TTY);
+    assert!(
+        text.contains("\nthe sizes of the tables: not read\n"),
+        "{text}"
+    );
+    let text = disk(&with(Some(Vec::new())), &TTY);
+    assert!(text.contains("\nno table has a row yet\n"), "{text}");
+    let of = |n: u64| TableUse {
+        table: format!("t{n}"),
+        rows: n,
+        bytes: 10 * n,
+    };
+    let ten = with(Some((0..10).rev().map(of).collect()));
+    let text = disk(&ten, &TTY);
+    assert!(
+        text.contains("  2 more ") && !text.contains("  t1 "),
+        "{text}"
+    );
+    let text = disk(&ten, &PIPE);
+    let last = "\ntable\tt1\t1\t10\t10.0 B\ntable\tt0\t0\t0\t\u{2014}\n";
+    assert!(text.contains(last), "{text}");
+    let mut fills = filling_disk();
+    for (days, says) in [
+        (None, "The disk fills up. Make room: "),
+        (
+            Some(0),
+            "The disk fills up: at this growth history stops within a day. ",
+        ),
+    ] {
+        fills.days_to_history_guard = days;
+        let text = disk(&fills, &PIPE);
+        assert!(text.contains(&format!("answer\t{says}")), "{text}");
+    }
+}
+
+// Property: a growth that reaches the history guard in less than 14 days fills the disk also while no rule is evaluated,
+// as with maintain stopped, and then no row says that the alert fires; at 14 days the disk has room. Source of truth:
+// docs/spec/flow.md#alerts, `DiskLow`, the days by hand.
+#[test]
+fn a_disk_fills_with_no_evaluator() {
+    let with = |days: u32| {
+        let mut doc = room(false);
+        (doc.alerts, doc.days_to_history_guard) = (None, Some(days));
+        disk(&doc, &TTY)
+    };
+    let text = with(13);
+    let says = "The disk fills up: at this growth history stops in about 13 days.";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        text.contains("ways forward") && !text.contains("firing"),
+        "{text}"
+    );
+    let text = with(14);
+    assert!(
+        text.starts_with("The disk has room, for about 14 days at this growth."),
+        "{text}"
+    );
+}
+
+// Property: before the first probe `status collect` says of history what `status history` says, and with no history in
+// the file too: not that nothing is left. Source of truth: docs/spec/flow.md#history-progress, both sentences by hand.
+#[test]
+fn the_first_minute_is_not_the_end_of_history() {
+    let mut doc = before_probes();
+    for (asks, says) in [
+        (
+            true,
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        let text = collect(&doc, &PIPE);
+        let answer = text
+            .lines()
+            .find_map(|l| l.strip_prefix("answer\t"))
+            .unwrap();
+        assert!(
+            answer.contains(says) && !answer.contains("is left"),
+            "{answer}"
+        );
+    }
+}
+
+// Property: a rule that judges every role is told by `status collect` only when its value names collect: one that starts
+// again and again, whose numbers are calm between two starts, and one that waits for ClickHouse, not a census that does.
+// Source of truth: docs/spec/flow.md#alerts, the values of `RoleDown` and `ClickHouseBusy` by hand.
+#[test]
+fn a_part_tells_the_alert_of_its_role() {
+    let told = |rule: &str, value: &str| {
+        let mut doc: StatusDoc = golden("status");
+        doc.alerts = Some(vec![Alert {
+            name: rule.to_owned(),
+            severity: AlertSeverity::Critical,
+            since_ms: doc.as_of_ms - 60_000,
+            value: value.to_owned(),
+            fix: Vec::new(),
+            doc: String::new(),
+        }]);
+        Fires::of(&doc, Part::Collect).unwrap().len()
+    };
+    for (rule, value, is_told) in [
+        ("RoleDown", "collect restarted 5 times in 10 min", 1),
+        ("RoleDown", "census restarted 5 times in 10 min", 0),
+        ("RoleDown", "collect status row 47 s old", 0),
+        (
+            "ClickHouseBusy",
+            "census waits 6 min, collect waits 2 min: clickhouse runs 40 of 40 statements (default 35)",
+            1,
+        ),
+        (
+            "ClickHouseBusy",
+            "census waits 2 min: clickhouse runs 40 of 40 statements (collect 35)",
+            0,
+        ),
+        ("CommitSlow", "a commit gets up to 22.5 s, 5 s is usual", 1),
+    ] {
+        assert_eq!(told(rule, value), is_told, "{rule}: {value}");
+    }
+    // no rule was evaluated yet, or the evaluator stands still: not known, and not none
+    let mut doc: StatusDoc = golden("status");
+    (doc.alerts, doc.warnings) = (None, None);
+    assert_eq!(Fires::of(&doc, Part::Collect), None);
+}
+
+// Property: where no stage is at its limit the last line of `status collect -v` names none, and says of history nothing
+// that the first sentence does not: whatever holds it, a place of the pool of this host too. Of a collect that does not
+// run nothing is known. Source of truth: docs/spec/flow.md#status, steps 3 and 4, and #history-limit.
+#[test]
+fn the_last_line_says_no_more_than_the_rule() {
+    let last = |doc: &CollectDoc| collect(doc, &DETAIL).lines().last().unwrap().to_owned();
+    let calm = "no bottleneck now: no stage is at its limit.";
+    // the first hour: most relays wait for a place
+    let mut p = part(NOW);
+    p["history"]["waits"]["sockets"] = json!(1_490);
+    let v = build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW).unwrap();
+    let doc = v.collect_part().unwrap();
+    let c = doc.collect.as_ref().unwrap();
+    assert_eq!(
+        (&*c.bottleneck, c.history.held_by.as_deref()),
+        ("sockets", Some("sockets"))
+    );
+    assert_eq!(last(&doc), calm);
+
+    let mut doc = stages();
+    doc.limits.bandwidth_bytes_per_s = None;
+    for word in ["none", "sockets", "hosts"] {
+        doc.collect.as_mut().unwrap().bottleneck = word.to_owned();
+        assert_eq!(last(&doc), calm);
+    }
+    doc.collect.as_mut().unwrap().state = RoleState::Stopped;
+    assert_eq!(
+        last(&doc),
+        "bottleneck now: not known, collect does not run."
+    );
+}
+
 /// The last backup failed.
 pub(in crate::render) fn failed_backup() -> BackupDoc {
     let hour = 3_600_000;
@@ -924,6 +1346,15 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/first-minute", &no_answer_yet()),
         first("status/first-hours", &first_hours()),
         first("status/largest", &largest_first_screen()),
+        first("status/slow-network", &on_a_slow_network(None, None)),
+        first(
+            "status/broken-network",
+            &on_a_slow_network(Some(Broken::V4), None),
+        ),
+        first(
+            "status/full-network",
+            &on_a_slow_network(Some(Broken::All), Some(320)),
+        ),
         first("status/refetch", &refetching()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -961,6 +1392,23 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
+        (
+            "status/collect-slow-network",
+            part,
+            slow_network(None, None),
+        ),
+        (
+            "status/collect-broken-network",
+            part,
+            slow_network(Some(Broken::V4), None),
+        ),
+        (
+            "status/collect-full-network",
+            part,
+            slow_network(Some(Broken::All), Some(320)),
+        ),
+        ("status/collect-commits", part, slow_commits()),
+        ("status/collect-no-relay", part, before_probes()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
@@ -972,6 +1420,11 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/history-first", "", first_history()),
         ("status/history-bandwidth", "", history_at_bandwidth()),
         ("status/history-pace", "", history_at_the_pace()),
+        (
+            "status/history-broken-network",
+            "",
+            history_behind_a_broken_path(),
+        ),
         ("status/history-profiles", "", history_of_profiles()),
         ("status/history-no-relay", "", no_relay_asked()),
         ("status/history-with-credit", "", history_with_credit()),
@@ -990,6 +1443,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/disk", full_disk()),
         ("status/disk-late", late_disk),
         ("status/disk-room", room(false)),
+        ("status/disk-fills", filling_disk()),
         ("status/disk-first", room(true)),
         ("status/disk-largest", largest_disk()),
     ] {
@@ -1003,6 +1457,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, doc) in [
         ("status/relays", out_of_live()),
         ("status/relays-late", late_relays),
+        ("status/relays-refused", refused_relays()),
         ("status/relays-live", all_live(false)),
         ("status/relays-first", all_live(true)),
         ("status/relays-largest", largest_relays()),
@@ -1434,21 +1889,41 @@ fn what_holds_history_and_the_key() {
     c.relays.history_done = c.relays.history;
     c.history.held_by = Some("answers".to_owned());
     assert!(collect(&by_id, &PIPE).contains("but for events that collect still asks by id."));
-    let held = |word: &str, clock_off_s: Option<i64>| {
+    let held = |word: &str, clock_off_s: Option<i64>, (faults, of_clock): (u32, u32)| {
         let mut doc = stages();
         let c = doc.collect.as_mut().unwrap();
         c.history.held_by = Some(word.to_owned());
         c.auth_clock_off_s = clock_off_s;
+        c.history.waits.own_fault = faults;
+        c.history.waits.own_fault_clock = of_clock;
         collect(&doc, &PIPE)
     };
-    let disk = held("disk", None);
+    let disk = held("disk", None, (0, 0));
     assert!(disk.contains("\nmore\tbigbrotr status disk\n"), "{disk}");
-    let proxy = held("own_fault", None);
-    assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
-    assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
-    let clock = held("own_fault", Some(-61));
+    // With both faults at once the sentence is of the one that most relays wait for.
+    for (clock_off_s, waits) in [(None, (900, 0)), (Some(-61), (900, 450))] {
+        let proxy = held("own_fault", clock_off_s, waits);
+        assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
+        assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
+    }
+    let clock = held("own_fault", Some(-61), (900, 451));
     assert!(clock.contains("Its clock is off by -61 s"), "{clock}");
     assert!(!clock.contains("\nfix\t") && !clock.contains("Nothing to do."));
+    let mut network = history_behind_a_broken_path();
+    let said = super::history(&network, &PIPE);
+    let why = "Its network takes no new connection over IPv4 now.";
+    assert!(said.contains(why), "{said}");
+    assert!(!said.contains("\nfix\t"), "{said}");
+    // The network is broken, and most relays wait for the proxy.
+    let waits = &mut network.collect.as_mut().unwrap().history.waits;
+    (waits.own_fault_path, waits.own_fault_clock) = (200, 20);
+    let said = super::history(&network, &PIPE);
+    assert!(said.contains("Its Tor proxy does not answer."), "{said}");
+    let each = "200 held by the network of this host";
+    assert!(
+        said.contains(each) && said.contains("205 held by the Tor proxy"),
+        "{said}"
+    );
 }
 
 fn largest_history() -> HistoryDoc {
@@ -1470,6 +1945,8 @@ fn largest_history() -> HistoryDoc {
         sockets: u32::MAX,
         credit: u32::MAX,
         own_fault: u32::MAX,
+        own_fault_clock: u32::MAX / 3,
+        own_fault_path: u32::MAX / 3,
     };
     // Live alone uses the rest of the month: the longest sentence, beside the longest numbers.
     held.transfer = Some(DayTransfer {
@@ -1487,6 +1964,9 @@ fn largest_history() -> HistoryDoc {
 fn largest_disk() -> DiskDoc {
     let mut doc = full_disk();
     doc.months.as_mut().unwrap().count = LARGEST;
+    let tables = doc.tables.as_mut().unwrap();
+    tables[0].table = "a_table_with_a_name_of_forty_characters_".to_owned();
+    (tables[0].rows, tables[0].bytes) = (LARGEST, 999_000_000_000_000);
     doc.governor_tick_ms = 0;
     doc.days_to_history_guard = Some(u32::MAX);
     let c = doc.collect.as_mut().unwrap();
@@ -1525,6 +2005,7 @@ fn largest_relays() -> RelaysDoc {
         "collect status row 9999999999999 s old",
     );
     doc.revisit[0].url.clone_from(&far);
+    doc.no_live[0].url.clone_from(&far);
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);
     paused.reasons = vec!["rate-limited".to_owned(); 8];
@@ -1563,14 +2044,17 @@ fn largest_backup() -> BackupDoc {
 fn long_groups_are_cut() {
     let mut doc = out_of_live();
     let one = doc.backoff[0].clone();
-    (doc.revisit, doc.paused, doc.spent) = (Vec::new(), Vec::new(), Vec::new());
+    (doc.revisit, doc.no_live) = (Vec::new(), Vec::new());
+    (doc.paused, doc.spent) = (Vec::new(), Vec::new());
     for (n, more) in [(10, false), (1_011, true)] {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(!tty.contains("none"), "{tty}");
         let detail = relays_part(&doc, &detailed(TTY));
         assert!(
-            detail.contains("\nnot live  none\nwaiting   none\nspent     none\nbackoff   1"),
+            detail.contains(
+                "\nnot live  none\nrefuse    none\nwaiting   none\nspent     none\nbackoff   1"
+            ),
             "{detail}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
@@ -2178,7 +2662,7 @@ fn a_record_of_one_relay() {
     for line in [
         "\ncollect   ● running   1 of 1 relay answer\n",
         "\nstored    1 event on 1 relay · ",
-        "\nhistory   0 of 1 relay done\n",
+        "\nhistory   0 of 1 relay done, 0 begun\n",
     ] {
         assert!(text.contains(line), "{line:?}: {text}");
     }
@@ -2189,7 +2673,10 @@ fn a_record_of_one_relay() {
         text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
-    assert!(text.contains("\nhistory   no relay asked\n"), "{text}");
+    assert!(
+        text.contains("\nhistory   no relay is asked for its past so far\n"),
+        "{text}"
+    );
 
     let mut none = census_doc();
     let r = &mut none.registry;
@@ -2224,6 +2711,7 @@ fn each_hold_has_its_fix() {
         goes_on_ms: Some(NOW + 86_400_000),
     });
     let memory = "a higher memory under [resources] in bigbrotr.toml";
+    let of_collect = "a higher memory under [resources] or collect under [resources.memory_parts] in bigbrotr.toml";
     for (input, edit) in [
         (Input::Parts, Some(memory)),
         (Input::Merges, Some(memory)),
@@ -2231,8 +2719,8 @@ fn each_hold_has_its_fix() {
         (Input::Chain, Some(memory)),
         (Input::Wanted, None),
         (Input::Disk, None),
-        (Input::Cold, Some(memory)),
-        (Input::Memory, Some(memory)),
+        (Input::Cold, Some(of_collect)),
+        (Input::Memory, Some(of_collect)),
         (
             Input::Transfer,
             Some("A higher transfer_per_month in bigbrotr.toml"),
@@ -2268,16 +2756,17 @@ fn each_hold_has_its_fix() {
     }
 }
 
-// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
-// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
-// docs/spec/cli.md#status, the first minute.
+// Property: `status history` with no relay to ask gives the reason it knows: a relay is asked after its first probe, and
+// only one that gives its past, or the file asks for no history, and then nothing is to come. Neither says that a relay
+// has no history, or that one waits: collect counts one of class `live` as it does one with no probe yet. Source of
+// truth: docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {
     let mut doc = no_relay_asked();
     for (asks, sentence) in [
         (
             true,
-            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
         ),
         (
             false,
@@ -2424,7 +2913,7 @@ fn what_comes_after_the_notes() {
     let left = "\tonly the newest profiles and lists from before 2026-11-13 are left";
     assert_eq!(
         first(&doc),
-        format!("history\t1800 of 1812 relays done{left}")
+        format!("history\t1800 of 1812 relays done, 12 begun{left}")
     );
     let set = |doc: &mut HistoryDoc, relays, alone| {
         let before = "2026-11-13".to_owned();

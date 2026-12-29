@@ -893,6 +893,60 @@ mod event_relays {
         );
     }
 
+    // Property (#2749): an installation that only imports has the relays of its events. A relay that collect never read
+    // and that an import names as one that gave the event is `served`: in the page, in the summary, in the four counts and
+    // for that relay alone. Before the sighting no relay had it. The pseudo relay of an import is no relay, so it is in
+    // none. Source of truth: the rows as written here, and docs/spec/data.md#presence.
+    #[tokio::test]
+    async fn only_imported() {
+        let db = database().await;
+        let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, SEPTEMBER + DAY_S);
+        let mut sightings = [1, 2, 3].map(|relay| Sg::of(&e, relay, "import", at(12)));
+        for s in &mut sightings {
+            s.src = 7;
+        }
+        let rec = Rec {
+            relays: vec![
+                (1, "wss://r1.example".into()),
+                (2, "import:corpus".into()),
+                (3, "wss://r3.example".into()),
+            ],
+            events: vec![e.clone()],
+            sightings: sightings.into(),
+            ..Rec::default()
+        };
+        rec.write(&db).await;
+        let pseudo = "ALTER TABLE relays UPDATE network = 'import', host = 0 WHERE id = 2 SETTINGS mutations_sync = 1";
+        db.clickhouse().query(pseudo).execute().await.unwrap();
+        let q = query(&db).await;
+        let id = event_id(&e.id);
+        let every = words(&WORDS);
+        let page = async |t: i64, filter: &EventRelayFilter| {
+            let page = q.relays_of(&id, instant(t), filter, 10, None, ANSWER).await;
+            page.unwrap()
+        };
+        let all = page(at(12), &every).await;
+        let relays: Vec<_> = all.items.iter().map(|i| (&*i.relay, i.presence)).collect();
+        let served = PresenceWord::Served;
+        assert_eq!(
+            relays,
+            [("wss://r1.example", served), ("wss://r3.example", served)]
+        );
+        let counts = all.presence.unwrap();
+        assert_eq!((counts.relays, counts.served, counts.unknown), (2, 2, 0));
+        let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
+        assert_eq!(doc.presence.unwrap().counts, counts);
+        let url = bigbrotr_core::url::canonical("wss://r3.example").unwrap();
+        let one = page(at(12), &EventRelayFilter::Relay(url)).await;
+        assert_eq!((one.items.len(), one.items[0].presence), (1, served));
+
+        let before = page(at(12) - 1, &every).await;
+        assert_eq!(
+            (before.items.len(), before.presence.unwrap().relays),
+            (0, 0)
+        );
+    }
+
     // Property: the parts of an event that are read side by side are its document and the first page of its relays; each
     // write relay of the author stands there with its item, a relay after that page and the alias of one too, and with none
     // when collect did not read it. A reader who sees no secret path gets the relays without it, and no item of a declared

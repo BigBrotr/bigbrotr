@@ -261,7 +261,7 @@ pub struct EventLinks {
     pub relays: String,
 }
 
-/// A page of the collected relays of one event at `at_ms`, one item each: the relays with a sighting first, by
+/// A page of the relays of one event at `at_ms`, one item each: the relays with a sighting first, by
 /// (`first_seen_ms`, `relay`), then the others by `relay`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventRelaysDoc {

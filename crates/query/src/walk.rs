@@ -944,9 +944,9 @@ fn param_bytes(values: &[String]) -> usize {
         .fold(1, usize::saturating_add)
 }
 
-/// What narrows `f`, for a `422` of a page by `created_at` or of a count. Every id and every coordinate is looked up before
+/// What narrows `f`, for a `422` of a page by `created_at` or of a count, and for a page that is empty at its budget. Every id and every coordinate is looked up before
 /// another field drops a row, so only fewer of them cost less.
-fn fix(f: &Filter) -> Vec<String> {
+pub(crate) fn fix(f: &Filter) -> Vec<String> {
     let mut fix = Vec::new();
     if f.ids.is_empty() && f.coordinates.is_empty() {
         if f.authors.is_empty() {

@@ -710,6 +710,9 @@ pub(super) async fn runner_alone(
     (runner, reports, relays)
 }
 
+/// A host whose name has no address.
+pub(super) const NOWHERE: &str = "nowhere.example.com";
+
 /// `runner_alone` on `relays`, reached by `guard`, whose challenges `auth` answers.
 pub(super) async fn runner_over(
     db: &TempDb,
@@ -726,7 +729,7 @@ pub(super) async fn runner_over(
     });
     let shared = super::super::super::shared(
         Arc::new(Loopback {
-            down: BTreeSet::new(),
+            down: BTreeSet::from([NOWHERE.to_owned()]),
         }),
         guard,
         Arc::clone(&ids),

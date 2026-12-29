@@ -34,6 +34,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::path::{census_gap, collect_gap};
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
@@ -66,7 +67,7 @@ use derived::Load;
 pub(crate) use derived::{
     AS_THE_LARGEST, Collect, CollectShare, Connections, Cores, Cpus, Demand, DiskFreeMin,
     HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split,
-    WORKING_MEMORY, best_list, census_gap, sockets_of_need, whole_gb,
+    WORKING_MEMORY, best_list, sockets_of_need, whole_gb,
 };
 #[cfg(test)]
 pub(crate) use derived::{COLD_PER_RELAY, part_for};
@@ -139,7 +140,7 @@ pub(crate) struct Config {
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) connections: Connections,
     /// New connections a second over every address: the global pace of `Table::pace`.
-    pub(crate) new_connections_per_second: usize,
+    pub(crate) new_connections_per_second: u32,
     /// The most that the pace of a host grows to (`Part::requests_per_minute_max`).
     pub(crate) requests_per_minute: u32,
     /// The most events that a page of a walk asks for; the memory can lower it (`net::walk::page_max`).
@@ -256,6 +257,10 @@ impl Config {
             relay: self.serve.surfaces.contains(&Surface::Relay),
             places: self.census.geo_database.is_some() || self.census.asn_database.is_some(),
             collects: self.collects(),
+            most: derived::most(match &self.relays {
+                Relays::Discovered => derived::DISCOVERED,
+                Relays::Listed(list) => u64::try_from(list.len()).unwrap_or(u64::MAX),
+            }),
             parts: self.memory_parts,
         }
     }
@@ -395,10 +400,12 @@ pub(crate) struct FromKeys {
     pub(crate) provenance: bool,
     /// `[collect] relays`: the relays that collect reads and the census measures.
     pub(crate) relays: lookup::Relays,
+    /// `[collect] networks`: the networks that they dial.
+    pub(crate) networks: Vec<Network>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
-    pub(crate) new_connections_per_second: usize,
-    /// The gaps between two opens of collect and of the census (`derived::collect_gap`, `derived::census_gap`): the
+    pub(crate) new_connections_per_second: u32,
+    /// The gaps between two opens of collect and of the census (`core::path`): the
     /// one place of their parts of `new_connections_per_second`.
     pub(crate) collect_gap: Duration,
     pub(crate) census_gap: Duration,
@@ -417,12 +424,14 @@ pub(crate) struct Derived {
     /// The relays that `collect` and `need` are for: those of the list, or those that the registry has (`for_relays`);
     /// 0 where collect does not run.
     pub(crate) reads: u64,
+    /// Those of them that refuse what live asks (docs/spec/collect.md#no-live); 0 where no registry says it.
+    pub(crate) refuse: u64,
     /// About how many of them `transfer_per_month` leaves live; `None`: every one.
     pub(crate) live_relays: Option<u64>,
     traffic: LiveTraffic,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
-    /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
+    /// The computed need (`every_relay`), or the fixed part where collect does not run.
     pub(crate) need: u64,
     /// The text that the index of the search reads; `None` with search off, and where collect does not run.
     pub(crate) text: Option<Result<Text, String>>,
@@ -460,19 +469,20 @@ impl FromKeys {
             runs_census: config.runs_census(),
             provenance: config.provenance,
             relays: config.measured(),
+            networks: config.networks.clone(),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
-            collect_gap: derived::collect_gap(config.new_connections_per_second),
-            census_gap: derived::census_gap(config.new_connections_per_second),
+            collect_gap: collect_gap(config.new_connections_per_second),
+            census_gap: census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             asks: config.asks(today),
             filters: Filters::of(&config.kinds),
         }
     }
 
-    /// The computed need for `relays`: every one live and the full history pool.
-    fn need(&self, relays: u64) -> u64 {
+    /// The computed need for `relays`: every one that can be live, live, and the full history pool.
+    fn need(&self, relays: Demand) -> u64 {
         let sockets = derived::sockets_of_need(relays, self.bandwidth);
         derived::need(sockets, &self.layout).unwrap_or_else(|| self.layout.least())
     }
@@ -495,6 +505,7 @@ impl FromKeys {
                 .is_none_or(|kinds| !kinds.is_empty()),
             records_relays: self.provenance,
             relays: self.relays.clone(),
+            networks: self.networks.clone(),
             disk: crate::machine::data_volume,
             rules: alerts::said(),
         }
@@ -544,7 +555,8 @@ impl Derived {
             traffic,
             load,
             reads,
-            need: keys.need(reads),
+            refuse: 0,
+            need: keys.need(Demand::of(reads)),
             estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
             text,
@@ -553,23 +565,33 @@ impl Derived {
         }
     }
 
-    /// The connections and the computed need for `relays` in place of those of the list: collect sizes itself by the
-    /// registry.
-    pub(crate) fn for_relays(&mut self, relays: u64) {
+    /// The connections and the computed need for `relays` in place of those of the list, `refuse` of which refuse what
+    /// live asks: collect sizes itself by the registry.
+    pub(crate) fn for_relays(&mut self, relays: u64, refuse: u64) {
+        let can_be_live = relays.saturating_sub(refuse);
         let live = if relays > self.load.relays {
             // Those past the list count as relays outside it.
             let lines = 1..=usize::try_from(relays).unwrap_or(usize::MAX);
             self.traffic.live(lines.map(Some))
         } else {
-            self.live_relays.unwrap_or(relays).min(relays)
+            self.live_relays.unwrap_or(relays)
         };
-        self.reads = relays;
-        self.live_relays = (live < relays).then_some(live);
+        let live = live.min(can_be_live);
+        (self.reads, self.refuse) = (relays, refuse);
+        self.live_relays = (live < can_be_live).then_some(live);
         self.collect = self.share.split(Demand {
             live,
             ..Demand::of(relays)
         });
-        self.need = self.keys.need(relays);
+        self.need = self.keys.need(self.every_relay());
+    }
+
+    /// What the computed need is for: every relay that can be live, live, and the history of all.
+    pub(crate) fn every_relay(&self) -> Demand {
+        Demand {
+            live: self.reads.saturating_sub(self.refuse),
+            ..Demand::of(self.reads)
+        }
     }
 
     /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.
@@ -862,7 +884,7 @@ impl Origin {
 const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
-const NEW_CONNECTIONS_MAX: usize = 1000;
+const NEW_CONNECTIONS_MAX: u32 = 1000;
 /// The most of `requests_per_minute`: two a second to one host.
 pub(crate) const REQUESTS_MAX: u32 = 120;
 /// The most of `page_max`: an answer of 25 MB at the start size of an event.
@@ -2420,7 +2442,11 @@ pub(crate) mod tests {
             let memory = (first(inputs[0]) * 1e9) as u64;
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
-            let split = Split::of(memory, &Layout::default());
+            let layout = Layout {
+                most: derived::most(relays),
+                ..Layout::default()
+            };
+            let split = Split::of(memory, &layout);
             let c = auto(split.collect, relays, bandwidth);
             let what = |w: &str| format!("{} {w}", row("")[col]);
             let sockets = &row("sockets: live + history pool")[col];

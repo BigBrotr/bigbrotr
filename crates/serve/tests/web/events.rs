@@ -58,7 +58,13 @@ async fn events_filter_url() {
         let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await.ok();
         let page = page(addr, &format!("/events?{query}")).await;
         assert_eq!(rows(&page), ids(&doc), "{query}");
-        let path = format!("/v1/events?{query}");
+        // the document has the rows of the page, which are 50 where the address names no number
+        let limit = if query.contains("limit=") {
+            ""
+        } else {
+            "&limit=50"
+        };
+        let path = format!("/v1/events?{query}{limit}");
         let has_document = page.iter().any(|t| t.get("href") == Some(path.as_str()));
         assert!(has_document, "{path}");
         let (of, _) = query.split_once("&limit=").unwrap_or((&query, ""));
@@ -151,4 +157,26 @@ async fn a_filter_over_the_budget() {
         page.iter()
             .any(|t| t.get("id") == Some("f-kinds") && t.get("value") == Some("1"))
     );
+
+    // with no end the budget is over in the empty time after the newest event: no refusal, and no end of the list either
+    let doc = asked(addr, "/v1/events?kinds=1", OPS).await.ok();
+    assert_eq!(
+        (ids(&doc).len(), doc["next"].is_string()),
+        (0, true),
+        "{doc}"
+    );
+    let fix: Vec<&str> = doc["fix"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let page = asked(addr, "/events?kinds=1", OPS).await;
+    let words = said(&tags(page.text()));
+    let says = format!(
+        "the list is not complete: one request reads only so much. The next page goes on from there; to get to \
+                        an event in fewer pages: {}.",
+        fix.join(", ")
+    );
+    assert!(words.contains(&says), "{says}: {words}");
 }

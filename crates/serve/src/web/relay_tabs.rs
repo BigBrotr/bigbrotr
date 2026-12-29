@@ -15,14 +15,14 @@ use bigbrotr_core::time::End;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::stats::Range;
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
-use serde_json::Value as Json;
+use serde_json::{Map, Value as Json};
 
 use super::address::Address;
-use super::blocks::{Pager, Source};
+use super::blocks::{First, Pager, Source};
 use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
-use super::html::Html;
+use super::html::{self, Html};
 use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
@@ -52,11 +52,11 @@ const SINCE: [(&str, &str); 3] = [("24h", "24 h"), ("7d", "7 d"), ("30d", "30 d"
 const METHODS: [Method; 3] = [Method::Live, Method::Req, Method::Neg];
 /// The months of the removals and of the arrival delay; the document has them all.
 const MONTHS: usize = 12;
-/// The characters of a NIP-11 document, of one of its values, and the fields of a difference that a page writes: the
-/// text is that of a stranger.
-const DOCUMENT: usize = 16_000;
+/// The bytes of a NIP-11 document in the HTML, the characters of one of its values, and the fields of a difference that a
+/// page writes: the text is that of a stranger.
+const DOCUMENT: usize = 24_000;
 const VALUE: usize = 240;
-const FIELDS: usize = 40;
+const FIELDS: usize = 20;
 
 /// The parameters of the list of a tab: those of its document.
 pub(super) struct List {
@@ -501,7 +501,7 @@ struct Collection {
     delays: Vec<Delay>,
     vantage: Option<String>,
     bands: Option<Html>,
-    /// The part that is covered, or that nothing was asked: in the place of the bands, which come with a closed day.
+    /// How far back it is read, in words.
     history: Html,
     is_asked: bool,
     /// Its spot checks, the deletion requests that it gave, and the events that it was expected to hold.
@@ -625,8 +625,8 @@ fn of_collection(
         ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
-        history: cells::history(history).unwrap_or_else(|| state::unknown("not yet")),
-        is_asked: history.is_some(),
+        history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
+        is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
         answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
@@ -641,7 +641,8 @@ fn of_collection(
             ),
             Html::text(
                 "Covered: history sessions asked for that part of the past and passed their spot checks. A part that was \
-                 never asked for is unknown, and not empty.",
+                 never asked for is unknown, and not empty. All of it is all that the relay gave: a relay can drop old \
+                 events and not say so.",
             ),
         ],
         sources: stats
@@ -805,9 +806,11 @@ struct Documents {
     declared: Vec<(Html, Html)>,
     text: Option<String>,
     is_cut: bool,
+    /// The whole document, where this serve answers it.
+    json: Option<String>,
     /// The fields that changed with the current version, and the last day of the one before: a document that comes
     /// back has its first day before that.
-    changed: Option<(String, Vec<Change>)>,
+    changed: Option<(String, First<Change>)>,
     versions: Vec<Version>,
     is_first: bool,
     pager: Html,
@@ -832,25 +835,47 @@ fn text(version: &Nip11VersionDoc) -> Option<String> {
     indented.or_else(|| version.raw.clone())
 }
 
+/// The lines of a document that the page has room for, and whether there are more.
+fn lines(text: &str) -> (String, bool) {
+    let mut left = DOCUMENT;
+    let mut lines = Vec::new();
+    for line in text.lines() {
+        let bytes = html::bytes(&fmt::visible(line)) + 1;
+        let said = fmt::first_bytes(line, left);
+        lines.push(said);
+        match left.checked_sub(bytes) {
+            Some(rest) => left = rest,
+            None => return (lines.join("\n"), true),
+        }
+    }
+    (lines.join("\n"), false)
+}
+
 /// The fields of two documents that differ, by name.
-fn changed(now: &Json, before: &Json) -> Vec<Change> {
-    let (Json::Object(now), Json::Object(before)) = (now, before) else {
-        return Vec::new();
+fn changed(now: &Json, before: &Json) -> First<Change> {
+    let none = Map::new();
+    let (now, before) = match (now, before) {
+        (Json::Object(now), Json::Object(before)) => (now, before),
+        _ => (&none, &none),
     };
     let names: BTreeSet<&String> = now.keys().chain(before.keys()).collect();
     let said = |value: Option<&Json>| value.map(|value| stranger(&value.to_string()));
-    let of = names
-        .into_iter()
-        .filter(|name| now.get(*name) != before.get(*name));
-    of.take(FIELDS)
-        .map(|name| Change {
-            name: cells::cut(&fmt::visible(name), 48),
-            values: [
-                ("before", said(before.get(name))),
-                ("now", said(now.get(name))),
-            ],
-        })
-        .collect()
+    let mut of: Vec<&String> = names.into_iter().collect();
+    of.retain(|name| now.get(*name) != before.get(*name));
+    let changes = of.into_iter().map(|name| Change {
+        name: cells::cut(&fmt::visible(name), 48),
+        values: [
+            ("before", said(before.get(name))),
+            ("now", said(now.get(name))),
+        ],
+    });
+    First::of(changes, FIELDS, |change| {
+        let values = change
+            .values
+            .iter()
+            .filter_map(|(_, value)| value.as_deref());
+        html::bytes(&change.name) + values.map(html::bytes).sum::<usize>()
+    })
 }
 
 fn of_documents(
@@ -876,15 +901,7 @@ fn of_documents(
         declared.push((facts::code("retention"), fmt::said(&said)));
     }
     let current = newest.first();
-    let whole = current.and_then(text);
-    let is_cut = whole
-        .as_ref()
-        .is_some_and(|text| text.chars().count() > DOCUMENT);
-    let lines = |text: &str| -> String {
-        let text = cells::cut(text, DOCUMENT);
-        let lines: Vec<String> = text.lines().map(fmt::visible).collect();
-        lines.join("\n")
-    };
+    let (shown, is_cut) = current.and_then(text).map(|text| lines(&text)).unzip();
     let changed = match newest {
         [now, before] => now
             .document
@@ -911,24 +928,21 @@ fn of_documents(
     });
     let document = of.document(Some("nip11"));
     let format = "bigbrotr.nip11_doc/1";
+    let whole = |version: &Nip11VersionDoc| format!("{document}/{}", version.sha256);
     let mut sources: Vec<Source> = vec![of.source(
         "bigbrotr.nip11/1",
         versions.as_of_ms,
         list_json(of, "nip11", &[]),
     )];
-    sources.extend(newest.iter().map(|version| {
-        of.source(
-            format,
-            versions.as_of_ms,
-            format!("{document}/{}", version.sha256),
-        )
-    }));
+    let of_version = |version| of.source(format, versions.as_of_ms, whole(version));
+    sources.extend(newest.iter().map(of_version));
     let html = Html::of(&Documents {
         none,
         fetched: current.map(|version| fmt::instant(version.fetched_ms, To::Second)),
         declared,
-        text: whole.as_deref().map(lines),
-        is_cut,
+        text: shown,
+        is_cut: is_cut.unwrap_or(false),
+        json: current.and_then(|version| of.visit.context().json(whole(version))),
         changed: since.zip(changed).filter(|(_, fields)| !fields.is_empty()),
         versions: versions
             .items
@@ -1084,5 +1098,54 @@ mod tests {
         assert_eq!(found[0], "2026-11|50.0 %|25.0 %|20.0 %|5.0 %|100|");
         assert_eq!(found[1], "2026-10|100.0 %|0 %|0 %|0 %|8|");
         assert!(!collection(&[], &[]).to_string().contains("Arrival delay"));
+    }
+
+    // Property: the tab of the documents leaves room for the rest of its page under 100 KB with a document of the characters
+    // that take the most bytes in the HTML, which declares every NIP number and has no field of the one before; what is
+    // left out is counted. Source of truth: docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_document_has_its_budget() {
+        const REST: usize = 20_000;
+        let document = |start: &str| -> Json {
+            let field = |n: usize| {
+                (
+                    format!("{start}{n:03}{}", "<".repeat(45)),
+                    Json::from("<".repeat(1_000)),
+                )
+            };
+            Json::Object((0..1_000).map(field).collect())
+        };
+        let (now, before) = (document("a"), document("b"));
+        let every: Vec<u16> = (0..=u16::MAX).collect();
+        let nips = cells::nips(Some(&every), &[]).unwrap();
+        let (shown, is_cut) = lines(&serde_json::to_string_pretty(&now).unwrap());
+        assert!(is_cut);
+        assert_eq!(lines("{\n}"), ("{\n}".to_owned(), false));
+        let changed = changed(&now, &before);
+        let left = 2_000 - changed.rows.len();
+        let version = |n: i64| Version {
+            sha256: "ab".repeat(32),
+            first: fmt::moment(n, To::Second),
+            last: fmt::moment(n, To::Second),
+        };
+        let page = Html::of(&Documents {
+            none: None,
+            fetched: None,
+            declared: vec![(Html::text("declares NIPs"), nips)],
+            text: Some(shown),
+            is_cut,
+            json: Some("/v1/relays/wss/r.example/-/nip11/ab".to_owned()),
+            changed: Some(("2026-12-09".to_owned(), changed)),
+            versions: (0..i64::from(DEFAULT_LIMIT)).map(version).collect(),
+            is_first: true,
+            pager: Html::default(),
+        });
+        let page = page.as_str();
+        assert!(page.len() < 100_000 - REST, "{}", page.len());
+        for more in [65_476, left] {
+            let more = format!("{} more", fmt::number(more));
+            assert!(page.contains(&more), "{more}: {page}");
+        }
+        assert_eq!(page.matches("nip11/ab\">the JSON</a>").count(), 2);
     }
 }

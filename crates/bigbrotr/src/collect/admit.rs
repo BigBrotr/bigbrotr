@@ -39,6 +39,7 @@ use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
+use bigbrotr_store::coverage::{Given, GivenBefore};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
 use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
@@ -54,6 +55,7 @@ use super::flow::{New, Shares, changed};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::removals::{Audited, Proved};
+use super::requests::Requests;
 use super::rows::Board;
 use super::scheduler::piece::{Knows, Piece};
 use super::scheduler::unserved::Excuses;
@@ -251,11 +253,11 @@ struct HubState {
     /// What each relay did with the targets that it was asked for in the last `ANSWERED_MS` of its answers, the newest
     /// last: when, and whether it served the id.
     answered: HashMap<RelayId, Vec<(i64, EventId, bool)>>,
-    /// Of each relay, the first sighting of a deletion request, Unix milliseconds, up to which a session asked the targets
-    /// (`Hub::targets_since`).
-    targeted: HashMap<RelayId, i64>,
-    /// The newest arrival of a deletion request from each relay in this process.
-    requested: HashMap<RelayId, i64>,
+    /// The deletion requests whose targets no session asked.
+    requests: Requests,
+    /// Up to which arrival each session asked the targets that were due, or had none to ask, until its final row
+    /// (`Hub::targeted`).
+    targeted: HashMap<SessionId, i64>,
     /// What each session proves of the ids that its relay gave before (`Hub::proves`), until its final row takes it.
     proved: HashMap<SessionId, Proved>,
     /// The reconciliation of each audit whose samples passed, until the runner ends it (`Hub::take_audited`).
@@ -581,21 +583,42 @@ impl Hub {
         wait
     }
 
-    /// The first sighting up to which the targets of the deletion requests of `relay` were asked, and the newest arrival
-    /// of such a request in this process.
-    pub(super) fn targets_since(&self, relay: RelayId) -> (Option<i64>, Option<i64>) {
-        let s = self.state();
-        (
-            s.targeted.get(&relay).copied(),
-            s.requested.get(&relay).copied(),
-        )
+    /// The key of the order of the samples of deletion requests, for the read of what came before this process.
+    pub(super) fn request_seed(&self) -> u64 {
+        self.state().requests.seed()
     }
 
-    /// The targets of the deletion requests of `relay` up to `to_ms` were asked, or there are none.
-    pub(super) fn targeted(&self, relay: RelayId, to_ms: i64) {
+    /// The deletion requests that the record had before this process (`Requests::before`).
+    pub(super) fn requests_before(&self, before: GivenBefore, most: usize, at: (i64, i64)) {
+        self.state().requests.before(before, most, at);
+    }
+
+    /// `relay` gave the deletion request `given` (`Requests::gave`).
+    pub(super) fn gave(&self, relay: RelayId, given: Given) {
+        self.state().requests.gave(relay, given);
+    }
+
+    /// The deletion requests of `relay` up to `to_ms` whose targets no session asked (`Requests::due`).
+    pub(super) fn requests_due(
+        &self,
+        relay: RelayId,
+        to_ms: i64,
+    ) -> Option<(i64, Vec<(u64, EventId)>)> {
+        self.state().requests.due(relay, to_ms)
+    }
+
+    /// `session` asked the targets of the deletion requests of `relay` up to `to_ms`, or there are none.
+    pub(super) fn targeted(&self, session: SessionId, relay: RelayId, to_ms: i64) {
         let mut s = self.state();
-        let to = s.targeted.entry(relay).or_insert(to_ms);
-        *to = to_ms.max(*to);
+        s.requests.asked(relay, to_ms);
+        if s.sessions.contains(&session) {
+            s.targeted.insert(session, to_ms);
+        }
+    }
+
+    /// Up to which arrival `session`, which ends, asked the targets that were due, or had none to ask.
+    fn take_targeted(&self, session: SessionId) -> Option<i64> {
+        self.state().targeted.remove(&session)
     }
 
     /// What `came` of the targets that `relay` was asked for.
@@ -724,7 +747,7 @@ pub(super) struct Admission {
     /// The copies that wait for a known read, that in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
     pub(super) map: SharedMap,
-    /// The seen-on-no-other share of each relay: the live state `no_other_closed` closes the relays above its value.
+    /// The seen-on-no-other share of each relay (docs/spec/flow.md#seen-on-no-other).
     pub(super) shares: Shares,
     /// The history runner, when one runs.
     pub(super) hub: Option<Hub>,
@@ -1918,7 +1941,7 @@ impl Stage {
         open.weigh();
         hub.answered(open.relay, came);
         if let Some(to_ms) = targets.to_ms {
-            hub.targeted(open.relay, to_ms);
+            hub.targeted(session, open.relay, to_ms);
         }
         for c in came {
             let result = match c.outcome {
@@ -2468,11 +2491,12 @@ impl Stage {
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let request = match &item {
             Item::Copy(a, ..) | Item::Raised(a, ..) => {
-                Some((a.relay(), a.event().kind, a.recv_ms()))
+                let (e, at_ms) = (a.event(), a.recv_ms());
+                Some((a.relay(), e.kind, e.created_at, e.id, at_ms))
             }
             Item::Announced {
                 id, relay, recv_ms, ..
-            } => Some((*relay, id.kind(), *recv_ms)),
+            } => Some((*relay, id.kind(), id.created_at(), id.id(), *recv_ms)),
             _ => None,
         };
         let linked = matches!(
@@ -2482,12 +2506,17 @@ impl Stage {
         if self.provenance || !linked {
             self.chains.send(item).map_err(|_| Closed)?;
         }
-        if let Some((relay, _, recv_ms)) = request.filter(|(_, k, _)| REQUESTS.contains(&k.0))
-            && let Some(hub) = &self.hub
+        // Without provenance nobody asks what a relay did with a deleted event.
+        if let (Some((relay, kind, created_at, id, at_ms)), Some(hub)) = (request, &self.hub)
+            && self.provenance
+            && REQUESTS.contains(&kind.0)
         {
-            let mut s = hub.state();
-            let newest = s.requested.entry(relay).or_insert(recv_ms);
-            *newest = recv_ms.max(*newest);
+            let given = Given {
+                created_at,
+                id,
+                at_ms,
+            };
+            hub.gave(relay, given);
         }
         Ok(())
     }
@@ -2539,12 +2568,17 @@ impl Stage {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
+        let asked = self.hub.as_ref().and_then(|h| h.take_targeted(e.session));
+        let filter = match asked {
+            Some(to_ms) => targets_to(&e.filter, to_ms),
+            None => e.filter,
+        };
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
             access: e.access,
             method: session_method(e.method)?,
-            filter: e.filter,
+            filter,
             t_from: e.window.t_from,
             t_to: e.window.t_to,
             started_ms: e.started_ms,
@@ -2578,6 +2612,14 @@ impl Stage {
             self.metrics.count(result, u64::from(n));
         }
     }
+}
+
+/// `filter` with the note that its session asked the targets of the deletion requests that came up to `to_ms`: a process that
+/// starts later asks the others (docs/spec/collect.md#sessions, the key `targets_to`).
+fn targets_to(filter: &str, to_ms: i64) -> String {
+    let members = filter.trim_end_matches('}');
+    let comma = if members.ends_with('{') { "" } else { "," };
+    format!(r#"{members}{comma}"targets_to":{to_ms}}}"#)
 }
 
 /// `ids` fly no more for one session.

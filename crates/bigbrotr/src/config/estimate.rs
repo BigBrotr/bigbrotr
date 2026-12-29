@@ -281,6 +281,7 @@ impl Disk {
             table: "events".into(),
             partition: String::new(),
             parts: 1,
+            rows: month,
             bytes: per.bytes(month, per.rows) + index_month,
             record: true,
         };

@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
     SessionsDoc,
 };
 use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_query::{CheckFilter, RelayFilter, Scope, SessionFilter, country_code};
+use bigbrotr_query::{CheckFilter, RelayFilter, SessionFilter, country_code};
 
 use super::given::{
     Between, CheckKind, CountedPer, Ended, Matching, OneRelay, Paged, PagedOrFile, RelayOrder,
@@ -30,8 +30,8 @@ pub(super) fn routes(routes: Routes) -> Routes {
 /// The parameters that say which relays, in every resource that lists or counts them.
 pub(crate) fn matching(p: &mut Params) -> RelayFilter {
     let text = |text: &str| Ok(text.to_owned());
-    let scope = p.one("scope", params::word);
-    let mut filter = RelayFilter {
+    RelayFilter {
+        scope: p.one("scope", params::word),
         state: p.list("state", params::word),
         health: p.list("health", params::word),
         socket: p.list("socket", params::word),
@@ -44,18 +44,14 @@ pub(crate) fn matching(p: &mut Params) -> RelayFilter {
         url: p.one("relay", params::relay),
         q: p.one("q", text),
         ..RelayFilter::default()
-    };
-    // the relay of a URL is looked for in the whole registry
-    let whole = filter.url.as_ref().map(|_| Scope::Known);
-    filter.scope = scope.or(whole).unwrap_or_default();
-    filter
+    }
 }
 
 /// The relays of the registry, with the counts of all of them
 #[utoipa::path(get, path = "/v1/relays", params(Matching, RelayOrder, PagedOrFile))]
 async fn relays(caller: Caller, mut p: Params) -> Listed<RelaysDoc> {
     let mut filter = matching(&mut p);
-    filter.sort = p.one("sort", params::word).unwrap_or_default();
+    filter.sort = p.one("sort", params::word);
     let page = p.page_or_file();
     p.done()?;
     let core = caller.query();

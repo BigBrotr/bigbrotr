@@ -5,13 +5,15 @@
 
 use std::num::NonZeroU64;
 
+use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, Latest, Missing, MissingWord, RelayDoc,
-    RelayState, RelaysDoc, RoleState, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
+    Network, Presence, PresenceWord, RelayDoc, RelayScope, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
-use bigbrotr_core::relay_state::{Failing, Words};
+use bigbrotr_core::relay_state::{Failing, NotAsked, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
-use bigbrotr_store::lookup::Candidates;
+use bigbrotr_store::lookup::{Candidates, EventRelayFilter};
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
 use bigbrotr_store::ops::backup::proof::Trust;
@@ -170,6 +172,13 @@ fn relay_references() -> Vec<Reference> {
             &empty_page(),
             relays,
         ),
+        Reference::new("relay/list-imported", list, &imported_page(), relays),
+        Reference::new(
+            "relay/list-imported-detail",
+            format!("{list} -v"),
+            &imported_page(),
+            relays,
+        ),
         Reference::new(
             "relay/list-down",
             format!("{list} --health down"),
@@ -197,6 +206,7 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-largest", show_far, &largest, relay),
         Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new("relay/show-imported", show, &imported_relay(), relay),
         Reference::new(
             "relay/show-no-collect",
             show,
@@ -428,12 +438,70 @@ fn new_relay() -> RelayShown {
     }
 }
 
+/// A relay that an import brought, on an installation where no collect and no census runs.
+fn imported_relay() -> RelayShown {
+    let mut of = new_relay();
+    let doc = &mut of.relay;
+    (doc.state, doc.health) = (RelayState::Dormant, None);
+    "import:1".clone_into(&mut doc.state_reason);
+    doc.not_asked = Some(NotAsked::Imported);
+    "import:1".clone_into(&mut doc.discovered.source);
+    (doc.collected, doc.live, doc.page) = (false, None, None);
+    doc.missing = Missing(
+        ["access", "writes", "keeps", "declared_by"]
+            .map(|path| (path.to_owned(), MissingWord::NotCollected))
+            .into(),
+    );
+    of.collect = None;
+    of
+}
+
+/// The list of a record that only imports: each relay by the events that the record has of it. One is on a network that
+/// the installation does not ask.
+fn imported_page() -> RelaysDoc {
+    let mut page = relay_page(false);
+    (page.scope, page.matching, page.next) = (RelayScope::Known, 19_286, None);
+    let c = &mut page.counts;
+    (c.collected, c.known, c.candidates, c.aliases) = (0, 19_286, 0, 0);
+    (c.paused, c.refusing) = (0, 0);
+    let a = &mut c.addresses;
+    (a.collected, a.collected_cdn) = (Some(0), Some(0));
+    (a.known, a.known_cdn) = (None, None);
+    page.items.truncate(3);
+    for (item, events) in page.items.iter_mut().zip([18_204_118, 16_912_005, 2_204]) {
+        item.events = Some(Some(events));
+        (item.state, item.health) = (RelayState::Dormant, None);
+        "import:1".clone_into(&mut item.state_reason);
+        item.not_asked = Some(NotAsked::Imported);
+        item.collected = false;
+        (item.class, item.open_p50_ms, item.last_check_ms) = (None, None, None);
+        let words = ["access", "writes", "keeps", "declared_by"];
+        item.missing = Missing(
+            words
+                .map(|path| (path.to_owned(), MissingWord::NotCollected))
+                .into(),
+        );
+    }
+    let last = page.items.last_mut().unwrap();
+    last.url = format!("ws://{}.onion", "b4voatfe".repeat(7));
+    (last.network, last.not_asked) = (Network::Tor, Some(NotAsked::NetworkOff));
+    page
+}
+
 /// A relay of a collect that is in `state` and gave its last tick `age_s` ago; `chain` holds a late one.
 fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
     let mut doc = shown(golden("relay"));
     let collect = doc.collect.as_mut().unwrap();
     (collect.state, collect.heartbeat_age_s) = (state, age_s);
     collect.held_by = (state == RoleState::Late).then(|| "chain".to_owned());
+    let history = doc
+        .relay
+        .collection
+        .as_mut()
+        .and_then(|c| c.history.as_mut());
+    let reach = &mut history.unwrap().reach;
+    let age_ms = i64::try_from(age_s * 1_000).unwrap();
+    (reach.state, reach.state_ms) = (Some(HistoryState::Stopped), Some(READ_AT - age_ms));
     doc
 }
 
@@ -495,7 +563,7 @@ fn alias() -> RelayShown {
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
-        "socket": "revisit", "revisit_reason": "address_cap", "sockets": { "live": 0, "history": 1 },
+        "socket": "revisit", "no_live": "address_cap", "sockets": { "live": 0, "history": 1 },
         "session": null, "since_ms": null
     });
     relay["limited"] = json!({
@@ -506,6 +574,9 @@ fn limited_relay() -> RelayShown {
         "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 10
     });
+    let history = &mut relay["collection"]["history"];
+    history["state"] = "done".into();
+    (history["t_from"], history["uncovered_s"]) = (0.into(), 0.into());
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
     // It has no live subscription.
@@ -523,6 +594,9 @@ fn dormant_relay() -> RelayShown {
     doc.refused.since_ms = Some(1_790_899_200_000);
     doc.refused.answer = Some(serde_json::from_value(json!({ "blocked": false })).unwrap());
     doc.live = None;
+    if let Some(history) = doc.collection.as_mut().and_then(|c| c.history.as_mut()) {
+        (history.reach.state, history.reach.state_ms) = (None, None);
+    }
     shown(doc)
 }
 
@@ -565,6 +639,8 @@ fn event_references() -> Vec<Reference> {
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
         Reference::new("event/deleted", attic, &deleted_event(), both),
+        Reference::new("event/imported", attic, &event_of_an_import(0), both),
+        Reference::new("event/imported-relays", attic, &event_of_an_import(2), both),
         Reference::new(
             "event/scan",
             format!("{attic} --scan --since 2027-05-14"),
@@ -611,6 +687,27 @@ fn event_references() -> Vec<Reference> {
             event_relays,
         ),
     ]
+}
+
+/// The first event where an import brought it and collect has read no relay: only the first `named` relays, those that
+/// the import names, have a word.
+fn event_of_an_import(named: usize) -> (EventDoc, EventRelaysDoc) {
+    let (mut doc, mut page) = attic_event();
+    let counts: Presence = serde_json::from_value(json!({
+        "relays": named, "served": named, "announced": 0, "absent": 0, "gone": 0, "unknown": 0,
+        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
+        "unknown_by_reason": { "not_asked": 0, "refused": 0, "not_provable": 0, "restricted_kind": 0, "removed": 0 }
+    }))
+    .unwrap();
+    doc.presence.as_mut().unwrap().counts = counts.clone();
+    doc.write_relays = None;
+    page.presence = Some(counts);
+    page.items.truncate(named);
+    for seen in page.items.iter_mut().flat_map(|item| &mut item.sightings) {
+        (seen.method, seen.import_id) = (Method::Import, Some(1));
+        (seen.delay_ms, seen.session) = (None, None);
+    }
+    (doc, page)
 }
 
 /// The first event as the current of three versions of one coordinate.
@@ -887,7 +984,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
         facts(&mut items);
     }
     serde_json::from_value(json!({
-        "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
+        "format": "bigbrotr.relays/1", "scope": "collected", "matching": 1482, "counts": excerpt["counts"], "items": items,
         "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
         "links": { "self": null }
     }))
@@ -998,7 +1095,7 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         })
         .collect();
     serde_json::from_value(json!({
-        "format": "bigbrotr.relays/1", "matching": matching,
+        "format": "bigbrotr.relays/1", "scope": "collected", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
         "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0,
@@ -1372,6 +1469,52 @@ fn state_line_of_a_relay() {
         "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
          \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
+    // nothing asks it: no word of its answers, no daily check that does not come, and no way to a census that would not help
+    let mut brought = dormant_relay();
+    brought.relay.refused = shown.relay.refused.clone();
+    brought.relay.state_reason = "import:1".to_owned();
+    brought.relay.health = None;
+    brought.relay.not_asked = Some(NotAsked::Imported);
+    assert_eq!(
+        state(&brought),
+        "state       ○ dormant   not asked by this installation"
+    );
+    let text = relay(&brought, &TTY);
+    assert!(
+        text.starts_with("This relay was brought by an import, and nothing has checked it.\n"),
+        "{text}"
+    );
+    shown.relay.health = None;
+    shown.relay.not_asked = Some(NotAsked::NetworkOff);
+    let text = relay(&shown, &TTY).replace("\n                        ", " ");
+    let off =
+        "its network is off: this installation does not ask it; [collect] networks turns it on";
+    assert!(text.contains(&format!("active    {off}\n")), "{text}");
+}
+
+/// Property: `relay show` says of a relay that refuses what live asks that the next probe asks it again, in the socket
+/// state that its row has at first (`probe`) and in that of each later tick (`revisit`), and never that it is read each
+/// hour or each day: a `paged` relay with broad filters refused gets no walk. Source of truth:
+/// docs/spec/collect.md#no-live and #class.
+#[test]
+fn a_relay_that_refuses_live_waits_for_its_probe() {
+    for (word, what) in [
+        ("blocked", "blocked the last live question"),
+        ("broad_filters_refused", "refuses a question for all events"),
+    ] {
+        for socket in ["probe", "revisit"] {
+            let mut shown = limited_relay();
+            let live = shown.relay.live.as_mut().unwrap();
+            socket.clone_into(&mut live.socket);
+            live.no_live = Some(word.to_owned());
+            let text = relay(&shown, &TTY);
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let answer = "This relay is up, but not always: it refuses what live asks, and the next probe asks it again.";
+            assert!(text.starts_with(answer), "{word} {socket}: {text}");
+            let line = format!("socket {socket} (the relay {what})");
+            assert!(text.contains(&line), "{word} {socket}: {text}");
+        }
+    }
 }
 
 // render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
@@ -1595,6 +1738,28 @@ fn event_gone() {
     assert!(piped.contains(words), "{piped}");
 }
 
+/// Property: where no relay was read and no import names one, `event` and `event --relays` say so and why, with no 0 that reads as an answer.
+/// Source of truth: docs/spec/api.md#conventions (a number that is not known is no 0), the words by hand.
+#[test]
+fn no_relay_was_collected() {
+    let (doc, page) = event_of_an_import(0);
+    let says = "not collected: this installation had read no relay at 2027-05-14 09:41:12 UTC, and no import names one \
+                that had it";
+    let asked = EventRelayFilter::Words(vec![PresenceWord::Served, PresenceWord::Announced]);
+    let none = super::event::no_relay(&page, &asked, &TTY);
+    assert_eq!(none, format!("no relay to list: {says}"));
+    let piped = event(&doc, &page.items, &PIPE);
+    assert!(
+        piped.ends_with(&format!("which relays had it: {says}\n")),
+        "{piped}"
+    );
+    let screen = content(&event(&doc, &page.items, &TTY)).join(" ");
+    assert!(screen.contains(says), "{screen}");
+    for text in [none, piped, screen] {
+        assert!(!text.contains("served") && !text.contains(" 0 "), "{text}");
+    }
+}
+
 /// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
 /// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
 /// over a relay that served the event and, of its kind alone, over one that never did. Source of truth: the items of
@@ -1736,8 +1901,8 @@ fn pages_of_one_table() {
     assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
-    // The footer has four lines.
-    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
+    // The footer has four lines, and the one of its command.
+    assert_eq!(last.lines().count(), of_relays + 5, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"

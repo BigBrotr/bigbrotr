@@ -131,9 +131,14 @@ known when nobody asked again. A relay need not delete: NIP-09 asks it to, and n
 
 <!-- meaning: stats.no_holder_left -->
 
-`./bigbrotr stats no-holder-left`. An event is in it only when **every** relay that had it was asked again, and on every one it is
-gone with no reason that a NIP gives. One that was deleted, replaced, expired or older than the relay keeps is counted apart, and so is
-one with a relay that nobody asked again. It never says that an event is gone from Nostr.
+`./bigbrotr stats no-holder-left`. This installation saw an event on some relays. It asked **every one** of them again, and none has it
+any more. Two cases are counted apart:
+
+- `caused`: a reason is known on one of the relays. The author deleted it, a newer version came, it expired, or the relay keeps
+  only recent events.
+- `not_audited`: no reason is known, and one of the relays was not asked again. So nobody knows.
+
+A relay that you do not collect from can still have the event: it never says that an event is gone from Nostr.
 
 ## Whose events are missing on a relay { #selective-absence }
 
@@ -199,7 +204,8 @@ paid. The sender is what the receipt says, and an anonymous zap has none.
 <!-- meaning: stats.summary -->
 
 `./bigbrotr stats summary`. After each day the numbers that the installation shows are written into a log that nobody changes later. So
-what you read last month can be read again, beside what the same month says today: the difference is what history brought since.
+what you read last month can be read again, beside what the same month says today. The difference is mostly what history brought
+since; an import, a rebuild of a table, and two addresses that are found to be one relay change a month too.
 
 ## The ranking { #rank }
 

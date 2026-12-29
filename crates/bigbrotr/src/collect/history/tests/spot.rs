@@ -8,6 +8,7 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_net::actor::Fit;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
+use bigbrotr_store::coverage::{Given, GivenBefore};
 use bigbrotr_store::lookup;
 
 use super::super::super::elsewhere::Elsewhere;
@@ -1590,7 +1591,6 @@ async fn late_event_not_asked() {
 async fn checker(db: &TempDb) -> Checker {
     let store = Arc::new(db.store_as("collect").await);
     Checker {
-        since_ms: 0,
         targets: HashMap::new(),
         store: Arc::clone(&store),
         hub: Hub::new().0,
@@ -1619,6 +1619,117 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
         },
         of_neg: None,
     }
+}
+
+// spot::targets_wait_for_the_read_of_the_start. Property: with an engine that is slow at the start of collect a check
+// neither waits for the read of the requests that came before it nor loses them: a session whose check comes first asks no
+// target, and the next one, after the read, asks the target. A session after that has
+// none left. A request that the relay gave again in this process, and first before the last session that asked, names
+// nothing. Source of truth: docs/spec/collect.md#spot-checks ("Deleted targets"), by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn targets_wait_for_the_read_of_the_start() {
+    let db = crate::record::database().await;
+    let r = registered(&db, "wss://r.example").await;
+    let (target, old) = (shown_at(NOV_1 + 86_400), shown_at(NOV_1 + 86_500));
+    let request = deletion(0, NOV_1 + 90_000, &[&target]);
+    let repeated = deletion(0, NOV_1 + 90_001, &[&old]);
+    let copies = [
+        (&target, r, 600),
+        (&old, r, 600),
+        (&repeated, r, 500),
+        (&request, r, 120),
+    ];
+    given_ago(&db, &copies).await;
+    let asked_ago = now_ms() - 240 * 60_000;
+    let last = GivenBefore {
+        asked: HashMap::from([(r, asked_ago)]),
+        requests: HashMap::new(),
+    };
+    let checker = checker(&db).await;
+    let check = november(r, HashMap::new(), NOV_1);
+    let due = checker.due(&check).await.unwrap();
+    assert_eq!(
+        (due.ids.len(), due.to_ms),
+        (0, None),
+        "nothing is known yet"
+    );
+
+    checker.hub.requests_before(last, 81, (0, now_ms()));
+    let given = |e: &Event, minutes: i64| Given {
+        created_at: e.created_at,
+        id: e.id,
+        at_ms: now_ms() - minutes * 60_000,
+    };
+    checker.hub.gave(r, given(&repeated, 90));
+    let due = checker.due(&check).await.unwrap();
+    assert!(due.ids.is_empty(), "a repeat names nothing");
+
+    let parts = (Arc::clone(&checker.store), checker.hub.clone());
+    let (tried, _answer) = oneshot::channel();
+    requests_before(parts, check.stretch.started, tried).await;
+    let due = checker.due(&check).await.unwrap();
+    let ids: BTreeSet<EventId> = due.ids.iter().map(|k| k.id).collect();
+    assert_eq!(ids, BTreeSet::from([target.id, old.id]), "both, once read");
+    checker.hub.targeted(check.session, r, due.to_ms.unwrap());
+    let due = checker.due(&check).await.unwrap();
+    assert!(due.ids.is_empty());
+    assert!(due.to_ms.is_some());
+}
+
+// spot::old_requests_leave_room_for_live_ones. Property: while history reads old months a check asks as many targets as
+// without it: 20 requests that came live each name an event that the relay held, 1,000 old ones that a walk brought in
+// the same hour name nothing, and the session asks all 20. Source of truth: the lists, by hand from
+// docs/spec/collect.md#spot-checks ("Deleted targets").
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn old_requests_leave_room_for_live_ones() {
+    let db = crate::record::database().await;
+    let r = registered(&db, "wss://r.example").await;
+    let now = now_ms();
+    let hours_ago = |h: i64| u64::try_from(now / 1_000 - h * 3_600).unwrap();
+    let targets: Vec<Event> = (0..20).map(|n| shown_at(NOV_1 + 60 * n)).collect();
+    let requests: Vec<Event> = (0..)
+        .zip(&targets)
+        .map(|(n, t)| deletion(0, hours_ago(3) + n, &[t]))
+        .collect();
+    let given: Vec<_> = (targets.iter().map(|e| (e, r, 600)))
+        .chain(requests.iter().map(|e| (e, r, 120)))
+        .collect();
+    given_ago(&db, &given).await;
+    let checker = checker(&db).await;
+    checker
+        .hub
+        .requests_before(GivenBefore::default(), 81, (0, 0));
+    let at_ms = now - 120 * 60_000;
+    for n in 0..1_000_u32 {
+        let mut id = [9; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        let (created_at, id) = (NOV_1 + u64::from(n), EventId(id));
+        checker.hub.gave(
+            r,
+            Given {
+                created_at,
+                id,
+                at_ms,
+            },
+        );
+    }
+    for e in &requests {
+        let (created_at, id) = (e.created_at, e.id);
+        checker.hub.gave(
+            r,
+            Given {
+                created_at,
+                id,
+                at_ms,
+            },
+        );
+    }
+    let due = checker
+        .due(&november(r, HashMap::new(), NOV_1))
+        .await
+        .unwrap();
+    let got: BTreeSet<EventId> = due.ids.iter().map(|k| k.id).collect();
+    assert_eq!(got, targets.iter().map(|t| t.id).collect());
 }
 
 // spot::pool_read_past_unclaimed_ids. Property: the ids that a session claims the absence of are found behind more than

@@ -27,6 +27,9 @@ says what the answer costs in disk, traffic and memory, and it writes no file of
   `curl -fsSL https://bigbrotr.com/install | sh -s -- --yes --relays seeds:100 --since 180d`. The end of the session prints
   the flags for your answers. Where there is no terminal, as in a script, flags are the only way.
 - Another folder than `bigbrotr` goes before the flags: `sh -s -- my-folder`. One that is there has to be empty.
+- When `bigbrotr` is there already and holds an installation, the line changes nothing in it: go on with
+  [step 2](#2-start-it) in that folder, or take a newer release with [Upgrade](upgrade.md). When it holds something else, take
+  another name.
 - Another release: `curl -fsSL https://bigbrotr.com/install | BIGBROTR_VERSION=0.1.0 sh`.
 - To put the data on another disk, type [the same by hand](#by-hand), which can give that disk to `init`.
 - On a host where you are root, no service runs as root: `init` gives the files to the user 65532, and the first line
@@ -65,6 +68,8 @@ or newer, logged in with `gh auth login`. Each of the two checks has to say `Ver
 
 - The short line: save it with `curl -fsSL https://bigbrotr.com/install -o install.sh`, then
   `gh attestation verify install.sh --repo BigBrotr/bigbrotr --source-ref refs/tags/v0.1.0`, then `sh install.sh`.
+  `curl` follows the site when it sends you to another address, also to one without TLS: with `--proto '=https'` after
+  `curl` it refuses that.
 - The image, which the short line and the long one run:
   `gh attestation verify oci://ghcr.io/bigbrotr/bigbrotr:0.1.0 --repo BigBrotr/bigbrotr --source-ref refs/tags/v0.1.0`. It
   brings `compose.yaml`, which names every other image by its digest, so there is nothing else to check.

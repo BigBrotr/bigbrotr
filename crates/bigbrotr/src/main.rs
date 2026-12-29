@@ -1293,8 +1293,8 @@ mod tests {
     // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
     // `--dry-run` writes nothing and reads no file. Source of truth: docs/spec/config.md#shares, 1.25 GiB and 69 % of
     // what `memory` has above the needs of all, 2,866,489,088: 1,342,177,280 + (6 × 10^9 − 2,866,489,088) × 0.69 =
-    // 3,504,299,809, and 15,924,299,809 for 24 GB, by hand; the cores of docs/spec/config.md#cores; the files written
-    // here.
+    // 3,504,299,809, by hand; and for 24 GB, where collect has its most for one relay, 24 × 10^9 less those 5,613,380,864
+    // and the 738,197,504 of the four other services; the cores of docs/spec/config.md#cores; the files written here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1325,7 +1325,7 @@ mod tests {
             (
                 "24gb",
                 format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Ok(15_924_299_809),
+                Ok(17_648_421_632),
             ),
             (
                 "own",

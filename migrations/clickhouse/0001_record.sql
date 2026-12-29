@@ -4116,8 +4116,8 @@ FROM (SELECT r, k_from, at, auth, t_from AS lo, t_min AS hi,
 GROUP BY r, k_from, t;
 
 -- Not a view of bb: the presence rule (docs/spec/data.md#presence) for one event, for one canonical relay or, with
--- relay = '', for every relay that collect read up to {at}: a session started, or a connection row of
--- collect in checks. A neg session proves no absence of its unserved ids: the relay said that it holds them.
+-- relay = '', for every relay that collect read up to {at} (a session started, or a connection row of collect in checks)
+-- and every other one with a sighting of the event up to then, as an import brings it. A neg session proves no absence of its unserved ids: the relay said that it holds them.
 -- The engine plans a scalar again wherever a nested part uses it, and an argument of a view is a literal, so the event is
 -- found once (event_facts) and its facts come as one argument: whether the record knows it, whether its body was removed,
 -- created_at, the kind, the author (hex; the first 4 bytes of a removed one), the d tag as its hash and its first 128
@@ -4329,6 +4329,10 @@ FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
           SELECT relay FROM bigbrotr.collect_span WHERE {relay:String} = '' AND first_at <= t
           UNION ALL
+          -- a relay that only an import knows gave the event too; the pseudo relay of an import is no relay
+          SELECT c AS relay FROM sight
+          WHERE {relay:String} = '' AND c NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
+          UNION ALL
           SELECT arrayJoin(addr) AS relay))
       GROUP BY id) AS u
 LEFT JOIN sight AS g ON g.c = u.id
@@ -4377,7 +4381,7 @@ CREATE OR REPLACE VIEW bb.presence (
 ) AS
 SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
-COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay that collect read up to {at}: bb.presence_of.';
+COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay of bb.presence_of.';
 
 CREATE OR REPLACE VIEW bb.presence_of (
   id           String                  COMMENT 'Event id, lower-case hex.',
@@ -4390,7 +4394,7 @@ CREATE OR REPLACE VIEW bb.presence_of (
 ) AS
 SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = '', id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
-COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.';
+COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then or that has a sighting of it, also an imported one, one row per canonical relay: the summary of an event counts these rows.';
 
 -- The list of the views: one row per view of bb, this one included. `bigbrotr schema docs` renders it into SCHEMA.md
 -- with the comments of the views (docs/spec/api.md#sql-views). An example runs as it is, on an empty record too.
@@ -4417,7 +4421,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'ms: the sightings of one event and the sessions of one relay',
    'SELECT presence, reason, absent_as_of FROM bb.presence(relay = ''wss://relay.damus.io'', id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'')'),
   ('bb.presence_of', 'lookup', 'id String, at DateTime64(3)',
-   'On which of the relays that collect read was this event at this instant?',
+   'On which relays was this event at this instant?',
    'ms: the sightings of one event; its sessions grow with the relays',
    'SELECT presence, reason, count() AS relays FROM bb.presence_of(id = ''9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b'', at = ''2026-12-01 00:00:00.000'') GROUP BY presence, reason ORDER BY relays DESC'),
   ('bb.events_of', 'lookup', 'author String, kinds Array(UInt16)',

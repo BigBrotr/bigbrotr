@@ -14,7 +14,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
     self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter,
-    SessionFilter,
+    SessionFilter, Sort,
 };
 use bigbrotr_store::writer::{CertRow, CheckRow, DocRow, IpInfoRow};
 
@@ -103,7 +103,9 @@ impl Query {
         costed(self, budget, async {
             let limit = rows(limit)?;
             let rest = Rest::of(budget);
-            let all = collections(self, Asked::Every, rest).await?;
+            let filter = &self.started(filter);
+            let with_events = !self.collect.runs || filter.sort == Some(Sort::Events);
+            let all = collections(self, Asked::Every { with_events }, rest).await?;
             let (door, now_ms) = (self.door(rest), Wall.now_ms());
             lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
                 .await
@@ -111,6 +113,11 @@ impl Query {
                 .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
         })
         .await
+    }
+
+    /// `filter` with the scope and the order that the list and the counts give it where it names none.
+    pub fn started(&self, filter: &RelayFilter) -> RelayFilter {
+        filter.started(&self.collect)
     }
 
     /// The page of the URLs that are found and not validated, after the cursor `after`.

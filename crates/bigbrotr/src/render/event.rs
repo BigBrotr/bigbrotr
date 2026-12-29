@@ -16,8 +16,8 @@ use bigbrotr_core::{Access, Kind, Method, PubKey};
 use bigbrotr_store::lookup::EventRelayFilter;
 
 use super::form::{
-    Columns, DASH, DOT, Listing, count, day, first_items, milli, minute, second, secs_ms, span,
-    table, thousands, word,
+    Columns, DASH, DOT, Listing, count, counted, day, first_items, milli, minute, second, secs_ms,
+    span, table, thousands, word,
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
@@ -46,6 +46,19 @@ fn marked(word: PresenceWord) -> (Mark, &'static str) {
         PresenceWord::Absent => ABSENT,
         PresenceWord::Unknown => UNKNOWN,
     }
+}
+
+/// What cites the event, or why that is not known. `None`: a document of before these counts.
+fn cited(doc: &EventDoc, style: &Style) -> Option<Vec<String>> {
+    let Some(r) = doc.references else {
+        return why(&doc.missing, "references").map(|word| vec![word.label().to_owned()]);
+    };
+    Some(vec![
+        counted(style, r.cited_by_notes, "note", "notes"),
+        counted(style, r.reactions, "reaction", "reactions"),
+        counted(style, r.reposts, "repost", "reposts"),
+        counted(style, r.zaps, "zap receipt", "zap receipts"),
+    ])
 }
 
 /// The text of `event`: the event block, the write relays and the presence lines, the relays that served or announced
@@ -85,6 +98,9 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
     for (i, sentence) in doc.asked().iter().enumerate() {
         let sentence = inert_line(sentence);
         s.whole(if i == 0 || !style.tty { "marks" } else { "" }, &sentence);
+    }
+    if let Some(cited) = cited(doc, style) {
+        s.row("cited by", &[cited]);
     }
     s.gap();
     let Some(presence) = &doc.presence else {
@@ -166,15 +182,35 @@ fn verified(v: &Verified, style: &Style) -> Vec<Vec<String>> {
     lines
 }
 
-/// `of 100 collected relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
+/// In the place of `of 0 relays`: collect had read no relay, and the import that brought the event names none.
+fn uncounted(at_ms: i64) -> String {
+    format!(
+        "{}: this installation had read no relay at {} UTC, and no import names one that had it",
+        MissingWord::NotCollected.label(),
+        second(at_ms)
+    )
+}
+
+/// `of 100 relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
 /// that hold a relay.
 fn presence_lines(style: &Style, presence: &EventPresence, missing: &Missing) -> String {
     let (at_ms, p) = (presence.at_ms, &presence.counts);
     let n = |v: u64| count(style, v);
     let mut s = Screen::new(style, 2);
+    if p.relays == 0 {
+        let said = format!("which relays had it: {}", uncounted(at_ms));
+        for line in if style.tty {
+            words(&said, WIDTH)
+        } else {
+            vec![said]
+        } {
+            s.line(&line);
+        }
+        return s.end();
+    }
     s.line(&format!(
-        "of {} collected relays, at {} UTC",
-        n(p.relays),
+        "of {}, at {} UTC",
+        counted(style, p.relays, "relay", "relays"),
         second(at_ms)
     ));
     let reasons = reasons(p, style);
@@ -240,6 +276,9 @@ fn summary(page: &EventRelaysDoc, asked: &EventRelayFilter, style: &Style) -> Op
     let (Some(p), EventRelayFilter::Words(asked)) = (&page.presence, asked) else {
         return None;
     };
+    if p.relays == 0 {
+        return Some(uncounted(page.at_ms));
+    }
     let words = [
         (PresenceWord::Served, p.served),
         (PresenceWord::Announced, p.announced),

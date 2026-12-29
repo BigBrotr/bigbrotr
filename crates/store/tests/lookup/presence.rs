@@ -43,7 +43,7 @@ const C_OCT: u64 = 1_791_000_000;
 /// The prune action: on 2026-12-03.
 const PRUNE_AT: i64 = S0 + 2 * DAY + HOUR;
 /// The relays of the random record: 1 to 94 collected through sessions, 95 only through a connection row of collect,
-/// 96 never collected. Many relays and few events: the views cost about the same for one relay as for all of them.
+/// 96 never collected, so it has a word only where a sighting names it. Many relays and few events: the views cost about the same for one relay as for all of them.
 const RELAYS: u32 = 96;
 const EVENTS: u64 = 12;
 /// Of the events of the random record: the one with an expiration, at `EXPIRES`; the one that its author asked to
@@ -326,16 +326,13 @@ fn cause(rec: &Rec, e: &Ev, relay: u32, at: i64) -> &'static str {
 
 /// The rule of docs/spec/data.md#presence as a case table, its rows in the order of that section, applied to the
 /// definition of `rec`: what it says of (E, R) at T, or `None` when collect had not read R up to T (no session started,
-/// no connection row of collect).
+/// no connection row of collect) and no sighting names R either.
 fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
     let collected = rec
         .sessions
         .iter()
         .any(|s| s.relay == relay && s.started <= t)
         || rec.checks.iter().any(|(r, at)| *r == relay && *at <= t);
-    if !collected {
-        return None;
-    }
     let ca = e.created_at;
     // mon(created_at) of docs/spec/data.md#conventions for the one month that a prune of the record names, 2026-10;
     // 0 stands for every other month, which no prune of the record names.
@@ -370,6 +367,9 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         })
         .map(|((method, _), (first_seen, _))| (*method, *first_seen))
         .collect();
+    if !collected && sight.is_empty() {
+        return None;
+    }
     let restricted = [4, 1059, 78, 30078].contains(&e.kind);
     let k = e.kind;
     let closed: Vec<&Ss> = rec

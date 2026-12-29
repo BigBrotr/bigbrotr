@@ -21,7 +21,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{self, ReqFilter, RevisitReason, Socket, Tick};
+use bigbrotr_store::pg::rows::relay_status::{self, NoLive, ReqFilter, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -78,8 +78,8 @@ fn ms(t: SystemTime) -> i64 {
 fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
-                    "refusing": 0, "history": 19, "history_done": 0 },
+        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
+                    "refusing": 0, "history": 19, "history_done": 0, "history_begun": 7 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
@@ -88,7 +88,7 @@ fn part(at_ms: i64) -> Value {
                      "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
                      "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
                      "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
         "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000,
                    "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
@@ -305,11 +305,11 @@ async fn document_from_rows() {
 // status::relays_and_backup_parts. Property: `status relays` names a relay out of live, a paused host with the
 // answer that refused, and a relay in backoff with its last error, each in its own group, and `status backup` the error
 // of the last backup beside the one that is complete; both read PostgreSQL alone, in a session that may only read. A
-// relay with a live socket is in no group, and with an explicit list in `[collect] relays` only its relays are. The
-// relays of a paused host are under that host alone, whatever their own socket says: in the revisit, in backoff, and one
-// that joined the host after the pause; they are in their own group again when the pause has ended. Hostile:
-// a stored error with control characters prints inert. Source of truth: docs/spec/cli.md#status (the table "Parts") and
-// the rows written here.
+// relay with a live socket is in no group, nor is one whose network is off, whatever its row says from before, and with
+// an explicit list in `[collect] relays` only its relays are. The relays of a paused host are under that host alone,
+// whatever their own socket says: in the revisit, in backoff, and one that joined the host after the pause; they are in
+// their own group again when the pause has ended. Hostile: a stored error with control characters prints inert. Source of
+// truth: docs/spec/cli.md#status (the table "Parts") and the rows written here.
 #[tokio::test]
 async fn relays_and_backup_parts() {
     let db = TempDb::postgres_only().await;
@@ -329,11 +329,12 @@ async fn relays_and_backup_parts() {
             attempts: if backoff { 4 } else { 0 },
             next_attempt: backoff.then(|| now + Duration::from_secs(3_600)),
             last_error: backoff.then(|| "time\u{1b}[31mout\u{202e}".to_owned()),
-            revisit_reason: (url == "wss://small.example.net").then_some(RevisitReason::AddressCap),
+            no_live: (url == "wss://small.example.net").then_some(NoLive::AddressCap),
             ..Tick::new(id)
         }
     };
     let mut ticks = Vec::new();
+    let onion = format!("ws://{}.onion", "a".repeat(56));
     for (url, socket) in [
         ("wss://small.example.net", Socket::Revisit),
         ("wss://down.example.net", Socket::Backoff),
@@ -341,6 +342,7 @@ async fn relays_and_backup_parts() {
         ("wss://paused.example.net/revisit", Socket::Revisit),
         ("wss://paused.example.net/backoff", Socket::Backoff),
         ("wss://over.example.net", Socket::Revisit),
+        (&*onion, Socket::Backoff),
     ] {
         ticks.push(tick(url, socket).await);
     }
@@ -441,6 +443,10 @@ async fn relays_and_backup_parts() {
         assert!(text.contains(line), "{line}: {text}");
     }
     assert!(!text.contains("wss://relay.example.org"), "{text}");
+    assert!(!text.contains(".onion"), "{text}");
+    let tor = file("tor", "\"discovered\"\nnetworks = [\"clearnet\", \"tor\"]");
+    let text = stdout(&with_file(&tor, &["status", "relays"], &env));
+    assert!(text.contains(&format!("\nbackoff\t{onion}\t")), "{text}");
 
     let text = stdout(&with_file(&listed, &["status", "relays"], &env));
     assert!(
@@ -850,7 +856,7 @@ async fn works_without_clickhouse() {
         // 18 live, 1 connecting, 1 in backoff.
         assert!(text.contains("\t18 of 20 relays answer\t"), "{text}");
         assert!(
-            text.contains("\nhistory\t0 of 19 relays done\t1 not asked\tabout 3 days left\n"),
+            text.contains("\nhistory\t0 of 20 relays done, 7 begun\tabout 3 days left\n"),
             "{text}"
         );
         let json: Value =
@@ -859,7 +865,7 @@ async fn works_without_clickhouse() {
         assert_eq!(json["roles"]["collect"]["since_ms"], stopped - 600_000);
         for (part, first) in [
             ("collect", "collect\tstale\t"),
-            ("history", "history\t0 of 19 relays done"),
+            ("history", "history\t0 of 20 relays done, 7 begun"),
             ("disk", "disk\t212 GB free of 500 GB"),
         ] {
             let text = stdout(&bigbrotr(&["status", part], &env));
@@ -1688,7 +1694,7 @@ async fn thresholds_a_governor_wrote() {
         );
         let disk = stdout(&bigbrotr(&["status", "disk"], &env));
         assert!(
-            disk.contains(&format!("\nbelow\t{alert}\talert DiskLow\t")),
+            disk.contains(&format!("\nbelow\t{alert}\tnothing yet: the alert fires\t")),
             "{min:?}: {disk}"
         );
     }

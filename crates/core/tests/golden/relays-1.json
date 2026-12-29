@@ -1,5 +1,6 @@
 {
   "format": "bigbrotr.relays/1",
+  "scope": "known",
   "matching": 693,
   "counts": {
     "collected": 1482,
@@ -22,6 +23,7 @@
       "state": "active",
       "state_reason": "validated",
       "health": "up",
+      "not_asked": null,
       "down_since_ms": null,
       "failing": null,
       "collected": true,
@@ -106,8 +108,11 @@
         "unexplained_share": 2.6e-6
       },
       "history": {
-        "t_from": 1717200000,
-        "covered_share": 1.0,
+        "state": "done",
+        "state_ms": 1796812930000,
+        "t_from": 0,
+        "uncovered_s": 0,
+        "oldest_event": 1717243215,
         "last_status": "ok"
       },
       "reach": {
@@ -128,6 +133,7 @@
       "state": "dormant",
       "state_reason": "down-7d",
       "health": "unknown",
+      "not_asked": null,
       "down_since_ms": null,
       "failing": null,
       "collected": false,

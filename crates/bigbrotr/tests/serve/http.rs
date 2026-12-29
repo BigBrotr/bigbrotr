@@ -8,7 +8,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 use super::common::role::{Collect as Role, wait_until};
-use super::conformance::{blanked, pairs, parsed, settled, world};
+use super::conformance::{MONTH, blanked, pairs, parsed, settled, world};
 use super::{Folder, installed, ops, page, record, serving};
 
 /// The command and the API of one installation over the record of `conformance`.
@@ -111,7 +111,7 @@ fn line(head: &str, name: &str) -> Option<String> {
 async fn csv_equals_cli() {
     let db = record::database().await;
     let both = Both::new(&db).await;
-    let pairs = pairs(&both.event, &both.author, 0).into_iter();
+    let pairs = pairs(&both.event, &both.author, 0, MONTH).into_iter();
     // one relay is no list, and the zaps have no route yet
     let lists = pairs.filter(|pair| match pair.schema.strip_prefix("stats.") {
         Some(question) => !["relay", "zaps"].contains(&question),

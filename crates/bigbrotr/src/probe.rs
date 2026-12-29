@@ -1133,7 +1133,8 @@ pub(crate) fn no_answer(
         },
         (None, Some(OwnFault::Proxy)) => NoClass::Proxy,
         (None, Some(OwnFault::Clock)) => NoClass::Clock,
-        (None, None) => NoClass::Nothing,
+        // The table of this command is told of no path.
+        (None, Some(OwnFault::Path) | None) => NoClass::Nothing,
     }
 }
 

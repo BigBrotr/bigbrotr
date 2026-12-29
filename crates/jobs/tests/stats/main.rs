@@ -50,6 +50,8 @@ mod relays;
 mod removals;
 mod rig;
 mod run;
+#[path = "../../../bigbrotr/tests/common/s3.rs"]
+mod s3;
 mod seen_only;
 mod spread;
 mod visitor;

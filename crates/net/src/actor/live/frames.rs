@@ -17,7 +17,7 @@ use super::{
     Actor, After, Cause, Conn, GAP, LATE_REFUSALS, LATE_REFUSALS_SPAN, LIVE_DROPS, LIVE_DROPS_SPAN,
     RENEW, close_live_sub, pooled, req_close, running, stop_reading, unwant_live,
 };
-use crate::actor::status::ReqFilter;
+use crate::actor::status::{NoLive, ReqFilter};
 use crate::actor::{
     Cost, FirstAnswer, GOODBYE_WAIT, OwnFault, Report, Running, Stop, created_at, delivery, unix_s,
 };
@@ -621,7 +621,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if login {
             self.ctx.note(|s| s.auth_required = Some(true));
         }
-        self.ctx.shut.send_replace(true);
+        let why = if login {
+            NoLive::AuthRequired
+        } else {
+            NoLive::Blocked
+        };
+        self.ctx.refuses(Some(why));
         After::Shut
     }
 

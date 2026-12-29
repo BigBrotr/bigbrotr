@@ -9,7 +9,9 @@ use bigbrotr_core::doc::{
     RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_lines;
-use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence, waits_for_its_check};
+use bigbrotr_core::relay_state::{
+    Failing, NotAsked, Standing, Words, sentence, waits_for_its_check,
+};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::missing;
@@ -56,6 +58,14 @@ fn mark(
     }
 }
 
+/// The word of the column of the health: a relay that nothing asks has none, and says so.
+fn health(r: &RelayItem) -> String {
+    match r.not_asked {
+        Some(_) => "not asked".to_owned(),
+        None => or_dash(r.health.as_ref(), word),
+    }
+}
+
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
 /// of the statistics mean where they stand and hold values. `-v`: what each relay asks, does with an event and keeps, under
 /// its row. `-q`: the URLs; in a pipe: the rows alone, with these facts as their last columns.
@@ -68,6 +78,13 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         return s;
     }
     let month = doc.items.iter().find_map(|r| r.seen_on_no_other.as_ref());
+    // with no relay that collect reads nothing new comes, and what the record has of each relay stands there
+    let is_live = doc.counts.collected > 0;
+    let seen = if is_live { "events_30d" } else { "events" };
+    let seen_on = |r: &RelayItem| match is_live {
+        true => r.events_30d,
+        false => r.events.flatten(),
+    };
     let mut header = heads(
         "relays",
         [
@@ -76,7 +93,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             "health",
             "class",
             "open_p50_ms",
-            "events_30d",
+            seen,
             "seen_on_no_other",
             "reach",
         ],
@@ -100,7 +117,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 } else {
                     state
                 },
-                or_dash(r.health.as_ref(), word),
+                health(r),
                 or_dash(r.class.as_ref(), word),
                 or_dash(r.open_p50_ms, |ms| {
                     if style.tty {
@@ -109,7 +126,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                         ms.to_string()
                     }
                 }),
-                or_dash(r.events_30d, |n| count(style, n)),
+                or_dash(seen_on(r), |n| count(style, n)),
                 or_dash(r.seen_on_no_other.as_ref(), |o| {
                     if style.tty {
                         format!(
@@ -154,7 +171,13 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         return s;
     }
     let mut meaning = Vec::new();
-    if columns.shows(SEEN, style) && doc.items.iter().any(|r| r.events_30d.is_some()) {
+    if columns.shows(SEEN, style) && !is_live && doc.items.iter().any(|r| seen_on(r).is_some()) {
+        meaning.push(
+            "seen: events of the record that were seen on the relay, those of an import included."
+                .to_owned(),
+        );
+    }
+    if columns.shows(SEEN, style) && is_live && doc.items.iter().any(|r| r.events_30d.is_some()) {
         meaning.push(
             "seen 30d: events of the last 30 days seen by this installation on the relay."
                 .to_owned(),
@@ -184,7 +207,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
 }
 
 /// The end of a list of relays on a terminal: `… N more`, then `matching` and `counts`. False when nothing follows the
-/// rows: in a pipe, and before the last page.
+/// rows: in a pipe, and before the last page. With `-v` the addresses, and the counts that are 0.
 fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> bool {
     if !style.tty || listing.more {
         return false;
@@ -195,31 +218,36 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
     }
     let c = &doc.counts;
     let addresses = c.addresses.collected.zip(c.addresses.collected_cdn);
-    let addresses = addresses.map_or_else(
-        || "on addresses that are not checked yet".to_owned(),
-        |(addresses, cdn)| on_addresses(style, addresses, cdn),
-    );
+    let addresses = || match addresses {
+        _ if c.collected == 0 => String::new(),
+        None => " on addresses that are not checked yet".to_owned(),
+        Some((addresses, cdn)) => format!(" {}", on_addresses(style, addresses, cdn)),
+    };
+    let addresses = style.detail.then(addresses).unwrap_or_default();
+    let some = |what: &str, n: u64, flags: &str| {
+        (style.detail || n > 0).then(|| format!("{what} {}{flags}", thousands(n)))
+    };
+    let collected = format!("collected {}{addresses}", thousands(c.collected));
     for facts in [
-        vec![format!("{} matching", thousands(doc.matching))],
+        vec![Some(format!("{} matching", thousands(doc.matching)))],
+        vec![Some(collected), some("known", c.known, "")],
         vec![
-            format!("collected {} {addresses}", thousands(c.collected)),
-            format!("known {}", thousands(c.known)),
+            some("wait (rate limit)", c.paused, ""),
+            some("refuse this installation", c.refusing, ""),
         ],
         vec![
-            format!("wait (rate limit) {}", thousands(c.paused)),
-            format!("refuse this installation {}", thousands(c.refusing)),
-        ],
-        vec![
-            format!("candidates {} (--candidates)", thousands(c.candidates)),
-            format!(
-                "aliases {} (--scope known --state alias)",
-                thousands(c.aliases)
-            ),
+            some("candidates", c.candidates, " (--candidates)"),
+            some("aliases", c.aliases, " (--scope known --state alias)"),
         ],
     ] {
+        let facts: Vec<String> = facts.into_iter().flatten().collect();
         for line in wrap(&facts, DOT, WIDTH) {
             let _ = writeln!(s, "{line}");
         }
+    }
+    // these counts are of the whole registry, whatever the filter of the list is
+    if !style.detail {
+        s.push_str("more: bigbrotr relay list -v\n");
     }
     true
 }
@@ -235,7 +263,7 @@ pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> 
         .items
         .iter()
         .map(|r| {
-            let (state, health) = (word(&r.state), or_dash(r.health.as_ref(), word));
+            let (state, health) = (word(&r.state), health(r));
             let socket = r.live.as_ref();
             let refused = socket.and_then(|s| s.refused_since_ms);
             let error = socket.and_then(|s| s.last_error.as_deref());
@@ -417,19 +445,17 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         s.row("received", &received(style, &doc.received));
     }
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
-        s.row(
-            "history",
-            &[
-                vec![
-                    format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
-                    format!(
-                        "{} of the window covered",
-                        or_dash(h.covered_share, percent)
-                    ),
-                ],
-                vec![format!("last history session {}", word(&h.last_status))],
-            ],
-        );
+        let (read, next) = h.reach.words();
+        let last = h.last_status.as_ref();
+        let last = last.map(|status| vec![format!("last history session {}", word(status))]);
+        let facts: Vec<Vec<String>> = [
+            Some([Some(read), next].into_iter().flatten().collect()),
+            last,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        s.row("history", &facts);
     }
     for (label, facts) in relay_facts::lines(style, doc) {
         s.row(label, &facts);
@@ -589,6 +615,7 @@ fn standing(r: &RelayItem) -> Standing<'_> {
         state: r.state,
         reason: &r.state_reason,
         health: r.health,
+        not_asked: r.not_asked.map(|word| (word, r.network)),
         copy_of: None,
         silent_since_ms: r.down_since_ms,
         refused,
@@ -643,6 +670,20 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             let is = "This relay is blocked: it is not read and not checked.";
             return (is.to_owned(), Vec::new());
         }
+        _ if let Some(not_asked) = doc.not_asked => {
+            let is = match not_asked {
+                NotAsked::Imported => {
+                    "This relay was brought by an import, and nothing has checked it.".to_owned()
+                }
+                NotAsked::NetworkOff => {
+                    format!(
+                        "This relay is not read and not checked: {}.",
+                        not_asked.says(doc.network)
+                    )
+                }
+            };
+            return (is, Vec::new());
+        }
         _ if unchecked => "was unblocked and is being checked",
         RelayState::Dormant if in_run || doc.state_reason.starts_with("refused") => {
             "refuses this installation"
@@ -693,6 +734,9 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",
         Some("connected") => ", and is read live",
+        Some(_) if doc.live.as_ref().is_some_and(|l| l.refuses().is_some()) => {
+            ": it refuses what live asks, and the next probe asks it again"
+        }
         Some("revisit") => ", and is read each hour or each day",
         Some("refused") => ": it is asked again when its pause ends",
         Some("backoff") => ": it is asked again by itself",
@@ -722,6 +766,7 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         state: doc.state,
         reason: &doc.state_reason,
         health: doc.health,
+        not_asked: doc.not_asked.map(|word| (word, doc.network)),
         copy_of: doc.alias_of.as_deref(),
         silent_since_ms: doc.down_since_ms,
         refused: doc.refused.since_ms.map(|since| (since, said.as_str())),
@@ -729,12 +774,12 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         failing: doc.failing,
     };
     let mut says = inert_line(&sentence(&of));
-    let is_unsaid = of.refused.is_none() && !of.login;
+    let is_unsaid = of.refused.is_none() && !of.login && of.not_asked.is_none();
     if doc.health.is_none() && doc.state == RelayState::Active && is_unsaid {
         says = format!("{says}: {}", missing::START_CENSUS);
     }
     let mut beside = vec![says];
-    if doc.state == RelayState::Dormant && !unchecked(doc) {
+    if doc.state == RelayState::Dormant && !unchecked(doc) && doc.not_asked.is_none() {
         beside.push(inert_line(&doc.state_reason));
         beside.extend(doc.health.map(|_| "re-checked daily".to_owned()));
     }
@@ -802,8 +847,10 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
         _ => "no live session".to_owned(),
     };
     let mut socket = format!("socket {}", inert_line(&l.socket));
-    if l.socket == "revisit" {
-        socket.push_str(&format!(" ({})", beyond(l.revisit_reason.as_deref())));
+    if let Some(why) = l.refuses() {
+        socket.push_str(&format!(" (the relay {why})"));
+    } else if l.socket == "revisit" {
+        socket.push_str(&format!(" ({})", beyond(l.no_live.as_deref())));
     }
     let mut lines = vec![vec![socket, sockets], vec![session]];
     let Some(now) = &shown.now else {

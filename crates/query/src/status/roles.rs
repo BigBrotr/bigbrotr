@@ -60,7 +60,7 @@ pub const CAUSES: [&str; 5] = [
     CLICKHOUSE_BUSY,
 ];
 /// The word of a `RoleDown` value that restarts fired: its fix follows from it.
-const RESTARTED: &str = " restarted ";
+pub const RESTARTED: &str = " restarted ";
 /// The names of collect and of maintain in the rows of the roles.
 pub const COLLECT: &str = "collect";
 pub const MAINTAIN: &str = "maintain";

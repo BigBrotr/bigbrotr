@@ -199,6 +199,20 @@ async fn short_page_goes_on() {
         let is_short = of_page.len() < 5;
         ids.extend(of_page);
         assert_eq!(page.read_to.is_none(), after.is_none());
+        // an empty page that its budget ended says what to change, as the refusal does
+        let is_cut = page.items.as_ref().unwrap().is_empty() && after.is_some();
+        assert_eq!(page.fix.is_some(), is_cut);
+        if let Some(fix) = &page.fix {
+            assert_eq!(
+                fix,
+                &[
+                    "add authors",
+                    "add kinds",
+                    "narrow since/until",
+                    "use SQL for scans"
+                ]
+            );
+        }
         let Some(at) = page.read_to else { break };
         assert!(at <= read_to, "{at} after {read_to}");
         read_to = at;

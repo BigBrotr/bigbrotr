@@ -36,6 +36,8 @@ use crate::{Error, Store, ch_error};
 const DAILY_S: u32 = 86_400;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
+/// It exists only where collect asks at least this many relays (start value): of a few, one has such a share by itself.
+pub const SEEN_ON_NO_OTHER_OF: usize = 10;
 /// `ListedRelayDown` fires when a listed relay has given no answer this long (docs/spec/flow.md#alerts).
 pub const LISTED_DOWN_HOLD_S: u64 = 300;
 /// `CertificateExpiring` fires this long before the certificate ends (docs/spec/census.md#reading).
@@ -55,7 +57,7 @@ pub(super) async fn relay(
     door.finds(url)?;
     let reads = Reads::of(door).await?;
     let store = door.store;
-    let r = registry::one(store, url.as_str(), &collect.relays, now_ms)
+    let r = registry::one(store, url.as_str(), collect, now_ms)
         .await?
         .ok_or(LookupError::NoRelay)?;
     let as_of_ms = reads.as_of().await?;
@@ -91,7 +93,11 @@ pub(super) async fn relay(
     missing.extend(choice.missing);
     missing.extend(choice.no_reach.map(|word| ("reach".to_owned(), word)));
     missing.extend(of_collection.unwrap_or_default());
-    let mut alerts = alerts(&r, collect, now_ms);
+    let of = match &collect.relays {
+        Relays::List(urls) => urls.len(),
+        Relays::Discovered => registry::active(store).await?,
+    };
+    let mut alerts = alerts(&r, collect, of, now_ms);
     alerts.extend(measured.alerts);
     let silent = r.health == Some(Health::Down) || r.state == RelayState::Dormant;
     let seen_up_by = match r.health {
@@ -106,6 +112,7 @@ pub(super) async fn relay(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health: r.health,
+        not_asked: r.not_asked,
         down_since_ms: r.silent_since_ms.filter(|_| silent),
         failing: measured
             .facts
@@ -322,7 +329,9 @@ fn pace(
     lines: &[evidence::Line],
     (host_active, delivers): (u64, bool),
 ) -> Result<Option<Pace>, LookupError> {
-    if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
+    if matches!(r.state, RelayState::Alias | RelayState::Blocked)
+        || !collect.holds(&r.url, r.network.as_str())
+    {
         return Ok(None);
     }
     let refuses_403 = words.is_some_and(Words::daily);
@@ -354,13 +363,13 @@ fn pace(
     .map_err(rule)
 }
 
-/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), in the order of the rules of
-/// docs/spec/flow.md#alerts.
-fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
+/// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), one of the `of` relays that
+/// collect asks, in the order of the rules of docs/spec/flow.md#alerts.
+fn alerts(r: &Registered, collect: &Collect, of: usize, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
     if let Some(share) = r
         .seen_on_no_other
-        .filter(|s| f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
+        .filter(|s| of >= SEEN_ON_NO_OTHER_OF && f64::from(*s) > SEEN_ON_NO_OTHER_HIGH)
     {
         // the status row holds the share since its last write
         out.push(RelayAlert {
@@ -369,7 +378,8 @@ fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
             value: format!("seen on no other {:.1}%", share * 100.0),
         });
     }
-    let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
+    let listed =
+        matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url, r.network.as_str());
     let since = r
         .silent_since_ms
         .filter(|_| listed && r.state == RelayState::Active);
@@ -631,7 +641,7 @@ impl Sessions {
         let open = self.live > 0;
         Live {
             socket: r.socket.unwrap_or(Socket::Probe).as_str().to_owned(),
-            revisit_reason: r.revisit_reason.map(|r| r.as_str().to_owned()),
+            no_live: r.no_live.map(|r| r.as_str().to_owned()),
             sockets: Sockets {
                 live: u8::try_from(self.live).unwrap_or(u8::MAX),
                 history: u8::try_from(self.history).unwrap_or(u8::MAX),

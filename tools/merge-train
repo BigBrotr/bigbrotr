@@ -131,8 +131,7 @@ critical issue), "since" (its last review comment or commit, else its creation: 
      With dev alone read, the round of a train of 2 PRs is 2 runs, 18 jobs: nothing waits. A larger train has a round
      of up to RUNS runs, 54 jobs, and GitHub gives runners to the jobs in the order of their runs. The
      tool does not make that round smaller: a round of 3 groups names the group of the bad PR, not the PR, and the
-     next round costs the time of one more run. By a model of 20 free runners (docs/spec/code.md#round-cost): a round
-     of 6 runs takes 676 to 746 s, two rounds of 3 runs 746 s. Not measured on a real round.
+     next round costs the time of one more run (docs/spec/code.md#round-cost). Not measured on a real round.
    - The train without the last group starts first, and so on to the train without the first: of two trains that
      pass, the one with the older PRs merges, so the first runs to get runners are the ones that decide.
    - The round ends when it is decided (settled): no verdict of the runs that are left can change the train that
@@ -1207,7 +1206,9 @@ if a[:2] == ["pr", "merge"]:  # what GitHub does: the squash of the head onto de
     m = tmp + "/m"
     for c in (["fetch", "-q", "origin", "dev"], ["worktree", "add", "-q", "--detach", m, "origin/dev"], ["-C", m, "merge", "-q", "--squash", a[-1]],
               ["-C", m, "commit", "-qm", "pr " + a[2]], ["-C", m, "push", "-q", "origin", "HEAD:dev"], ["worktree", "remove", "--force", m]):
-        subprocess.run(["git"] + c, check=True, capture_output=True)
+        p = subprocess.run(["git"] + c, capture_output=True, text=True)
+        if p.returncode:
+            sys.exit("the gh of the self-test: git %s ended with %d: %s" % (" ".join(c), p.returncode, p.stderr.strip()))
 '''
 
 STEPS = steps  # the self-test binds the lists of tools/profile to it
@@ -1220,6 +1221,8 @@ def self_test():
     lists = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader)); loader.exec_module(lists)
     core, plan_files = lists.PROTECTED["high"], lists.lock_paths(os.path.dirname(here), "plan") or ["plan", "docs/spec", "DECISIONS.md"]
     steps = functools.partial(STEPS, protected=core, owner_paths=core, plan_paths=plan_files)
+    print("--- main() turns off the maintenance that a git command starts in the background")
+    assert run("git", "config", "maintenance.auto", check=False).stdout.strip() == "false", "a fetch would start one"
     print("--- GATE counts only in the self-test: a real run ignores it with a line")
     os.environ["GATE"] = "true"
     assert gate_command() == "tools/gate full --no-status", "a real run ignores GATE"
@@ -1287,6 +1290,7 @@ def self_test():
         os.chmod(os.path.join(tmp, "gh"), 0o755)
         origin, work = os.path.join(tmp, "origin.git"), os.path.join(tmp, "work")
         run("git", "init", "--quiet", "--bare", "-b", "dev", origin)
+        run("git", "-C", origin, "config", "receive.autogc", "false")  # a push starts no maintenance in it (no_background_git)
         run("git", "clone", "--quiet", origin, work)
         os.chdir(work)
         def commit(branch, name, text, pull=None):
@@ -2092,7 +2096,15 @@ def self_test():
         assert code == 0 and "merged: y4;" in text, text
     print("self-test ok")
 
+def no_background_git():
+    """No git command that this process runs starts a maintenance in the background (what it starts in a remote has its own
+    configuration). A fetch of git 2.56 leaves one behind; its prune can take the folder of a "git worktree add" that has
+    made it and not yet its lock: exit 128 (#2995)."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    os.environ.update({"GIT_CONFIG_COUNT": str(n + 1), "GIT_CONFIG_KEY_%d" % n: "maintenance.auto", "GIT_CONFIG_VALUE_%d" % n: "false"})
+
 def main():
+    no_background_git()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--max", type=int, default=0, help="at most N PRs per train (default: all)")
     ap.add_argument("--owner", type=int, action="append", default=[], metavar="N", help="the owner sends PR N, which changes a protected path, to the train")

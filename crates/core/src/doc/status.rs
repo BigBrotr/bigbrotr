@@ -10,6 +10,7 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
 use super::{Links, Missing, MissingWord, RankSurface, SearchSurface};
+use crate::path::{Kept, Path};
 use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
@@ -86,6 +87,9 @@ pub struct StatusDoc {
     pub prune: Option<OpenPrune>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
+    /// What the network carries of new connections, once it carried less than the configuration asks for; null while
+    /// nothing broke it.
+    pub network: Option<NetworkPace>,
     pub lag: Lag,
     /// Null until collect, or maintain where no collect is to run, has written its first row.
     pub disk: Option<Disk>,
@@ -319,14 +323,19 @@ pub struct HistoryWaits {
     pub hourly_connections: u32,
     /// Its last session or connection failed, and it is asked again later.
     pub relay_wait: u32,
-    /// The memory of history has no room for its session.
+    /// The memory of history has no room for its session, or for more of its cold rows.
     pub memory: u32,
     /// No connection of history is free for it.
     pub sockets: u32,
     /// Nothing starts now: history has no credit.
     pub credit: u32,
-    /// The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.
+    /// The Tor proxy of this installation does not answer, its network takes no new connection and the relay has none
+    /// open, or the clock of its host is off while the relay asks for AUTH.
     pub own_fault: u32,
+    /// Of `own_fault`, the relays that wait for the clock.
+    pub own_fault_clock: u32,
+    /// Of `own_fault`, the relays that wait for the network; those in neither count wait for the proxy.
+    pub own_fault_path: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
@@ -385,8 +394,8 @@ pub struct Sightings {
     /// Null with its word in `missing`, as each of the values below.
     pub count: Option<u64>,
     /// The number of the rows, while no insert day is closed and they are too many to count each pair once: `count` is
-    /// null then, and never above it. An event that came again from the same relay, by another method or in another
-    /// session, can be in it twice. Null else.
+    /// null then, and never above it. A pair has more than one row when the event came by another method, by a second
+    /// address of the relay, or again before the engine merged its rows. Null else.
     pub count_at_most: Option<u64>,
     /// The relays that they are on.
     pub relays: Option<u64>,
@@ -475,6 +484,60 @@ pub struct Traffic {
     pub cap_bytes: u64,
     /// The cap has no bytes left: until the next month no relay is live and history waits.
     pub cap_reached: bool,
+}
+
+// docs/spec/collect.md#learned-pace.
+/// The new connections that the path of the network carries, as the census learned it from the relays that prove its
+/// own network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct NetworkPace {
+    /// Of which addresses the network takes no new connection now: a probe of the census reached nothing there, and the
+    /// dials since then fail. Null while it takes them.
+    pub broken: Option<Broken>,
+    /// The new connections a second of all roles together now.
+    pub connections_per_s: u32,
+    /// The most of them: `new_connections_per_second`.
+    pub connections_per_s_max: u32,
+    /// The pace that broke the path last; null when none did.
+    pub broke_per_s: Option<u32>,
+    /// When it broke the path; null when none did.
+    pub broke_ms: Option<i64>,
+    /// The connections that were open while the path took no new one at the lowest pace: about as many as the network
+    /// holds. Null while it takes them.
+    pub holds: Option<u32>,
+}
+
+/// The addresses that a broken path does not reach. A closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Broken {
+    /// Every address.
+    #[serde(rename = "all")]
+    All,
+    /// Those of IPv4; the ones of IPv6 answer.
+    #[serde(rename = "v4")]
+    V4,
+}
+
+impl NetworkPace {
+    /// `kept` under the key; `None`: the path carries it.
+    pub fn of(kept: Kept, key: u32) -> Option<NetworkPace> {
+        let pace = kept.pace(key);
+        let learned = kept.learned.filter(|_| pace < key);
+        let broken = match kept.path {
+            Path::Works => None,
+            Path::Broken => Some(Broken::All),
+            Path::BrokenV4 => Some(Broken::V4),
+        };
+        (broken.is_some() || learned.is_some() || kept.holds.is_some()).then_some(NetworkPace {
+            broken,
+            connections_per_s: pace,
+            connections_per_s_max: key,
+            broke_per_s: learned.map(|l| l.broke),
+            broke_ms: learned.map(|l| l.broke_at_ms),
+            holds: kept.holds,
+        })
+    }
 }
 
 /// The status row of the census: its last check and the health of the active relays.
@@ -781,7 +844,7 @@ pub struct RankOver {
 
 // docs/spec/api.md#res-status.
 /// Relay counts by what collect does with them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CollectRelays {
     /// An open live subscription and an EOSE received.
@@ -791,6 +854,8 @@ pub struct CollectRelays {
     // docs/spec/flow.md#live-cap.
     /// No live socket because of `transfer_per_month`: read by the revisits, each hour or each day.
     pub beyond_traffic: u32,
+    /// No live connection by rule, until the next probe of the relay: it refuses what live asks.
+    pub no_live: NoLiveRelays,
     /// The relays that collect connects to now.
     pub connecting: u32,
     /// Of `connecting`: the relays that wait for their first connection since collect started.
@@ -807,10 +872,70 @@ pub struct CollectRelays {
     pub paused: u32,
     /// The run of refused rounds is 7 days or more.
     pub refusing: u32,
-    /// The relays whose history is not done.
+    /// The relays that history asks.
     pub history: u32,
-    /// The relays whose history is done.
+    /// Those of `history` with no time left to ask.
     pub history_done: u32,
+    /// Those of `history` that are not done and had a session of history.
+    pub history_begun: u32,
+}
+
+impl CollectRelays {
+    /// Every relay that collect reads or tries to: each is in one of these states.
+    pub fn collected(&self) -> u64 {
+        [
+            self.live,
+            self.beyond_live_budget,
+            self.beyond_traffic,
+            self.no_live.all(),
+            self.connecting,
+            self.spent,
+            self.backoff,
+            self.paused,
+            self.refusing,
+        ]
+        .into_iter()
+        .map(u64::from)
+        .sum()
+    }
+
+    /// How far the past is, of every collected relay: `0 of 698 relays done, 357 begun`. A relay that waits for its
+    /// class is not asked yet, so only this total stays the same from the first minute on. `count` writes a number.
+    pub fn history_words(&self, count: impl Fn(u64) -> String) -> String {
+        if self.history == 0 {
+            return "no relay is asked for its past so far".to_owned();
+        }
+        let (all, done) = (self.collected(), self.history_done.into());
+        let relays = if all == 1 { "relay" } else { "relays" };
+        let other = all.saturating_sub(self.history.into());
+        let next = if self.history_done < self.history {
+            format!(", {} begun", count(self.history_begun.into()))
+        } else if other > 0 {
+            format!(", {} not asked", count(other))
+        } else {
+            String::new()
+        };
+        format!("{} of {} {relays} done{next}", count(done), count(all))
+    }
+}
+
+// docs/spec/collect.md#backoff, rule 8, and #class.
+/// The relays that refuse what live asks, by what they refuse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoLiveRelays {
+    /// They let only a known key read.
+    pub auth_required: u32,
+    /// They closed the last live question with `blocked:`: one answer, and no rule of the relay.
+    pub blocked: u32,
+    /// They refuse a question for all events.
+    pub broad_filters_refused: u32,
+}
+
+impl NoLiveRelays {
+    pub fn all(self) -> u32 {
+        let two = self.auth_required.saturating_add(self.blocked);
+        two.saturating_add(self.broad_filters_refused)
+    }
 }
 
 /// 1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies

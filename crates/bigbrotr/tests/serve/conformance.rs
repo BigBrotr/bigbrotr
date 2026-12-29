@@ -25,7 +25,7 @@ const HOST: &str = "relay.example.com";
 /// A seed is a point of the curve, which the keys of the record here are not.
 const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
-fn sha256(byte: &str) -> String {
+pub(super) fn sha256(byte: &str) -> String {
     byte.repeat(32)
 }
 
@@ -52,10 +52,71 @@ pub(super) async fn tick(db: &TempDb) {
     governor::upsert(db.postgres(), &row).await.unwrap();
 }
 
-/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; four
-/// events, of which one is on two relays and one on none that is collected; and the statistics of the last day that
-/// ended.
+/// The `recorded` installation and the statistics of the last day that ended, with a number in each document.
 pub(super) async fn world(db: &TempDb) -> [String; 2] {
+    let [event, author] = recorded(db).await;
+    let now = record::now_ms();
+    let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
+    let day = now / DAY - 1;
+    record::closed(db, u64::try_from(day).unwrap()).await;
+    for row in [
+        format!(
+            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
+            day - 6
+        ),
+        format!(
+            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
+             GROUP BY pubkey, kind"
+        ),
+        format!(
+            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
+        ),
+        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
+        format!(
+            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
+            seconds(now - 9 * DAY),
+            seconds(now)
+        ),
+        format!(
+            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
+        ),
+        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
+        format!(
+            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
+             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
+        ),
+        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
+        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
+        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
+        format!(
+            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
+        ),
+        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
+        format!(
+            "relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
+             ({day}, 'known', 'software', 'khatru', 1, 2, 1, 0), \
+             ({day}, 'answered', 'all', '', 1, 1, 1, 0)"
+        ),
+        format!(
+            "holder_month VALUES ('2026-11-01', 'cover', '1', 1, 12, 9, 3, {day}), \
+             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day}), \
+             ('2026-11-01', 'no_other_country', 'DE', 0, 5, 4, 2, {day})"
+        ),
+        format!(
+            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
+             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
+        ),
+        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
+    ] {
+        record::ch(db, &format!("INSERT INTO {row}")).await;
+    }
+    ranking(db, &author, u16::try_from(day).unwrap()).await;
+    [event, author]
+}
+
+/// Three relays, one of them collected, with rounds, checks, a session and two versions of its NIP-11 document; and four
+/// events, of which one is on two relays and one on none that is collected. Nothing is counted yet.
+pub(super) async fn recorded(db: &TempDb) -> [String; 2] {
     let now = record::now_ms();
     let relays = [
         R::active(1, "wss://relay.example.com", 1, "up"),
@@ -121,66 +182,12 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
             record::sighting(db, &e, *relay, at + 250).await;
         }
     }
-    let day = now / DAY - 1;
-    record::closed(db, u64::try_from(day).unwrap()).await;
-    for row in [
-        format!(
-            "kind_day VALUES ({day}, 1, {day}, 3, 30, 0), ({}, 7, {day}, 1, 10, 0)",
-            day - 6
-        ),
-        format!(
-            "author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), {day} FROM events \
-             GROUP BY pubkey, kind"
-        ),
-        format!(
-            "headline_log SELECT {day}, 'events_month', addMonths(toStartOfMonth(toDate({day})), -1), 40, 1, 1, 0, now64(3)"
-        ),
-        format!("deletion_log SELECT toDate({day}), 3, 1, 1, 1, 0, 1, 2, now64(3)"),
-        format!(
-            "coverage_span VALUES (1, 'anon', 'req', [({}, {}, [])], [], [], {day})",
-            seconds(now - 9 * DAY),
-            seconds(now)
-        ),
-        format!(
-            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
-        ),
-        format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
-        format!(
-            "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
-             (1, 202611, 'deleted_target', {day}, 1, 1, 0)"
-        ),
-        format!("deletion_compliance VALUES (202611, 1, 1, 5, 1, 1, 2, {day})"),
-        format!("no_holder_left VALUES (202611, 1, 9, 3, 1, 2, {day})"),
-        format!("selective_absence VALUES (202611, 1, 1, 1000, 20, 0, 900, {day})"),
-        format!(
-            "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
-        ),
-        format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
-        format!(
-            "relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
-             ({day}, 'known', 'software', 'khatru', 1, 2, 1, 0), \
-             ({day}, 'answered', 'all', '', 1, 1, 1, 0)"
-        ),
-        format!(
-            "holder_month VALUES ('2026-11-01', 'cover', '1', 1, 12, 9, 3, {day}), \
-             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day}), \
-             ('2026-11-01', 'no_other_country', 'DE', 0, 5, 4, 2, {day})"
-        ),
-        format!(
-            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
-             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
-        ),
-        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
-    ] {
-        record::ch(db, &format!("INSERT INTO {row}")).await;
-    }
-    ranking(db, &author, u16::try_from(day).unwrap()).await;
     [record::hex_of(1, 1), author]
 }
 
 /// A run at the insert day `day` in which two keys follow `author`, one of them for a week, and one did before; and the
 /// counts of the author.
-async fn ranking(db: &TempDb, author: &str, day: u16) {
+pub(super) async fn ranking(db: &TempDb, author: &str, day: u16) {
     let author: [u8; 32] = hex::decode(author).unwrap().try_into().unwrap();
     let of = |pubkey, score, rank| Ranked {
         pubkey,
@@ -230,9 +237,12 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
     record::ch(db, &format!("INSERT INTO {spans}")).await;
 }
 
-/// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a
-/// command are cut at its spaces.
-pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
+/// The month of the numbers that this file writes.
+pub(super) const MONTH: &str = "2026-11";
+
+/// Every row of the table with a command and a route, the presence of the event at the second `at`, a question about a
+/// month at `month`. The arguments of a command are cut at its spaces.
+pub(super) fn pairs(event: &str, author: &str, at: i64, month: &str) -> Vec<Pair> {
     let relay = "/v1/relays/wss/relay.example.com";
     let of = |schema, args: &str, path: String, pointer, value: Value| Pair {
         schema,
@@ -277,7 +287,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             &format!("event {event} --relays --at {at}"),
             format!("/v1/events/{event}/relays?at={at}"),
             "/items/0/relay",
-            "wss://relay.example.com".into(),
+            // both relays that have a sighting are in the list, by URL; collect read the other one alone
+            "wss://quiet.example.com".into(),
         ),
         of(
             "events",
@@ -387,8 +398,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.arrival_spread",
-            "stats arrival-spread --month 2026-11 --kinds 1",
-            "/v1/stats/arrival-spread?month=2026-11&kinds=1".to_owned(),
+            &format!("stats arrival-spread --month {month} --kinds 1"),
+            format!("/v1/stats/arrival-spread?month={month}&kinds=1"),
             "/items/0/p50_ms/to_ms",
             16.into(),
         ),
@@ -404,8 +415,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         stats("stats.delay", "delay"),
         of(
             "stats.deletion_compliance",
-            &format!("stats deletion-compliance --month 2026-11 --relay wss://{HOST}"),
-            format!("/v1/stats/deletion-compliance?month=2026-11&relay=wss://{HOST}"),
+            &format!("stats deletion-compliance --month {month} --relay wss://{HOST}"),
+            format!("/v1/stats/deletion-compliance?month={month}&relay=wss://{HOST}"),
             "/items/0/still_served",
             1.into(),
         ),
@@ -419,15 +430,15 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.no_holder_left",
-            "stats no-holder-left --month 2026-11",
-            "/v1/stats/no-holder-left?month=2026-11".to_owned(),
+            &format!("stats no-holder-left --month {month}"),
+            format!("/v1/stats/no-holder-left?month={month}"),
             "/items/0/none_left",
             2.into(),
         ),
         of(
             "stats.one_group",
-            "stats one-group --month 2026-11 --by country",
-            "/v1/stats/one-group?month=2026-11&by=country".to_owned(),
+            &format!("stats one-group --month {month} --by country"),
+            format!("/v1/stats/one-group?month={month}&by=country"),
             "/items/0/not_known",
             7.into(),
         ),
@@ -454,16 +465,16 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         // an author with 85 % missing stands out only under a lower share than that of the start
         of(
             "stats.selective_absence",
-            "stats selective-absence --month 2026-11 --author-share 0.8",
-            "/v1/stats/selective-absence?month=2026-11&author_share=0.8".to_owned(),
+            &format!("stats selective-absence --month {month} --author-share 0.8"),
+            format!("/v1/stats/selective-absence?month={month}&author_share=0.8"),
             "/authors/0/expected",
             20.into(),
         ),
         // one answer too few
         of(
             "stats.spot_checks",
-            "stats spot-checks --month 2026-11 --min-answers 21 --sort relay",
-            "/v1/stats/spot-checks?month=2026-11&min_answers=21&sort=relay".to_owned(),
+            &format!("stats spot-checks --month {month} --min-answers 21 --sort relay"),
+            format!("/v1/stats/spot-checks?month={month}&min_answers=21&sort=relay"),
             "/items/0/announced/not_served_share",
             Value::Null,
         ),
@@ -476,8 +487,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.zaps",
-            &format!("stats zaps --month 2026-11 --target-type P --target {author}"),
-            format!("/v1/stats/zaps?month=2026-11&target_type=P&target={author}"),
+            &format!("stats zaps --month {month} --target-type P --target {author}"),
+            format!("/v1/stats/zaps?month={month}&target_type=P&target={author}"),
             "/items/0/msat",
             24_500.into(),
         ),
@@ -593,12 +604,29 @@ fn table() -> BTreeSet<String> {
 /// of truth: the table of docs/spec/api.md#documents.
 #[test]
 fn pair_list_complete() {
-    let pairs = pairs("e", "a", 0);
+    let pairs = pairs("e", "a", 0, MONTH);
     let paired: BTreeSet<String> = pairs.iter().map(|p| p.schema.to_owned()).collect();
     assert_eq!(paired.len(), pairs.len(), "a document twice");
     let table = table();
     assert!(table.len() > 30, "{table:?}");
     assert_eq!(paired, table);
+}
+
+/// Whether an answer says that its time ended. While the shared server stalls, a read of 10 s says nothing else.
+pub(super) fn is_late(said: &str) -> bool {
+    said.contains("the time of the request ended")
+}
+
+/// The answer of `ask`, which is asked again while `is_none` says that it is none.
+pub(super) fn again<T>(ask: impl Fn() -> T, is_none: impl Fn(&T) -> bool) -> T {
+    let mut answer = ask();
+    for _ in 0..30 {
+        if !is_none(&answer) {
+            break;
+        }
+        answer = ask();
+    }
+    answer
 }
 
 /// Property: a command with `--json` and its request with an `ops` token give one document, byte for byte but for the
@@ -618,30 +646,16 @@ async fn cli_equals_http() {
     .await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
-    // While the shared server stalls, a read of 10 s says nothing of its answer when its time ended: it is asked again.
-    let is_late = |said: &str| said.contains("the time of the request ended");
     let shown = |folder: &Folder, args: &[String]| {
         let args: Vec<&str> = args.iter().map(String::as_str).chain(["--json"]).collect();
-        let mut out = folder.run(&args, &env);
-        for _ in 0..30 {
-            if !is_late(&out.2) {
-                break;
-            }
-            out = folder.run(&args, &env);
-        }
-        out
+        again(|| folder.run(&args, &env), |out| is_late(&out.2))
     };
     let page = |addr, path: &str, headers: &[&str]| {
-        let mut answer = page(addr, path, headers);
-        for _ in 0..30 {
-            // `busy`: the graph of the ranking is still on its way
-            let is_busy = answer.0 == 503 && answer.2.contains("problems#busy");
-            if !(answer.0 == 422 && is_late(&answer.2) || is_busy) {
-                break;
-            }
-            answer = page(addr, path, headers);
-        }
-        answer
+        // `busy`: the graph of the ranking is still on its way
+        let is_none = |(status, _, body): &(u16, String, String)| {
+            *status == 422 && is_late(body) || *status == 503 && body.contains("problems#busy")
+        };
+        again(|| page(addr, path, headers), is_none)
     };
     let same = |schema: &str, args: &[String], path: &str| {
         let mut last = None;
@@ -682,7 +696,7 @@ async fn cli_equals_http() {
         panic!("{args:?} never gives one document twice: {last:?}");
     };
 
-    for pair in pairs(&event, &author, record::now_ms() / 1000) {
+    for pair in pairs(&event, &author, record::now_ms() / 1000, MONTH) {
         let Pair {
             schema,
             args,

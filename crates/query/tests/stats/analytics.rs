@@ -803,6 +803,7 @@ async fn analytics_empty_says_why() {
     }
     let off = Collect {
         runs: false,
+        networks: bigbrotr_core::url::Network::ALL.to_vec(),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
     };

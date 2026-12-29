@@ -26,15 +26,15 @@ pub(crate) const ROLES: &str = r#"
 pub(crate) fn collect(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
-        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
-                    "refusing": 0, "history": 19, "history_done": 0 },
+        "relays": { "live": 18, "beyond_live_budget": 0, "beyond_traffic": 0, "no_live": { "auth_required": 0, "blocked": 0, "broad_filters_refused": 0 }, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
+                    "refusing": 0, "history": 19, "history_done": 0, "history_begun": 7 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "months": 85, "months_done": 7,
                      "waits": { "asked": 4, "host_pace": 2, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 1, "memory": 0, "sockets": 12, "credit": 0, "own_fault": 0 },
+                                "relay_wait": 1, "memory": 0, "sockets": 12, "credit": 0, "own_fault": 0, "own_fault_clock": 0, "own_fault_path": 0 },
                      "ends": { "slowest": null, "all_days": 9.0 } },
         "sizes": { "live_connections": 19, "history_connections": 19, "live_pool_bytes": 16000000,
                    "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },

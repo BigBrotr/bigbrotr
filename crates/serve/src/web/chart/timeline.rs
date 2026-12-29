@@ -1,5 +1,7 @@
 //! The timeline of an event: when each relay first gave it live, as a time after `created_at` on a log axis.
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::Method;
 
 use super::axis::{self, Tick, index};
@@ -7,11 +9,14 @@ use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
 use super::{Cell, Chart, Frame, Head, both, figure, message, no_rows, single, table};
+use crate::web::blocks::{First, more_in};
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
 /// So many sightings have a row each, and the marks of the later ones share the last row.
-const ROWS: usize = 24;
+const ROWS: usize = 10;
+/// The places of a mark on the shared row: two marks on one place are one.
+const PLACES: f64 = 250.0;
 
 /// The first sighting of an event on one relay by one method (docs/spec/api.md#res-event-relays).
 #[derive(Clone, Debug)]
@@ -27,9 +32,23 @@ pub struct Arrival<'a> {
     pub delay_ms: Option<i64>,
 }
 
+/// The sightings of the event that the page does not have.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rest<'a> {
+    /// The page did not read them all, so nobody counted them.
+    pub is_unread: bool,
+    /// The document that has every one.
+    pub json: Option<&'a str>,
+}
+
 /// One mark for each live sighting. A history sighting has no mark: its time says when this installation asked, not
 /// when the event came, and the numbers say how it was found.
-pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -> Chart {
+pub fn timeline(
+    frame: &Frame<'_>,
+    created_at: u64,
+    sightings: &[Arrival<'_>],
+    rest: Rest<'_>,
+) -> Chart {
     if sightings.is_empty() {
         return no_rows(frame);
     }
@@ -48,11 +67,21 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
             let above = Html::text(
                 "live sightings; under 2 s is one value: the date of an event has whole seconds",
             );
-            single(frame, above, draw(&live, narrow))
+            single(frame, above, draw(&live, rest.is_unread, narrow))
         });
         both(frame, forms, &below(created_at))
     };
-    figure(Html::default(), body, numbers(frame, sightings))
+    let shown = First::of(sightings.iter(), ROWS, |s| s.relay.len());
+    let things = ["sighting", "sightings"];
+    let more = more_in(shown.more, rest.is_unread, &things, rest.json);
+    #[derive(askama::Template)]
+    #[template(source = "{{ table }}{{ more }}", ext = "html")]
+    struct Numbered {
+        table: Html,
+        more: Html,
+    }
+    let table = numbers(frame, &shown);
+    figure(Html::default(), body, Html::of(&Numbered { table, more }))
 }
 
 fn below(created_at: u64) -> Html {
@@ -131,7 +160,7 @@ fn figures(delay_ms: i64) -> Vec<Part> {
     parts
 }
 
-fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
+fn draw(live: &[(&Arrival<'_>, i64)], is_unread: bool, narrow: bool) -> Drawing {
     // one sighting more needs no shared row
     let own = if live.len() > ROWS + 1 {
         ROWS
@@ -142,7 +171,10 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
     let log = Log::over(live.iter().map(|(_, delay)| *delay).max().unwrap_or(0));
     let names: Vec<String> = own.iter().map(|(s, _)| host(s.relay)).collect();
     let more = u64::try_from(later.len()).unwrap_or(u64::MAX);
-    let more = format!("{} more sightings", fmt::count(more));
+    let more = match is_unread {
+        true => format!("at least {} more", fmt::count(more)),
+        false => format!("{} more sightings", fmt::count(more)),
+    };
     let longest = |names: &[String]| {
         let name = |name: &String| width(&[("lab", name.clone())]);
         names.iter().map(name).fold(0.0, f64::max)
@@ -240,8 +272,11 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
             y: Px(track + 0.5),
             class: "track",
         });
-        let marks = later.iter().map(|(_, delay)| {
-            let x = Px(log.place(*delay) * FIELD);
+        let place =
+            |(_, delay): &(&Arrival<'_>, i64)| fmt::whole((log.place(*delay) * PLACES).round());
+        let places: BTreeSet<u64> = later.iter().map(place).collect();
+        let marks = places.iter().map(|place| {
+            let x = Px(fmt::float(*place) / PLACES * FIELD);
             format!("M{x} 0 L{x} {FIELD}")
         });
         drawing.marks.push(Mark::Paths {
@@ -277,9 +312,9 @@ fn characters(room: f64) -> usize {
     usize::try_from(fmt::whole(room)).unwrap_or(0).max(3)
 }
 
-fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
+fn numbers(frame: &Frame<'_>, shown: &First<&Arrival<'_>>) -> Html {
     let words = ["Relay", "Presence", "Method", "First seen (UTC)"];
-    let rows = sightings.iter().map(|s| {
+    let rows = shown.rows.iter().map(|s| {
         let after = match (s.method, s.delay_ms) {
             (Method::Live, Some(delay)) => Cell::Quantity(fmt::quantities(&fmt::delay(delay))),
             (Method::Live, None) => Cell::Missing(super::NO_NUMBER),

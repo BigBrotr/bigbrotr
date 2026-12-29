@@ -47,6 +47,9 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
     if !gaps.is_empty() {
         s.checked(None, "setup", &[gaps]);
     }
+    if style.tty && !style.detail {
+        s.checked(None, "more", &[vec![format!("{own} -v")]]);
+    }
     s.end()
 }
 
@@ -158,6 +161,8 @@ struct Item {
     bare: String,
     /// `None` for a fact.
     good: Option<bool>,
+    /// It says only that nothing was found: a terminal has it with `-v`, and else in the mark of its group.
+    is_none: bool,
 }
 
 impl Item {
@@ -167,6 +172,16 @@ impl Item {
             text,
             bare,
             good: Some(good),
+            is_none: false,
+        }
+    }
+
+    /// A check that counts what is wrong.
+    fn count(key: &'static str, what: &str, n: u64) -> Item {
+        let text = format!("{what} {}", thousands(n));
+        Item {
+            is_none: n == 0,
+            ..Item::check(key, text, n.to_string(), n == 0)
         }
     }
 
@@ -176,6 +191,7 @@ impl Item {
             text,
             bare,
             good: None,
+            is_none: false,
         }
     }
 }
@@ -206,12 +222,17 @@ fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
     } else {
         items.any(|item| item.good.is_some()).then(|| show(true))
     };
-    let lines: Vec<Vec<String>> = group
-        .lines
-        .iter()
-        .map(|line| line.iter().map(|item| item.text.clone()).collect())
+    let shown = |item: &&Item| style.detail || !item.is_none;
+    let lines = group.lines.iter().map(|line| {
+        let shown = line.iter().filter(shown);
+        shown.map(|item| item.text.clone()).collect()
+    });
+    let lines: Vec<Vec<String>> = lines
+        .filter(|line: &Vec<String>| !line.is_empty())
         .collect();
-    s.checked(mark.as_deref(), group.name, &lines);
+    if !lines.is_empty() {
+        s.checked(mark.as_deref(), group.name, &lines);
+    }
 }
 
 fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
@@ -224,14 +245,10 @@ fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
     groups.extend(doc.detached_parts.map(|n| Group {
         name: "detached",
         keys: &["detached_parts"],
-        lines: vec![vec![Item::check(
+        lines: vec![vec![Item::count(
             "detached_parts",
-            format!(
-                "broken or unexpected parts of record tables {}",
-                thousands(n)
-            ),
-            n.to_string(),
-            n == 0,
+            "broken or unexpected parts of record tables",
+            n,
         )]],
     }));
     groups.extend(doc.parts.as_ref().map(|p| Group {
@@ -243,12 +260,7 @@ fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
                 format!("snapshot of {} UTC", minute(p.snapshot_ms)),
                 p.snapshot_ms.to_string(),
             ),
-            Item::check(
-                "uncovered",
-                format!("block ranges in no part {}", thousands(p.uncovered)),
-                p.uncovered.to_string(),
-                p.uncovered == 0,
-            ),
+            Item::count("uncovered", "block ranges in no part", p.uncovered),
         ]],
     }));
     groups.push(disk(doc));
@@ -464,12 +476,12 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
         )
     }));
     items.extend(inv.list().into_iter().map(|(key, n)| {
-        let text = format!("{} {}", name(key), thousands(n));
         if doc.prune.is_some() && WRITE_CHAIN.contains(&key) {
             let note = "prune in progress";
-            Item::fact(key, format!("{text} ({note})"), format!("{n}\t{note}"))
+            let text = format!("{} {} ({note})", name(key), thousands(n));
+            Item::fact(key, text, format!("{n}\t{note}"))
         } else {
-            Item::check(key, text, n.to_string(), n == 0)
+            Item::count(key, &name(key), n)
         }
     }));
     items.extend(doc.events_kept_by_prune.map(|n| {

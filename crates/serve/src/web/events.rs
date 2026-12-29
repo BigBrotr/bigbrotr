@@ -9,14 +9,15 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventBody, EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface,
-    quoted, thousands, without_tags,
+    CollectionRole, CollectionScope, EventBody, EventItem, EventsDoc, Marks, MissingWord,
+    ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted, thousands, without_tags,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
 use bigbrotr_core::url::escape;
 use bigbrotr_core::{EventId, Kind, shell_word};
 use bigbrotr_query::filter::DEFAULT_LIMIT;
+use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::search::SearchNow;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, NoSearch, ReadError};
@@ -39,6 +40,8 @@ const JSON: &str = "/v1/events";
 
 /// The page sizes that the list offers.
 const SIZES: [&str; 3] = ["50", "100", "500"];
+/// The rows of a page that names no number: so many have their room (docs/spec/web.md#speed) whatever their texts are.
+const ROWS: u16 = 50;
 /// The values of one field in the line of the filter, and the asked ids that are not here; the form has them all.
 const SHOWN: usize = 3;
 /// The most values of one list in a statement of SQL.
@@ -108,13 +111,16 @@ pub(super) async fn events(
         return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
     }
     let now_ms = now_ms();
-    let asked = match Asked::of_parameters(given, now_ms) {
+    let mut asked = match Asked::of_parameters(given, now_ms) {
         Err(ReadError::InvalidFilter { errors }) => {
             let page = wrong(visit.page("Events"), &own, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         asked => asked?,
     };
+    if !own.has("limit") {
+        asked.filter.limit = ROWS;
+    }
     let (q, budget) = (visit.query(), visit.budget());
     let is_first = asked.cursor.is_none();
     let newest = Newest::AtNow(now_ms);
@@ -189,6 +195,10 @@ pub(super) async fn events(
         let (total, behind) = visit.both(count, q.behind(&read, few)).await;
         (Some(total?), Some(behind?.said(None)))
     };
+    let here = match shown {
+        0 => Some(q.collection().await?),
+        _ => None,
+    };
     let asked = Shown {
         own: &own,
         filter: &filter,
@@ -196,6 +206,7 @@ pub(super) async fn events(
         total,
         behind,
         later,
+        uncollected: here.as_ref().and_then(uncollected),
     };
     let page = EventsPage::new(visit.page("Events"), &asked, form, &list);
     Ok(Html::of(&page).into_response())
@@ -313,7 +324,7 @@ const FIELDS: [(&str, &str, &str, bool); 10] = [
     ("since", "Created from", "2026-11-01, 30d, seconds", false),
     ("until", "Created until", "2026-11-30, seconds", false),
     ("relay", "Seen on relay", "wss://…", false),
-    ("limit", "Rows per page", "100, max 500", false),
+    ("limit", "Rows per page", "50, max 500", false),
 ];
 
 /// The label of a field that a form has only while the filter has it.
@@ -648,6 +659,16 @@ struct Shown<'a> {
     /// How complete `total` is, in the words of a count.
     behind: Option<String>,
     later: Option<Later>,
+    /// Why an empty list says nothing of the network.
+    uncollected: Option<Html>,
+}
+
+/// In an installation that reads no relay, no event comes: an empty list is not the absence of one.
+fn uncollected(here: &CollectionScope) -> Option<Html> {
+    let word = MissingWord::NotCollected;
+    let collects = here.roles.contains(&CollectionRole::Collect);
+    let why = missing::reason(word, Part::Record, here);
+    (!collects).then(|| state::block("Events", word, &why))
 }
 
 /// The page of a list.
@@ -667,6 +688,7 @@ struct EventsPage<'a> {
     total: &'a Option<Total>,
     behind: Option<&'a str>,
     later: &'a Option<Later>,
+    uncollected: &'a Option<Html>,
     /// The asked ids and coordinates with no stored event.
     not_found: Vec<String>,
     /// Those of an event that needs a token.
@@ -693,8 +715,9 @@ impl<'a> EventsPage<'a> {
             total,
             behind,
             later,
+            uncollected,
         } = asked;
-        let json = base.context.json(own.to(JSON, &[], &[]));
+        let json = base.context.json(json_of(own, filter));
         let is_by_arrival = form.is_by_arrival;
         let cursor = own.values("cursor").next();
         let next = list.page.next.as_deref();
@@ -756,6 +779,7 @@ impl<'a> EventsPage<'a> {
             total,
             behind: behind.as_deref(),
             later,
+            uncollected,
         }
     }
 
@@ -766,6 +790,11 @@ impl<'a> EventsPage<'a> {
         } else {
             "Next page"
         }
+    }
+
+    /// What gets a reader of an empty page to the next event in fewer pages, as the refusal of a filter says it.
+    fn faster(&self) -> Option<String> {
+        self.list.fix.as_ref().map(|fix| fix.join(", "))
     }
 
     /// The time from which on a search read the events, while its index is built.
@@ -800,6 +829,13 @@ impl<'a> EventsPage<'a> {
     fn left_out(&self) -> Html {
         self.page.context.kind_links(&self.list.restricted_kinds)
     }
+}
+
+/// The address of the document that has the rows of the page.
+fn json_of(own: &Address, filter: &Filter) -> String {
+    let limit = filter.limit.to_string();
+    let with = [("limit", limit.as_str())];
+    own.to(JSON, &[], if own.has("limit") { &[] } else { &with })
 }
 
 /// The frame of the list and of its refusal.
@@ -1102,11 +1138,25 @@ fn refused(
     e: &ReadError,
 ) -> Html {
     let is_broad = matches!(e, ReadError::QueryTooBroad { .. });
-    let json = base.context.json(own.to(JSON, &[], &[]));
+    let json = base.context.json(json_of(own, filter));
     let fits = doc.fits.flatten().map(|fits| fits.since);
     let adds = doc.fix.iter();
-    let adds = adds.map(|fix| change(fix, fits, own, filter));
-    let detail = fmt::said(&format!("{}.", doc.detail.trim_end_matches('.')));
+    let is_ops = base.context.reader.is_ops();
+    let status = base.context.to("/status", "").filter(|_| is_ops);
+    let from = match e {
+        ReadError::SearchBuilding { from, .. } => *from,
+        _ => None,
+    };
+    let adds = adds.map(|fix| match e {
+        ReadError::SearchBuilding { .. } => while_built(fix, from, status.clone(), own, filter),
+        _ => change(fix, fits, own, filter),
+    });
+    let detail = match from {
+        // the document has the seconds
+        Some(from) => doc.detail.replace(&from.to_string(), &created_day(from)),
+        None => doc.detail,
+    };
+    let detail = fmt::said(&format!("{}.", detail.trim_end_matches('.')));
     let whole = "BigBrotr never returns part of a list as if it were the whole.";
     let notice = Notice {
         tone: Tone::Error,
@@ -1140,6 +1190,38 @@ fn refused(
     })
 }
 
+/// One `fix` of a search whose range has no month in the index, for a reader of the page: the program that reads the
+/// document gets the seconds and the command.
+fn while_built(
+    fix: &str,
+    from: Option<u64>,
+    status: Option<String>,
+    address: &Address,
+    filter: &Filter,
+) -> Add {
+    let from = from.filter(|_| fix.starts_with("ask with since="));
+    match from {
+        Some(from) => Add {
+            // an end before that time leaves nothing to search
+            href: Some(match filter.until.is_some_and(|until| until < from) {
+                true => address.to(
+                    PATH,
+                    &["cursor", "month", "until"],
+                    &[("since", &from.to_string())],
+                ),
+                false => address.to(PATH, &["cursor", "month"], &[("since", &from.to_string())]),
+            }),
+            text: "search what the index has".to_owned(),
+            why: format!("created from {} on", created_day(from)),
+        },
+        None => Add {
+            href: status,
+            text: "search again when the index is built".to_owned(),
+            why: String::new(),
+        },
+    }
+}
+
 /// One `fix` of the refusal. A field to add or to shorten leads to its input, and a shorter range to its list: from
 /// `fits`, the time from which the filter is estimated inside the budget, else of the last days of its range.
 fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> Add {
@@ -1156,7 +1238,8 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
             why: String::new(),
         };
     }
-    if fix == "leave out search" {
+    // the kinds of the index stand in the sentence of the refusal
+    if fix.ends_with("leave out search") {
         return Add {
             href: Some(address.to(PATH, &["cursor", "search"], &[])),
             text: fix.to_owned(),
@@ -1187,7 +1270,9 @@ fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> A
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::doc::{KindRange, MissingWord};
+    use bigbrotr_core::policy::KindRuns;
 
+    use super::super::Reader;
     use super::super::html::read;
     use super::*;
 
@@ -1216,6 +1301,7 @@ mod tests {
             total,
             behind: Some("stored here so far; 1 of 3 relays read for this time".to_owned()),
             later: None,
+            uncollected: None,
         };
         Html::of(&EventsPage::new(Page::default(), &asked, form, &doc)).to_string()
     }
@@ -1520,6 +1606,59 @@ mod tests {
         assert!(page.contains("<details class=\"filters\" open>"), "{page}");
         let page = refusal(bigbrotr_query::TooBroad::RowLimit(None), None);
         assert!(page.contains("the budget is"), "{page}");
+    }
+
+    // Property: a refusal of a search speaks to a reader of the page: a change that the page can make is a link, a time is a
+    // day, the search with the change has a range that is not empty, and only an operator is led to the status page. Source
+    // of truth: docs/spec/web.md#search and #access.
+    #[test]
+    fn a_search_that_waits_leads_on() {
+        // 2026-11-28 14:03:11 UTC
+        let from = 1_795_874_591;
+        let page_of = |reader, query: &str, e: ReadError| {
+            let context = Context {
+                reader,
+                mounted: super::super::pages().mounted(),
+                ..Context::default()
+            };
+            let address = address(query);
+            let filter = Asked::of_parameters(address.0.clone(), 0).unwrap().filter;
+            let form = Form::new(&address, &filter, READY);
+            let base = Page {
+                context,
+                ..Page::default()
+            };
+            refused(base, &address, &filter, form, e.problem(), &e).to_string()
+        };
+        let page = |query: &str, e| page_of(Reader::Visitor, query, e);
+        let building = |from| ReadError::SearchBuilding { progress: 41, from };
+        for query in ["search=zebra&until=5", "search=zebra"] {
+            let page = page(query, building(Some(from)));
+            assert!(
+                page.contains("href=\"/events?search=zebra&#38;since=1795874591\">search what the index has</a>"),
+                "{page}"
+            );
+            let words = page.replace("since=1795874591", "");
+            assert!(!words.contains("1795874591"), "{words}");
+            assert!(page.contains("created from 2026-11-28 on"), "{page}");
+        }
+        let again = "search again when the index is built";
+        let none = page("search=zebra", building(None));
+        assert!(!none.contains("bigbrotr status"), "{none}");
+        assert!(none.contains(again) && !none.contains("/status"), "{none}");
+        let operator = Reader::Token {
+            ops: true,
+            public: true,
+        };
+        let none = page_of(operator, "search=zebra", building(None));
+        let link = format!("<a href=\"/status\">{again}</a>");
+        assert!(none.contains(&link), "{none}");
+        let kinds = NoSearch::Kinds(KindRuns::readable());
+        let kinds = page("search=zebra&kinds=7", ReadError::SearchUnavailable(kinds));
+        assert!(
+            kinds.contains("href=\"/events?kinds=7\">ask for a kind that the index holds, or leave out search</a>"),
+            "{kinds}"
+        );
     }
 
     // Property: a text of a filter stays one literal of the statement, and a filter with no view has no statement.

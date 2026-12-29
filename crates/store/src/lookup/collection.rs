@@ -19,6 +19,9 @@ pub struct Collections {
     pub other: Collection,
     /// The fields that no relay has a value of, each with its word, by their path in `Collection`.
     pub missing: Vec<(&'static str, MissingWord)>,
+    /// The events of the record that have a sighting of each relay, collected or not, imported or not; a relay with none is
+    /// not here. `None`: the caller did not count them.
+    pub events: Option<Part<u64>>,
     /// The reach of every relay that has a share, collected or not: the census measures it.
     pub reach: Part<Reach>,
     /// The authors that name each relay, collected or not; a relay that no list names is not here.
@@ -38,6 +41,7 @@ impl Default for Collections {
             of: HashMap::new(),
             other: Collection::default(),
             missing: Vec::new(),
+            events: None,
             reach: Err(MissingWord::NotMeasured),
             declared_by: Err(MissingWord::NotCollected),
             keeps: HashMap::new(),
@@ -81,6 +85,14 @@ impl Collections {
         let missing = missing.filter(|(field, _)| !matches!(*field, "days" | "arrived_first"));
         let missing = missing.map(|(field, word)| (field.to_owned(), word));
         item.missing.0.extend(missing);
+    }
+
+    /// The events of the record that have a sighting of the relay with the number `relay`.
+    pub(super) fn events(&self, relay: u32) -> Option<Result<u64, MissingWord>> {
+        Some(match self.events.as_ref()? {
+            Ok(events) => Ok(events.get(&relay).copied().unwrap_or(0)),
+            Err(word) => Err(*word),
+        })
     }
 
     fn of(&self, relay: u32) -> &Collection {

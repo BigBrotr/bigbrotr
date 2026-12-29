@@ -198,7 +198,7 @@ async fn data_routes_equal_query() {
     };
     let doc = q.coverage(By::Relay, &f, 100, None, ANSWER).await;
     let target = "/v1/coverage?relay=wss://r1.example&method=req&month=2026-11";
-    same(addr, target, doc, "\"covered_share\":1.0").await;
+    same(addr, target, doc, "\"covered_of_asked\":1.0").await;
     let f = CoverageFilter::default();
     let doc = q.coverage(By::Month, &f, 1, None, ANSWER).await;
     same(
@@ -582,10 +582,10 @@ async fn relay_routes_equal_query() {
     let q = &query(&db, &db.reader().await).await;
 
     let f = RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         state: vec![RelayState::Dormant, RelayState::Active],
         q: Some("r1".to_owned()),
-        sort: Sort::Relay,
+        sort: Some(Sort::Relay),
         ..RelayFilter::default()
     };
     let doc = q.relays(&f, 4, None, ANSWER).await;
@@ -620,7 +620,7 @@ async fn relay_routes_equal_query() {
     same(addr, target, doc, "\"method\":\"req\"").await;
 
     let f = RelayFilter {
-        scope: Scope::Known,
+        scope: Some(Scope::Known),
         state: vec![RelayState::Active],
         ..RelayFilter::default()
     };
