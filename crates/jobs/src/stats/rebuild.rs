@@ -1087,17 +1087,29 @@ impl Rebuild<'_> {
         Ok(filled)
     }
 
-    /// The partition values of the months that have rows in what the tables of `steps` count, the oldest first.
+    /// The partition values of the months that have rows in what the tables of `steps` count, and of those of which an
+    /// audit alone speaks when one of them counts audits, the oldest first.
     async fn months(&self, steps: &[&Step]) -> Result<Vec<u32>, Error> {
+        const AUDITED: &str = "audited_months";
         let sql = "SELECT DISTINCT toUInt32(partition_id) AS month FROM system.parts \
-                   WHERE database = currentDatabase() AND table IN {of:Array(String)} AND active AND rows > 0 \
-                   ORDER BY if(month = 1, 999999, month)";
+                   WHERE database = currentDatabase() AND table IN {of:Array(String)} AND active AND rows > 0";
         let of: &[&str] = if counts_samples(steps) {
             &["samples"]
         } else {
             &["events", "sightings"]
         };
-        run::read(self.job, sql, &[("of", of.into())], "record_months").await
+        let mut months: Vec<u32> =
+            run::read(self.job, sql, &[("of", of.into())], "record_months").await?;
+        if steps.iter().any(|step| step.of_audits()) {
+            // The sessions of a removed month stay, and no audit asks for it again: only its copy speaks of it.
+            let gone = months_of(self.job, FROM_SIGHTINGS).await?;
+            let audited: Vec<u32> = run::read(self.job, sql::load(AUDITED)?, &[], AUDITED).await?;
+            months.extend(audited.iter().filter(|month| !gone.contains(month)));
+        }
+        // The time from 2040 on has the partition 1.
+        months.sort_unstable_by_key(|&month| (month == 1, month));
+        months.dedup();
+        Ok(months)
     }
 
     /// A new `<table>_next` with the rows of the removed months.

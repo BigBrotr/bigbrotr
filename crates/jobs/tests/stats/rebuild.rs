@@ -201,12 +201,12 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
     row.get(0)
 }
 
-/// A zap receipt for `to`, one of several of one invoice.
-fn zap(to: &str, at: u64, n: u64, ins: i32) -> Ev {
+/// A zap receipt for `to` of the invoice `bolt11`.
+fn zap(to: &str, bolt11: &str, at: u64, n: u64, ins: i32) -> Ev {
     let request = format!(r#"{{"kind":9734,"pubkey":"","tags":[["p","{to}"]]}}"#);
     Ev::new(9735, &hex32(0xa4, 4), at, &hex32(0xb0, n), ins)
         .tag(&["p", to])
-        .tag(&["bolt11", "lnbc10n1pvjluez"])
+        .tag(&["bolt11", bolt11])
         .tag(&["description", &request])
 }
 
@@ -215,6 +215,7 @@ fn zap(to: &str, at: u64, n: u64, ins: i32) -> Ev {
 /// of an event of October on a new relay two days later, a pair whose local row came a day after its imported one, and a
 /// late event whose second a session of another relay had covered.
 pub(crate) async fn every_table(rig: &Rig) {
+    const INVOICE: &str = "lnbc10n1pvjluez";
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
     let mut events = three_days();
@@ -233,8 +234,8 @@ pub(crate) async fn every_table(rig: &Rig) {
         Ev::new(1, &two, T - 78 * DAY, &hex32(0xb0, 9), D + 2)
             .unseen()
             .seen(2, "live", T + 2 * DAY + 60, D + 2),
-        zap(&two, T, 0xa, D),
-        zap(&two, october, 0xb, D + 1),
+        zap(&two, INVOICE, T, 0xa, D),
+        zap(&two, INVOICE, october, 0xb, D + 1),
     ]);
     rig.write(&events).await;
     let (from, to) = (T - 80 * DAY, T - 75 * DAY);
@@ -291,6 +292,41 @@ pub(crate) async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String
         T + DAY + 60
     ))
     .await;
+    // November has a row for the tables that the events above give none of a month before December.
+    let live = Ev::new(1, &hex32(0xa3, 1), START, &hex32(0xb1, 5), D - 6);
+    let replaced = Ev::new(10_000, &hex32(0xa3, 1), START, &hex32(0xb1, 7), D);
+    rig.write(&[
+        replaced.tag(&["p", &hex32(1, 2)]),
+        live.seen(2, "live", T - 6 * DAY + 9, D - 6),
+        Ev::new(1_059, &hex32(0xa3, 1), START, &hex32(0xb1, 6), D),
+        zap(&hex32(1, 1), "lnbc20n1pvjluez", START, 0xc, D),
+    ])
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
+         (1, 1, unhex('{}'), {START}, 1, 'known', 'served', {START}, {D})",
+        hex32(0xb1, 5)
+    ))
+    .await;
+    // An audit of October found a horizon, and so did one of a month of which the record holds no event.
+    for (id, at) in [(201, T - 61 * DAY), (202, T - 400 * DAY)] {
+        for row in [
+            format!(
+                "sessions (id, relay, access, method, filter, t_from, t_to, started, ended, compared, status) VALUES \
+                 ({id}, 3, 'anon', 'neg', '{{\"since\":{at},\"until\":{}}}', {at}, {}, {T}, {}, 40, 'ok')",
+                at + 899,
+                at + 900,
+                T + 60
+            ),
+            format!(
+                "retention (relay, at, session, access, t_from, t_min, n) \
+                 VALUES (3, toDateTime64({T}, 3, 'UTC'), {id}, 'anon', {at}, {}, 7)",
+                at + 600
+            ),
+        ] {
+            rig.ch(&format!("INSERT INTO {row}")).await;
+        }
+    }
     answers(&rig).await;
     rig.run(D - 6).await;
     rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 1))
@@ -324,8 +360,12 @@ async fn equals_day_job() {
     empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
-    // The group messages of `three_days` are of August.
-    assert_eq!(read, [0, 202_608, 202_609, 202_610, 202_611, 202_612, 1]);
+    // The group messages of `three_days` are of August. An audit alone speaks of a month of 2025, which only the walk after
+    // `current` and `deletion` takes.
+    assert_eq!(
+        read,
+        [0, 202_608, 202_609, 202_610, 202_611, 202_612, 1, 202_511]
+    );
     let after = every_row(&rig).await;
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
@@ -424,6 +464,107 @@ async fn month_in_slices() {
     assert!(pairs >= 3 && tags >= 10, "{pairs} and {tags} slices");
     for (table, checkpoint) in checkpoints(&rig).await {
         assert_eq!(checkpoint, format!("5 {D} 0 none ok"), "{table}");
+    }
+}
+
+/// The tables that a removed month leaves at the next rebuild, as step 5 of docs/spec/statistics.md#rebuild says of each.
+const LOSE_A_REMOVED_MONTH: [&str; 11] = [
+    "relay_span",
+    "author_kind",
+    "author_relay",
+    "author_counts",
+    "current",
+    "deletion",
+    "cited_day",
+    "author_dist",
+    "relay_declared",
+    "coverage_span",
+    "list_span",
+];
+
+/// The tables with no row of the events of a month that no prune changes: they count `author_day` and `write_relay_span`,
+/// which keep a removed month, or the sessions.
+const NOT_TOUCHED: [&str; 4] = [
+    "active_authors",
+    "author_cohort",
+    "relay_list_stats",
+    "coverage_month",
+];
+
+/// Those that count the checks, of which no prune takes any. The rig has none.
+const OF_CHECKS: [&str; 2] = ["relay_reach", "relay_census_day"];
+
+// Property: after `prune --before` a rebuild of every table leaves each one as it was: of a table that keeps a removed
+// month the rows of each such month, of another one all rows, but those that the specification counts from the record as
+// it is; and what `Removed::Drop` took does not come back with the next rebuild. A new table is red until one of the
+// lists has it. Source of truth: the rows before the prune; every table of `rebuild::names`; the text of the
+// specification.
+#[tokio::test]
+async fn every_table_keeps_a_removed_month() {
+    const GONE: [u32; 6] = [0, 202_511, 202_608, 202_609, 202_610, 202_611];
+    let keep = statistics::TABLES.map(|kept| kept.table);
+    let others = [&LOSE_A_REMOVED_MONTH[..], &NOT_TOUCHED].concat();
+    let sorted = |mut names: Vec<&'static str>| {
+        names.sort_unstable();
+        names
+    };
+    let listed = [&keep[..], &others, &OF_CHECKS].concat();
+    assert_eq!(sorted(rebuild::names().unwrap()), sorted(listed));
+    let said = include_str!("../../../../docs/spec/statistics.md");
+    let mut steps = said.lines().filter(|line| line.starts_with("5. "));
+    let step = steps.find_map(|line| Some(line.split_once("The entity tables")?.1));
+    let step = step.expect("step 5 of a rebuild");
+    for table in LOSE_A_REMOVED_MONTH {
+        assert!(step.contains(&format!("`{table}`")), "{table}");
+    }
+
+    let (rig, _) = Box::pin(days_and_months()).await;
+    let of_gone = async || {
+        let mut all = Vec::new();
+        for month in GONE {
+            all.extend(kept_rows(&rig, month).await);
+        }
+        all
+    };
+    let of_others = async || {
+        let mut all = Vec::new();
+        for table in &others {
+            all.push((*table, rows(&rig, table).await));
+        }
+        all
+    };
+    let (month, before) = (of_gone().await, of_others().await);
+    for table in keep {
+        let row = format!("{table} ");
+        assert!(month.iter().any(|kept| kept.starts_with(&row)), "{table}");
+    }
+    for (table, rows) in &before {
+        assert!(!rows.is_empty(), "{table}");
+    }
+
+    prune_before(&rig, "2026-12").await;
+    run(
+        &rig,
+        &[&keep[..], &others].concat(),
+        Removed::Keep,
+        D + 2,
+        ONE,
+    )
+    .await;
+    let after = of_gone().await;
+    let without = |rows: &[String], others: &[String]| -> Vec<String> {
+        let rows = rows.iter().filter(|row| !others.contains(row));
+        rows.cloned().collect()
+    };
+    let (lost, new) = (without(&month, &after), without(&after, &month));
+    assert_eq!((lost, new), (vec![], vec![]));
+    let moved = (before.iter().zip(of_others().await)).filter(|((_, was), (_, is))| was != is);
+    let moved = moved.map(|((table, _), _)| *table).collect();
+    assert_eq!(sorted(moved), sorted(LOSE_A_REMOVED_MONTH.to_vec()));
+
+    for removed in [Removed::Drop(&[202_511]), Removed::Keep] {
+        run(&rig, &["relay_removal_month"], removed, D + 2, ONE).await;
+        assert_eq!(kept_rows(&rig, 202_511).await, Vec::<String>::new());
     }
 }
 
