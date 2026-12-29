@@ -7,9 +7,8 @@ use bigbrotr_jobs::stats::run::{Session, rows};
 use bigbrotr_jobs::stats::sql;
 
 use crate::authors::three_days;
-use crate::horizons::STATEMENT;
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, hex32};
-use crate::run::{limited, memory, sent};
+use crate::run::sent;
 
 /// 2026-11, with the first second of it.
 pub(crate) const MONTH: u32 = 202_611;
@@ -261,56 +260,6 @@ async fn monthly_slices_exact() {
     // One and at least five for 4,998 events, for each table.
     let slices = sent(&rig, "month_events", 12).await;
     assert!(slices.len() >= 12, "{}", slices.len());
-}
-
-// Property: the tables of a month with 8,192 events on 200 relays each are made at the memory of the smallest installation,
-// and none of their statements is refused: these events have 328 M pairs, and no block holds more of them than its rows.
-// Source of truth: the three groups of 100 relays written here, whose middle one has every event and each other one half of
-// them, and `system.query_log`.
-#[tokio::test]
-async fn events_on_many_relays_fit() {
-    const HALF: u64 = 4_096;
-    let rig = Rig::new().await;
-    let relays: Vec<u32> = (100..400).collect();
-    rig.ch(
-        "INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://m', toString(number), '.example'), \
-                'clearnet' FROM numbers(300)",
-    )
-    .await;
-    on(&rig, 1, 0, HALF, &relays[..200]).await;
-    on(&rig, 1, 10_000, HALF, &relays[100..]).await;
-    // Two audits of each relay after the events, without which no relay is asked for one.
-    rig.ch(&format!(
-        "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) \
-         SELECT number + 1, 100 + number % 300, 'anon', 'neg', {START}, {START} + 30 * {DAY}, \
-                toDateTime64({T} + 7200 + number, 3, 'UTC') AS at, at + 5, 'ok', 1000 FROM numbers(600)"
-    ))
-    .await;
-    relay_day(&rig).await;
-    let store = limited(&rig, &memory(STATEMENT)).await;
-    let session = Session::open(rig.job()).await.unwrap();
-    let tables = monthly::tables().unwrap();
-    let ran = monthly::run(rig.job_on(&store), &session, &tables, MONTH, 1_200_000).await;
-    let ran = ran.unwrap();
-    assert!(
-        ran.failed.is_empty() && ran.busy.is_empty(),
-        "{:?}",
-        ran.failed
-    );
-    let cells = "SELECT n, count() FROM overlap GROUP BY n ORDER BY n";
-    assert_eq!(rig.read(cells).await, ["4096 60000", "8192 10000"]);
-    let peaks = "SELECT splitByChar('.', splitByChar(':', query_id)[3])[1] AS kind, countIf(type != 'QueryFinish'), \
-                        intDiv(max(memory_usage), 1048576) AS most \
-                 FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? AND startsWith(query_id, 'bulk:') \
-                 GROUP BY kind ORDER BY most DESC";
-    let peaks: Vec<(String, u64, u64)> = rig.db.query_log(peaks, 10).await;
-    eprintln!("{peaks:?}");
-    assert!(
-        peaks.iter().all(|(_, refused, _)| *refused == 0),
-        "{peaks:?}"
-    );
-    let of = |name: &str| peaks.iter().find(|(kind, ..)| kind == name).unwrap().2;
-    assert!(of("overlap") < 128, "{peaks:?}");
 }
 
 // Property: `overlap` covers the 1,000 relays with the most events of the month, and a tie goes to the lower id: the

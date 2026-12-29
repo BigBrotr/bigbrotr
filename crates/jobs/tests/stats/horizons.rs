@@ -110,7 +110,7 @@ const AUDITS: u32 = 30;
 
 /// A statement of a job at `memory = "3GB"`, the smallest installation: a third of the part of ClickHouse
 /// (docs/spec/config.md#shares), bytes.
-pub(crate) const STATEMENT: u64 = 454 << 20;
+const STATEMENT: u64 = 454 << 20;
 
 /// A month of 40,000 events of `KINDS` kinds, each on five of `RELAYS` relays, whose audits found every day another
 /// horizon of the whole relay and, with `by_kind`, one of each kind; each day the row of the whole relay leaves out other
