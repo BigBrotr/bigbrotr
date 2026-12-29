@@ -3,7 +3,6 @@ verdict   warn
           StatisticFailed: overlap failed for 2 h 50 min: there was not enough
           memory for it · since 06:50 UTC
           more: docker compose logs maintain --tail 50
-                bigbrotr status disk
 collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
                       9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
