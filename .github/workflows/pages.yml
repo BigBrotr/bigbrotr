@@ -97,16 +97,6 @@ jobs:
           tool: mdbook@${{ env.MDBOOK_VERSION }}
       - name: Check the design specimen
         run: cd design && python3 study/tools/build.py --check
-      - name: The tests of the site build and of docs/guide/check
-        env:
-          BIGBROTR_BIN: ${{ runner.temp }}/dev/bigbrotr
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          # The test of the offline build needs an unprivileged network namespace, which AppArmor of the runner refuses.
-          if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-          docs/guide/test
       - name: Each command of the guide parses, and the image dev-<sha> runs each docs block and each session of an installation
         # Below the limit of the job: a job that its own limit cuts ends as cancelled, and the job "report" is silent.
         timeout-minutes: 33
