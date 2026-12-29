@@ -93,6 +93,12 @@ impl Cost {
         self.sets > self.all / 2 && self.sets > self.parts.saturating_mul(OPENED)
     }
 
+    /// Whether it is at most twice `other`, or has no more rows over it than the files of its parts are worth.
+    fn is_little_over(self, other: Cost) -> bool {
+        let files = other.parts.saturating_mul(OPENED);
+        self.is_near(other) || self.rows.is_some() && self.all <= other.all.saturating_add(files)
+    }
+
     /// Whether it is at most twice `other`.
     pub(super) fn is_near(self, other: Cost) -> bool {
         self.rows.is_some() && self.all <= other.all.saturating_mul(2)
@@ -337,10 +343,11 @@ impl Reads<'_> {
         Ok(Cost::of(way, of, &estimates, w.kin))
     }
 
-    /// The longest slice from the top of `slice` that costs at most twice `first`, the cost of `slice`, and that cost. A slice
-    /// of `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it
-    /// is: with short ones a list with few events reads them again and again. Only where the sets are most of the cost is
-    /// a month asked that the walk has not reached.
+    /// The longest slice from the top of `slice` that costs little more than `first`, the cost of `slice`, and that cost: at
+    /// most twice as much, or no more rows over it than the files are worth that the next slice opens again. A slice of
+    /// `sightings` reads a granule at least in each part of its months, and all key values of its sets, however short it is:
+    /// with short ones a list with few events reads them again and again. Only where the sets are most of the cost is a
+    /// month asked that the walk has not reached.
     pub(super) async fn longest(
         &mut self,
         w: &Walk<'_>,
@@ -359,7 +366,7 @@ impl Reads<'_> {
                 .cost(w, first.way, &longer, start, &mut HashMap::new())
                 .await?;
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if !cost.is_near(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
+            if !cost.is_little_over(first) || !cost.rows.is_some_and(fits) || way.is_large(cost) {
                 break;
             }
             longest = (longer, cost);

@@ -584,7 +584,8 @@ async fn quiet_relay_reads_its_granules() {
     assert_eq!(ids_of(&page), expected);
     let reads = reads.of(&db, "sightings").await;
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(rows(&reads) <= 3 * 2_048, "{reads:?}");
+    // the last granule of a part has the rest of its rows too
+    assert!(rows(&reads) < 4 * 2_048, "{reads:?}");
 }
 
 // Property: a read that the engine sorts takes its newest hour first, also when the whole range fits the budget: every
