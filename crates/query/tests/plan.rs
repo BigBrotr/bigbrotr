@@ -19,7 +19,7 @@ use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::whole::Whole as _;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, filter, ids_of,
     next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
 };
 use futures_util::future::join_all;
@@ -864,9 +864,10 @@ async fn limits_run() {
     // request of the 1,000 addresses is 8 reads (the versions of the one (kind, pubkey), the arrivals of the 2,010 versions
     // in 5 chunks, the bodies of the 1,000 winners in 2) and one estimate, that of the versions, as the others read by few
     // keys. There were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the count); each of the 8
-    // pages has 2 more of both for the marks of its 500 items.
+    // pages has 2 more reads for the marks of its 500 items. These need no estimate: one granule of 8,192 rows and three of
+    // 1,024 for each item are 5.6 M rows in one part and 90 M in 16, which the row limit of the budget holds.
     let reader = db.reader().await;
-    let (reads, estimates) = (10 * 8 + 16, 10 + 16);
+    let (reads, estimates) = (10 * 8 + 16, 10);
     for (plan, n) in [("address", reads + estimates), ("id_index", 2)] {
         let log: Vec<(String, String, String)> = db
             .query_log(
@@ -891,6 +892,23 @@ async fn limits_run() {
             }
         }
     }
+
+    // A budget that holds the marks of one part but not of 16: each of their 2 reads has an estimate first.
+    let f = filter(&format!(
+        r#"{{"coordinates": [{}], "limit": 500}}"#,
+        list.join(", ")
+    ));
+    let sent = Reads::from_now(&db).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, budget(60_000_000));
+    assert_eq!(ids_of(&page.await.unwrap()), expected[..500]);
+    let sent = sent.all_so_far(&db).await;
+    let estimates = sent.iter().filter(|r| r.sql.starts_with("EXPLAIN"));
+    let estimates = estimates.count();
+    assert_eq!(
+        (sent.len() - estimates, estimates),
+        (8 + 2, 1 + 2),
+        "{sent:?}"
+    );
 }
 
 /// `n` bodies of kind 1 by A1, one a second from T0, and their locators.
