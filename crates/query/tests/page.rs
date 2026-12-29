@@ -889,7 +889,7 @@ async fn marks_inside_the_budget() {
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
     bodies(&db, "m", 400, ["1", &author, &at, "[]"]).await;
-    // a request for each second event among 800,000 others: about 98 granules of 8,192 rows
+    // a request for each second event among 800,000 others: about 780 granules of 1,024 rows, one for each event
     // (`hex` keeps the zero bytes at the end of an id, which a cast to `String` drops)
     for sql in [
         format!(
@@ -905,7 +905,7 @@ async fn marks_inside_the_budget() {
     arrive(&db, &format!("{E0} + created_at % 2"), "1").await;
     merge(&db, &["events", "by_arrival", "by_time", "deletion"]).await;
     let q = query(&db).await;
-    let max = 100_000;
+    let max = 60_000;
     let is_marked = |page: &EventsDoc| {
         page.items
             .iter()
@@ -1234,7 +1234,7 @@ mod events {
              number + 1, concat('wss://r', toString(number), '.example.com'), 'clearnet', 1, now64(3), 'test' \
              FROM numbers(7)"
                 .to_owned(),
-            // 4,000 rows of other events in each second: about one granule for each event of the page
+            // 4,000 rows of other events in each second: one granule for each event of the page, 204,800 rows for 100
             format!(
                 "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
                  SELECT {T0} + number % 200, SHA256(toString(number)), 1, 'live', 0, now64(3), {INS}, 1 FROM numbers(800000)"
@@ -1250,7 +1250,7 @@ mod events {
         rebuild(&db, &ALL).await;
         merge(&db, &["events", "by_time", "sightings"]).await;
         let q = query(&db).await;
-        let max = 200_000;
+        let max = 100_000;
         let f = filter(r#"{"kinds": [1], "limit": 100, "with": ["relays"]}"#);
         let (mut got, mut after, mut is_cut) = (Vec::new(), None, false);
         loop {

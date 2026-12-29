@@ -59,9 +59,9 @@ mod status_hours;
 
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
-    DeclaredRelay, DeclaredRelayFields, DeletionRequest, DeletionRequests, DeletionTarget,
-    FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError, OutboxReason, Profile,
-    RankState, RelaysPerEvent, declared,
+    CHECKED_EVENTS, DeclaredRelay, DeclaredRelayFields, DeletionRequest, DeletionRequests,
+    DeletionTarget, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
+    OutboxReason, Profile, RankState, RelaysPerEvent, declared,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,

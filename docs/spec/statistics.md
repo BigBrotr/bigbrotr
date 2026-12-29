@@ -1032,7 +1032,8 @@ CREATE TABLE bigbrotr.deletion (
   hit    SimpleAggregateFunction(max, Tuple(at UInt64, found UInt8, kind Int32)) DEFAULT (0, 0, -1),   -- e: #deletion-log
   INDEX hit_mm hit.at TYPE minmax GRANULARITY 1
 ) ENGINE = AggregatingMergeTree ORDER BY (tk, target, author, scope)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+SETTINGS index_granularity = 1024, min_compress_block_size = 16384,  -- the marks of a page ask for single targets
+         fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 INSERT INTO bigbrotr.deletion (tk, target, author, scope, del_ca)

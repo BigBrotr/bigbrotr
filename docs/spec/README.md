@@ -462,7 +462,7 @@ client accepts a value that it does not know.
 | write probe | `writes.word` | `refused`, `no_answer`, `accepted`, `stored`, `not_readable_yet`, `kept`, `gone`, `readable_late`, `not_readable` | yes |
 | refusal words | `refused.words` | `paused`, `refuses`, `refuses_daily`, `bot_protection` | yes |
 | candidate | — | `waiting`, `expired` | no |
-| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet` | yes |
+| outbox reason | `relay_list[].reason` | `not_declared_for_writes`, `not_collected`, `no_events`, `not_recorded`, `removed`, `not_covered`, `below_retention`, `not_yet`, `over_budget` | yes |
 | missing word | `missing.<path>` | `not_recorded`, `not_collected`, `not_audited`, `not_tested`, `not_measured`, `not_yet`, `not_kept_per_insert_day`, `over_budget`, `not_read`, `no_login`, `restricted_kind`, `not_scanned` | yes |
 | statistics theme | `theme` of `bigbrotr.stats/1` | the list of themes of [web.md#stats-index](web.md#stats-index), its one home | yes |
 | route access | `access` of a route in `bigbrotr.index/1` | `public`, `ops` | no |
