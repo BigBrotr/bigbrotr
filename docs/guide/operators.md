@@ -70,8 +70,9 @@ doubles the pause, up to 6 hours, and halves its rate of requests, which stays b
 stays open until you close it.
 
 It reads the usual words of a `NOTICE` (`rate`, `limit`, `slow`) in the same way, and the maximum of a `NEG-ERR blocked`. It
-asks for as many events in one request as your relay gives in one answer, and never for more than the `max_limit` of its
-NIP-11 document.
+asks for as many events in one request as your relay gives in one answer, and for what it stores never for more than the
+`max_limit` of its NIP-11 document; only an installation that does not keep the events of the kinds 10002 and 30166 asks for the
+last 500 of those too, of 20 relays at most and whatever that document says.
 
 ## How to block it
 
