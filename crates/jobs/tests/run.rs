@@ -698,16 +698,16 @@ async fn place_is_one_statement() {
     exec(&db, "INSERT INTO day_next VALUES (202602, 'b', 3, 2)").await;
     assert_eq!(parts(&db, "day_next").await, 2);
     exec(&db, "SYSTEM START MERGES day_next").await;
-    let next = place::settle(store, next, 0).await.unwrap();
+    let next = place::settle(store, next).await.unwrap();
     assert_eq!(parts(&db, "day_next").await, 1);
-    place::attach(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     let day = cells(&[(202_601, "a", 1), (202_601, "a", 2), (202_602, "b", 3)]);
     assert_eq!(months(&db, "day").await, day);
     // The next step begins with no row of the last one, and has none to attach.
     let next = place::next(store, "day").await.unwrap();
     assert_eq!(months(&db, "day_next").await, []);
-    let next = place::settle(store, next, 0).await.unwrap();
-    place::attach(store, next).await.unwrap();
+    let next = place::settle(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, day);
     let attach = "ATTACH PARTITION ALL FROM day_next";
     assert_eq!(changes(&db, "ALTER TABLE day ", 2).await, [attach, attach]);
@@ -725,8 +725,8 @@ async fn place_is_one_statement() {
     let next = place::next(store, "monthly").await.unwrap();
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'a', 5)").await;
     exec(&db, "INSERT INTO monthly_next VALUES (202602, 'b', 6)").await;
-    let next = place::settle(store, next, 0).await.unwrap();
-    place::replace_partition(store, next, 202_602)
+    let next = place::settle(store, next).await.unwrap();
+    place::replace_partition(store, next, 202_602, 0)
         .await
         .unwrap();
     let kept = (202_601, "x", 1);
@@ -737,8 +737,8 @@ async fn place_is_one_statement() {
     // A run with no row for the month: the month goes, and once more with nothing left to drop.
     for _ in 0..2 {
         let next = place::next(store, "monthly").await.unwrap();
-        let next = place::settle(store, next, 0).await.unwrap();
-        place::replace_partition(store, next, 202_602)
+        let next = place::settle(store, next).await.unwrap();
+        place::replace_partition(store, next, 202_602, 0)
             .await
             .unwrap();
         assert_eq!(months(&db, "monthly").await, cells(&[kept]));
@@ -755,8 +755,8 @@ async fn place_is_one_statement() {
     // A whole table.
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202603, 'c', 9, 3)").await;
-    let next = place::settle(store, next, 0).await.unwrap();
-    place::exchange(store, next).await.unwrap();
+    let next = place::settle(store, next).await.unwrap();
+    place::exchange(store, next, 0).await.unwrap();
     assert_eq!(months(&db, "day").await, cells(&[(202_603, "c", 9)]));
     let left = "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('day_next', 'day_whole')";
     let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
@@ -814,8 +814,8 @@ async fn the_rows_of_a_step_are_synced_once() {
         }
     }
     exec(&db, "OPTIMIZE TABLE day_next FINAL").await;
-    let next = place::settle(store, next, 0).await.unwrap();
-    place::exchange(store, next).await.unwrap();
+    let next = place::settle(store, next).await.unwrap();
+    place::exchange(store, next, 0).await.unwrap();
     let parts = "SELECT sum(files), count(), countIf(active) FROM system.parts \
                  WHERE database = currentDatabase() AND table = 'day'";
     let (files, parts, active): (u64, u64, u64) =
@@ -843,6 +843,49 @@ async fn the_rows_of_a_step_are_synced_once() {
     assert!(after.1 > 0 && after.2 > 0, "{after:?}");
 }
 
+// Property (race): a removal of an author that began while a step had the rows of that author writes the counts of others
+// into `author_counts_next` after `settle`. They are synced too before they go in place, so a power loss takes no row of a
+// table that is `ok`. Source of truth: the counter `FileSync` of the statements in `system.query_log`, from the insert of
+// the removal to the attach, and the row written here.
+#[tokio::test]
+async fn the_counts_of_others_are_synced_too() {
+    let db = TempDb::new().await;
+    let store = db.store();
+    let key = "07".repeat(32);
+    let next = place::next(store, "author_counts").await.unwrap();
+    // Three notes and one reply of the author, and five reactions of others to it.
+    let row = format!(
+        "INSERT INTO author_counts_next SELECT unhex('{key}'), 20000, 1700000000, 3, 1, 5, 0, 0"
+    );
+    exec(&db, &row).await;
+    let next = place::settle(store, next).await.unwrap();
+    let removal = format!(
+        "INSERT INTO prune_log SELECT 1, now64(3), 'author', '\"{key}\"', [], 'running', 1, 0, now64(3)"
+    );
+    exec(&db, &removal).await;
+    place::attach(store, next, 20_000).await.unwrap();
+
+    let sql = "SELECT posts, replies, reactions_recd FROM author_counts FINAL";
+    let rows: Vec<(u64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+    assert_eq!(rows, [(0, 0, 5)]);
+    let files = "SELECT max(files) FROM system.parts \
+                 WHERE database = currentDatabase() AND table = 'author_counts' AND active AND rows > 0";
+    let files: u64 = db.clickhouse().query(files).fetch_one().await.unwrap();
+    let mut syncs: Vec<(String, u64)> = db
+        .query_log(
+            "SELECT query, ProfileEvents['FileSync'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND query_kind IN ('Insert', 'Optimize') \
+               AND match(query, '^(INSERT INTO|OPTIMIZE TABLE) author_counts_next') ORDER BY event_time_microseconds",
+            3,
+        )
+        .await;
+    let after = syncs.split_off(2);
+    let own = "REPLACE (18446744073709551615 AS first_ca";
+    assert!(after[0].0.contains(own), "{after:?}");
+    let synced: u64 = after.iter().map(|(_, files)| files).sum();
+    assert!(synced >= files, "{synced} of {files} files: {after:?}");
+}
+
 // Property (restricted): a user that may read and insert but not create, drop or alter cannot begin a step nor put one
 // in place, and each refusal leaves the table as it was; the same step as the owner of the tables then succeeds. Source
 // of truth: the engine's refusal, and the rows of the table read by the test's own client.
@@ -866,19 +909,19 @@ async fn a_refused_step_changes_nothing() {
     for way in 0..3 {
         let next = place::next(store, "day").await.unwrap();
         exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
-        let next = place::settle(store, next, 0).await.unwrap();
+        let next = place::settle(store, next).await.unwrap();
         let refused = match way {
-            0 => place::attach(&limited, next).await,
-            1 => place::replace_partition(&limited, next, 202_601).await,
-            _ => place::exchange(&limited, next).await,
+            0 => place::attach(&limited, next, 0).await,
+            1 => place::replace_partition(&limited, next, 202_601, 0).await,
+            _ => place::exchange(&limited, next, 0).await,
         };
         denied(refused.unwrap_err());
         assert_eq!(months(&db, "day").await, before);
     }
     let next = place::next(store, "day").await.unwrap();
     exec(&db, "INSERT INTO day_next VALUES (202601, 'b', 2)").await;
-    let next = place::settle(store, next, 0).await.unwrap();
-    place::attach(store, next).await.unwrap();
+    let next = place::settle(store, next).await.unwrap();
+    place::attach(store, next, 0).await.unwrap();
     assert_eq!(
         months(&db, "day").await,
         cells(&[(202_601, "a", 1), (202_601, "b", 2)])
@@ -915,15 +958,15 @@ async fn place_passes_the_drop_limits() {
         let plain = plain.query("DROP TABLE monthly_next").execute().await;
         let next = place::next(&store, "monthly").await?;
         exec(&db, "INSERT INTO monthly_next VALUES (202601, 'b', 2)").await;
-        let next = place::settle(&store, next, 0).await?;
-        place::replace_partition(&store, next, 202_601).await?;
+        let next = place::settle(&store, next).await?;
+        place::replace_partition(&store, next, 202_601, 0).await?;
         let next = place::next(&store, "monthly").await?;
-        let next = place::settle(&store, next, 0).await?;
-        place::replace_partition(&store, next, 202_602).await?;
+        let next = place::settle(&store, next).await?;
+        place::replace_partition(&store, next, 202_602, 0).await?;
         let replaced = months(&db, "monthly").await;
         let next = place::next(&store, "monthly").await?;
-        let next = place::settle(&store, next, 0).await?;
-        place::exchange(&store, next).await?;
+        let next = place::settle(&store, next).await?;
+        place::exchange(&store, next, 0).await?;
         Ok::<_, bigbrotr_jobs::Error>((plain, replaced))
     }
     .await;

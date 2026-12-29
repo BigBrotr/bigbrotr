@@ -281,8 +281,9 @@ pub(crate) async fn rebuilt_bytes(store: &Store) -> Result<u64, Error> {
         .query(
             "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() AND table IN \
                (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'derived' \
-                AND NOT match(name, '_(next|part|slice)$'))",
+                AND NOT arrayExists(e -> endsWith(name, e), ?))",
         )
+        .bind(OF_A_STEP.as_slice())
         .fetch_one()
         .await
         .map_err(ch_error("read the size of the tables that a restore builds again"))

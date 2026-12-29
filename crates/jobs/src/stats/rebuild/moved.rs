@@ -396,7 +396,7 @@ impl Group<'_> {
             } else {
                 self.difference(step.table).await?;
             }
-            nexts.push(run::settled(self.job, self.session, next, self.day.into()).await?);
+            nexts.push(run::settled(self.job, self.session, next).await?);
         }
         // They hold every moved event, and the next day takes their size for that of a day (`day::no_room`).
         self.session.prove().await?;
@@ -519,7 +519,7 @@ impl Group<'_> {
         session
             .change(self.job, table, |row| row.state = State::Rebuilding)
             .await?;
-        place::exchange(self.job.store, next).await?;
+        place::exchange(self.job.store, next, self.day.into()).await?;
         session
             .change(self.job, table, |row| {
                 row.state = State::Ok;

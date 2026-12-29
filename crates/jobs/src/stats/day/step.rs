@@ -668,7 +668,7 @@ async fn in_place(
 ) -> Result<(), Error> {
     let removals = removals(job, step).await?;
     let next = made(job, session, step, days, cells, limits, Source::RECORD).await?;
-    let next = run::settled(job, session, next, days.1.into()).await?;
+    let next = run::settled(job, session, next).await?;
     if step.relays {
         // Another map loaded meanwhile: some of these rows can count by it.
         let row = derived::get(&session.pg, step.table).await?;
@@ -682,13 +682,13 @@ async fn in_place(
     match step.place {
         Place::Attach => {
             session.prove().await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Once => {
             session
                 .change(job, step.table, |row| row.state = State::Failed)
                 .await?;
-            place::attach(job.store, next).await?;
+            place::attach(job.store, next, days.1.into()).await?;
         }
         Place::Whole => {
             session.prove().await?;
@@ -700,7 +700,7 @@ async fn in_place(
                     .await?;
                 keep_sources(session, step, removals).await?;
             }
-            place::exchange(job.store, next).await?;
+            place::exchange(job.store, next, days.1.into()).await?;
         }
     }
     session
