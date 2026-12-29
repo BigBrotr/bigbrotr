@@ -7,7 +7,7 @@
 mod common;
 
 use bigbrotr_query::plan::Table;
-use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError};
+use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError, RowCount};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
@@ -313,24 +313,19 @@ async fn a_relay_with_few_events_takes_few_statements() {
 
 // Property: a list of a relay with few events reads its tables about once, not once for each slice: the locator of 20
 // authors, or of two tag values, on a record of 60 months, and the sightings of a relay with one author or two kinds on one
-// of 40 days. It is one page, for a reader with no token too, with a budget that holds two such reads and not five. Source of
-// truth: the 10,000 rows of each table, written here, `system.query_log`, as admin, and a direct query over `events`.
+// of 40 days. It is one page of at most twice the rows of one read of them all, for a reader with no token too. Source of
+// truth: the rows of the tables, written here, the count of the engine, and a direct query over `events`.
 #[tokio::test]
 async fn a_relay_with_few_events_reads_its_keys_once() {
+    const N: u64 = 10_000;
     let author = "SHA256(toString(number % 20))";
     let tags = "[['t', if(number % 2 = 0, 'a', 'b')]]";
-    for (days, table) in [(1_800, "by_author"), (40, "sightings")] {
+    for (days, is_long) in [(1_800, true), (40, false)] {
         let db = database().await;
-        let at = format!("{} - number * {}", now() - 60, days * 86_400 / 10_000);
-        bodies(
-            &db,
-            "q",
-            2_000,
-            ["if(number % 3 = 0, 7, 1)", author, &at, tags],
-        )
-        .await;
+        let at = format!("{} - number * {}", now() - 60, days * 86_400 / N);
+        let row = ["if(number % 3 = 0, 7, 1)", author, &at, tags];
+        bodies(&db, "q", N, row).await;
         seen_on_one_relay(&db).await;
-        // three events of the last half of the record on another relay
         for sql in [
             "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
              (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')",
@@ -341,48 +336,48 @@ async fn a_relay_with_few_events_reads_its_keys_once() {
         }
         rebuild(&db, &ALL).await;
         merge(&db, &["by_author", "tags", "by_time", "sightings"]).await;
+        let on_relay = "id IN (SELECT id FROM sightings WHERE relay = 2)";
         let who: Vec<String> = db
             .clickhouse()
-            .query("SELECT DISTINCT lower(hex(pubkey)) FROM events")
+            .query(&format!(
+                "SELECT lower(hex(pubkey)) FROM events GROUP BY pubkey ORDER BY countIf({on_relay}) DESC, pubkey"
+            ))
             .fetch_all()
             .await
             .unwrap();
-        assert_eq!(who.len(), 20);
-        let authors = format!(r#""authors": ["{}"]"#, who.join(r#"", ""#));
-        let fields = match table {
-            "by_author" => [authors, r##""#t": ["a", "b"]"##.to_owned()],
-            _ => [
-                format!(r#""authors": ["{}"]"#, who[0]),
-                r#""kinds": [1, 7]"#.to_owned(),
+        // each field with its condition, and the rows of its keys in the locator: granules of 1,024
+        let fields = match is_long {
+            true => [
+                (
+                    format!(r#""authors": ["{}"]"#, who.join(r#"", ""#)),
+                    "1".to_owned(),
+                    N,
+                ),
+                (r##""#t": ["a", "b"]"##.to_owned(), "1".to_owned(), N),
+            ],
+            false => [
+                (
+                    format!(r#""authors": ["{}"]"#, who[0]),
+                    format!("pubkey = unhex('{}')", who[0]),
+                    2 * 1_024,
+                ),
+                (r#""kinds": [1, 7]"#.to_owned(), "1".to_owned(), 0),
             ],
         };
-        for (q, reader) in [
-            (query(&db).await, "reader"),
-            (anonymous(&db).await, "visitor"),
-        ] {
-            for field in &fields {
-                let f = filter(&format!(r#"{{"relay": "wss://r2.example.com", {field}}}"#));
-                let reads = Reads::from_now(&db).await;
-                let page = q.events(&f, Newest::OfAnyDate, None, budget(80_000)).await;
-                let page = page.unwrap();
-                let what = format!("{days} days, {reader}: {field}");
-                let on_relay = "id IN (SELECT id FROM sightings WHERE relay = 2)";
-                let found = ids_of(&page).len();
-                assert!(page.page.next.is_none(), "{what}: {found} events");
-                let of = match field.contains("authors") && table == "sightings" {
-                    true => format!("{on_relay} AND pubkey = unhex('{}')", who[0]),
-                    false => on_relay.to_owned(),
-                };
-                assert_eq!(ids_of(&page), direct(&db, &of).await, "{what}");
-                for table in ["by_author", "tags", "sightings"] {
-                    let read = reads.of(&db, table).await;
-                    let most = 2 * 10_003;
-                    assert!(
-                        rows(&read) <= most,
-                        "{what}: {} of {table}: {read:?}",
-                        rows(&read)
-                    );
-                }
+        let (operator, visitor) = (query(&db).await, anonymous(&db).await);
+        for (field, of, keys) in &fields {
+            let f = filter(&format!(r#"{{"relay": "wss://r2.example.com", {field}}}"#));
+            let what = format!("{days} days: {field}");
+            let expected = direct(&db, &format!("{on_relay} AND {of}")).await;
+            assert!(!expected.is_empty(), "{what}");
+            for (q, reader) in [(&operator, "operator"), (&visitor, "visitor")] {
+                let count = RowCount::new(u64::MAX);
+                let page = count.over(q.events(&f, Newest::OfAnyDate, None, ANSWER));
+                let page = page.await.unwrap();
+                assert_eq!(ids_of(&page), expected, "{what}");
+                assert!(page.page.next.is_none(), "{what}");
+                let (n, most) = (count.rows(), 2 * (keys + N + 3));
+                assert!(n <= most, "{reader}, {n} rows: {what}");
             }
         }
     }
