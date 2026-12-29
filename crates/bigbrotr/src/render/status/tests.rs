@@ -456,6 +456,42 @@ fn a_network_that_takes_nothing_is_the_answer() {
     assert!(answer.starts_with("Collect keeps up"), "{answer}");
 }
 
+// Property: a collect of less than a minute has no time of a new event, and the screen says that it is not measured yet; that
+// none came in the last minute is said when that minute is one of this collect. Source of truth: the times here.
+#[test]
+fn the_first_minute_is_not_measured() {
+    for (age_ms, says, not) in [
+        (20_000, "not measured yet", "none came"),
+        (60_000, "none came in the last minute", "not measured yet"),
+    ] {
+        let mut doc = stages();
+        doc.lag.live_p95_s = None;
+        doc.collect.as_mut().unwrap().since_ms = doc.as_of_ms - age_ms;
+        let text = super::collect(&doc, &TTY);
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains(says) && !text.contains(not), "{text}");
+    }
+}
+
+// Property: `SeenOnNoOtherHigh` as the verdict shows the relay first, then what a block would end; both only read, so neither
+// stands after `fix:`, and no command blocks. Source of truth: docs/spec/flow.md#alerts (the person decides),
+// docs/spec/cli.md#first-screen, rule 4.
+#[test]
+fn a_relay_that_floods_is_looked_at_first() {
+    let mut doc = warned();
+    let value = "relay 7: seen on no other 90.0%";
+    let fix = fix_of("SeenOnNoOtherHigh", value);
+    doc.verdict.reason = Some("SeenOnNoOtherHigh".to_owned());
+    doc.verdict.value = Some(value.to_owned());
+    doc.verdict.fix.clone_from(&fix);
+    let alert = &mut doc.warnings.as_mut().unwrap()[0];
+    (alert.name, alert.value, alert.fix) = ("SeenOnNoOtherHigh".to_owned(), value.to_owned(), fix);
+    let text = status(&doc, &TTY);
+    let ways = "more: bigbrotr relay show 7\n                bigbrotr relay block 7 --dry-run\n";
+    assert!(text.contains(ways) && !text.contains("fix:"), "{text}");
+    assert_eq!(text.matches("relay block").count(), 1, "{text}");
+}
+
 /// `collect` as `late_collect` has it.
 fn late(collect: &mut Option<CollectStatus>) {
     let c = collect.as_mut().unwrap();

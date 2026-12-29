@@ -237,6 +237,13 @@ pub enum RoleState {
     Stale,
 }
 
+impl RoleState {
+    /// The process of the role lives.
+    pub fn runs(self) -> bool {
+        !matches!(self, RoleState::Stopped | RoleState::Stale)
+    }
+}
+
 // docs/spec/flow.md#governor.
 /// The `governor` row of collect.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -262,6 +269,14 @@ pub struct CollectStatus {
     /// The offset of the clock of the host in seconds while it keeps collect from answering a relay that asks for AUTH;
     /// null: nothing does, or `[collect] auth` is off.
     pub auth_clock_off_s: Option<i64>,
+}
+
+impl CollectStatus {
+    /// Whether the last minute is one that this collect worked in, at `as_of_ms`: then a time of the last minute that is null
+    /// says that no event came. Before that, and of a collect that does not run, it says only that nothing is measured.
+    pub fn is_measured(&self, as_of_ms: i64) -> bool {
+        self.state.runs() && as_of_ms.saturating_sub(self.since_ms) >= 60_000
+    }
 }
 
 // docs/spec/flow.md#history-progress.

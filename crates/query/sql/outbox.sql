@@ -1,13 +1,16 @@
 -- The outbox check of the author {P} at the end of the insert day {T} (docs/spec/api.md#res-author): one row for each
--- relay of the current relay_list, with the events of the last 90 days that pass each test and the ones before it. An
--- event that is expected and not seen is one that bb.presence calls absent: the prunes and the sessions are read by its
--- rules. Before the first test, the events that the relay no longer has to hold go (#outbox-counted). The events, the
--- lists, the sessions and the checks are those up to {T}; the prunes, the horizons, the sightings, the current versions
--- and the requests to delete are read as they are now, as each can only take away a miss. So is {OFF_TO}, the last
--- insert day without provenance: 0 when it was never off, 65535 while it is.
+-- relay of the current relay_list, with the events of the last 90 days that pass each test and the ones before it. Of
+-- an author with more events than one check takes, the newest alone: down to {OLDEST}, its created_at {FROM}, its kind
+-- and its id8, in this order. {FROM} is 0 when all of the 90 days count. An event that is expected and not seen is one
+-- that bb.presence calls absent: the prunes and the sessions are read by its rules. Before the first test, the events
+-- that the relay no longer has to hold go (#outbox-counted). The events, the lists, the sessions and the checks are
+-- those up to {T}; the prunes, the horizons, the sightings, the current versions and the requests to delete are read
+-- as they are now, as each can only take away a miss. So is {OFF_TO}, the last insert day without provenance: 0 when
+-- it was never off, 65535 while it is.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
+  greatest(w_from, {FROM}) AS e_from,
   fromUnixTimestamp64Milli(toInt64(w_from * 1000), 'UTC') AS open_from,
   fromUnixTimestamp64Milli(toInt64(w_to * 1000), 'UTC') AS cut,
   dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical,
@@ -72,7 +75,8 @@ WITH
              any(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) AS expiration
       FROM bigbrotr.events AS e
       WHERE e.kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P}) AND e.kind NOT IN {RESTRICTED}
-        AND e.kind != 62 AND e.pubkey = {P} AND e.created_at >= w_from AND e.created_at < w_to AND e.ins <= {T}
+        AND e.kind != 62 AND e.pubkey = {P} AND e.created_at >= e_from AND e.created_at < w_to
+        AND (e.created_at, e.kind, substring(e.id, 1, 8)) >= {OLDEST} AND e.ins <= {T}
       GROUP BY created_at, id)),
   -- the current version of each coordinate of the window
   winners AS (
@@ -107,9 +111,9 @@ WITH
       SELECT s.*, v.until AS until FROM spans AS s LEFT JOIN vanished AS v ON v.name = s.name
       WHERE s.name IN (SELECT name FROM lst)) AS s
     WHERE s.t_from <= ev.created_at AND ev.created_at < s.t_to),
-  -- the closed sessions that covered a part of the 90 days, any access: the kinds that the filter lists, as those kept or
-  -- as those skipped, and what the session proves nothing of: its saturated seconds and the ids that the relay announced
-  -- and did not serve, of which the row has the first 100
+  -- the closed sessions that covered a part of the time of these events, any access: the kinds that the filter lists, as
+  -- those kept or as those skipped, and what the session proves nothing of: its saturated seconds and the ids that the
+  -- relay announced and did not serve, of which the row has the first 100
   walks AS (
     SELECT s.id AS session, toString(a.relay) AS name, s.t_from AS t_from, s.t_to AS t_to,
            JSONHas(s.filter, 'kept') AS is_kept_list,
@@ -120,7 +124,7 @@ WITH
            s.method = 'neg' AND s.missing > length(s.unserved) AS has_more
     FROM bigbrotr.sessions AS s FINAL INNER JOIN addr AS a ON a.id = s.relay
     WHERE s.relay IN (SELECT id FROM addr) AND s.method IN ('req', 'neg') AND s.status != 'open' AND s.ended < cut
-      AND s.t_from < w_to AND s.t_to > w_from),
+      AND s.t_from < w_to AND s.t_to > e_from),
   covered AS (
     SELECT DISTINCT d.created_at AS created_at, d.id AS event, d.name AS name
     FROM declared AS d
