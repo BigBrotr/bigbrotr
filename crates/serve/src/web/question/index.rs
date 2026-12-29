@@ -2,7 +2,6 @@
 //! (docs/spec/web.md#stats-index).
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use askama::Template;
 use axum::extract::State;
@@ -162,7 +161,7 @@ struct Elsewhere<'a> {
 }
 
 pub(in crate::web) async fn index(
-    State(app): State<Arc<App>>,
+    State(app): State<std::sync::Arc<App>>,
     visit: Visit,
     tables: Tables,
 ) -> Result<Html, Problem> {
