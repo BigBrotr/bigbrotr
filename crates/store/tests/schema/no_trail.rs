@@ -234,7 +234,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .1;
     let mut out = Vec::new();
 
-    // 1. One migration file per engine, and no statement in it for an earlier state.
+    // 1. One migration file per engine, with the views of ClickHouse beside it, and no statement in them for an earlier
+    // state.
     for engine in ["clickhouse", "postgres"] {
         let dir = format!("migrations/{engine}/");
         let found: BTreeSet<&str> = files
@@ -248,7 +249,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             ));
         }
         for f in &found {
-            let listed = AFTER_THE_TAG.contains(&format!("{engine}/{f}").as_str());
+            let file = format!("{engine}/{f}");
+            let listed = file == "clickhouse/views.sql" || AFTER_THE_TAG.contains(&file.as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
                     "{dir}{f}:1: rule 1: a second migration file before the tag 1.0.0"
@@ -258,7 +260,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
     }
     for (path, text) in files
         .iter()
-        .filter(|(p, _)| p.ends_with("/0001_record.sql"))
+        .filter(|(p, _)| p.ends_with("/0001_record.sql") || p.ends_with("/views.sql"))
     {
         // The statements come in the order of the text: each is found after the end of the one before it.
         let mut end = 0;
@@ -267,15 +269,17 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             end = start + statement.len();
             let (words, first) = head(statement);
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
-            let earlier = match words.as_slice() {
+            let refused = match words.as_slice() {
                 ["ALTER", "TABLE"] => "ALTER TABLE",
                 ["DROP", ..] => "DROP",
                 ["RENAME", ..] => "RENAME",
+                // The fingerprint would count its words (docs/spec/data.md#fingerprint).
+                ["COMMENT", "ON"] => "COMMENT ON",
                 _ => continue,
             };
             let line = text[..start + first].matches('\n').count() + 1;
             out.push(format!(
-                "{path}:{line}: rule 1: {earlier} is a statement for an earlier state of the schema"
+                "{path}:{line}: rule 1: {refused} is no statement of a schema file"
             ));
         }
     }

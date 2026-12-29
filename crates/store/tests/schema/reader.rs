@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use bigbrotr_core::Kind;
 use bigbrotr_store::Store;
 use bigbrotr_store::migrations::users::{USERS, set_users};
-use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, statements};
+use bigbrotr_store::migrations::{self, Machine, Options, Target, VIEWS, statements};
 use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture;
@@ -313,7 +313,7 @@ async fn reader_cannot_raise_limits() {
 /// on the shared engine (docs/spec/code.md#isolation): a test that needs a reader with a wrong password, or that runs these
 /// statements many times, does it on a user of its own name, never on the reader of every other test.
 fn user_statements(user: &str) -> Vec<String> {
-    statements(CLICKHOUSE[0].sql)
+    statements(VIEWS)
         .into_iter()
         .map(|s| {
             let code: Vec<&str> = s
@@ -569,10 +569,9 @@ async fn a_read_opens_no_statistics() {
         );
         run(&sql).await;
     }
-    let file = CLICKHOUSE.iter().map(|m| m.sql).collect::<String>();
     let of = |profile: &str| {
         let start = format!("ALTER SETTINGS PROFILE {profile} SETTINGS");
-        let (_, after) = file.split_once(&start).unwrap();
+        let (_, after) = VIEWS.split_once(&start).unwrap();
         let mut lines = after.lines().skip(1).take_while(|l| !l.is_empty());
         let line = lines.find_map(|l| l.trim().strip_prefix("use_statistics = "));
         line.unwrap().chars().next().unwrap()

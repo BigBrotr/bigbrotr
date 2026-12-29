@@ -188,6 +188,7 @@ async fn migrate_dry_run_applies_nothing() {
     let postgres_alone = Options {
         files: Files {
             clickhouse: &[],
+            views: None,
             ..Files::BINARY
         },
         ..Options::new()

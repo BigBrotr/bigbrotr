@@ -12,7 +12,7 @@ use bigbrotr_core::kinds::{Family, LINES, Line};
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
-    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, migrate, statements,
+    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
 };
 use bigbrotr_store::ops::backup::manifest::{
     Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
@@ -21,25 +21,39 @@ use bigbrotr_store::ops::backup::target::Target as BackupTarget;
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::{Error, Store};
+use regex::bytes::Regex;
 use sha2::{Digest, Sha256};
 use tokio::task::{JoinError, JoinSet};
 use tokio::time::timeout;
 
-/// One file of `migrations/<engine>/` as the ledger must record it: (version, name, SHA-256 of the bytes).
+/// The fingerprint of a file of tables, by one regular expression, as the text of docs/spec/data.md#fingerprint says it.
+fn fingerprint(sql: &str) -> String {
+    let token = Regex::new(
+        r#"(?s-u)--[^\n]*|/\*.*?\*/|COMMENT\s+'(?:\\.|''|[^'\\])*'|('(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|`(?:\\.|``|[^`\\])*`|\w+|\S)"#,
+    );
+    let token = token.unwrap();
+    let kept: Vec<&[u8]> = token
+        .captures_iter(sql.as_bytes())
+        .filter_map(|c| Some(c.get(1)?.as_bytes()))
+        .collect();
+    hex::encode(Sha256::digest(kept.join(&b' ')))
+}
+
+/// One numbered file of `migrations/<engine>/` as the ledger must record it: (version, name, fingerprint).
 /// Read from the folder here, not from the static list of the crate.
 fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let dir = format!("{}/../../migrations/{engine}", env!("CARGO_MANIFEST_DIR"));
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sql"))
+        .filter(|p| p.extension().is_some_and(|x| x == "sql") && !p.ends_with("views.sql"))
         .map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
             let (n, name) = stem.split_once('_').unwrap();
             (
                 n.parse().unwrap(),
                 name.to_owned(),
-                hex::encode(Sha256::digest(std::fs::read(&p).unwrap())),
+                fingerprint(&std::fs::read_to_string(&p).unwrap()),
             )
         })
         .collect();
@@ -108,7 +122,7 @@ async fn tables(db: &TempDb) -> (Vec<String>, Vec<String>) {
 }
 
 // Property: a second migrate applies nothing and writes nothing; the ledger of each engine has one row per file,
-// with the SHA-256 of its bytes. Source of truth: the files of migrations/, hashed here.
+// with its fingerprint. Source of truth: the files of migrations/, read here.
 #[tokio::test]
 async fn twice_is_noop() {
     let db = TempDb::new().await;
@@ -425,8 +439,8 @@ async fn stopped_file_finishes() {
     for share in 0..CASES_AT_ONCE {
         running.spawn(run_again(share, Arc::clone(&whole)));
     }
-    for (j, m) in CLICKHOUSE.iter().enumerate() {
-        let n = statements(m.sql).len();
+    for (j, (_, sql)) in ch_files().iter().enumerate() {
+        let n = statements(sql).len();
         for cut in [1, n / 2, n] {
             if running.len() == CASES_AT_ONCE {
                 ended(running.join_next().await);
@@ -439,6 +453,12 @@ async fn stopped_file_finishes() {
     }
 }
 
+/// The files of ClickHouse in the order of `migrate`, each with its name: the numbered ones, then the views.
+fn ch_files() -> Vec<(String, &'static str)> {
+    let numbered = CLICKHOUSE.iter().map(|m| (m.file(), m.sql));
+    numbered.chain([("views.sql".to_owned(), VIEWS)]).collect()
+}
+
 /// A case that panicked fails the test with its own message.
 fn ended(case: Option<Result<(), JoinError>>) {
     if let Some(Err(e)) = case {
@@ -446,7 +466,7 @@ fn ended(case: Option<Result<(), JoinError>>) {
     }
 }
 
-/// Every statement of `CLICKHOUSE` in order on one pair. After each stop of this `share`, one stop in `CASES_AT_ONCE`,
+/// Every statement of the files in order on one pair. After each stop of this `share`, one stop in `CASES_AT_ONCE`,
 /// the statements of the file up to it run again and change nothing.
 async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
     let db = TempDb::unmigrated().await;
@@ -458,8 +478,9 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
             .execute()
     };
     run(LEDGER).await.unwrap();
-    for m in CLICKHOUSE {
-        let all = statements(m.sql);
+    run(VIEWS_LEDGER).await.unwrap();
+    for (file, sql) in ch_files() {
+        let all = statements(sql);
         for cut in 1..=all.len() {
             run(all[cut - 1]).await.unwrap();
             if cut % CASES_AT_ONCE != share {
@@ -468,24 +489,24 @@ async fn run_again(share: usize, whole: Arc<Vec<(String, String)>>) {
             let stopped = ch_schema(&db).await;
             for (i, s) in all[..cut].iter().enumerate() {
                 run(s).await.unwrap_or_else(|e| {
-                    panic!("{} stopped after statement {cut}, {}: {e}", m.file(), i + 1)
+                    panic!("{file} stopped after statement {cut}, {}: {e}", i + 1)
                 });
             }
-            let at = format!("{} stopped after statement {cut}", m.file());
+            let at = format!("{file} stopped after statement {cut}");
             assert_eq!(ch_schema(&db).await, stopped, "{at}");
         }
     }
     assert_eq!(ch_schema(&db).await, *whole);
 }
 
-/// File `j` of `CLICKHOUSE` stopped after its statement `cut`, then migrate.
+/// The file `j` stopped after its statement `cut`, then migrate.
 async fn stopped_at(
     j: usize,
     cut: usize,
     whole: Arc<Vec<(String, String)>>,
     ledger: Arc<Vec<(u32, String, String)>>,
 ) {
-    let m = &CLICKHOUSE[j];
+    let (file, sql) = &ch_files()[j];
     let db = TempDb::unmigrated().await;
     // As migrate runs a statement: a name inside a string, such as the source query of a dictionary, names
     // the database of the test, and the views go where the test database keeps them.
@@ -510,14 +531,15 @@ async fn stopped_at(
             .await
             .unwrap();
     }
-    // The mark that migrate writes before the first statement of a file: its name and its fingerprint.
-    let (version, name, sha256) = &ledger[j];
-    mark(&db, &format!("applying {version:04}_{name} {sha256}")).await;
-    for s in &statements(m.sql)[..cut] {
+    // The mark that migrate writes before the first statement of a numbered file: its name and its fingerprint.
+    if let Some((version, name, sha256)) = ledger.get(j) {
+        mark(&db, &format!("applying {version:04}_{name} {sha256}")).await;
+    }
+    for s in &statements(sql)[..cut] {
         run(s).await.unwrap();
     }
 
-    let at = format!("{} stopped after statement {cut}", m.file());
+    let at = format!("{file} stopped after statement {cut}");
     migrate(db.store(), Mode::Apply)
         .await
         .unwrap_or_else(|e| panic!("{at}: {e}"));
@@ -529,6 +551,11 @@ async fn stopped_at(
 /// The ClickHouse ledger table, as docs/spec/data.md#migrations writes it.
 const LEDGER: &str = "CREATE TABLE schema_migrations (version UInt32 CODEC(LZ4), name String CODEC(LZ4), \
      sha256 FixedString(64) CODEC(LZ4), applied DateTime64(3) CODEC(LZ4)) ENGINE = MergeTree ORDER BY version \
+     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
+
+/// The ledger of the views, as docs/spec/data.md#views-file writes it.
+const VIEWS_LEDGER: &str = "CREATE TABLE schema_views (applied DateTime64(6) CODEC(LZ4), sha256 String CODEC(LZ4), \
+     names Array(String) CODEC(LZ4)) ENGINE = MergeTree ORDER BY applied \
      SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1";
 
 /// Writes the mark of a ClickHouse file that is being applied: the comment of the ledger table.
@@ -884,7 +911,7 @@ fn with(extra: &[Migration]) -> Vec<Migration> {
 fn files(clickhouse: &[Migration]) -> Files<'_> {
     Files {
         clickhouse,
-        postgres: POSTGRES,
+        ..Files::BINARY
     }
 }
 

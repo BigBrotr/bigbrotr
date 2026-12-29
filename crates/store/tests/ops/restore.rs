@@ -17,7 +17,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::disk::{DiskFreeMin, apply_engine_setting};
 use bigbrotr_store::lookup::{self, LookupError, Plan as ReadPath};
 use bigbrotr_store::migrations::{
-    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, POSTGRES, migrate,
+    self, BackupResult, CLICKHOUSE, Files, Migration, Mode, Options, migrate,
 };
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::target::Target;
@@ -606,7 +606,7 @@ async fn backup_verify_restores_counts() {
         &Options {
             files: Files {
                 clickhouse: &clickhouse,
-                postgres: POSTGRES,
+                ..Files::BINARY
             },
             dry_run: true,
             backup: Some(&unread),

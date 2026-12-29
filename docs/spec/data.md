@@ -2574,23 +2574,23 @@ Release: v0.4; the graph tables v0.10
 
 | Rule | Text |
 |---|---|
-| Files | One file per engine holds the whole schema: `migrations/clickhouse/0001_record.sql` and `migrations/postgres/0001_record.sql` ([#fold](#fold)). Until the tag `1.0.0` they are the only files. From that tag a schema change is a new file `NNNN_<name>.sql` after them, numbered, forward only. |
-| Changes | Until the tag `1.0.0` a schema change edits `0001_record.sql` of its engine in place, in the same pull request as every consumer: the DDL of this specification, `SCHEMA.md`, the code and the tests. It adds no second file and no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME` ([#fold](#fold)). From that tag a merged file is never edited: a change is a new file, which takes the next free number of its engine when its pull request merges and is named by what it holds (`NNNN_<name>`). No issue and no specification sentence fixes a number in advance. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
-| Ledger | Each engine has a table `schema_migrations`, one row per applied file: `version` the number of the file, `name` its name part (`record` for `0001_record.sql`), `sha256` the SHA-256 of the file bytes in lower-case hex (the fingerprint that a role compares), `applied` the time. DDL below. |
-| Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. So a database that an earlier content of `0001_record.sql` made is refused, with the message that names the rebuild ([#earlier-database](#earlier-database)). |
-| Run again | A PostgreSQL file and its ledger row commit in one transaction. ClickHouse has no transaction: `migrate` runs the statements of a file one by one and writes the ledger row after the last, so a run that stopped half way (a restart, a lost connection, a full disk) leaves no row, and the next run applies the whole file again. Before the first statement of a file `migrate` writes its name and its fingerprint as the comment of the ledger table, the mark `applying 0001_record <sha256>`, and takes the mark away after the ledger row. So only the same file goes on: a mark with another fingerprint, or tables with neither a ledger row nor a mark, is a database that another content of the file left half built, and `migrate` and every role refuse it with the rebuild message ([#earlier-database](#earlier-database)); `CREATE TABLE IF NOT EXISTS` would keep its tables as they are. So each ClickHouse statement is safe to run again after the statements before it ran: `CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE VIEW`, `CREATE OR REPLACE DICTIONARY`, `GRANT`, a `REVOKE` of one privilege on one table after the wider `GRANT` on its database, and the forms of the objects of the whole server ([#global-objects](#global-objects)); in a file added after the tag `1.0.0` also `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `DROP … IF EXISTS`. The test `migrate::stopped_file_finishes` stops every file after each of its statements and runs the statements before the stop again: the schema stays as the stop left it, so the rest is the run that never stopped. After the first, the middle and the last statement, with the mark, it runs `migrate` itself; `migrate::half_built_by_another_file_is_refused` gives a database one table of another content, with no ledger row, with and without the mark of another fingerprint. |
+| Files | `migrations/clickhouse/0001_record.sql` and `migrations/postgres/0001_record.sql` hold the tables ([#fold](#fold)), and `migrations/clickhouse/views.sql` holds what keeps no row in ClickHouse ([#views-file](#views-file)). Until the tag `1.0.0` they are the only files. From that tag a change of the tables is a new file `NNNN_<name>.sql` after them, numbered, forward only; `views.sql` is edited in place also then. |
+| Changes | Until the tag `1.0.0` a schema change edits `0001_record.sql` of its engine in place, or `views.sql`, in the same pull request as every consumer: the DDL of this specification, `SCHEMA.md`, the code and the tests. It adds no other file and no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME` ([#fold](#fold)). From that tag a merged file of tables is never edited: a change is a new file, which takes the next free number of its engine when its pull request merges and is named by what it holds (`NNNN_<name>`). No issue and no specification sentence fixes a number in advance. The numbers in the example outputs of [cli.md](cli.md#migrate) show the form only. |
+| Ledger | Each engine has a table `schema_migrations`, one row per applied file: `version` the number of the file, `name` its name part (`record` for `0001_record.sql`), `sha256` its fingerprint ([#fingerprint](#fingerprint)), which a role compares, `applied` the time. DDL below. |
+| Who applies | `bigbrotr migrate`, once, before the roles start ([deploy.md#upgrade](deploy.md#upgrade)). A role refuses a schema newer than the one it knows and a ledger whose hashes differ from its own files. So a database that other statements of `0001_record.sql` made is refused, with the message that names the rebuild ([#earlier-database](#earlier-database)). One with another `views.sql` waits for `migrate`, which runs that file. |
+| Run again | A PostgreSQL file and its ledger row commit in one transaction. ClickHouse has no transaction: `migrate` runs the statements of a file one by one and writes the ledger row after the last, so a run that stopped half way (a restart, a lost connection, a full disk) leaves no row, and the next run applies the whole file again. Before the first statement of a file `migrate` writes its name and its fingerprint as the comment of the ledger table, the mark `applying 0001_record <sha256>`, and takes the mark away after the ledger row. So only the same file goes on: a mark with another fingerprint, or tables with neither a ledger row nor a mark, is a database that another content of the file left half built, and `migrate` and every role refuse it with the rebuild message ([#earlier-database](#earlier-database)); `CREATE TABLE IF NOT EXISTS` would keep its tables as they are. So each ClickHouse statement is safe to run again after the statements before it ran: `CREATE TABLE IF NOT EXISTS` and `CREATE MATERIALIZED VIEW IF NOT EXISTS`; in `views.sql` `CREATE OR REPLACE VIEW`, `CREATE OR REPLACE DICTIONARY`, `GRANT`, a `REVOKE` of one privilege on one table after the wider `GRANT` on its database, and the forms of the objects of the whole server ([#global-objects](#global-objects)); in a file added after the tag `1.0.0` also `ALTER TABLE … ADD COLUMN IF NOT EXISTS` and `DROP … IF EXISTS`. The test `migrate::stopped_file_finishes` stops every file after each of its statements and runs the statements before the stop again: the schema stays as the stop left it, so the rest is the run that never stopped. After the first, the middle and the last statement, with the mark, it runs `migrate` itself; `migrate::half_built_by_another_file_is_refused` gives a database one table of another content, with no ledger row, with and without the mark of another fingerprint. |
 | Search path only | A PostgreSQL file changes only objects of the search path: tables, indexes and their rows. Step 3 of `backup verify` runs every file again in a scratch schema of the live database, in one transaction that it rolls back ([deploy.md#backup-verify](deploy.md#backup-verify)). So a file takes no advisory lock: an advisory key belongs to the database, not to a schema, and the daily step would hold it on the live installation until its rollback. What depends on the state of the installation is a step of `migrate` after its files, as its user step: from v0.4 the clean-stop mark of a database where collect never ran ([#postgresql](#postgresql), "Clean stop"). The test `migrate::replay_takes_no_lock` runs every file as that step runs them and finds no advisory lock of its session. |
-| Record tables before `1.0.0` | Everything may change: a type, a key, the meaning of a value, the physical layout. A change needs no migration path: it edits the `CREATE` of the table in `0001_record.sql`, because no data is kept and a database of another build is made new ([#fold](#fold)). A change against a row of `DECISIONS.md` waits for the row that replaces it ([../../AGENTS.md](../../AGENTS.md)). |
+| Record tables before `1.0.0` | Everything may change: a type, a key, the meaning of a value, the physical layout. A change needs no migration path: it edits the `CREATE` of the table in `0001_record.sql`, because no data is kept and a database with other tables is made new ([#fold](#fold)). A change against a row of `DECISIONS.md` waits for the row that replaces it ([../../AGENTS.md](../../AGENTS.md)). |
 | Record tables from `1.0.0` | Additive only: a new column with a default, a new value at the end of an `Enum8`, a new table. A change of a column type, a key, the meaning of a value or the physical layout (partition granularity, codecs, fsync settings) needs a `DECISIONS.md` row and a heavy migration that keeps every row ([#freeze](#freeze)). |
 | Derived tables | A change is a new definition, then a rebuild ([statistics.md#rebuild](statistics.md#rebuild)). |
-| Views | `CREATE OR REPLACE VIEW`. Until the tag `1.0.0` a change edits the statement in `0001_record.sql`; from that tag the file that changes a view holds its new `CREATE OR REPLACE VIEW`. |
+| Views, rights and limits | A change edits the statement in `views.sql`, before the tag `1.0.0` and after it, and keeps every row ([#views-file](#views-file)). |
 | Heavy migration | One that rewrites a record table asks for `--confirm=<migration name>` and prints the estimate first. The first line of every file is `-- online` or `-- heavy`. Only a ClickHouse file is heavy: a PostgreSQL file holds coordination tables and runs in its one transaction while every role waits. A heavy file has one line `-- rewrite`: `migrate` applies the statements before it, which rewrite no part, and writes the ledger row; the statements after it are the rewrite. Each of them is an `ALTER` or an `OPTIMIZE` of one table and names the partition that it rewrites as `{partition:String}` (`ALTER TABLE tags MATERIALIZE COLUMN v IN PARTITION ID {partition:String};`), for which maintain writes the id of one partition after the other. `migrate --confirm=NNNN_<name>` queues the rewrite once, as the `job` row `migrate:clickhouse/NNNN_<name>` with `args` `{"engine", "version", "name"}` and state `queued`, which maintain runs ([cli.md#migrate](cli.md#migrate)); a second confirm adds no row. A heavy file in the ledger with no `job` row waits for consent. Until the tag `1.0.0` no file is heavy ([#fold](#fold)). |
 
 ```sql
 CREATE TABLE bigbrotr.schema_migrations (    -- one row per applied file of migrations/clickhouse/
   version UInt32 CODEC(LZ4),                 -- the number NNNN of the file
   name    String CODEC(LZ4),                 -- the name part, without number and .sql: 'record' for 0001_record.sql
-  sha256  FixedString(64) CODEC(LZ4),        -- SHA-256 of the file bytes, lower-case hex: the fingerprint
+  sha256  FixedString(64) CODEC(LZ4),        -- the fingerprint of the file, lower-case hex
   applied DateTime64(3) CODEC(LZ4)
 ) ENGINE = MergeTree ORDER BY version
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1;
@@ -2599,25 +2599,87 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 CREATE TABLE schema_migrations (            -- one row per applied file of migrations/postgres/
   version integer PRIMARY KEY,              -- the number NNNN of the file
   name    text NOT NULL,                    -- the name part, without number and .sql
-  sha256  char(64) NOT NULL,                -- SHA-256 of the file bytes, lower-case hex
+  sha256  char(64) NOT NULL,                -- the fingerprint of the file, lower-case hex
   applied timestamptz NOT NULL
 );
 ```
 
-Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` of the file, and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)).
+Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` by the rule of [#fingerprint](#fingerprint), and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)). `views.sql` is not in this ledger.
 
-Release: v0.1; one schema file per engine v0.2
+Release: v0.1; one file of tables per engine and `views.sql` v0.2
+
+<a id="fingerprint"></a>
+### The fingerprint of a file of tables
+
+`sha256` of `schema_migrations` tells one set of tables from another. White space, a comment and the `COMMENT` of a column make no other table, so the fingerprint leaves them out: a change of these empties no database. It is made from the bytes of the file. Read them from the first to the last; at each place take the first row that fits, then go on behind what it took:
+
+| At this place | Take | Token |
+|---|---|---|
+| a blank, a tab or a line end | that byte | none |
+| `--` | the bytes up to the end of the line | none |
+| `/*` | the bytes up to the next `*/`, with it | none |
+| `COMMENT` in capitals, then white space, then a text in `'` | the word, the white space and the text | none |
+| `'`, `"` or `` ` `` | a quoted text: up to the next quote of the same kind, with it. A backslash takes the byte behind it along. Two quotes of that kind side by side do not end the text | the text with its quotes, byte for byte |
+| one of `A-Z`, `a-z`, `0-9`, `_` | the longest run of these bytes: a word | the word |
+| any other byte | that byte | the byte |
+
+The fingerprint is the SHA-256 of the tokens in their order with one blank between two of them, in lower-case hex. An example:
+
+```sql
+-- online: it's a comment; no text begins here
+CREATE TABLE a (          -- the first one
+  b String DEFAULT '-- it''s \' kept',
+  `c  d` UInt8 COMMENT 'This is not; ''neither'' this.',  /* nor
+                                                             this */
+  e UInt8
+);
+```
+
+Its tokens in one line are ``CREATE TABLE a ( b String DEFAULT '-- it''s \' kept' , `c  d` UInt8 , e UInt8 ) ;`` and its fingerprint is `203a867c9841f2c3bbd423c262e4bae5c75df35beecf5fc812e618aaf7f43072`.
+
+- A text over more than one line counts with its line ends, as each byte between two quotes does.
+- Only the form of ClickHouse goes away, the word `COMMENT` with its text right behind it. The text of a `COMMENT ON` of PostgreSQL would count, so no file has one.
+- An installation keeps the words that its tables were made with: a change of a `COMMENT` alone does not reach a table that is there. The words of the views are new with each other `views.sql`.
+
+The tests `fingerprint::the_example_of_the_specification` (the text above), `fingerprint::only_what_makes_a_table_counts`, `fingerprint::the_engine_reads_the_tokens_as_the_file` (ClickHouse reads the tokens of each statement as the statement) and `views_file::a_sentence_is_no_other_table`.
+
+<a id="views-file"></a>
+### What keeps no row
+
+`migrations/clickhouse/views.sql` makes all of ClickHouse that keeps no row: the views, the dictionary, the users with their rights and row policies, the settings profiles, the resource and the workloads. A change of it touches no stored row, so it empties no database: `migrate` runs the whole file on a database that has another one, and every row stays, before the tag `1.0.0` as after it. PostgreSQL has no such file, for its schema file makes tables only.
+
+```sql
+-- Made by `migrate` before the file runs, in the database of the record.
+CREATE TABLE bigbrotr.schema_views (        -- one row per run of views.sql; the newest one counts
+  applied DateTime64(6) CODEC(LZ4),
+  sha256  String CODEC(LZ4),                -- SHA-256 of the bytes of the file, lower-case hex; '' while the run is open
+  names   Array(String) CODEC(LZ4)          -- the views that it made
+) ENGINE = MergeTree ORDER BY applied
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1;
+```
+
+A run on a database that has another `views.sql`, after the files of both engines and under the same lock:
+
+1. It writes an open row, with the names of the row before and of the file. From here until step 5 each build finds that its views wait for `migrate`, the earlier one too, so a run that stopped half way needs nothing but `migrate` again.
+2. It takes the rights of `collect`, `census`, `reader` and `reader_public` on the databases of the installation and on `system`, then the row policies. Until step 3 gives the rights again, a read of these users is refused. So a right or a policy that the file no longer names is gone, and no user reads a row in between that a policy hides. A right that a person gave one of these four users goes too; the rights of any other user stay. In a database with another name than `bigbrotr`, which shares its server, the rights on `system` stay.
+3. It runs the statements of the file one by one ([#global-objects](#global-objects)).
+4. It drops the views that the open row names and the file does not. A view that a person made is in no row, so it stays.
+5. It writes the closed row.
+
+On a new database step 2 and step 4 have nothing to do. The hash is of the bytes, so also another comment in `views.sql` runs it again: a run takes {TIME}, and one rule fewer can be wrong. A role compares the hash at its start, as it does the ledger: with another one, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.views`, both with the fix `bigbrotr migrate`. No backup is asked for before such a run, and a manifest names the files of the tables only, so a backup of a build with another `views.sql` is restored.
+
+Tests: `views_file::another_file_keeps_every_row` (every row stays, a view and a right go, the view of a person stays, and the build before goes back the same way), `views_file::a_stop_in_the_middle_says_migrate`, `views_file::a_role_holds_the_views_off`, `status::views_of_another_build_say_migrate`, and `migrate::stopped_file_finishes`, which stops this file too.
 
 <a id="fold"></a>
-### One schema file per engine
+### One file of tables per engine
 
-No installation has data to keep before the release `1.0.0`, so only the current schema counts ([README.md#no-trail](README.md#no-trail)). Until that tag, also between two `0.x` releases, the repository holds the schema as one file per engine, and a schema change edits that file (the owner, 2026-12-21 and 2026-12-23).
+No installation has data to keep before the release `1.0.0`, so only the current schema counts ([README.md#no-trail](README.md#no-trail)). Until that tag, also between two `0.x` releases, the repository holds the tables of an engine as one file, and a schema change edits that file (the owner, 2026-12-21 and 2026-12-23).
 
-- **The file.** `0001_record.sql` holds the whole schema of its engine in dependency order: the `CREATE` statements of the tables, dictionaries, views, users, settings profiles, resources and workloads, the grants and the rows that `migrate` writes. It is `online`. It has no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME`, no statement that moves rows. A column, an index, a setting or a codec is inside its `CREATE`. The ledger of an installation has one row per engine.
-- **A change.** One pull request in the lane `store-schema` edits the file and every consumer: the DDL of this specification, which `schema::tables_match_data_md` compares; `migrations/clickhouse/SCHEMA.md` when a view changes; the code and the tests. A new column goes where that DDL has it. The diff of the file is the diff of the schema: the repository holds no second copy of it, so no dump and no fixture of the catalog is committed.
-- **From the tag `1.0.0`** the file is never edited, with no exception. A schema change is then a new file that keeps the data ([#migrations](#migrations)), in the list of `schema::no_trail`.
+- **The file.** `0001_record.sql` holds the `CREATE` statements of all tables of its engine in dependency order, with the materialized views that fill them and the rows that `migrate` writes. What keeps no row in ClickHouse is in `views.sql` ([#views-file](#views-file)). It is `online`. It has no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME`, no statement that moves rows. A column, an index, a setting or a codec is inside its `CREATE`. The ledger of an installation has one row per engine.
+- **A change.** One pull request in the lane `store-schema` edits the file and every consumer: the DDL of this specification, which `schema::tables_match_data_md` compares; `views.sql` and `migrations/clickhouse/SCHEMA.md` when a view changes; the code and the tests. A new column goes where that DDL has it. The diff of the file is the diff of the schema: the repository holds no second copy of it, so no dump and no fixture of the catalog is committed.
+- **From the tag `1.0.0`** the file is never edited, with no exception. A change of the tables is then a new file that keeps the data ([#migrations](#migrations)), in the list of `schema::no_trail`.
 
-<a id="global-objects"></a>**Objects of the whole server.** A ClickHouse user, settings profile, resource and workload, and a grant on a `system` table, belong to the server, not to a database. The shared development engines keep them from one test database to the next ([code.md#isolation](code.md#isolation)), so a statement that only creates a missing object would leave there the definition of an earlier content of the file. So each such statement gives its object the definition of the file on a server that has another one, and takes nothing from another database:
+<a id="global-objects"></a>**Objects of the whole server.** A ClickHouse user, settings profile, resource and workload, and a grant on a `system` table, belong to the server, not to a database. The shared development engines keep them from one test database to the next ([code.md#isolation](code.md#isolation)), so a statement that only creates a missing object would leave there the definition of an earlier content of the file. So each such statement of `views.sql` gives its object the definition of the file on a server that has another one, and takes nothing from another database:
 
 | Object | Form in the file | Why (measured on 26.8.59.11, 2026-12-21, on an engine of its own, where no other version stands) |
 |---|---|---|
@@ -2629,11 +2691,11 @@ No installation has data to keep before the release `1.0.0`, so only the current
 
 The file has no role, quota, named collection or SQL function. A pull request that adds one measures its form on an engine of its own and adds the row. Measured already: `CREATE ROLE OR REPLACE` takes the role from every user that has it; `ALTER QUOTA` changes only the intervals that it names, and `CREATE QUOTA OR REPLACE` replaces the quota. PostgreSQL has no such object: a file changes only objects of the search path ([#migrations](#migrations)), and the image makes the one role.
 
-What `migrate` does with these statements. On a new database it runs the file, so each test database sets the objects again on the shared engines. At every start with nothing pending, its user step runs them again ([deploy.md#secrets](deploy.md#secrets)). In both, a resource or a workload that the server holds with the same definition gets no statement. On a database that it refuses it runs none. Test `users::earlier_objects_take_the_file`, on a server of its own ([code.md#own-engine](code.md#own-engine)): the file on a new server gives the users, profiles, resource, workloads and grants G; then each profile and each workload gets another definition, and each user with a profile list gets another list; the user step on that database gives G again, and after the same change `migrate` of a second database gives G again. Its case `same_definitions_are_not_replaced`: on a server that holds G, neither of the two sends a statement that replaces the resource or a workload.
+What `migrate` does with these statements. On a new database, and on one that has another `views.sql`, it runs the file, so each test database sets the objects again on the shared engines. At every start with nothing pending, its user step runs them again ([deploy.md#secrets](deploy.md#secrets)). In both, a resource or a workload that the server holds with the same definition gets no statement. On a database that it refuses it runs none. Test `users::earlier_objects_take_the_file`, on a server of its own ([code.md#own-engine](code.md#own-engine)): the file on a new server gives the users, profiles, resource, workloads and grants G; then each profile and each workload gets another definition, and each user with a profile list gets another list; the user step on that database gives G again, and after the same change `migrate` of a second database gives G again. Its case `same_definitions_are_not_replaced`: on a server that holds G, neither of the two sends a statement that replaces the resource or a workload.
 
-An edit cannot take an object, a grant on a `system` table or a whole profile list back from a server that has it: the statement for that is a statement for an earlier state. Hosted CI, staging and every stack of a test start on new engines ([below](#earlier-database)), so they hold only what the file makes, and a merge is judged on the file alone. On the shared development pair the removed object stays, and a test there can pass with it. The pull request that removes one names the statement in its body (`Shared engines: DROP WORKLOAD x`), and the owner runs it after the merge. Two branches that give one object two definitions set it in turn on that pair while both run tests; hosted CI does not see it.
+An edit cannot take a user, a profile, a resource or a workload back from a server that has it: the statement for that is a statement for an earlier state. A right goes with the next run of `views.sql` ([#views-file](#views-file)), but one on a `system` table only on a server whose database is `bigbrotr`. Hosted CI, staging and every stack of a test start on new engines ([below](#earlier-database)), so they hold only what the file makes, and a merge is judged on the file alone. On the shared development pair the removed object stays, and a test there can pass with it. The pull request that removes one names the statement in its body (`Shared engines: DROP WORKLOAD x`), and the owner runs it after the merge. Two branches that give one object two definitions set it in turn on that pair while both run tests; hosted CI does not see it.
 
-<a id="earlier-database"></a>**A database of an earlier content of the file.** Its ledger row has another fingerprint, so `migrate` exits 2, writes nothing, runs no user step and names the rebuild ([deploy.md#upgrade](deploy.md#upgrade); tests `migrate::changed_file_refused`, `migrate::fingerprint_names_data_folder`); a role refuses it the same way. A ClickHouse database that such a file left half built has no ledger row yet: the mark of its file, or its tables with no row and no mark, show it, and it is refused the same way ([#migrations](#migrations), "Run again"). No statement brings such a database forward: it is made new.
+<a id="earlier-database"></a>**A database with other tables.** Its ledger row has another fingerprint, so `migrate` exits 2, writes nothing, runs no user step and names the rebuild ([deploy.md#upgrade](deploy.md#upgrade); tests `migrate::changed_file_refused`, `migrate::fingerprint_names_data_folder`); a role refuses it the same way. A ClickHouse database that such a file left half built has no ledger row yet: the mark of its file, or its tables with no row and no mark, show it, and it is refused the same way ([#migrations](#migrations), "Run again"). No statement brings such a database forward: it is made new.
 
 | Database | How it is made new |
 |---|---|
@@ -2650,17 +2712,17 @@ docker compose exec -T clickhouse clickhouse-client --user bigbrotr --password b
 docker compose exec -T postgres psql -U bigbrotr -d postgres -c "DROP DATABASE IF EXISTS bigbrotr WITH (FORCE)" -c "CREATE DATABASE bigbrotr"
 ```
 
-**The tests of the file**, all in the gate:
+**The tests of the files**, all in the gate:
 
 - `schema::tables_match_data_md` ([#freeze](#freeze)): each table, dictionary, PostgreSQL relation and sequence that the file builds equals its DDL in this specification, which is the independent source of truth.
 - `schema_md_is_fresh`: `SCHEMA.md` equals the views that the file builds.
 - `users::earlier_objects_take_the_file` (above), beside the tests of the users, the grants and the reader limits ([api.md#sql-limits](api.md#sql-limits)).
-- `schema::no_trail` ([README.md#no-trail](README.md#no-trail)): one file per engine, with no statement for an earlier state.
+- `schema::no_trail` ([README.md#no-trail](README.md#no-trail)): one file of tables per engine and `views.sql`, with no statement for an earlier state.
 - `list_equals_directory`, `every_column_names_a_codec`, `rewriting_alter_is_declared_heavy` and `migrate::stopped_file_finishes`.
 
 Each of them compares with the present. No test holds a hash of the schema before the tag `1.0.0` ([#freeze](#freeze)).
 
-Release: v0.2 (one schema file per engine, #1005, with `schema::no_trail` and `users::earlier_objects_take_the_file`); the tag `1.0.0` (from it a change is a new file)
+Release: v0.2 (one file of tables per engine, `views.sql`, `schema::no_trail` and `users::earlier_objects_take_the_file`); the tag `1.0.0` (from it a change of the tables is a new file)
 
 <a id="freeze"></a>
 ## What freezes

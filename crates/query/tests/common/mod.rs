@@ -26,7 +26,7 @@ pub(crate) const INS: i32 = 20_785;
 pub(crate) const T0: u64 = 1_796_000_000;
 pub(crate) const A1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 /// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may
-/// set for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql), so no limit of the test's own.
+/// set for a statement (`max_execution_time`, migrations/clickhouse/views.sql), so no limit of the test's own.
 /// The time of a statement on the shared server is no property of an answer: while a disk sync stalls, the whole server
 /// waits, `SELECT 1` too, 20 to 30 s measured, and `Budget::OPERATOR` gives a request 10 s.
 pub(crate) const ANSWER: Budget = Budget {

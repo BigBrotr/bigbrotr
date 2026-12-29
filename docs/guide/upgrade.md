@@ -32,6 +32,8 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 
 - `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. The old
   roles go on. Type the same command again some minutes later.
+- `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
+  is lost.
 - `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
   the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
   `compose.yaml.0.1.0` and `compose.yaml`:

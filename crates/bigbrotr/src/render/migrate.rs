@@ -4,7 +4,7 @@
 
 use std::fmt::Write;
 
-use bigbrotr_store::migrations::{BackupCheck, BackupResult, Kind, Planned, Rewrite};
+use bigbrotr_store::migrations::{BackupCheck, BackupResult, Kind, Planned, Rewrite, ViewsState};
 
 use super::form::{DASH, DOT, count, size, span, word};
 use super::inert::{inert, inert_line};
@@ -32,6 +32,9 @@ pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
                 a.name
             );
         }
+        if doc.views == ViewsState::Applied {
+            let _ = writeln!(s, "{} clickhouse views applied", style.ok());
+        }
     }
     let (ch, pg) = (doc.schema.clickhouse, doc.schema.postgres);
     if !doc.pending.is_empty() {
@@ -47,7 +50,8 @@ pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
             after("postgres", pg)
         );
     }
-    pending(&mut s, &doc.pending, style);
+    let views = doc.views == ViewsState::Pending;
+    pending(&mut s, &doc.pending, views, style);
     if let Some(changes) = &whole.config {
         config(&mut s, changes, style);
     }
@@ -55,8 +59,8 @@ pub(crate) fn migrate(whole: &MigrateDoc, style: &Style) -> String {
     for r in &doc.rewrites {
         rewrite(&mut s, r);
     }
-    if doc.pending.is_empty() {
-        let result = if doc.applied.is_empty() {
+    if doc.pending.is_empty() && !views {
+        let result = if doc.applied.is_empty() && doc.views == ViewsState::Current {
             "nothing to apply"
         } else {
             "applied"
@@ -78,13 +82,14 @@ fn number(p: &Planned) -> &str {
 }
 
 /// One line per pending migration: its engine, name, type and the size of its rewrite, and for a heavy one the free
-/// disk it needs.
-fn pending(s: &mut String, pending: &[Planned], style: &Style) {
+/// disk it needs. Then the `views` when they wait too.
+fn pending(s: &mut String, pending: &[Planned], views: bool, style: &Style) {
+    const VIEWS: &str = "views";
     let width = pending
         .iter()
         .map(|p| p.name.chars().count())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(VIEWS.len());
     for p in pending {
         let engine = match p.engine.as_str() {
             "clickhouse" => "ch",
@@ -126,6 +131,10 @@ fn pending(s: &mut String, pending: &[Planned], style: &Style) {
             "     needs {} free at most, one partition at a time\n     free now {free}",
             size(p.needs_free_bytes)
         );
+    }
+    if views {
+        let online = word(&Kind::Online);
+        let _ = writeln!(s, "  ch {VIEWS:<width$}  {online}  no row changes");
     }
 }
 
@@ -225,6 +234,7 @@ fn at_start(s: &mut String, pending: &[Planned]) {
 pub(super) mod tests {
     use bigbrotr_store::migrations::{
         Applied, BackupCheck, BackupResult, Kind, MigrateFormat, Planned, Rewrite, SchemaAfter,
+        ViewsState,
     };
 
     use super::migrate;
@@ -278,6 +288,7 @@ pub(super) mod tests {
             ok: true,
             applied: Vec::new(),
             pending,
+            views: ViewsState::Current,
             backup,
             rewrites: Vec::new(),
             schema: SchemaAfter {
@@ -338,6 +349,9 @@ pub(super) mod tests {
             state: "queued".to_owned(),
         }];
         let nothing = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
+        let mut views = doc(Vec::new(), check(BackupResult::NotNeeded, None), (14, 9));
+        views.store.views = ViewsState::Pending;
+        views.config = Some(changes(&[], &[]));
         let mut refused = example_plan();
         refused.store.backup = check(BackupResult::Missing, None);
         let mut removed = example_plan();
@@ -360,6 +374,7 @@ pub(super) mod tests {
             ("migrate/dry-run-no-backup", dry_run, refused),
             ("migrate/dry-run-removed-key", dry_run, removed),
             ("migrate/dry-run-no-file", dry_run, not_read),
+            ("migrate/dry-run-views", dry_run, views),
             ("migrate/confirm", confirm, confirmed),
             ("migrate/nothing", "bigbrotr migrate", nothing),
             ("migrate/applied", "bigbrotr migrate", applied()),
@@ -377,6 +392,7 @@ pub(super) mod tests {
             version: 14,
             name: "tags_codec".to_owned(),
         }];
+        run.store.views = ViewsState::Applied;
         run.store.rewrites = ["waiting", "running", "done", "failed"]
             .map(|state| Rewrite {
                 name: "0014_tags_codec".to_owned(),
