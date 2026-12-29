@@ -1661,6 +1661,7 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 | relay | String | The canonical relay (relay map). |
 | access | String | anon, or auth for a session after NIP-42 AUTH. |
 | observed_at | DateTime64(3) | Start of the audit session that found the horizon, UTC milliseconds. |
+| ended | DateTime64(3) | End of that session, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
 | t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
@@ -1954,7 +1955,8 @@ SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 
 | created_at | UInt64 | created_at of the event, Unix seconds. |
 | relay | String | The canonical relay (relay map). |
 | change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
-| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. An expiration up to its end (ended of bb.session) is a cause. |
+| observed_at | DateTime64(3) | Start of the session that found the change, UTC milliseconds. |
+| ended | DateTime64(3) | End of that session, UTC milliseconds: the relay can have dropped the event as late as that. |
 | session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span

@@ -3045,11 +3045,12 @@ CREATE OR REPLACE VIEW bb.transition (
   created_at  UInt64        COMMENT 'created_at of the event, Unix seconds.',
   relay       String        COMMENT 'The canonical relay (relay map).',
   change      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.',
-  observed_at DateTime64(3) COMMENT 'Start of the session that found the change, UTC milliseconds. An expiration up to its end (ended of bb.session) is a cause.',
+  observed_at DateTime64(3) COMMENT 'Start of the session that found the change, UTC milliseconds.',
+  ended       DateTime64(3) COMMENT 'End of that session, UTC milliseconds: the relay can have dropped the event as late as that.',
   session     UInt64        COMMENT 'That session (bb.session).'
 ) AS
 SELECT lower(hex(t.id)) AS id, t.created_at AS created_at, r.url AS relay, t.state AS change, t.at AS observed_at,
-       t.session AS session
+       t.ended AS ended, t.session AS session
 FROM bigbrotr.transitions AS t FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay)
@@ -3060,6 +3061,7 @@ CREATE OR REPLACE VIEW bb.retention (
   relay       String        COMMENT 'The canonical relay (relay map).',
   access      String        COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
   observed_at DateTime64(3) COMMENT 'Start of the audit session that found the horizon, UTC milliseconds.',
+  ended       DateTime64(3) COMMENT 'End of that session, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).',
   t_from      UInt64        COMMENT 'Start of the audited window of created_at, Unix seconds.',
   t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped.',
@@ -3067,7 +3069,7 @@ CREATE OR REPLACE VIEW bb.retention (
   kind        Nullable(UInt16) COMMENT 'The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped.',
   kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own.'
 ) AS
-SELECT DISTINCT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session,
+SELECT DISTINCT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.ended AS ended, h.session AS session,
        h.t_from AS t_from, h.t_min AS t_min, h.n AS gone_events, h.kind AS kind,
        CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
 FROM bigbrotr.retention AS h

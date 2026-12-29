@@ -929,6 +929,9 @@ async fn few_rows_stay() {
     rig.arrive("202602", synthetic_at(200, february), SEAL_MS)
         .await;
     let at = JULY + 10 * DAY;
+    // `arrive` writes the transitions of every event again, so January holds more copies than February until a merge.
+    rig.merged().await;
+    assert!(rig.bytes_of(&["202602"]).await > rig.bytes_of(&["202601"]).await);
     rig.quiet(&four, at).await;
     let row = announced("2026-02", at + DAY, &four);
     assert_eq!(rig.announced().await, row);
