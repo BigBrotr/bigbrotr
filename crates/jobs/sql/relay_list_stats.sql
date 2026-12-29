@@ -1,21 +1,11 @@
--- What the current relay lists declare, one {class} per send (docs/spec/statistics.md#relay-list-stats), at the end of the
--- insert day {d2}: the engine reads nothing for the other classes. The URLs of a list are those of relay_list, where one
--- URL can stand with two markers; a list with none, the age of a list and the authors with one are from `current`.
+-- What the current relay lists declare, one {class} per send (docs/spec/statistics.md#relay-list-stats), at the end of
+-- the insert day {d2}: the engine reads nothing for the other classes. The class `relay` is in relay_list_relays.sql.
+-- The URLs of a list are those of relay_list, where one URL can stand with two markers; a list with none, the age of a
+-- list and the authors with one are from `current`.
 INSERT INTO relay_list_stats_next
 SELECT {class:String}, key, authors, declarations, write_authors, read_authors, {d2:UInt16}
 FROM (
-  SELECT toString(relay) AS key, count() AS authors, sum(urls) AS declarations, countIf(writes) AS write_authors,
-         countIf(reads) AS read_authors
-  FROM (
-    SELECT l.pubkey, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay, uniqExact(l.url) AS urls,
-           max(l.marker != 'read') AS writes, max(l.marker != 'write') AS reads
-    FROM relay_list AS l INNER JOIN relays AS r ON r.url = l.url
-    WHERE {class:String} = 'relay'
-    GROUP BY l.pubkey, relay)
-  GROUP BY relay
-
-  UNION ALL
-  SELECT toString(least(urls, 20)) AS key, count(), 0, 0, 0
+  SELECT toString(least(urls, 20)) AS key, count() AS authors, 0 AS declarations, 0 AS write_authors, 0 AS read_authors
   FROM (
     SELECT uniqExactIf(url, url != '') AS urls
     FROM (
