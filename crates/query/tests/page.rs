@@ -889,7 +889,7 @@ async fn marks_inside_the_budget() {
     let author = format!("unhex('{A1}')");
     let at = format!("{T0} + number");
     bodies(&db, "m", 400, ["1", &author, &at, "[]"]).await;
-    // a request for each second event among 800,000 others: about 98 granules of 8,192 rows
+    // a request for each second event among 800,000 others: about 780 granules of 1,024 rows, one for each event
     // (`hex` keeps the zero bytes at the end of an id, which a cast to `String` drops)
     for sql in [
         format!(
@@ -905,7 +905,7 @@ async fn marks_inside_the_budget() {
     arrive(&db, &format!("{E0} + created_at % 2"), "1").await;
     merge(&db, &["events", "by_arrival", "by_time", "deletion"]).await;
     let q = query(&db).await;
-    let max = 100_000;
+    let max = 60_000;
     let is_marked = |page: &EventsDoc| {
         page.items
             .iter()

@@ -116,8 +116,9 @@ pub struct Path {
 pub(crate) const BODY: u64 = 256;
 /// The rows of one granule of `sightings`: what the relay of one event costs in each part of its month.
 pub(crate) const SEEN: u64 = 2_048;
-/// The rows of one granule of `deletion`, and of `current`: what a mark of one event costs in each part of them.
+/// The rows of one granule of `deletion`: what one target of an event costs in each part.
 pub(crate) const REQUEST: u64 = 1_024;
+/// The rows of one granule of `current`: what the coordinate of an event costs in each part.
 pub(crate) const WINNER: u64 = 8_192;
 /// How much more a row of a set costs than one that is only read: the engine hashes it (measured: 3 M rows in a set
 /// take 2.5 s and 805 MB, 0.2 s as the main table).
