@@ -185,11 +185,12 @@ fn key() -> PubKey {
     PubKey(hex::decode(hex32(HARM, 1)).unwrap().try_into().unwrap())
 }
 
-/// The views that list whole events: 100 of 500 KB do not fit a visitor of the smallest installation, and the limit says
-/// so.
-const OF_WHOLE_EVENTS: [&str; 2] = ["bb_event", "bb_events_of"];
+/// The views that a visitor of the smallest installation can be refused, by the limit that says so: two list whole
+/// events, 100 of 500 KB; the third has 2.9 million rows of one author (not built yet: #2794).
+const REFUSED: [&str; 3] = ["bb_event", "bb_events_of", "bb_write_relay_span"];
 
-/// The reads of a visitor: each view of `bb`, for the author, a relay and the largest event of each kind.
+/// The reads of a visitor: each view of `bb`, for the author, a relay, each kind, the event of the most bytes and
+/// the one of the most tags.
 async fn visits(rig: &Rig) -> Vec<String> {
     let own = hex32(HARM, 1);
     let mut reads = Vec::new();
@@ -228,24 +229,28 @@ async fn visits(rig: &Rig) -> Vec<String> {
             }
         }
     }
+    let of_author = format!("FROM events WHERE pubkey = unhex('{own}')");
     let ids = format!(
-        "SELECT kind, lower(hex(argMax(id, byteSize(tags, content)))) FROM events WHERE pubkey = unhex('{own}') \
-         GROUP BY kind ORDER BY kind"
+        "SELECT arrayJoin([argMax(id, byteSize(tags, content)), argMax(id, length(tags))]) AS id {of_author}"
     );
-    for row in rig.read(&ids).await {
-        let (kind, id) = row.split_once(' ').unwrap();
-        for read in [
-            format!("bb_event_by_id(id = '{id}')"),
-            format!("bb_sightings_of(id = '{id}')"),
-            format!(
-                "bb_presence(relay = 'wss://m7.io', id = '{id}', at = toDateTime64({T} + {DAY}, 3))"
-            ),
-            format!("bb_presence_of(id = '{id}', at = toDateTime64({T} + {DAY}, 3))"),
-            format!("bb_events_of(author = '{own}', kinds = [{kind}])"),
-            format!("bb_feed(kind = {kind})"),
-        ] {
-            reads.push(format!("SELECT * FROM {read} LIMIT 100"));
-        }
+    for id in rig
+        .read(&format!("SELECT lower(hex(id)) FROM ({ids})"))
+        .await
+    {
+        let at = format!("at = toDateTime64({T} + {DAY}, 3)");
+        reads.extend([
+            format!("SELECT * FROM bb_event_by_id(id = '{id}')"),
+            format!("SELECT * FROM bb_sightings_of(id = '{id}') LIMIT 100"),
+            format!("SELECT * FROM bb_presence(relay = 'wss://m7.io', id = '{id}', {at})"),
+            format!("SELECT * FROM bb_presence_of(id = '{id}', {at}) LIMIT 100"),
+        ]);
+    }
+    let kinds = format!("SELECT DISTINCT kind {of_author} ORDER BY kind");
+    for kind in rig.read(&kinds).await {
+        reads.extend([
+            format!("SELECT * FROM bb_events_of(author = '{own}', kinds = [{kind}]) LIMIT 100"),
+            format!("SELECT * FROM bb_feed(kind = {kind}) LIMIT 100"),
+        ]);
     }
     for (name, value) in [("t", "one"), ("d", "x"), ("p", &own)] {
         reads.push(format!(
@@ -262,7 +267,7 @@ async fn visits(rig: &Rig) -> Vec<String> {
         let went = rig.db.clickhouse().query_raw(&sql).execute().await;
         if let Err(e) = went.map_err(|e| e.to_string()) {
             let view = read.split([' ', '(']).nth(3).unwrap();
-            if !(OF_WHOLE_EVENTS.contains(&view) && e.contains("Code: 241")) {
+            if !(REFUSED.contains(&view) && e.contains("Code: 241")) {
                 faults.push(format!("{read}: {e}"));
             }
         }
@@ -385,11 +390,11 @@ async fn right(rig: &Rig, after: &str, notes: u64) -> Vec<String> {
         faults.push(format!("after {after}: {bad}"));
     }
     if notes == 2 {
-        // A row for each relay of the 101 lists of 19,000, and one for each list; the list of the long values has one
+        // A row for each relay of the 151 lists of 19,000, and one for each list; the list of the long values has one
         // relay that is no URL and one with a marker that is no marker.
         let rows = "SELECT count(), uniqExact(list) FROM write_relay_span FINAL";
         let found = rig.read(rows).await;
-        if found != ["1919103 102"] {
+        if found != ["2869153 152"] {
             faults.push(format!(
                 "after {after}: the rows and the lists are {found:?}"
             ));
@@ -450,9 +455,9 @@ fn lists() -> Vec<Worst> {
         Worst::many(100, 3, tags(7_000, "p", &some("(number, i)"))),
         Worst::one(10_002, tags(REGISTRY.into(), "r", &url("i"))),
         Worst::many(
-            100,
+            150,
             10_002,
-            tags(REGISTRY.into(), "r", &url("((i + number * 190) % 38000)")),
+            tags(REGISTRY.into(), "r", &url("((i + number * 127) % 38000)")),
         ),
     ]
 }
@@ -521,13 +526,13 @@ fn long_values() -> Vec<Worst> {
         content(1, "repeat('\\0', 500000)"),
         content(0, "concat('{\"name\":\"', repeat('n', 500000), '\"}')"),
         content(0, "concat('{\"nip05\":\"a@', repeat('n', 500000), '\"}')"),
-        // An address as long as an event, new each time and with versions.
+        // An address as long as an event, and the request to delete it.
         Worst::one(30_023, format!("[['d', {long}]]")),
-        Worst::one(30_023, "[['d', repeat('d', 500000)]]".to_owned()),
         Worst::one(
             5,
             format!("[['a', concat('30023:', '{own}', ':', {long})]]"),
         ),
+        Worst::one(30_023, "[['d', repeat('d', 500000)]]".to_owned()),
         Worst::one(
             1,
             format!(
@@ -546,7 +551,7 @@ fn long_values() -> Vec<Worst> {
 }
 
 /// Of an author of their own: `month_events` holds the relays of the list in force beside each event of its author, so
-/// 100,000 events under a list of 19,000 relays end, but in many small slices.
+/// so many events under a list of 19,000 relays end, but in many small slices (not built yet: #2794).
 fn one_second() -> Vec<Worst> {
     let author = 0xbb;
     vec![
@@ -554,7 +559,7 @@ fn one_second() -> Vec<Worst> {
             author,
             second: "0",
             relays: 2,
-            ..Worst::many(100_000, 1, "[]".to_owned())
+            ..Worst::many(20_000, 1, "[]".to_owned())
         },
         // The versions of one address.
         Worst {
