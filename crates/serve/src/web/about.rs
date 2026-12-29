@@ -205,6 +205,27 @@ fn periods(collect: &[CollectPeriod]) -> Vec<Period> {
     periods
 }
 
+/// The word of the state of the ranking, and what it means, for each page that says it.
+pub(super) fn rank_said(state: RankSurface) -> (&'static str, &'static str) {
+    match state {
+        RankSurface::NoSeeds => ("no_seeds", "no ranking: no seeds"),
+        RankSurface::Unknown => (
+            "unknown",
+            "not known yet: maintain has not read the runs of the ranking",
+        ),
+        RankSurface::NoConvergedRun => ("no_converged_run", "no ranking yet: no run has converged"),
+        RankSurface::OverTheMemoryBound => (
+            "over_memory_bound",
+            "no ranking: the graph needs more memory than this machine gives it",
+        ),
+        RankSurface::ComputedAnew => (
+            "computed_anew",
+            "computed anew, back some minutes after the statistics are complete",
+        ),
+        RankSurface::Ready => ("ready", "a ranking can be read"),
+    }
+}
+
 fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
     let s = &doc.surfaces;
     let surface = |name, is_on, word, means| Surface {
@@ -280,33 +301,9 @@ fn surfaces(doc: &MetaDoc) -> Vec<Surface> {
                 "the relay interface has the assertions, and they go to other relays",
             ),
         },
-        match s.rank {
-            RankSurface::NoSeeds => surface("rank", false, "no_seeds", "no ranking: no seeds"),
-            RankSurface::Unknown => surface(
-                "rank",
-                false,
-                "unknown",
-                "not known yet: maintain has not read the runs of the ranking",
-            ),
-            RankSurface::NoConvergedRun => surface(
-                "rank",
-                false,
-                "no_converged_run",
-                "no ranking yet: no run has converged",
-            ),
-            RankSurface::OverTheMemoryBound => surface(
-                "rank",
-                false,
-                "over_memory_bound",
-                "no ranking: the graph needs more memory than this machine gives it",
-            ),
-            RankSurface::ComputedAnew => surface(
-                "rank",
-                false,
-                "computed_anew",
-                "computed anew, back some minutes after the statistics are complete",
-            ),
-            RankSurface::Ready => surface("rank", true, "ready", "a ranking can be read"),
+        {
+            let (word, means) = rank_said(s.rank);
+            surface("rank", s.rank == RankSurface::Ready, word, means)
         },
     ]
 }
