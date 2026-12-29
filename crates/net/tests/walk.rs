@@ -2367,6 +2367,8 @@ async fn pushed_between_pages() {
     let mut run = spawn_at(Some(tap.addr), None);
     assert_eq!(run.open().await.method, Method::Live);
 
+    // The pages come in real time: a free clock passes the silence limit in the middle of one.
+    let _clock = hold_clock();
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
     assert_eq!(
@@ -3461,7 +3463,15 @@ async fn large_pages_share_the_pool() {
     const TURN: Duration = Duration::from_millis(100);
     for (n, run) in runs.iter_mut().enumerate() {
         run.actor.history(w, Class::Paged, SessionId(101), None);
-        // Its first page comes full, and the larger one after it gets no answer.
+        // Its first page comes full, with the clock held from its first copy on, and the larger one after it gets no answer.
+        let mut copies = 0;
+        while copies == 0 {
+            let report = tokio::time::timeout(TURN, run.next()).await;
+            copies += usize::from(matches!(report, Ok(Report::Copy { .. })));
+        }
+        while copies < PAGE_START {
+            copies += usize::from(matches!(run.held().await, Report::Copy { .. }));
+        }
         while larger() <= n {
             // The dials of one address take turns on the clock.
             let _ = tokio::time::timeout(TURN, run.next()).await;
@@ -4028,6 +4038,8 @@ async fn page_follows_the_pool() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 3_000,
     };
+    // The pages come in real time: a free clock passes the silence limit in the middle of one.
+    let _clock = hold_clock();
     let mut largest = Vec::new();
     for (session, events) in [(101, 16_000), (102, 9_600), (103, 16_000)] {
         pool.resize(POOL_BYTES, of(events));

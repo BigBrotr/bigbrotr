@@ -1378,6 +1378,42 @@ async fn held_elsewhere_counts_by_hand() {
     );
 }
 
+// Property: the shared read of the probes gives the most replicated ids of each hour, at most the count asked for one, and
+// groups its window in the order of the key of `sightings`: the engine takes the setting for it from the statement and never
+// from a subquery. Source of truth: the count by hand in the comments, and `EXPLAIN PIPELINE` of the statement that the log has.
+#[tokio::test]
+async fn most_held_groups_in_the_order_of_the_key() {
+    let db = TempDb::new().await;
+    // the first hour has an id on three relays, one on two and one on one; the second hour one on one
+    for (n, at, relays) in [
+        (1, 10, &[ASKED, OTHER_B, OTHER_C][..]),
+        (2, 20, &[OTHER_B]),
+        (3, 30, &[OTHER_B, OTHER_C]),
+        (4, 3_600, &[OTHER_C]),
+    ] {
+        for relay in relays {
+            sight(&db, n, HELD_FROM + at, 1, *relay, "live", 0).await;
+        }
+    }
+    let window = Window {
+        t_from: HELD_FROM,
+        t_to: HELD_TO,
+    };
+    let got = db.store().most_held(window, (2, 3_600), 5).await.unwrap();
+    let mut rows: Vec<(u8, u32)> = got.iter().map(|h| (h.id.0[0], h.copies)).collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [(1, 3), (3, 2), (4, 1)]);
+
+    let sent = "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                AND query LIKE 'SELECT best.3%'";
+    let sent: Vec<String> = db.query_log(sent, 1).await;
+    let statement = sent[0].split(" FORMAT ").next().unwrap();
+    let plan = format!("EXPLAIN PIPELINE {statement}");
+    let plan: Vec<String> = db.clickhouse().query_raw(&plan).fetch_all().await.unwrap();
+    let streams = plan.iter().any(|line| line.contains("AggregatingInOrder"));
+    assert!(streams, "{plan:#?}");
+}
+
 // Property (hostile: a relay that knows the cut): among ids with the same number of relays, which ones fit in the
 // count asked follows the seed, not the id order, so a relay that cannot guess the seed cannot know which of its hidden
 // ids are asked; one seed gives one answer. Source of truth: 40 ids of 1 relay each, written here; the subsets of 20

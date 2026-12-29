@@ -131,7 +131,7 @@ impl Store {
         let rows: Vec<R> = self
             .clickhouse()
             .query(&format!(
-                "SELECT toString(type) AS kind, host, relay, toUnixTimestamp64Milli(at) AS at_ms, port, round, method, \
+                "SELECT DISTINCT toString(type) AS kind, host, relay, toUnixTimestamp64Milli(at) AS at_ms, port, round, method, \
                    toString(status) AS status_word, toString(reason) AS reason_word, \
                    if(reason = 'pow', reason_text, '') AS asked, http_status, ms, ip, \
                    auth_challenge AS auth, events, doc, CAST(server AS Nullable(String)) AS server_text, \

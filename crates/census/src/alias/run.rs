@@ -46,16 +46,19 @@ pub struct Tester<'a, A> {
 #[derive(Default)]
 struct Separate {
     of: HashSet<RelayId>,
-    /// Whether `Store::separate_from` is in it: read once for a pass, however many hosts it has.
+    /// Whether `Store::separate_from` is in it. One read is enough for the run: this census alone makes tests, and `said`
+    /// adds each of its own.
     read: bool,
 }
 
 impl Separate {
-    async fn read(&mut self, store: &Store) -> Result<(), Error> {
-        self.of
-            .extend(store.separate_from().await.map_err(Error::Store)?);
-        self.read = true;
-        Ok(())
+    async fn read(&mut self, store: &Store) -> Result<&HashSet<RelayId>, Error> {
+        if !self.read {
+            self.of
+                .extend(store.separate_from().await.map_err(Error::Store)?);
+            self.read = true;
+        }
+        Ok(&self.of)
     }
 }
 
@@ -168,18 +171,16 @@ impl<'a, A: Asks> Tester<'a, A> {
         rows: &'r HashMap<EndpointKey, Endpoint>,
     ) -> Result<View<'r>, Error> {
         let mut known = self.separate.lock().await;
-        if !known.read {
-            known.read(store).await?;
-        }
+        let separate = known.read(store).await?;
         let mut view = View::new(relays, rows);
-        view.separate = relays.iter().any(|r| known.of.contains(&r.relay.id));
+        view.separate = relays.iter().any(|r| separate.contains(&r.relay.id));
         Ok(view)
     }
 
     /// Writes the rows of tests that change no relay.
-    async fn insert(&self, store: &Store, rows: &[AliasTest]) -> Result<(), Error> {
+    async fn keep(&self, lock: &CensusLock, rows: &[AliasTest]) -> Result<(), Error> {
         self.said(rows).await;
-        store.alias_tests(rows).await.map_err(Error::Store)
+        lock.alias_tests(rows).await.map_err(Error::Store)
     }
 
     /// What `tests` said, before the write of their rows: a write that fails after them, or a pass that ends inside it,
@@ -211,11 +212,7 @@ impl<'a, A: Asks> Tester<'a, A> {
                 .extend(changed.into_iter().map(|h| (h, start)));
         }
         let (relays, rows) = store.alias_registry(None).await.map_err(Error::Store)?;
-        let separate = {
-            let mut known = self.separate.lock().await;
-            known.read(store).await?;
-            known.of.clone()
-        };
+        let separate = self.separate.lock().await.read(store).await?.clone();
         let mut by_host: BTreeMap<u32, Vec<RelayEndpoint>> = BTreeMap::new();
         for r in relays {
             by_host.entry(r.relay.host).or_default().push(r);
@@ -351,7 +348,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         };
         let decision = decision(vec![ended]);
         self.said(&decision.tests).await;
-        let wrote = lock.tested(store, url, system_time(at_ms), &decision).await;
+        let wrote = lock.tested(url, system_time(at_ms), &decision).await;
         Ok(First::Ended(wrote.map_err(Error::Store)?.into()))
     }
 
@@ -406,7 +403,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             .tests(store, &view, &who, [Test::Pair, Test::Path], at_ms)
             .await?;
         if let Some(held) = held {
-            self.insert(store, &rows_of(ended)).await?;
+            self.keep(lock, &rows_of(ended)).await?;
             return Ok(Entry::Held(system_time(held.until_ms(at_ms))));
         }
         if ended.is_empty() {
@@ -414,7 +411,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         }
         let decision = decision(ended);
         self.said(&decision.tests).await;
-        let wrote = lock.tested(store, url, system_time(at_ms), &decision).await;
+        let wrote = lock.tested(url, system_time(at_ms), &decision).await;
         Ok(wrote.map_err(Error::Store)?.into())
     }
 
@@ -662,7 +659,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             Err(held) => (Vec::new(), Some(held)),
         };
         if let Some(held) = held {
-            self.insert(store, &rows_of(ended)).await?;
+            self.keep(lock, &rows_of(ended)).await?;
             return Ok(Ran::Held(held));
         }
         let Some(first) = ended.first() else {
@@ -682,14 +679,14 @@ impl<'a, A: Asks> Tester<'a, A> {
             match outcome {
                 Some(Outcome::Passed) => {}
                 Some(outcome @ (Outcome::Later(_) | Outcome::Late)) => {
-                    self.insert(store, &decision.tests).await?;
+                    self.keep(lock, &decision.tests).await?;
                     return Ok(Ran::Held(match outcome {
                         Outcome::Later(until) => Held::Later(until),
                         _ => Held::Late,
                     }));
                 }
                 Some(Outcome::Failed(_)) if self.memory().failed(r.relay.id, at_ms) => {
-                    self.insert(store, &decision.tests).await?;
+                    self.keep(lock, &decision.tests).await?;
                     return Ok(Ran::Ended(verdict));
                 }
                 // No answer, no dial, or the end of the ladder: the row stays an alias until its next test.
@@ -705,7 +702,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         };
         self.said(&decision.tests).await;
         let wrote = lock
-            .retested(store, &who.url, was, system_time(at_ms), &decision)
+            .retested(&who.url, was, system_time(at_ms), &decision)
             .await
             .map_err(Error::Store)?;
         if wrote != Wrote::Written {
@@ -766,7 +763,7 @@ impl<'a, A: Asks> Tester<'a, A> {
                     // The reference or the random path gave no answer this time: it says nothing of the aliases.
                     Ok(ended) => {
                         write_step1(store, key, &step1, at_ms).await?;
-                        self.insert(store, &[ended.row]).await?;
+                        self.keep(lock, &[ended.row]).await?;
                         wait();
                         return Ok(Ran::Ended(Verdict::Inconclusive));
                     }
@@ -777,7 +774,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             Step1::ByPath => at_step1(&who, reference.relay.id, &step1, at_ms),
             Step1::NoResult => {
                 let row = at_step1(&who, reference.relay.id, &step1, at_ms);
-                self.insert(store, &[row]).await?;
+                self.keep(lock, &[row]).await?;
                 wait();
                 return Ok(Ran::Ended(Verdict::Inconclusive));
             }
@@ -795,7 +792,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         };
         self.said(std::slice::from_ref(&row)).await;
         let wrote = lock
-            .aliases_tested(store, &row, &aliases, stays.then_some(at), recheck_at)
+            .aliases_tested(&row, &aliases, stays.then_some(at), recheck_at)
             .await
             .map_err(Error::Store)?;
         if wrote != Wrote::Written {

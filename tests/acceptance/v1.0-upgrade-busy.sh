@@ -27,13 +27,14 @@
 #    - `docker compose up -d` exits 0;
 #    - the migrations apply in this one `docker compose up -d`: the migrate container that it started (not one of
 #      before it: another container id, started after the command began) exits 0, and the base copy still ran when it
-#      started: the end of that BACKUP query in system.query_log (QueryFinish or an exception,
-#      event_time_microseconds) is at or after the StartedAt of that migrate container (an exit 1, migrate gave up after its
-#      wait, fails the row), and the ledger of each engine equals the migration files of the commit under test, with
-#      the test migration added in ClickHouse (the row), by the script's own SQL (docs/spec/data.md#migrations): the
-#      PostgreSQL ledger equals the files of migrations/postgres/; the ClickHouse ledger has exactly one row with the
-#      sha256 of tests/upgrade/probe.sql of the commit, its version above every file of migrations/clickhouse/, and
-#      without that row it equals the files of migrations/clickhouse/;
+#      started: that BACKUP query still runs after the upgrade (system.processes: a cancel ends it only between two
+#      files), or its end in system.query_log (QueryFinish or an exception, event_time_microseconds) is at or after the
+#      StartedAt of that migrate container (an exit 1, migrate gave up after its wait, fails the row), and the ledger
+#      of each engine equals the migration files of the commit under test, with the test migration added in
+#      ClickHouse (the row), by the script's own SQL (docs/spec/data.md#migrations): the PostgreSQL ledger equals the
+#      files of migrations/postgres/; the ClickHouse ledger has exactly one row with the sha256 of
+#      tests/upgrade/probe.sql of the commit, its version above every file of migrations/clickhouse/, and without
+#      that row it equals the files of migrations/clickhouse/;
 #    - collect resumes within 300 s (start value) of the `docker compose up -d`: the collect container is a new one,
 #      and a sighting is first seen after its StartedAt (the old collect flushes its last epoch when it stops, so a
 #      sighting after the command alone is no proof);
@@ -197,15 +198,22 @@ done
 [ "$resumed" -gt 0 ] || acc_fail "the new collect wrote no sighting within $RESUME_S s of the docker compose up -d"
 echo "$ACC_NAME: collect resumed after $((resumed / 1000)) s (at most $RESUME_S s)"
 wait "$busy" 2> /dev/null || true
-# The base copy ran when the new migrate started: its BACKUP query ended at or after that start.
+# The base copy ran when the new migrate started: its BACKUP query ended at or after that start, or it still runs. Nothing
+# waits for a cancelled BACKUP: ClickHouse ends it only between two files. Ask for the running one first: one that ends
+# between the two questions is then in the log.
+running=$(ch "$a" "SELECT count() FROM system.processes WHERE query_id = '$qid'") || acc_fail "system.processes cannot be read"
 ch "$a" "SYSTEM FLUSH LOGS" > /dev/null || acc_fail "SYSTEM FLUSH LOGS failed"
 qend=$(ch "$a" "SELECT count(), toUnixTimestamp64Milli(max(event_time_microseconds)) FROM system.query_log
                 WHERE query_id = '$qid' AND type IN ('QueryFinish', 'ExceptionWhileProcessing')") \
   || acc_fail "system.query_log cannot be read"
 qn=$(printf '%s\n' "$qend" | cut -f 1); qe=$(printf '%s\n' "$qend" | cut -f 2)
-[ "${qn:-0}" -gt 0 ] || acc_fail "system.query_log has no end of the base BACKUP query $qid"
-[ "$qe" -ge "$mig_ms" ] || acc_fail "the base copy ended before migrate started: not an upgrade during a backup (BACKUP end $qe ms, migrate start $mig_ms ms)"
-echo "$ACC_NAME: the base copy ended $((qe - mig_ms)) ms after the new migrate started"
+if [ "${qn:-0}" -gt 0 ]; then
+  [ "$qe" -ge "$mig_ms" ] || acc_fail "the base copy ended before migrate started: not an upgrade during a backup (BACKUP end $qe ms, migrate start $mig_ms ms)"
+  echo "$ACC_NAME: the base copy ended $((qe - mig_ms)) ms after the new migrate started"
+else
+  [ "$running" = 1 ] || acc_fail "the base BACKUP query $qid neither ran after the upgrade nor has an end in system.query_log"
+  echo "$ACC_NAME: the base copy still runs after the upgrade: it ends with the file that it copies"
+fi
 ./bigbrotr backup run --json > backup-next.json 2> backup-next.err || { tail -n 20 backup-next.err >&2; acc_fail "the next backup run exited non-zero"; }
 next=$(jq -r 'select(.format == "bigbrotr.backup.run/1") | .id // empty' backup-next.json 2> /dev/null) || next=""
 [ -n "$next" ] || acc_fail "the next backup run --json printed no bigbrotr.backup.run/1 with an id"

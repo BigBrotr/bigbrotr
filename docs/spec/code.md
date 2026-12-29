@@ -36,6 +36,7 @@ Rules:
 | PostgreSQL row or table | Written by | Read by | For |
 |---|---|---|---|
 | `relay`, `candidate` | `census` (validation, life cycle); CLI `relay add` (a candidate), `block`, `alias <url> --of <url> \| --none` (v0.4: a user transition with reason `operator`, [data.md#canonical](data.md#canonical)) | `collect`, every 30 s | which relays exist and their state; a change takes effect without a restart |
+| `alias_journal` | `census`, in the transaction of a verdict | `census`, at the end of each round | the rows of the alias tests until ClickHouse holds them ([census.md#alias-journal](census.md#alias-journal)) |
 | `batch`, `cursor` | `collect`, in the epoch transaction | `collect` at start; status; `reconcile` | the live watermark and the gaps of live, never ahead of the data |
 | `refetch` | `maintain` | `collect`; the governor | the stored ids that a refetch asks again for a richer body |
 | `governor` | `collect`, every 10 s | `maintain`, import; `serve`, CLI `status` | engine headroom and the stage summary |

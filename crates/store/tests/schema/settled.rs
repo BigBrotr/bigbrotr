@@ -545,13 +545,6 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "SETTINGS non_replicated_deduplication_window = 10000,",
-            "SETTINGS non_replicated_deduplication_window = 100,",
-            &[
-                "retention: setting non_replicated_deduplication_window: 10000 in the migrated table, 100 in data.md",
-            ],
-        ),
-        (
             "SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, \
              min_rows_to_fsync_after_merge = 1,\n         storage_policy = 'derived'",
             "SETTINGS index_granularity = 1024, fsync_after_insert = 1, min_rows_to_fsync_after_merge = 1,\n         \

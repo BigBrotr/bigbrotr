@@ -40,8 +40,9 @@ FROM (
   SELECT relay, 0, 0, 0, countIf(type = 'open' AND status IN ('ok', 'fail')),
          groupArrayIf(assumeNotNull(ms), type = 'open' AND status = 'ok' AND ms IS NOT NULL),
          groupArrayIf(assumeNotNull(ms), type = 'read' AND status = 'ok' AND ms IS NOT NULL)
-  FROM checks
-  WHERE type IN ('open', 'read') AND method < 128 AND at >= t0 AND at < t1
-    AND round IN (SELECT round FROM rounds WHERE round <= R AND status = 'ok')
+  FROM (   -- a row can be there twice (docs/spec/data.md#equal-rows)
+    SELECT DISTINCT relay, type, at, status, ms FROM checks
+    WHERE type IN ('open', 'read') AND method < 128 AND at >= t0 AND at < t1
+      AND round IN (SELECT round FROM rounds WHERE round <= R AND status = 'ok'))
   GROUP BY relay)
 GROUP BY relay
