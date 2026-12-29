@@ -73,7 +73,7 @@ const DERIVED_MS: i64 = DAY_MS;
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
 const KILLS: i64 = 2;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
-const DISK_DAYS: u64 = 14;
+pub(crate) const DISK_DAYS: u64 = 14;
 
 /// One rule. `says` and `fix` are the cells of its row in docs/spec/flow.md#alerts, with the commands as code spans.
 #[derive(Debug)]

@@ -12,7 +12,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::history::{way_on, why_no_faster};
+use super::history::{asks_nobody, way_on, why_no_faster};
 use super::{
     LABEL, NO_COLLECT, Next, fires, last_tick, memory_high, memory_use, reads_nothing, relay_facts,
     runs, state_mark, told,
@@ -97,16 +97,23 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
             Next::Run(vec!["bigbrotr status relays".to_owned()]),
         );
     }
-    let speed = why_no_faster(
-        c,
-        doc.limits.bandwidth_bytes_per_s,
-        doc.history_chain_share,
-        doc.stages
-            .as_ref()
-            .zip(doc.sizes)
-            .map(|(stages, sizes)| (stages.sockets.history, sizes.history_connections)),
-        None,
-        style,
+    // with `held_by` the ids that wait for a body are history to fetch, also with no relay to ask
+    let nobody = asks_nobody(c, doc.asks).filter(|_| c.history.held_by.is_none());
+    let speed = nobody.map_or_else(
+        || {
+            why_no_faster(
+                c,
+                doc.limits.bandwidth_bytes_per_s,
+                doc.history_chain_share,
+                doc.stages
+                    .as_ref()
+                    .zip(doc.sizes)
+                    .map(|(stages, sizes)| (stages.sockets.history, sizes.history_connections)),
+                None,
+                style,
+            )
+        },
+        str::to_owned,
     );
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";

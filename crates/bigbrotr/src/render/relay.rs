@@ -245,6 +245,10 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
             let _ = writeln!(s, "{line}");
         }
     }
+    // these counts are of the whole registry, whatever the filter of the list is
+    if !style.detail {
+        s.push_str("more: bigbrotr relay list -v\n");
+    }
     true
 }
 

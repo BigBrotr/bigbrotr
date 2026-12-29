@@ -1011,6 +1011,18 @@ fn slow_commits() -> CollectDoc {
     doc
 }
 
+/// The first minute: relays are read live, and none has had its probe, so history has none to ask.
+fn before_probes() -> CollectDoc {
+    let mut doc = stages();
+    let c = doc.collect.as_mut().unwrap();
+    (c.relays.history, c.relays.history_done, c.history.held_by) = (0, 0, None);
+    c.bottleneck = "none".to_owned();
+    let sockets = &mut doc.stages.as_mut().unwrap().sockets;
+    (sockets.history, sockets.history_requests) = (0, 0);
+    (sockets.history_bytes_per_s, sockets.history_bytes_60s) = (0.0, 0);
+    doc
+}
+
 /// Every threshold is far, and the growth reaches the first in ten days.
 fn filling_disk() -> DiskDoc {
     let mut doc = room(false);
@@ -1160,6 +1172,58 @@ fn tables_of_the_disk() {
         fills.days_to_history_guard = days;
         let text = disk(&fills, &PIPE);
         assert!(text.contains(&format!("answer\t{says}")), "{text}");
+    }
+}
+
+// Property: a growth that reaches the history guard in less than 14 days fills the disk also while no rule is evaluated,
+// as with maintain stopped, and then no row says that the alert fires; at 14 days the disk has room. Source of truth:
+// docs/spec/flow.md#alerts, `DiskLow`, the days by hand.
+#[test]
+fn a_disk_fills_with_no_evaluator() {
+    let with = |days: u32| {
+        let mut doc = room(false);
+        (doc.alerts, doc.days_to_history_guard) = (None, Some(days));
+        disk(&doc, &TTY)
+    };
+    let text = with(13);
+    let says = "The disk fills up: at this growth history stops in about 13 days.";
+    assert!(text.contains(says), "{text}");
+    assert!(
+        text.contains("ways forward") && !text.contains("firing"),
+        "{text}"
+    );
+    let text = with(14);
+    assert!(
+        text.starts_with("The disk has room, for about 14 days at this growth."),
+        "{text}"
+    );
+}
+
+// Property: before the first probe `status collect` says of history what `status history` says, and with no history in
+// the file too: not that nothing is left. Source of truth: docs/spec/flow.md#history-progress, both sentences by hand.
+#[test]
+fn the_first_minute_is_not_the_end_of_history() {
+    let mut doc = before_probes();
+    for (asks, says) in [
+        (
+            true,
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        let text = collect(&doc, &PIPE);
+        let answer = text
+            .lines()
+            .find_map(|l| l.strip_prefix("answer\t"))
+            .unwrap();
+        assert!(
+            answer.contains(says) && !answer.contains("is left"),
+            "{answer}"
+        );
     }
 }
 
@@ -1344,6 +1408,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
             slow_network(Some(Broken::All), Some(320)),
         ),
         ("status/collect-commits", part, slow_commits()),
+        ("status/collect-no-relay", part, before_probes()),
         ("status/collect-largest", part, largest_stages()),
         ("status/collect-detail", detail, stages()),
         ("status/collect-detail-largest", detail, largest_stages()),
@@ -2690,16 +2755,17 @@ fn each_hold_has_its_fix() {
     }
 }
 
-// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
-// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
-// docs/spec/cli.md#status, the first minute.
+// Property: `status history` with no relay to ask gives the reason it knows: a relay is asked after its first probe, and
+// only one that gives its past, or the file asks for no history, and then nothing is to come. Neither says that a relay
+// has no history, or that one waits: collect counts one of class `live` as it does one with no probe yet. Source of
+// truth: docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {
     let mut doc = no_relay_asked();
     for (asks, sentence) in [
         (
             true,
-            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+            "History asks no relay yet: one that gives its past joins by itself after its first probe.",
         ),
         (
             false,

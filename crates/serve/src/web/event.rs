@@ -8,8 +8,8 @@ use axum::extract::Path;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventDoc, EventPresence, EventRelay, GoneByCause, Missing, MissingWord, PresenceWord, Proof,
-    RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
+    CollectionRole, EventDoc, EventPresence, EventRelay, GoneByCause, Missing, MissingWord,
+    PresenceWord, Proof, RemovalCause, Stored, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
@@ -131,7 +131,9 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
         ),
         None => (q.data_time().await?, Some(unrecorded(q, &doc).await?)),
     };
+    let roles = q.collection().await?.roles;
     let known = Beside {
+        reads: roles.contains(&CollectionRole::Collect),
         seen: &seen.items,
         is_all: !seen.has_more || ends_unseen,
         declared: &declared,
@@ -149,6 +151,8 @@ async fn one(visit: &Visit, at_ms: Option<i64>, view: &View) -> Result<Html, Pro
 
 /// What the page knows beside the document of the event.
 struct Beside<'a> {
+    /// This installation reads relays, so one can be without the event.
+    reads: bool,
     seen: &'a [EventRelay],
     /// Whether `seen` has every relay with a sighting.
     is_all: bool,
@@ -225,7 +229,7 @@ async fn unrecorded(q: &Query, doc: &EventDoc) -> Result<Html, ReadError> {
 
 /// In the place of `0 of 0 relays`: collect has read no relay, and the import that brought the event names none.
 fn uncounted() -> Html {
-    let text = "this installation has read no relay up to this instant, and no import says which relays had it";
+    let text = "this installation has read no relay up to this instant, and no import names one that had it";
     let why = Reason {
         text: text.to_owned(),
         fix: None,
@@ -882,9 +886,11 @@ impl<'a> EventPage<'a> {
             line: doc
                 .presence
                 .as_ref()
-                .map(|p| line(p, &path))
+                .map(|p| line(p, &path, known.reads))
                 .unwrap_or_default(),
-            meter: with_relays(doc).map(meter).unwrap_or_default(),
+            meter: with_relays(doc)
+                .map(|p| meter(p, known.reads))
+                .unwrap_or_default(),
             writes: declared
                 .relays
                 .iter()
@@ -1109,7 +1115,7 @@ fn by_cause(by: &GoneByCause) -> Vec<(Option<&'static str>, u64)> {
 }
 
 /// The parts of the presence, which add up to the relays; a reason with no relay is left out.
-fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
+fn line(presence: &EventPresence, path: &str, reads: bool) -> Vec<Counted> {
     let c = &presence.counts;
     let at = fmt::rfc3339(presence.at_ms);
     let list = |word: &str| Some(format!("{path}?presence={word}&at={at}"));
@@ -1126,13 +1132,15 @@ fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
             count: c.announced,
             link: None,
         },
-        Counted {
+    ];
+    if reads || c.absent > 0 {
+        line.push(Counted {
             lens: Lens::None,
             words: "absent at the last check on",
             count: c.absent,
             link: list("absent").filter(|_| c.absent > 0),
-        },
-    ];
+        });
+    }
     let unknown = reasons(&c.unknown_by_reason).into_iter();
     line.extend(unknown.filter(|(_, n)| *n > 0).map(|(why, count)| Counted {
         lens: Lens::Unknown,
@@ -1143,26 +1151,26 @@ fn line(presence: &EventPresence, path: &str) -> Vec<Counted> {
     line
 }
 
-fn meter(presence: &EventPresence) -> Html {
+fn meter(presence: &EventPresence, reads: bool) -> Html {
     let c = &presence.counts;
     let part = |share, name, count| Part { share, name, count };
+    let absent = (reads || c.absent > 0).then(|| format!(", absent {}", fmt::count(c.absent)));
     let what = format!(
-        "Of {}: served {}, announced {}, absent {}, unknown {}",
+        "Of {}: served {}, announced {}{}, unknown {}",
         fmt::counted(c.relays, "relay"),
         fmt::count(c.served),
         fmt::count(c.announced),
-        fmt::count(c.absent),
+        absent.unwrap_or_default(),
         fmt::count(c.unknown)
     );
-    chart::meter_bar(
-        &what,
-        &[
-            part(Of::Yes, "served by", c.served),
-            part(Of::Partly, "announced by", c.announced),
-            part(Of::No, "absent at the last check on", c.absent),
-            part(Of::Unknown, "unknown on", c.unknown),
-        ],
-    )
+    let parts = [
+        part(Of::Yes, "served by", c.served),
+        part(Of::Partly, "announced by", c.announced),
+        part(Of::No, "absent at the last check on", c.absent),
+        part(Of::Unknown, "unknown on", c.unknown),
+    ];
+    let parts = parts.into_iter().filter(|part| reads || part.count > 0);
+    chart::meter_bar(&what, &parts.collect::<Vec<_>>())
 }
 
 /// The sentence for another site: counts, a kind and dates, no byte of the event.
@@ -1315,6 +1323,7 @@ mod tests {
         let person = Person::of(&doc.event.pubkey, None).unwrap();
         let declared = Declared::default();
         let known = || Beside {
+            reads: true,
             seen: &relays.items,
             is_all: true,
             declared: &declared,
@@ -1365,6 +1374,7 @@ mod tests {
             let doc = include_str!("../../../core/tests/golden/event-1.json");
             let doc: EventDoc = serde_json::from_str(doc).unwrap();
             let known = Beside {
+                reads: true,
                 seen: std::slice::from_ref(&item),
                 is_all: true,
                 declared: &Declared::default(),
@@ -1407,6 +1417,7 @@ mod tests {
             (seen.by_method.live, seen.by_method.import) = (0, import);
             (seen.by_method.req, seen.by_method.neg) = (req, neg);
             let known = Beside {
+                reads: true,
                 seen: &[],
                 is_all: true,
                 declared: &Declared::default(),
@@ -1445,6 +1456,7 @@ mod tests {
         let relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
         let page = |is_all, is_whole| {
             let known = Beside {
+                reads: true,
                 seen: &relays.items,
                 is_all,
                 declared: &Declared::default(),
@@ -1589,6 +1601,7 @@ mod tests {
         for (characters, values, left) in [(90, 20, "999"), (256, 40, "1,000")] {
             doc.event.tags = Some(vec![vec!["\u{1}".repeat(characters); values]; 1_000]);
             let known = Beside {
+                reads: true,
                 seen: &[],
                 is_all: true,
                 declared: &Declared::default(),

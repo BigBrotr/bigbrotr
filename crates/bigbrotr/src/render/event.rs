@@ -182,12 +182,32 @@ fn verified(v: &Verified, style: &Style) -> Vec<Vec<String>> {
     lines
 }
 
+/// In the place of `of 0 relays`: collect had read no relay, and the import that brought the event names none.
+fn uncounted(at_ms: i64) -> String {
+    format!(
+        "{}: this installation had read no relay at {} UTC, and no import names one that had it",
+        MissingWord::NotCollected.label(),
+        second(at_ms)
+    )
+}
+
 /// `of 100 relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
 /// that hold a relay.
 fn presence_lines(style: &Style, presence: &EventPresence, missing: &Missing) -> String {
     let (at_ms, p) = (presence.at_ms, &presence.counts);
     let n = |v: u64| count(style, v);
     let mut s = Screen::new(style, 2);
+    if p.relays == 0 {
+        let said = format!("which relays had it: {}", uncounted(at_ms));
+        for line in if style.tty {
+            words(&said, WIDTH)
+        } else {
+            vec![said]
+        } {
+            s.line(&line);
+        }
+        return s.end();
+    }
     s.line(&format!(
         "of {}, at {} UTC",
         counted(style, p.relays, "relay", "relays"),
@@ -256,6 +276,9 @@ fn summary(page: &EventRelaysDoc, asked: &EventRelayFilter, style: &Style) -> Op
     let (Some(p), EventRelayFilter::Words(asked)) = (&page.presence, asked) else {
         return None;
     };
+    if p.relays == 0 {
+        return Some(uncounted(page.at_ms));
+    }
     let words = [
         (PresenceWord::Served, p.served),
         (PresenceWord::Announced, p.announced),

@@ -1,2 +1,5 @@
 $ bigbrotr reconcile
 ✓ Nothing to repair: PostgreSQL and the record agree
+cursors     0 of 3,604 moved back to the last live moment that is stored
+relays      each one is in both engines, with one number
+numbers     each next number is above the record

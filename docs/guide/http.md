@@ -9,7 +9,7 @@ Make a token with a name for your program, and send it with each request:
 
 <!-- test: run:install -->
 ```sh
-TOKEN=$(./bigbrotr token new script | sed -n 's/^secret  //p')
+TOKEN=$(./bigbrotr token new script -q)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/meta
 ```
 

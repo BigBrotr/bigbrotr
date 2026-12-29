@@ -5,13 +5,15 @@
 
 use std::num::NonZeroU64;
 
+use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, HistoryState, Latest, Missing, MissingWord,
-    Network, RelayDoc, RelayScope, RelayState, RelaysDoc, RoleState, SessionsDoc,
+    Network, Presence, PresenceWord, RelayDoc, RelayScope, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, NotAsked, Words};
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc, RefetchFormat};
-use bigbrotr_store::lookup::Candidates;
+use bigbrotr_store::lookup::{Candidates, EventRelayFilter};
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::{ListDoc, Unreadable};
 use bigbrotr_store::ops::backup::proof::Trust;
@@ -637,6 +639,8 @@ fn event_references() -> Vec<Reference> {
     vec![
         Reference::new("event/event", attic, &attic_event(), both),
         Reference::new("event/deleted", attic, &deleted_event(), both),
+        Reference::new("event/imported", attic, &event_of_an_import(0), both),
+        Reference::new("event/imported-relays", attic, &event_of_an_import(2), both),
         Reference::new(
             "event/scan",
             format!("{attic} --scan --since 2027-05-14"),
@@ -683,6 +687,27 @@ fn event_references() -> Vec<Reference> {
             event_relays,
         ),
     ]
+}
+
+/// The first event where an import brought it and collect has read no relay: only the first `named` relays, those that
+/// the import names, have a word.
+fn event_of_an_import(named: usize) -> (EventDoc, EventRelaysDoc) {
+    let (mut doc, mut page) = attic_event();
+    let counts: Presence = serde_json::from_value(json!({
+        "relays": named, "served": named, "announced": 0, "absent": 0, "gone": 0, "unknown": 0,
+        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
+        "unknown_by_reason": { "not_asked": 0, "refused": 0, "not_provable": 0, "restricted_kind": 0, "removed": 0 }
+    }))
+    .unwrap();
+    doc.presence.as_mut().unwrap().counts = counts.clone();
+    doc.write_relays = None;
+    page.presence = Some(counts);
+    page.items.truncate(named);
+    for seen in page.items.iter_mut().flat_map(|item| &mut item.sightings) {
+        (seen.method, seen.import_id) = (Method::Import, Some(1));
+        (seen.delay_ms, seen.session) = (None, None);
+    }
+    (doc, page)
 }
 
 /// The first event as the current of three versions of one coordinate.
@@ -1713,6 +1738,28 @@ fn event_gone() {
     assert!(piped.contains(words), "{piped}");
 }
 
+/// Property: where no relay was read and no import names one, `event` and `event --relays` say so and why, with no 0 that reads as an answer.
+/// Source of truth: docs/spec/api.md#conventions (a number that is not known is no 0), the words by hand.
+#[test]
+fn no_relay_was_collected() {
+    let (doc, page) = event_of_an_import(0);
+    let says = "not collected: this installation had read no relay at 2027-05-14 09:41:12 UTC, and no import names one \
+                that had it";
+    let asked = EventRelayFilter::Words(vec![PresenceWord::Served, PresenceWord::Announced]);
+    let none = super::event::no_relay(&page, &asked, &TTY);
+    assert_eq!(none, format!("no relay to list: {says}"));
+    let piped = event(&doc, &page.items, &PIPE);
+    assert!(
+        piped.ends_with(&format!("which relays had it: {says}\n")),
+        "{piped}"
+    );
+    let screen = content(&event(&doc, &page.items, &TTY)).join(" ");
+    assert!(screen.contains(says), "{screen}");
+    for text in [none, piped, screen] {
+        assert!(!text.contains("served") && !text.contains(" 0 "), "{text}");
+    }
+}
+
 /// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
 /// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
 /// over a relay that served the event and, of its kind alone, over one that never did. Source of truth: the items of
@@ -1854,8 +1901,8 @@ fn pages_of_one_table() {
     assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
-    // The footer has four lines.
-    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
+    // The footer has four lines, and the one of its command.
+    assert_eq!(last.lines().count(), of_relays + 5, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"

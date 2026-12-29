@@ -923,7 +923,7 @@ class Build(unittest.TestCase):
         own, script = repo / "docs/guide/guide.py", repo / "deploy/install.sh"
         script.parent.mkdir()
         head = own.read_text()
-        for tag, text in (("v0.9.0", TAG_GUIDE), ("v0.10.0", TAG_GUIDE), ("", head)):
+        for tag, text in (("v0.9.0", TAG_GUIDE), ("v0.10.0", TAG_GUIDE), ("v0.10.1", TAG_GUIDE), ("", head)):
             own.write_text(text)
             script.write_text("# the script of %s\n" % (tag or "the head"))
             subprocess.run(git + ["add", "-A"], check=True)
@@ -931,13 +931,18 @@ class Build(unittest.TestCase):
             if tag:
                 subprocess.run(git + ["tag", tag], check=True)
         plain = self.fake()
-        tags = [("v0.9.0", plain), ("v0.10.0", plain)]
+        tags = [(tag, plain) for tag in ("v0.10.1", "v0.9.0", "v0.10.0")]
+        books = sorted(["0.9", "0.10", guide.workspace_version(repo).rpartition(".")[0]])
+        patch = guide.git(repo, "rev-parse", "--short=12", "v0.10.1^{commit}").strip()
         line = "curl -fsSL https://bigbrotr.com/install | sh"
         # A tag has its documents at once. Its script comes when its release is public, and with it the line of the first page.
-        for released, holds in (([], None), (["v0.9.0"], "v0.9.0"), (["v0.10.0", "v0.9.0"], "v0.10.0")):
+        # A patch release gives both, and no folder of its own.
+        for released, holds in (([], None), (["v0.9.0"], "v0.9.0"), (["v0.10.0", "v0.9.0"], "v0.10.0"),
+                                (["v0.9.0", "v0.10.1", "v0.10.0"], "v0.10.1")):
             with self.subTest(released):
                 site = guide.build(self.tmp / "short-site", plain, tags, MDBOOK, root=repo, released=released)
-                self.assertTrue((site / "docs/0.10/index.html").is_file())
+                self.assertEqual(sorted(p.name for p in (site / "docs").iterdir() if p.name[0] == "0"), books)
+                self.assertIn(patch, (site / "docs/0.10/index.html").read_text())
                 for name in ("install", "install.txt"):
                     self.assertEqual((site / name).read_text() if (site / name).exists() else None,
                                      holds and "# the script of %s\n" % holds)
