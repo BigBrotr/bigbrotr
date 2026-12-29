@@ -10,9 +10,10 @@ use bigbrotr_store::ops::prune::{self, Action, Month, Poorer};
 
 use crate::delays::{LAGS, LAGS_DIRECT};
 use crate::first;
+use crate::horizons::STATEMENT;
 use crate::rebuild::{months_of, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
-use crate::run::sent;
+use crate::run::{limited, memory, sent};
 
 /// The tables that are sums over events.
 const SUMS: [&str; 10] = [
@@ -904,6 +905,35 @@ async fn drawn_days_with_removals() {
     prune_before(&rig, "2026-11").await;
     sums_after(&rig, D + 9, &[(5, 1), (6, 7), (8, 8), (9, 1)], 3, &[]).await;
     differences(&rig, &["relay_day", "relay_lag", "relay_first"], 2).await;
+}
+
+// Property: another relay map finds the requests to vanish that name a changed address in the memory of a statement of the
+// smallest installation, whatever strangers asked for: 1,000 of them that name 19,000 relays each, 400 MB of text. Source of
+// truth: the tables of the relay with the address, which count its one note under the relay of the new map.
+#[tokio::test]
+async fn long_requests_fit_another_map() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(2, 1), D)])
+        .await;
+    rig.run(D).await;
+    let author = "toFixedString(toString(number), 32)";
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+         SELECT 'v', substring({author}, 1, 32), {author}, \
+                arrayStringConcat(arrayMap(i -> concat('wss://m', toString(i), '.example'), \
+                                           arrayFilter(i -> i != number, range(19000))), ' '), {T} \
+         FROM numbers(1000) SETTINGS max_block_size = 64"
+    ))
+    .await;
+    // One part, as after its merges: a read of a small one is small.
+    rig.ch("OPTIMIZE TABLE deletion FINAL").await;
+    map(&rig, &[(1, 2)], 1).await;
+    let store = limited(&rig, &memory(STATEMENT)).await;
+    let run = Box::pin(rebuild::trigger(rig.job_on(&store), after(D), ONE));
+    let report = rig.beside_collect(run).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let counted = "SELECT relay, sum(n) FROM relay_day FINAL GROUP BY relay ORDER BY relay";
+    assert_eq!(rig.read(counted).await, ["2 1"]);
 }
 
 // Property: on such days, with months that have no sighting of a changed address, a horizon and a request to vanish on

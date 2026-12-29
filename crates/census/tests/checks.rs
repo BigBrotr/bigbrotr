@@ -1786,8 +1786,10 @@ mod pace {
                     let lock = store.census_lock().await.unwrap();
                     let tester = Tester::new(&dialer);
                     tester.pass(&store, &lock, &clock).await.unwrap();
-                    let tests = "SELECT count() FROM alias_tests WHERE step = 'random-path' AND catch_all IS NULL";
-                    let rows: u64 = db.clickhouse().query(tests).fetch_one().await.unwrap();
+                    // The rows of `random-path` (1) with no result; no round ends here, so they wait in PostgreSQL.
+                    let tests = "SELECT count(*) FROM alias_journal \
+                        WHERE test->>'step' = '1' AND test->>'catch_all' IS NULL";
+                    let rows: i64 = db.postgres().query_one(tests, &[]).await.unwrap().get(0);
                     usize::try_from(rows).unwrap()
                 }
             }

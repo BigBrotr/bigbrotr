@@ -13,4 +13,6 @@ SELECT assumeNotNull((SELECT count() FROM map_part)) AS addresses,
                      + (SELECT count() FROM retention WHERE relay IN (SELECT relay FROM map_part))
                      + (SELECT count() FROM deletion
                         WHERE tk = 'v' AND hasAny(splitByChar(' ', scope),
-                          (SELECT groupUniqArray(url) FROM relays WHERE id IN (SELECT relay FROM map_part))))) AS audits
+                          (SELECT groupUniqArray(url) FROM relays WHERE id IN (SELECT relay FROM map_part)))
+                        -- a scope can be as long as an event: a condition on it after the read holds fewer of them at once
+                        SETTINGS optimize_move_to_prewhere = 0)) AS audits

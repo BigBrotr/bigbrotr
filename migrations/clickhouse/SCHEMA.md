@@ -1192,7 +1192,7 @@ SELECT value, relays, counted FROM bb.relay_census_day WHERE day = today() - 1 A
 
 Scan view.
 
-The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks.
+The latest check of each type per canonical relay, the checks of its host included. The rows of one relay and day: bigbrotr.checks, with DISTINCT, as an equal row can be there twice.
 
 Answers: What did the latest check of each type say of a relay?
 

@@ -302,7 +302,8 @@ async fn judged_again(rig: &Rig) -> BTreeMap<u32, [u16; 5]> {
 // column is what the stored rows say: the outcomes of both writers' rounds, with a run of failures of collect that began
 // the day before and no round of a slice stored `unknown`, of an alias, or from before a validation; the counts and
 // medians of the census rows alone; state, health and document at the end of the day, a document from before the day
-// included. A round that runs across midnight counts by the time of its check. Source of truth: the rows of `a_day` and
+// included. A round that runs across midnight counts by the time of its check. With each row of the census there twice, as
+// after a failed call for the disk, a rebuild writes the same. Source of truth: the rows of `a_day` and
 // docs/spec/data.md#census-derived, worked out by hand; for the counts and medians a query of this test; for the outcomes
 // `core::relay_state` over slices made here.
 #[tokio::test]
@@ -362,6 +363,19 @@ async fn relay_health_day_equals_direct() {
         );
         assert_eq!(rig.read(&table).await, rig.read(&direct(kind)).await);
     }
+
+    let before = rig.read(ROWS).await;
+    for table in ["checks", "rounds", "relay_state_log"] {
+        rig.ch(&format!("INSERT INTO {table} SELECT * FROM {table}"))
+            .await;
+    }
+    rig.pg("INSERT INTO job (name, state) VALUES ('rebuild:relay_health_day', 'queued')")
+        .await;
+    assert_eq!(
+        health::run(rig.job(), now).await.unwrap(),
+        Some(vec![D - 1, D])
+    );
+    assert_eq!(rig.read(ROWS).await, before);
 }
 
 // Property: a rebuild that a job row asks for writes every day again with the same rows, and its checkpoint counts it; a

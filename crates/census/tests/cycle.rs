@@ -32,6 +32,7 @@ use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{At, Config, Hostile, Rate, Server, fixtures};
+use bigbrotr_store::alias::{AliasTest, Step, Verdict};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
@@ -520,6 +521,69 @@ async fn rounds_tile_time() {
             .all(|r| r.3 <= T0 + 60 * MIN || r.2 >= T0 + 70 * MIN),
         "{rows:?}"
     );
+}
+
+// Property: the end of a round sends the rows of the alias tests that wait, here those of a census before it, as one insert
+// that ends before the one of its `rounds` row starts; the rounds after it, with no new test, make no insert there. Source
+// of truth: docs/spec/census.md#alias-journal; the query log of ClickHouse as the admin user, and both engines by SQL.
+#[tokio::test]
+async fn a_round_sends_the_alias_tests() {
+    let db = TempDb::new().await;
+    let clock = Manual::new(T0);
+    let test = |n: i64| AliasTest {
+        relay: None,
+        url: canonical(&format!("wss://waits.test/{n}")).unwrap(),
+        reference: RelayId(1),
+        at_ms: T0 - n * MIN,
+        step: Step::Content,
+        catch_all: Some(true),
+        doc_norms: [None, None],
+        events: [20, 20],
+        overlap: 0.25,
+        access: [String::new(), String::new()],
+        verdict: Verdict::Separate,
+    };
+    let store = db.store_as("census").await;
+    let before = store.census_lock().await.unwrap();
+    for n in 1..=3 {
+        before.alias_tests(&[test(n)]).await.unwrap();
+    }
+    drop((before, store));
+    key_free(&db).await;
+
+    let chain = Chain::start(&db).await;
+    let rounds = Loop::start(&db, &clock, &chain).await;
+    for k in 1..=3 {
+        close_at(&clock, T0 + k * SLICE_MS, T0 + (k + 1) * SLICE_MS).await;
+    }
+    rounds.stop().await;
+    chain.end().await;
+
+    let inserts = async |table: &str, n: usize| -> Vec<(u64, i64, i64)> {
+        let sql = format!(
+            "SELECT written_rows, toUnixTimestamp64Micro(query_start_time_microseconds), \
+               toUnixTimestamp64Micro(event_time_microseconds) FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Insert' \
+               AND startsWith(query, 'INSERT INTO `{table}`') ORDER BY 2"
+        );
+        db.query_log(&sql, n).await
+    };
+    let tests = inserts("alias_tests", 1).await;
+    let rounds = inserts("rounds", 3).await;
+    assert_eq!(tests.iter().map(|i| i.0).collect::<Vec<_>>(), [3]);
+    assert_eq!(rounds.len(), 3);
+    assert!(tests[0].2 <= rounds[0].1, "{tests:?} {rounds:?}");
+    let urls: Vec<String> = db
+        .clickhouse()
+        .query("SELECT url FROM alias_tests ORDER BY url")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(urls, [1, 2, 3].map(|n| test(n).url.as_str().to_owned()));
+    let waiting = db
+        .postgres()
+        .query_one("SELECT count(*) FROM alias_journal", &[]);
+    assert_eq!(waiting.await.unwrap().get::<_, i64>(0), 0);
 }
 
 // Property: a run ends with `LockLost`, the problem `census-lock-lost` with exit 1, as soon as the session of its lock

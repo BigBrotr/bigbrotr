@@ -24,7 +24,7 @@ fn sql(of: &str) -> String {
                      argMax(if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS d,
                      if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
                         concat(toString(kind), ':', lower(hex(pubkey)), ':', d), '') AS coordinate
-              FROM events WHERE ({of}) AND created_at IN ? AND id IN (SELECT unhex(arrayJoin(?)))
+              FROM events WHERE ({of}) AND created_at IN ? AND id IN (SELECT toFixedString(unhex(arrayJoin(?)), 32))
               GROUP BY kind, pubkey, created_at, id)) AS asked,
            ids AS (SELECT substring(x.4, 1, 32) FROM (SELECT arrayJoin(asked) AS x)),
            coordinates AS (SELECT x.6 FROM (SELECT arrayJoin(asked) AS x) WHERE x.6 != ''),
@@ -35,6 +35,8 @@ fn sql(of: &str) -> String {
                  OR tk = 'v' AND target IN (SELECT substring(x.2, 1, 32) FROM (SELECT arrayJoin(asked) AS x))
                     AND (scope = '' OR hasAny(splitByChar(' ', scope), urls))
               GROUP BY what, target, author
+              -- a scope can be as long as an event: a condition on it after the read holds fewer of them at once
+              SETTINGS optimize_move_to_prewhere = 0
               UNION ALL
               SELECT r.1, r.2, pubkey, created_at
               FROM (SELECT DISTINCT kind, pubkey, created_at, tags FROM events

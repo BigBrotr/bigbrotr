@@ -110,7 +110,7 @@ pub(super) fn lines(
 ) -> reading::Read {
     reads
         .query(
-            "SELECT relay, toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
+            "SELECT DISTINCT relay, toString(type) AS kind, toUnixTimestamp64Milli(at) AS at_ms, method, toString(status) AS status, \
                toString(reason) AS reason, http_status, host_sockets, \
                CAST(retry_after AS Nullable(String)) AS retry_after, CAST(server AS Nullable(String)) AS server, \
                CAST(cf_mitigated AS Nullable(String)) AS cf_mitigated, CAST(via AS Nullable(String)) AS via, \

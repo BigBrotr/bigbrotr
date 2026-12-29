@@ -60,7 +60,8 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
     };
     let synced = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
                   AND match(engine_full, 'fsync_after_insert = 1')";
-    let rare = count(&db, synced).await - 11;
+    let of_an_epoch = u64::try_from(bigbrotr_store::disk_sync::SYNCED.len()).unwrap();
+    let rare = count(&db, synced).await - of_an_epoch;
     assert_eq!(document("doctor")["disk"]["epoch_sync"], "each_insert");
     assert_eq!(document("migrate")["ok"], true);
     assert_eq!(count(&db, synced).await, rare);
