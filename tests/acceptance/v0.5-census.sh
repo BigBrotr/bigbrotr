@@ -199,7 +199,7 @@ while :; do
 done
 ch "$d" "SELECT relay, url, toString(verdict), ifNull(catch_all, 2), protocol(url), $CHHOST, $CHPORT,
                 match(url, '^wss?://[^/]*/bb-[0-9a-f]{16}\$')
-         FROM bigbrotr.alias_tests WHERE at >= $since FORMAT TSV" > "$RUN/alias_tests.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
+         FROM bigbrotr.alias_tests FINAL WHERE at >= $since FORMAT TSV" > "$RUN/alias_tests.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
 echo "$ACC_NAME: alias_tests rows since RUN_START: $(grep -c . "$RUN/alias_tests.tsv" || true)"
 cut -f6 "$RUN/alias_tests.tsv" | sort -u > "$RUN/hosts-tested.txt"
 pg "$d" "SELECT h.name FROM relay AS r JOIN host AS h ON h.id = r.host GROUP BY h.name HAVING count(*) >= 10" | sort -u > "$RUN/hosts-many.txt"
@@ -210,7 +210,7 @@ echo "$ACC_NAME: hosts tested since RUN_START: $(grep -c . "$RUN/hosts-tested.tx
   "hypertuna.com $(grep -cx hypertuna.com "$RUN/hosts-tested.txt" || true); lang.relays.land $(grep -cx lang.relays.land "$RUN/hosts-tested.txt" || true)"
 catch_all > "$RUN/catch-all.end" || acc_fail "cannot read the endpoint table"
 # The newest step 1 result of each endpoint in alias_tests: up to RUN_START (in the 30 days before it) and up to now.
-ch "$d" "SELECT $CHHOST AS h, protocol(url) AS s, $CHPORT AS p FROM bigbrotr.alias_tests
+ch "$d" "SELECT $CHHOST AS h, protocol(url) AS s, $CHPORT AS p FROM bigbrotr.alias_tests FINAL
          WHERE catch_all IS NOT NULL AND at >= $since - INTERVAL 30 DAY GROUP BY h, s, p
          HAVING argMaxIf(assumeNotNull(catch_all), at, at < $since) = 1 OR argMax(assumeNotNull(catch_all), at) = 1
          FORMAT TSV" > "$RUN/catch-all.tsv" || acc_fail "cannot read bigbrotr.alias_tests"
