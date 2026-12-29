@@ -625,9 +625,12 @@ async fn deletions_and_what_followed() {
     ] {
         seen(&db, n, relay, ins).await;
     }
-    // r1 dropped it after the request, r2 gave it again, r3 dropped it long before, and r6 announced it again
+    // Each session ran for a minute, half of it before the time below and half after it.
+    let began = 30_000;
+    // r1 dropped it after the request, or while the audit that found it gone ran, r2 gave it again, r3 dropped it long
+    // before, and r6 announced it again
     for (relay, days, state, session) in [
-        (1, 5, "gone", 1),
+        (1, 10, "gone", 1),
         (2, 8, "gone", 1),
         (2, 4, "back", 1),
         (3, 20, "gone", 1),
@@ -637,23 +640,26 @@ async fn deletions_and_what_followed() {
         run(
             &db,
             &format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-                 VALUES ({}, unhex('{}'), {relay}, fromUnixTimestamp64Milli({}), '{state}', {session})",
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+                 VALUES ({}, unhex('{}'), {relay}, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), '{state}', \
+                         {session})",
                 ago(30),
                 id(1),
-                ago(days) * 1_000
+                ago(days) * 1_000 - began,
+                ago(days) * 1_000 + began
             ),
         )
         .await;
     }
-    // r7 and r8 hold nothing as old as the note since; so did r4, before the request
-    for (relay, days) in [(4, 12), (7, 5), (8, 3)] {
+    // r7 and r8 hold nothing as old as the note since, r7 by an audit that ran when the request came; so did r4, before it
+    for (relay, days) in [(4, 12), (7, 10), (8, 3)] {
         run(
             &db,
             &format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-                 VALUES ({relay}, fromUnixTimestamp64Milli({}), 3, 'anon', 0, {}, 1, [])",
-                ago(days) * 1_000,
+                "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) \
+                 VALUES ({relay}, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 3, 'anon', 0, {}, 1, [])",
+                ago(days) * 1_000 - began,
+                ago(days) * 1_000 + began,
                 ago(29)
             ),
         )

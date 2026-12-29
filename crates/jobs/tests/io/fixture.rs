@@ -668,27 +668,30 @@ pub(crate) async fn record() -> TempDb {
         // an event gone from the alias address and back on the relay, one with no kind that the filter names, and one
         // after the cut; the first row is written twice
         format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
-             ({NOV}, unhex('{id}'), 2, {g}, 'gone', 4), ({NOV}, unhex('{id}'), 1, {b}, 'back', 4), \
-             ({OCT}, unhex('{other}'), 3, {b}, 'gone', 4), ({NOV}, unhex('{id}'), 1, {l}, 'gone', 6)",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES \
+             ({NOV}, unhex('{id}'), 2, {g}, {g} + toIntervalMinute(20), 'gone', 4), \
+             ({NOV}, unhex('{id}'), 1, {b}, {b} + toIntervalMinute(20), 'back', 4), \
+             ({OCT}, unhex('{other}'), 3, {b}, {b} + toIntervalMinute(20), 'gone', 4), \
+             ({NOV}, unhex('{id}'), 1, {l}, {l} + toIntervalMinute(20), 'gone', 6)",
             other = "7e".repeat(32),
             g = at(CUT, 8),
             b = at(CUT, 9),
             l = at(TODAY, 8),
         ),
         format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({NOV}, unhex('{id}'), 2, {}, 'gone', 4)",
-            at(CUT, 8)
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             VALUES ({NOV}, unhex('{id}'), 2, {g}, {g} + toIntervalMinute(20), 'gone', 4)",
+            g = at(CUT, 8)
         ),
         // a horizon in October found at the alias address, one in November, and one after the cut
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
-             (2, {}, 4, 'anon', {OCT}, {OCT} + 5, 2, [(4, 4), (20000, 29999)]), \
-             (3, {}, 3, 'auth', {OCT}, {NOV} + 1, 0, []), (1, {}, 6, 'anon', {OCT}, {NOV}, 1, [])",
-            at(CUT, 8),
-            at(CUT, 9),
-            at(TODAY, 8)
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES \
+             (2, {g}, {g} + toIntervalMinute(20), 4, 'anon', {OCT}, {OCT} + 5, 2, [(4, 4), (20000, 29999)]), \
+             (3, {b}, {b} + toIntervalMinute(20), 3, 'auth', {OCT}, {NOV} + 1, 0, []), \
+             (1, {l}, {l} + toIntervalMinute(20), 6, 'anon', {OCT}, {NOV}, 1, [])",
+            g = at(CUT, 8),
+            b = at(CUT, 9),
+            l = at(TODAY, 8)
         ),
         // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut written twice
         format!(

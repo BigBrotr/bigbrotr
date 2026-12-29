@@ -772,7 +772,8 @@ async fn local_set_is_the_newest_part() {
 // below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
 // or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
 // one of a kind that the audit of the horizon did not ask, one that only authenticated sessions got below an anonymous
-// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that
+// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it; one of a session
+// that began before the audit and ended after its start is, and so is a sighting that came while the audit ran. An id that
 // only an import gave is not in it. So also for a part of the range, and with a bound. Each reader has a set of its
 // own: an id that came back behind the login alone is back for no session with no key. `lost_ids` gives the others
 // that the relay gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of
@@ -810,14 +811,18 @@ async fn local_set_excludes_removed() {
         .await
         .unwrap();
     };
-    let transition = async |n: u8, relay: u32, at: i64, state: &str| {
+    let within = async |n: u8, relay: u32, (at, ended): (i64, i64), state: &str| {
         ch.query(&format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, fromUnixTimestamp64Milli({at}), '{state}', 1"
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, fromUnixTimestamp64Milli({at}), \
+                    fromUnixTimestamp64Milli({ended}), '{state}', 1"
         ))
         .execute()
         .await
         .unwrap();
+    };
+    let transition = async |n: u8, relay: u32, at: i64, state: &str| {
+        within(n, relay, (at, at), state).await;
     };
     // Below `t_from` 0 and 1; in the range 2 to 9; from `t_min` on 10 to 15. Relay 1 gives 4 only after the audit.
     for n in 0..16 {
@@ -853,6 +858,13 @@ async fn local_set_excludes_removed() {
     transition(14, 1, T[2], "back").await;
     transition(14, 1, T[3], "gone").await;
     transition(15, 2, T[1], "gone").await;
+    // Two sessions at once: one that began first found 18 again; and 19 came by another method while its audit ran.
+    sighting(18, 1, "req", 0, T[0]).await;
+    transition(18, 1, T[2], "gone").await;
+    within(18, 1, (T[1], T[3]), "back").await;
+    sighting(19, 1, "req", 0, T[0]).await;
+    within(19, 1, (T[1], T[3]), "gone").await;
+    sighting(19, 1, "live", 0, T[2]).await;
 
     // Relay 3 has an anonymous horizon above 20 to 23 whose audit asked no kind 7, and an authenticated one above 24.
     for (n, method) in [
@@ -884,7 +896,10 @@ async fn local_set_excludes_removed() {
 
     let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
     let lists = [
-        (FIRST, keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17])),
+        (
+            FIRST,
+            keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17, 18, 19]),
+        ),
         (
             (RelayId(2), Access::Anon),
             keys(&(0..15).collect::<Vec<u8>>()),
@@ -903,7 +918,7 @@ async fn local_set_excludes_removed() {
         }
     }
     // The bound counts rows: those of 17, 15 and 14, which is lost, then the first of 13.
-    let got = relay_ids(&collect, (FROM, FROM + 100), FIRST, None, 4).await;
+    let got = relay_ids(&collect, (FROM, FROM + 18), FIRST, None, 4).await;
     let want = NewestIds {
         from: FROM + 14,
         ids: keys(&[15, 17]),

@@ -2578,15 +2578,15 @@ async fn delta_reads_as_one() {
             i64::from(day) * 86_400_000 + 7
         );
         rig.ch(&format!(
-            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
-             VALUES ({}, unhex('{}'), 5, {at}, '{change}', {session})",
+            "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) \
+             VALUES ({}, unhex('{}'), 5, {at}, {at} + toIntervalSecond(90), '{change}', {session})",
             views::NOV + 200,
             id(81)
         ))
         .await;
         rig.ch(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session}, [(4, 4)])"
+            "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) \
+             VALUES (5, {at}, {at} + toIntervalSecond(90), {session}, 'anon', {DEC} - 9, {DEC}, {session}, [(4, 4)])"
         ))
         .await;
     };
@@ -2627,11 +2627,11 @@ async fn delta_reads_as_one() {
     let audits = [
         (
             "transition",
-            "id, created_at, relay, change, {ms}(observed_at), session",
+            "id, created_at, relay, change, {ms}(observed_at), {ms}(ended), session",
         ),
         (
             "retention",
-            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events, length(kinds_skipped)",
+            "relay, access, {ms}(observed_at), {ms}(ended), session, t_from, t_min, gone_events, length(kinds_skipped)",
         ),
     ];
     let mut audited = Vec::new();

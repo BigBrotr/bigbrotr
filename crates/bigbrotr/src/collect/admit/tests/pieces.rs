@@ -850,12 +850,15 @@ async fn settled_by_the_first_session() {
 
 // Property: a session that goes on for an earlier one asks the targets of the requests up to 1 h before the start of that
 // one, so its row, which has a start of its own, says that time and not a later one: else the next start would leave out the
-// requests that came between the two. Source of truth: docs/spec/collect.md#sessions, the key `targets_to`, by hand.
+// requests that came between the two. What the earlier one found gone was so at its own start: the row says that time, so an
+// event that the relay got between the two is not gone, and beside it the end of the session that writes it. Source of
+// truth: docs/spec/collect.md#sessions, the key `targets_to`, and docs/spec/data.md#two-times, by hand.
 #[tokio::test]
 async fn a_session_that_goes_on_asks_up_to_the_first_start() {
-    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    let (mut s, mut chain, hub, _toward) = hub_stage(&Arc::default());
     let first = 1_800_000_000_000;
     let later = first + 6 * 3_600_000;
+    let lost = EventId([3; 32]);
     for (n, at, resumes) in [(7, first, false), (8, later, true)] {
         hub.run(SessionId(n));
         let Report::SessionOpen(o) = open(n, A, Method::Neg, "{}", at) else {
@@ -864,6 +867,7 @@ async fn a_session_that_goes_on_asks_up_to_the_first_start() {
         let open = Report::SessionOpen(SessionOpen { resumes, ..o });
         assert!(s.take(open).await.is_ok());
         if !resumes {
+            hub.proves(SessionId(n), |p| p.gone.push((5, lost)));
             let end = SessionEnd {
                 parked: true,
                 ..neg_end(n, A, Status::NoCredit)
@@ -882,6 +886,15 @@ async fn a_session_that_goes_on_asks_up_to_the_first_start() {
     assert!(s.take(Report::SessionEnd(end())).await.is_ok());
     let row = s.held.iter().find(|(row, _)| row.id == SessionId(8));
     assert_eq!(row.unwrap().0.filter, r#"{"targets_to":1799996400000}"#);
+    assert!(s.advance(later + 60_000).await.is_ok());
+    drop(s);
+    let mut gone = Vec::new();
+    while let Some(item) = chain.recv().await {
+        if let Item::Transition(t) = item {
+            gone.push((t.id, (t.at_ms, t.ended_ms), t.session));
+        }
+    }
+    assert_eq!(gone, [(lost, (first, later + 1), SessionId(8))]);
 }
 
 // Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,
@@ -941,5 +954,6 @@ async fn a_served_target_is_not_gone() {
     assert!(s.take(end).await.is_ok());
     let audited = hub.take_audited(SessionId(n)).unwrap();
     assert_eq!(audited.have, vec![(78, made_up(2))]);
-    assert_eq!(audited.held.oldest, Some(77));
+    let held = audited.held.with_served(ALL, &audited.kinds);
+    assert_eq!(held.oldest, Some(77));
 }

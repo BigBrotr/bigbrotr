@@ -156,7 +156,7 @@ rule           sockets held ≥ history floor, else config check error
 
 <a id="sizes-follow"></a>**The sizes follow the relays.** The relays are those of the registry at its last read, each 30 s, and not those of the seed list, which says only what to expect while there is no registry. One function gives the sockets and every size of the table below: `init` asks it for the relays of the answers, `config check` for those of the registry when it can read it, else for those of the list, and collect at each read. So the connections of an installation that finds relays grow up to what its memory holds, with no restart, and a relay that can have no live place, because it refuses live, `transfer_per_month` takes it out or its addresses are full, leaves it to history. A read that changes them gives each queue its new size before a new relay gets an actor:
 
-- What a queue holds above a smaller size stays until its holder ends: an epoch, a request, a session. Until it fits, the queue gives nothing more. The dedupe map lets its larger halves go when it turns ([collect.md#dedupe-map](collect.md#dedupe-map)): to drop them at once would ask the record again for every id with each new relay. Meanwhile the new sockets open one by one, at the pace of the new connections.
+- What a queue holds above a smaller size stays until its holder ends: an epoch, a request, a session. Until it fits, the queue gives nothing more. The dedupe map lets its larger halves go when it turns ([collect.md#dedupe-map](collect.md#dedupe-map)): to drop them at once would ask the record again for every id with each new relay. Meanwhile the new sockets open one by one, at the pace of the new connections, and only as many as the queues have given memory back for: a registry that jumps from 723 to 5,000 relays in one read gets its live places as the pools and the lists let go, in seconds. The map and the cold rows are not waited for, an eighth of the difference each: a half of the map can stay for hours, and live is worth more.
 - No live socket closes for it, also where a small `connections` gives the history floor one more socket with each relay.
 - No session of history is cut. A history pool that gets smaller closes its idle sockets and gives no relay a new place. A relay with work keeps its place until that work has ended, a refetch that begins beside its session included. Live gets the places only as they come free, so both together never pass `most`.
 
@@ -186,7 +186,7 @@ The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memo
 | lists of the running reconciliations: 1/8 ([#neg-lists](#neg-lists)) | 30 MB | 56 MB | 536 MB |
 | lists of the history sessions: 2/8 ([#history-memory](#history-memory)) | 60 MB | 112 MB | 1072 MB |
 
-The deletion requests that wait for a session ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets") are in the working memory: 40 a relay at most, of 56 B each in a tree, so at most about 4 KB a relay and 6 MB with 1,560 relays.
+The deletion requests that wait for a session ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets") are in the working memory: 40 a relay at most, of 64 B each in a tree, so at most about 4 KB a relay and 6 MB with 1,560 relays.
 
 R, the 0.5 GB and the 0.2 GB are estimates; what the other services need is measured ([config.md#shares](config.md#shares)). Every part of the rest is a fraction of it, so all of them grow with `memory` up to the most of collect, and none has a size of its own; the 0.2 GB keep a rest for them where the sockets would take it all. The rest does not depend on the events a day: a map that holds fewer ids asks the record more often and never writes a body twice ([collect.md#dedupe-map](collect.md#dedupe-map)). The computed need of the whole network is 6.2 GB ([config.md#shares](config.md#shares)).
 
@@ -351,7 +351,7 @@ The hold ends when the total is below 3/4 of the quota (start value). `status hi
 | the unserved ids of a session, until its final row | 32 B an id |
 | a hash of each id whose body a NIP-77 session asked, for its spot check | 8 B an id |
 | a held `neg` sighting, until the spot checks pass | 48 B an id |
-| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 64 B for each `gone` row, until the record has it |
+| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 72 B for each `gone` row, until the record has it |
 | the copies of a walk since its last spot check: `created_at` and a hash of the id | 16 B a copy, 0.8 MB taken at its start (the 50,000 events between two checks) |
 | the `samples` rows of the spot checks of a session, until its final row | 64 B a row; for a NIP-77 session at most 20 and 40 for each month of its window, and 5,000 more when its need sample failed; for each check of a walk at most 40 for each month of its stretch |
 

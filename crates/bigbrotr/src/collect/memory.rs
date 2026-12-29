@@ -93,6 +93,14 @@ impl Account {
         }
     }
 
+    /// What the lists hold above the room of now.
+    pub(super) fn above(&self) -> u64 {
+        let held = self
+            .lists(Lists::Walks)
+            .saturating_add(self.lists(Lists::Neg));
+        held.saturating_sub(self.0.room.load(Ordering::Relaxed))
+    }
+
     fn count(&self, of: Lists) -> &AtomicU64 {
         match of {
             Lists::Walks => &self.0.walks,

@@ -41,9 +41,10 @@ impl Ground {
 
 /// The `Ground` of now, and what can take from the coverage of a time: another configuration, another relay map, as the
 /// reads apply it now, a horizon that an audit found, and the statistics of the closed days, which leave out the months
-/// that a prune removed. All the rest only adds relays to its two numbers, which are those of its instant. Rows of a part, a
-/// number, a hash and a text: each count waits for this statement, and with the tables as scalar subqueries it takes twice
-/// the time.
+/// that a prune removed. Two equal horizons can merge while a new one comes, which leaves their count as it was, so their
+/// sessions stand beside it; no order would do, as one that ended earlier can come later. All the rest only adds relays
+/// to its two numbers, which are those of its instant. Rows of a part, a number, a hash and a text: each count waits for
+/// this statement, and with the tables as scalar subqueries it takes twice the time.
 const NOW: &str = "\
     SELECT 'import' AS part, toUInt64(id) AS n, toUInt64(0) AS hash, '' AS config \
     FROM bigbrotr.imports FINAL WHERE started < now64(3) \
@@ -51,7 +52,7 @@ const NOW: &str = "\
     substring(lower(hex(config_hash)), 1, 12) FROM bigbrotr.config_log WHERE at < now64(3) \
     UNION ALL SELECT 'canon', toUInt64(max(version)), sum(sipHash64(relay, \
     dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay))), '' FROM bigbrotr.relay_canon \
-    UNION ALL SELECT 'gone', count(), 0, '' FROM bigbrotr.retention \
+    UNION ALL SELECT 'gone', count(), sum(sipHash64(session)), '' FROM bigbrotr.retention \
     UNION ALL SELECT 'closed', 0, sipHash64(toString(tbl), done_ins, epoch, updated), '' \
     FROM bigbrotr.derived_state FINAL WHERE tbl IN ('coverage_span', 'relay_span')";
 

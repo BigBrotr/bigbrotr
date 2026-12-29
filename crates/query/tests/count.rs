@@ -1112,15 +1112,17 @@ async fn kept_windows_never_say_more() {
     };
     let canon =
         |at: &str| format!("INSERT INTO relay_canon VALUES (5, 1, {at}, now64(3), 'alias-test')");
-    let horizon = |t_min: u64, skipped: &str| {
-        let row = format!("(4, now64(3), 1, 'anon', {NOV}, {t_min}, 1, {skipped})");
+    let horizon = |session: u32, t_min: u64, skipped: &str| {
+        let at = format!("now64(3) - toIntervalMinute({session})");
+        let row = format!("(4, {at}, {session}, 'anon', {NOV}, {t_min}, 1, {skipped})");
         format!(
             "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES {row}"
         )
     };
-    // the second one passes the tenth of the month, by an audit that did not ask the kind of the count
+    // the second one passes the tenth of the month, by an audit that did not ask the kind of the count, and that ended before
+    // the first
     let (tenth, over) = (NOV + 3 * DAY, NOV + 3 * DAY + 1);
-    let (tenth, over) = (horizon(tenth, "[]"), horizon(over, "[(1, 1)]"));
+    let (tenth, over) = (horizon(1, tenth, "[]"), horizon(2, over, "[(1, 1)]"));
     let level = config(2, r#"{"default":"full","1":"none"}"#);
     let oldest = format!(
         "INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number + 1, {NOV}, {end} FROM numbers(4)"
@@ -1132,8 +1134,26 @@ async fn kept_windows_never_say_more() {
     let steps: [Step; 9] = [
         ("a new name that no read applies yet", vec![canon("1")], None, Some((5, 5))),
         ("and that they apply", vec!["SYSTEM RELOAD DICTIONARY canon".to_owned()], None, Some((4, 4))),
-        ("a horizon over a tenth of the month", vec![tenth], None, Some((4, 4))),
-        ("one second more, whatever its audit asked", vec![over], None, Some((3, 4))),
+        (
+            "a horizon over a tenth of the month, there twice",
+            vec![
+                "SYSTEM STOP MERGES retention".to_owned(),
+                tenth,
+                "INSERT INTO retention SELECT * FROM retention".to_owned(),
+            ],
+            None,
+            Some((4, 4)),
+        ),
+        (
+            "one second more, whatever its audit asked, as the two merge",
+            vec![
+                "SYSTEM START MERGES retention".to_owned(),
+                "OPTIMIZE TABLE retention FINAL".to_owned(),
+                over,
+            ],
+            None,
+            Some((3, 4)),
+        ),
         ("a day closes", vec![spans(&[1, 2, 3]), oldest], Some(closed), Some((3, 4))),
         (
             "a month goes",

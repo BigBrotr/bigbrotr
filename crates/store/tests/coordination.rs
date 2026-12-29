@@ -1379,3 +1379,105 @@ async fn windows_of_the_operator() {
     let again = c.queue_sync(RelayId(3), month(1_000)).await.unwrap();
     assert!(again.1 && again.0 > of_another.0, "{again:?}");
 }
+
+/// The rows of `relay`, then of `relay_status`, that the statements on this database read so far: by a scan of the whole
+/// table, and through an index.
+async fn rows_read(pg: &tokio_postgres::Client) -> [i64; 4] {
+    pg.execute("SELECT pg_stat_force_next_flush()", &[])
+        .await
+        .unwrap();
+    let row = pg
+        .query_one(
+            "SELECT r.seq_tup_read, r.idx_tup_fetch, s.seq_tup_read, s.idx_tup_fetch \
+             FROM pg_stat_user_tables r, pg_stat_user_tables s \
+             WHERE r.relname = 'relay' AND s.relname = 'relay_status'",
+            &[],
+        )
+        .await
+        .unwrap();
+    std::array::from_fn(|i| row.get(i))
+}
+
+/// The connections of clients to this database.
+async fn backends(pg: &tokio_postgres::Client) -> i64 {
+    let sql = "SELECT count(*) FROM pg_stat_activity \
+               WHERE datname = current_database() AND backend_type = 'client backend'";
+    pg.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+// Property: what a session, a pause and a new connection ask of one host, by its id or by a URL, reads the rows of the
+// three relays of that host alone, beside 20,000 other relays: each at most twice, and the few at the ends of an index
+// at which the planner looks. Just after the tables were filled, when PostgreSQL has no statistics of them, that holds
+// for `relay`; with statistics for `relay_status` too. Source of truth: the counters of PostgreSQL
+// (`pg_stat_user_tables`), which a backend writes before it ends.
+#[tokio::test]
+async fn one_host_reads_its_own_rows() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let (r, _) = host_relays(&db).await;
+    let url = canonical("wss://pause.example.com/a").unwrap();
+    let candidate = canonical("wss://pause.example.com/no-relay-yet").unwrap();
+    let (_, id) = db.store().relay_host(&url, "operator").await.unwrap();
+    let host = i32::try_from(id).unwrap();
+    // The statistics come when the test asks for them.
+    pg.batch_execute(
+        "ALTER TABLE host SET (autovacuum_enabled = false); \
+         ALTER TABLE relay SET (autovacuum_enabled = false); \
+         ALTER TABLE relay_status SET (autovacuum_enabled = false); \
+         INSERT INTO host (name, network) SELECT 'h' || n || '.example.net', 'clearnet' FROM generate_series(1, 10000) n; \
+         INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+           SELECT 'wss://' || h.name || '/' || n, 1, h.id, 'clearnet', 'active', now(), now(), 'seed' \
+           FROM host h, generate_series(1, 2) n WHERE h.name LIKE 'h%.example.net'; \
+         INSERT INTO relay_status (relay, at, socket, attempts) SELECT id, now(), 'connected', 0 FROM relay",
+    )
+    .await
+    .unwrap();
+    let at = t(1_800_000_000_000);
+    let until = at + Duration::from_secs(60);
+    for statistics in [false, true] {
+        if statistics {
+            pg.batch_execute("ANALYZE host, relay, relay_status")
+                .await
+                .unwrap();
+        }
+        for call in [
+            "host",
+            "url_host",
+            "count_connection",
+            "count_url",
+            "give_back",
+            "pause_host",
+            "pause_url",
+            "pause_403",
+            "end_403",
+        ] {
+            let (before, others) = (rows_read(pg).await, backends(pg).await);
+            let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+            match call {
+                "host" => assert_eq!(c.host(id, at).await.unwrap().sockets, 3),
+                "url_host" => assert!(c.url_host(&candidate, at).await.unwrap().is_some()),
+                "count_connection" => c.count_connection(r[0], at).await.unwrap(),
+                "count_url" => assert!(c.count_url(&candidate, at).await.unwrap()),
+                "give_back" => c.give_back(&candidate).await.unwrap(),
+                "pause_host" => assert_eq!(c.pause_host(r[0], at, until, 60).await.unwrap(), 3),
+                "pause_url" => assert_eq!(c.pause_url(&candidate, at, until, 60).await.unwrap(), 3),
+                "pause_403" => assert_eq!(relay_status::pause_403(pg, host, at).await.unwrap(), 3),
+                _ => assert_eq!(relay_status::end_403(pg, host, at).await.unwrap(), 3),
+            }
+            drop(c);
+            while backends(pg).await > others {
+                tokio::task::yield_now().await;
+            }
+            let after = rows_read(pg).await;
+            let [relay_scan, relay, status_scan, status] =
+                std::array::from_fn(|i| after[i] - before[i]);
+            let what = format!("{call}, statistics {statistics}");
+            assert_eq!(relay_scan, 0, "{what}: a read of the whole registry");
+            assert!((1..=20).contains(&relay), "{what}: {relay} rows of relay");
+            if statistics {
+                assert_eq!(status_scan, 0, "{what}: a read of every status row");
+                assert!(status <= 20, "{what}: {status} rows of relay_status");
+            }
+        }
+    }
+}

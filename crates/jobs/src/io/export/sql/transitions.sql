@@ -13,6 +13,7 @@ SELECT
   transform(dictGetOrDefault('canon', 'canonical', toUInt64(t.relay), t.relay), urls.1, urls.2, '') AS relay,
   toString(t.state) AS change,
   t.at AS observed_at,
+  t.ended AS ended,
   t.session AS session
 FROM transitions AS t FINAL
 WHERE t.created_at BETWEEN {from:UInt64} AND {to:UInt64}

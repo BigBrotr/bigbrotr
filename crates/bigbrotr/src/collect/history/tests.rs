@@ -249,6 +249,8 @@ struct Wiring {
     hold_chain: bool,
     /// `false`: `provenance = "off"`.
     provenance: bool,
+    /// The read of one local set takes longer than the test.
+    slow_read: bool,
 }
 
 /// A live budget and a history pool by hand, whatever the relays: a test can have fewer than the history floor.
@@ -354,6 +356,7 @@ impl Default for Wiring {
             seeds: Vec::new(),
             hold_chain: false,
             provenance: true,
+            slow_read: false,
         }
     }
 }
@@ -975,6 +978,9 @@ impl Role {
                 clock: plan_clock,
             },
         );
+        if wiring.slow_read {
+            runner.set_reads.forget_permits(1);
+        }
         drop(sink);
         let (runner_stop, runner_stopped) = oneshot::channel();
         let lines = tracing_subscriber::registry().with(Lines {

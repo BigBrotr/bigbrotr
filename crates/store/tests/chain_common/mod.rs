@@ -199,7 +199,10 @@ pub(crate) fn session(
 /// The end of the sessions of `session`.
 pub(crate) const ENDED_MS: i64 = 1_796_860_700_000;
 
-/// The transition of `e` on `relay` that `session` found, `at_ms` its end.
+/// The start and the end of a session of `retention`.
+pub(crate) const MINUTE: (i64, i64) = (ENDED_MS - 60_000, ENDED_MS);
+
+/// The transition of `e` on `relay` that `session` found, `at_ms` its start: it ran for a minute.
 pub(crate) fn transition(
     e: &Event,
     relay: RelayId,
@@ -212,6 +215,7 @@ pub(crate) fn transition(
         id: e.id,
         relay,
         at_ms,
+        ended_ms: at_ms + 60_000,
         state,
         session: SessionId(session),
     }
@@ -226,7 +230,8 @@ pub(crate) fn retention(
 ) -> Retention {
     Retention {
         relay,
-        at_ms: ENDED_MS,
+        at_ms: MINUTE.0,
+        ended_ms: MINUTE.1,
         session: SessionId(session),
         access: Access::Anon,
         t_from,
@@ -236,9 +241,9 @@ pub(crate) fn retention(
     }
 }
 
-/// A row of `transitions`: `created_at`, the id as lower hex, the relay, `at` in milliseconds, the state and the
-/// session.
-pub(crate) type TransitionOf = (u64, String, u32, i64, String, u64);
+/// A row of `transitions`: `created_at`, the id as lower hex, the relay, `at` and `ended` in milliseconds, the state and
+/// the session.
+pub(crate) type TransitionOf = (u64, String, u32, i64, i64, String, u64);
 
 /// `transition` as the row that it leaves.
 pub(crate) fn transition_row(t: &Transition) -> TransitionOf {
@@ -251,6 +256,7 @@ pub(crate) fn transition_row(t: &Transition) -> TransitionOf {
         hex::encode(t.id.0),
         t.relay.0,
         t.at_ms,
+        t.ended_ms,
         state.to_owned(),
         t.session.0,
     )
@@ -260,7 +266,8 @@ pub(crate) fn transition_row(t: &Transition) -> TransitionOf {
 pub(crate) async fn transitions(db: &TempDb) -> Vec<TransitionOf> {
     db.clickhouse()
         .query(
-            "SELECT created_at, lower(hex(id)), relay, toUnixTimestamp64Milli(at), toString(state), session \
+            "SELECT created_at, lower(hex(id)), relay, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), \
+                    toString(state), session \
              FROM transitions FINAL ORDER BY created_at, id, relay, at",
         )
         .fetch_all()
@@ -268,16 +275,23 @@ pub(crate) async fn transitions(db: &TempDb) -> Vec<TransitionOf> {
         .unwrap()
 }
 
-/// The rows of `retention`: the relay, `at` in milliseconds, the session, the access, `t_from`, `t_min` and `n`.
-pub(crate) async fn retentions(db: &TempDb) -> Vec<(u32, i64, u64, String, u64, u64, u64)> {
+/// The rows of `retention`, equal ones as one: the relay, `at` and `ended` in milliseconds, the session, the access,
+/// `t_from`, `t_min` and `n`.
+pub(crate) async fn retentions(db: &TempDb) -> Vec<(u32, (i64, i64), u64, String, u64, u64, u64)> {
     db.clickhouse()
         .query(
-            "SELECT relay, toUnixTimestamp64Milli(at), session, toString(access), t_from, t_min, n FROM retention \
+            "SELECT relay, toUnixTimestamp64Milli(at), toUnixTimestamp64Milli(ended), session, toString(access), \
+                    t_from, t_min, n FROM retention FINAL \
              ORDER BY ALL",
         )
         .fetch_all()
         .await
         .unwrap()
+        .into_iter()
+        .map(|(relay, at, ended, session, access, t_from, t_min, n)| {
+            (relay, (at, ended), session, access, t_from, t_min, n)
+        })
+        .collect()
 }
 
 pub(crate) async fn refuse(db: &TempDb, step: &str) {

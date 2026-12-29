@@ -122,7 +122,7 @@ pub(super) fn every_relay(alias: &str) -> Value {
         json!([seen("req", "anon", None, first)]),
     );
     below["absent_as_of_ms"] = 1_796_480_412_000_i64.into();
-    below["proof"] = json!({ "retention": { "at_ms": 1_796_480_412_000_i64, "session": 81_711_502, "access": "anon",
+    below["proof"] = json!({ "retention": { "at_ms": 1_796_480_412_000_i64, "ended_ms": 1_796_480_501_000_i64, "session": 81_711_502, "access": "anon",
         "t_from": 1_793_491_200, "t_min": 1_795_910_400, "kind": null, "cause": "retention" } });
     let mut never = below.clone();
     (never["relay"], never["first_seen_ms"], never["sightings"]) =

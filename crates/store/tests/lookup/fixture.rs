@@ -167,6 +167,7 @@ pub(crate) struct Mv {
     pub(crate) created_at: u64,
     pub(crate) relay: u32,
     pub(crate) at: i64,
+    pub(crate) ended: i64,
     pub(crate) state: &'static str,
     pub(crate) session: u64,
 }
@@ -176,6 +177,7 @@ pub(crate) struct Mv {
 pub(crate) struct Hz {
     pub(crate) relay: u32,
     pub(crate) at: i64,
+    pub(crate) ended: i64,
     pub(crate) session: u64,
     pub(crate) access: &'static str,
     pub(crate) t_from: u64,
@@ -359,28 +361,28 @@ impl Rec {
         }
         if !self.moves.is_empty() {
             let row = |m: &Mv| {
-                let (id, at) = (&m.id, ms(m.at));
+                let (id, at, ended) = (&m.id, ms(m.at), ms(m.ended));
                 format!(
-                    "({}, unhex('{id}'), {}, {at}, '{}', {})",
+                    "({}, unhex('{id}'), {}, {at}, {ended}, '{}', {})",
                     m.created_at, m.relay, m.state, m.session
                 )
             };
             let rows: Vec<String> = self.moves.iter().map(row).collect();
             out.push(format!(
-                "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+                "INSERT INTO transitions (created_at, id, relay, at, ended, state, session) VALUES {}",
                 rows.join(", ")
             ));
         }
         if !self.horizons.is_empty() {
             let row = |h: &Hz| {
-                let at = ms(h.at);
+                let (at, ended) = (ms(h.at), ms(h.ended));
                 let runs: Vec<String> = h
                     .skipped
                     .iter()
                     .map(|(a, b)| format!("({a}, {b})"))
                     .collect();
                 format!(
-                    "({}, {at}, {}, '{}', {}, {}, 1, [{}])",
+                    "({}, {at}, {ended}, {}, '{}', {}, {}, 1, [{}])",
                     h.relay,
                     h.session,
                     h.access,
@@ -391,7 +393,7 @@ impl Rec {
             };
             let rows: Vec<String> = self.horizons.iter().map(row).collect();
             out.push(format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES {}",
+                "INSERT INTO retention (relay, at, ended, session, access, t_from, t_min, n, skipped) VALUES {}",
                 rows.join(", ")
             ));
         }
