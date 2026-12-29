@@ -7,7 +7,9 @@ use std::time::Instant;
 
 use super::super::estimate::PARTS;
 use super::super::marks::winners;
-use super::super::{Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, of_keys, one_of};
+use super::super::{
+    Body, IN_ORDER, Item, OF_BODY, Reads, bodies_of, by_month, join, of_keys, one_of,
+};
 use super::{Arrival, At, Conditions, decided, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
@@ -30,7 +32,7 @@ const BY_TIME: u64 = 4_000_000;
 /// The same for each new event of a walk by arrival, which has an estimate: its limit is that of a page of 500.
 const OF_NEW: u64 = BY_TIME / 500;
 /// The rows that each old event of the page adds to that limit (start value): a granule in each of 100 parts.
-const BY_AUTHOR: u64 = 100 * 1_024;
+const BY_AUTHOR: u64 = 100 * OF_BODY;
 
 /// How the engine finds bodies.
 #[derive(Clone, Copy)]

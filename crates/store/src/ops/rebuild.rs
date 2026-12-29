@@ -109,7 +109,7 @@ impl Rows {
     }
 }
 
-/// The blocks of a statement that reads the tags of whole events: one granule of them can be 100 MB and more, and with the
+/// The blocks of a statement that reads the tags of whole events: one granule of them can be 25 MB and more, and with the
 /// query condition cache the engine reads no smaller block; and the blocks that it writes, as those of the statements of a
 /// job (docs/spec/statistics.md#tag-blocks).
 const SMALL_BLOCKS: &str = "max_block_size = 128, use_query_condition_cache = 0, \

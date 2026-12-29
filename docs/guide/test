@@ -273,13 +273,15 @@ class Session(unittest.TestCase):
 
     def test_a_command_that_fails_ends_the_session_wherever_it_stands(self):
         # The source of truth: the page. Each of its lines is a step that the next one needs.
-        for failing in ("false", "false && true", "true && false", "false | true"):
+        for failing in ("false", "false && true", "true && false", "false | true", "curl -s file://$PWD/absent && true"):
             with self.subTest(failing):
                 folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
                 folder.mkdir()
                 self.addCleanup(shutil.rmtree, folder.parent)
+                (folder.parent / "sleep").symlink_to("/bin/true")  # a curl line is typed again after a second
+                path = "%s:%s" % (folder.parent, os.environ["PATH"])
                 blocks = [("page.md:1", ["true && true", failing, "true"]), ("page.md:9", ["true"])]
-                error = session.play(blocks, folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                error = session.play(blocks, folder, {"PATH": path}, None, "none:")
                 self.assertIn("page.md:1: the block exited 1", error or "no error")
 
     def test_the_first_answers_are_typed_again_until_a_role_gives_them(self):

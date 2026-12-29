@@ -46,7 +46,8 @@ CREATE TABLE IF NOT EXISTS events (
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
 ORDER BY (kind, pubkey, created_at, id)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
+SETTINGS index_granularity = 256, min_compress_block_size = 16384,  -- a read by key opens a granule for each event
+         fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_after_merge = 1,
          min_age_to_force_merge_seconds = 2592000, min_age_to_force_merge_on_partition_only = 1,
          enable_max_bytes_limit_for_min_age_to_force_merge = 1,  -- the forced merge keeps the 150 GiB limit
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it from disk_free_min, in steps
@@ -1585,9 +1586,13 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 -- The writer users. A grant names the database of the engine URL or one system table, never system.* or *.*.
 
 -- The writer user of collect (docs/spec/code.md#isolation). Users are global and every test database migrates
--- at once, so the user is created only when missing and never altered here. Its password is the one of the
+-- at once, so the user is created only when missing, and one setting of it is set here. Its password is the one of the
 -- engine URL that migrate connects with, a development value until init writes the secret files (v0.3).
 CREATE USER IF NOT EXISTS collect IDENTIFIED WITH sha256_password BY {password:String};
+
+-- Else each read opens files of every part (docs/spec/api.md#part-statistics). MODIFY keeps the setting of the text index,
+-- which maintain sets on this user (docs/spec/config.md#search).
+ALTER USER collect MODIFY SETTINGS use_statistics = 0;
 
 -- SELECT and INSERT on the tables of this database only: no DROP, no ALTER, never *.*.
 GRANT SELECT, INSERT ON * TO collect;
@@ -1664,9 +1669,11 @@ GRANT SELECT ON system.macros TO collect;
 GRANT SELECT(name, value, remote) ON system.errors TO collect;
 
 -- The writer user of census (docs/spec/code.md#roles). Users are global and every test database migrates at once,
--- so the user is created only when missing and never altered here; the user step of migrate sets its password from
+-- so the user is created only when missing, and one setting of it is set here; the user step of migrate sets its password from
 -- the secret file ch_census (docs/spec/deploy.md#secrets).
 CREATE USER IF NOT EXISTS census IDENTIFIED WITH sha256_password BY {password:String};
+
+ALTER USER census MODIFY SETTINGS use_statistics = 0;  -- as collect
 
 -- census reads the database and inserts only into its own tables and the copies; never into events, sightings,
 -- sessions, transitions or samples. Each grant names a table of this database only, never *.*.
@@ -1733,6 +1740,7 @@ ALTER SETTINGS PROFILE bb_reader SETTINGS
     max_concurrent_queries_for_user = 16 CONST,  -- the operator's slots (start value)
     use_concurrency_control = 1 CONST,         -- 0 takes the query out of the CPU workload
     max_result_bytes = 1000000000 CONST,
+    use_statistics = 0,                        -- else each statement reads files of every part of a table with a new part
     workload = 'reads_operator' CONST;
 
 -- A query of reader that reaches a limit fails with an error, never with a short answer that looks complete
@@ -1796,6 +1804,7 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
+    use_statistics = 0 CONST,                  -- as bb_reader
     max_block_size = 1024 CONST,
     max_bytes_before_remerge_sort = 16000000 CONST,   -- blocks of 1,024 rows: else a sort holds each match of a word
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once

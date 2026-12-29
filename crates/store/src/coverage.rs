@@ -31,7 +31,7 @@ use crate::ops::prune::Select;
 use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
-pub use deletion::Target;
+pub use deletion::{Given, GivenBefore, Target, is_old, place};
 pub use denominators::{Count, Denominators, denominators, weighed};
 pub use history::{Closed, Coverage, History, Pace, Received, Refused};
 pub(crate) use history::{Note, Row};
@@ -61,6 +61,10 @@ pub const SYNC: &str = "JSONExtractBool(filter, 'sync')";
 /// A session whose window is asked again: its refusal for AUTH stops no history (docs/spec/collect.md#sessions, the key
 /// `retry` of `filter`).
 const RETRY: &str = "JSONExtractBool(filter, 'retry')";
+
+/// Up to which arrival of a deletion request a session asked the targets of its relay, Unix milliseconds; 0: it asked none
+/// (docs/spec/collect.md#sessions, the key `targets_to` of `filter`).
+const TARGETS_TO: &str = "JSONExtractInt(filter, 'targets_to')";
 
 /// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
 const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
@@ -489,23 +493,6 @@ impl Store {
             }
         }
         Ok(removed)
-    }
-
-    /// The start of the newest history session of `relay` that ended `ok` and started before the second `before`, in Unix
-    /// seconds.
-    pub async fn last_ok(&self, relay: RelayId, before: u64) -> Result<Option<u64>, Error> {
-        let started: u32 = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT toUnixTimestamp(max(started)) FROM sessions FINAL \
-                 WHERE relay = ? AND {HISTORY} AND status = 'ok' AND toUnixTimestamp(started) < ?"
-            ))
-            .bind(relay.0)
-            .bind(before)
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the last history session of a relay"))?;
-        Ok((started > 0).then_some(u64::from(started)))
     }
 
     /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose

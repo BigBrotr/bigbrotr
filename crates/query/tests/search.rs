@@ -709,7 +709,7 @@ async fn short_page_says_how_far() {
     let scan = common::direct(&db, "content LIKE '% rare%'").await;
     assert_eq!(scan.len(), 16);
     let f = filter(&searches("rare"));
-    let pages = pages(&q, &f, common::budget(12_000), 40).await;
+    let pages = pages(&q, &f, common::budget(4_000), 40).await;
     let mut got = Vec::new();
     for page in &pages {
         got.extend(common::ids_of(page));

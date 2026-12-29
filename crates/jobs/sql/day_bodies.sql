@@ -102,7 +102,7 @@ WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:Strin
   AND (empty({kinds:Array(UInt16)}) OR kind IN {kinds:Array(UInt16)})
   AND if(NOT {facets:Bool}, true,
          if({content:Bool}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023)))
--- Every expression holds a copy of its block, and one granule of 1,024 events with long tags is 100 MB and more. With the
+-- Every expression holds a copy of its block, and one granule of 256 events with long tags is 25 MB and more. With the
 -- query condition cache the engine reads no block smaller than a granule. {block}: the events of a block, {gathered}: the
 -- rows of a part; both fewer after a send that found too little memory (docs/spec/statistics.md#tag-blocks).
 SETTINGS max_block_size = {block:UInt64}, min_insert_block_size_rows = {gathered:UInt64}, use_query_condition_cache = 0

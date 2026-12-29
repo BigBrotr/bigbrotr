@@ -17,7 +17,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::conformance::{again, is_late, pairs, recorded, sha256, tick};
+use super::conformance::{again, is_late, pairs, ranking, recorded, sha256, tick};
 use super::one_count::words;
 use super::record::{self, DAY};
 use super::{installed, ops, page, serving};
@@ -36,11 +36,14 @@ struct Shape {
     #[serde(default)]
     collect: String,
     #[serde(default)]
+    tables: String,
+    #[serde(default)]
     clickhouse: Vec<String>,
     #[serde(default)]
     postgres: Vec<String>,
     #[serde(default = "yes")]
     record: bool,
+    ranking: Option<Vec<String>>,
     #[serde(default)]
     never: Vec<String>,
 }
@@ -110,6 +113,13 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
     }
     if shape.record {
         count(&db).await;
+    }
+    if let Some(statements) = &shape.ranking {
+        let yesterday = u16::try_from(record::now_ms() / DAY - 1).unwrap();
+        ranking(&db, &names[1], yesterday).await;
+        for sql in statements {
+            record::ch(&db, sql).await;
+        }
     }
     for sql in &shape.postgres {
         record::pg(&db, sql).await;
@@ -196,10 +206,11 @@ async fn reads(name: &str) {
     let (db, [event, author]) = built(shape).await;
     let (folder, env) = installed(&db, "").await;
     let file = format!(
-        "[collect]\n{}\n[resources]\nmemory = \"11GB\"\n",
-        shape.collect
+        "[collect]\n{}\n[resources]\nmemory = \"11GB\"\n{}",
+        shape.collect, shape.tables
     );
     folder.write("bigbrotr.toml", &file);
+    folder.write("secrets/nip85_key", &"1".repeat(64));
     let (_role, addr, _) = serving(&env).await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
@@ -209,7 +220,13 @@ async fn reads(name: &str) {
     let pairs = pairs(&event, &author, now / 1_000, &month);
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
-    let page = |ask: &str| again(|| page(addr, ask, &[&bearer]), |(.., body)| is_late(body));
+    let page = |ask: &str| {
+        // `busy`: the graph of the ranking is still on its way
+        let is_none = |(_, _, body): &(u16, String, String)| {
+            is_late(body) || body.contains("problems#busy\"")
+        };
+        again(|| page(addr, ask, &[&bearer]), is_none)
+    };
     let mut wrong = String::new();
     for row in &matrix.page {
         let none = Case::default();
@@ -248,6 +265,7 @@ async fn reads(name: &str) {
         let (exit, out, err) = again(|| folder.run(&args, &env), is_cut);
         let doc: Value = serde_json::from_str(&body).unwrap();
         let refused = case.refused.as_ref().or(row.refused.as_ref());
+        let refused = refused.filter(|kind| !kind.is_empty());
         let of = format!("{document} at {}", pair.path);
         match (status, refused) {
             (200, None) => {
@@ -260,12 +278,12 @@ async fn reads(name: &str) {
                     .as_str()
                     .is_some_and(|t| t.ends_with(refused.as_str())) =>
             {
-                // the command says of a number that is not counted yet when it comes, and of a thing that is not here
-                // that it is not found; the time that is left goes on between the two answers
+                // the command says of a number that is not counted yet when it comes, of a ranking why there is none, and
+                // of a thing that is not here that it is not found; the time that is left goes on between the two answers
                 let detail = doc["detail"].as_str().unwrap();
                 let detail = detail.split(", in ").next().unwrap().to_lowercase();
                 let is_told = match exit {
-                    Some(0) => format!("{out}{err}").to_lowercase().contains(&detail),
+                    Some(0 | 1) => format!("{out}{err}").to_lowercase().contains(&detail),
                     other => other == Some(4),
                 };
                 if !is_told {
@@ -333,6 +351,12 @@ web_states_matrix! {
     census_off: "census off",
     empty: "empty",
     imported: "imported",
+    no_seeds: "no seeds",
+    seeds_set: "seeds set",
+    graph_over_the_memory_bound: "graph over the memory bound",
+    nip85_off: "NIP-85 off",
+    nip85_served_only: "NIP-85 served only",
+    nip85_pushed: "NIP-85 pushed",
 }
 
 // Property (`web::matrix_routes_complete`): each route of the pages and of the API has a row in `shapes.toml`, each row

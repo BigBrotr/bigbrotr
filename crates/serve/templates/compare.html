@@ -28,7 +28,7 @@
 {%- if !pairs.is_empty() %}
 <section class="block" id="overlap" aria-labelledby="h-overlap">
   <div class="head"><h2 id="h-overlap">The same events, <span class="d">{{ month }}</span></h2><span class="aside">by the date of the events</span></div>
-  <ul class="changes">{% for pair in pairs %}<li>{% if let Some([there, back, shared]) = pair.shares %}{{ there }} of the events of {{ pair.a }} are also on {{ pair.b }}; {{ back }} the other way ({{ shared }} shared).{% else %}{{ pair.a }} and {{ pair.b }}: {{ pair.none }}.{% endif %}</li>{% endfor %}</ul>
+  <ul class="changes">{% for pair in pairs %}<li>{% if let Some([there, back, shared]) = pair.shares %}{{ there }} of the events of {{ pair.a }} are also on {{ pair.b }}; {{ back }} the other way ({{ shared }} shared).{% else %}{{ pair.a }} and {{ pair.b }}: {{ pair.none }}{% endif %}</li>{% endfor %}</ul>
 </section>
 {%- endif %}
 {%- if let Some(health) = health %}

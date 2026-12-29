@@ -15,7 +15,7 @@ use super::author_volume::rest_of;
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::{Own, of_one};
 use super::periods::Periods;
-use super::table::{Cell, Head, Table};
+use super::table::{self, Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, said};
 use crate::http::api::stats::relay_census_of;
 use crate::http::params::Params;
@@ -434,15 +434,14 @@ impl Census {
         };
         let relays = fmt::things(first.relays, "relay");
         let answer = if self.ask.by == CensusFact::All {
-            let (words, beside) = match self.ask.scope {
-                CensusScope::Answered => (
-                    format!("{relays} answered a check on {day}"),
-                    "were known at the end of that day",
-                ),
-                CensusScope::Known => (
-                    format!("{relays} known at the end of {day}"),
-                    "answered a check on that day",
-                ),
+            let words = match self.ask.scope {
+                CensusScope::Answered => format!("{relays} answered a check on {day}"),
+                CensusScope::Known => format!("{relays} known at the end of {day}"),
+            };
+            let beside = |n: u64| match (self.ask.scope, n) {
+                (CensusScope::Answered, 1) => "was known at the end of that day",
+                (CensusScope::Answered, _) => "were known at the end of that day",
+                (CensusScope::Known, _) => "answered a check on that day",
             };
             let other = last.other.as_ref().and_then(|doc| doc.as_ref().ok());
             let other = other.and_then(|doc| items(doc).first());
@@ -456,7 +455,7 @@ impl Census {
                 words: fmt::said(&words),
                 change: None,
                 also: other
-                    .map(|item| (fmt::number(item.relays), beside.to_owned()))
+                    .map(|item| (fmt::number(item.relays), beside(item.relays).to_owned()))
                     .into_iter()
                     .chain([addresses])
                     .collect(),
@@ -529,13 +528,14 @@ impl Census {
         } else {
             &HEADS[..6]
         };
+        let first_rows = table::first(self.values(read).map(row).collect(), ROWS);
         let table = Table {
             what: "The relays of each value",
             heads,
-            rows: self.values(read).take(ROWS).map(row).collect(),
+            rows: first_rows.rows,
         };
         let mut lines = vec![table.into()];
-        if self.values(read).count() > ROWS {
+        if first_rows.more > 0 {
             lines.push(rest_of("relays", context.json(self.of_day(&last.day))));
         }
         let mut head = format!("Each {} on {}", name(self.ask.by), said(&last.day));

@@ -4,8 +4,8 @@
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, RelayItem, RelayScope,
-    RelayState, RelaysDoc,
+    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, MissingWord, RelayItem,
+    RelayScope, RelayState, RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
 use bigbrotr_query::{RelayFilter, Sort, missing};
@@ -781,7 +781,10 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
     let on = |addresses: Option<u64>, cdn: Option<u64>| {
         let addresses = addresses.zip(cdn);
         addresses.map_or(
-            "on addresses that are not checked yet".to_owned(),
+            match asked.runs(CollectionRole::Census) {
+                true => "on addresses that are not checked yet".to_owned(),
+                false => format!("on addresses {}", MissingWord::NotMeasured.label()),
+            },
             |(n, cdn)| {
                 format!(
                     "on {} {} and {} CDN {}",
@@ -862,7 +865,7 @@ fn notices(asked: &Asked) -> Vec<Html> {
     }
     if !asked.runs(CollectionRole::Census) {
         notices.push((
-            "Health, open time and checks: not measured by this installation",
+            "Health, reach, open time and checks: not measured by this installation",
             "The census does not run, so no relay is checked from here. What was collected stays.",
             vec![missing::START_CENSUS.to_owned()],
         ));

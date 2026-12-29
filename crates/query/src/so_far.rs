@@ -20,7 +20,7 @@ pub struct KindsSoFar {
 
 impl Query {
     /// The `n` largest kinds. The cost does not follow the size of the record: past `COUNTED` rows, the numbers come from
-    /// the primary index of `events`, whose key starts with the kind and which has one mark for 1,024 rows.
+    /// the primary index of `events`, whose key starts with the kind and which has one mark for 256 rows.
     pub async fn largest_kinds(&self, n: usize, budget: Budget) -> Result<KindsSoFar, ReadError> {
         let every = Filter::of_parameters(&[], 0)?;
         let few = Budget {

@@ -399,6 +399,10 @@ async fn cold_total_holds_history() {
                         done.insert(s.relay);
                     }
                     (Method::Req, Status::Ok | Status::NoCredit) => {
+                        assert!(
+                            s.status != Status::Ok || !s.window.is_empty(),
+                            "an ok walk covered nothing: {s:?}"
+                        );
                         again.push((s.relay, s.window.t_from));
                     }
                     (Method::Req, Status::Open) => {}

@@ -262,7 +262,7 @@ async fn body_filter_moves() {
         ))
         .await
         .unwrap();
-    let got = walk(&db, &q, &f, None, 20_000).await;
+    let got = walk(&db, &q, &f, None, 6_000).await;
     assert_eq!(got.items, expected[..100]);
     assert_empty(&got);
     let end = moved(&db, &got.next, middle_of(TAGGED), &"ff".repeat(32)).await;
@@ -290,7 +290,7 @@ async fn body_filter_moves_from_middle() {
     let q = query(&db).await;
     let (f, expected) = tagged(&db).await;
     let first = q
-        .events(&f, Newest::OfAnyDate, None, budget(20_000))
+        .events(&f, Newest::OfAnyDate, None, budget(6_000))
         .await
         .unwrap();
     let middle = moved(
@@ -300,7 +300,7 @@ async fn body_filter_moves_from_middle() {
         &"ff".repeat(32),
     )
     .await;
-    let got = walk(&db, &q, &f, Some(middle), 20_000).await;
+    let got = walk(&db, &q, &f, Some(middle), 6_000).await;
     assert_eq!(got.items, expected[100..]);
     assert_empty(&got);
 }
@@ -458,8 +458,8 @@ async fn one_large_epoch() {
 
 // Property: where the bodies of a page do not fit the rest of the budget, the page is short and the next one goes on
 // after its last item with no gap; no request is refused. Source of truth: a direct query over `events` and
-// `by_arrival`, and docs/spec/api.md#read-paths: about 0.6 M rows for the bodies of 1,000 authors, so 100 of them do
-// not fit 50,000.
+// `by_arrival`, and docs/spec/api.md#read-paths: a granule of 256 rows for the body of each author, about 22,000 for
+// 100 of them, which do not fit 12,500.
 #[tokio::test]
 async fn bodies_are_halved() {
     let db = database().await;
@@ -477,13 +477,13 @@ async fn bodies_are_halved() {
     for _ in 0..10 {
         let reads = Reads::from_now(&db).await;
         let page = q
-            .events(&f, Newest::OfAnyDate, after.as_ref(), budget(50_000))
+            .events(&f, Newest::OfAnyDate, after.as_ref(), budget(12_500))
             .await
             .unwrap();
         let of_page = arrived(&page);
         assert!((1..100).contains(&of_page.len()), "{}", of_page.len());
         let reads = reads.so_far(&db).await;
-        assert!(rows(&reads) <= 50_000, "{reads:?}");
+        assert!(rows(&reads) <= 12_500, "{reads:?}");
         got.extend(of_page);
         after = next_of(&page);
     }
@@ -806,7 +806,7 @@ async fn too_many_addresses() {
     arrive(&db, &epoch, "1").await;
     merge(&db, &["events", "by_arrival", "id_index"]).await;
     let q = query(&db).await;
-    let max = 20_000;
+    let max = 6_000;
     let newest: Vec<(String, String)> = db
         .clickhouse()
         .query(
@@ -1552,10 +1552,10 @@ async fn a_limit_of_the_engine_does_not_stop_the_tail() {
     assert_eq!(ids.len(), 200);
 
     limit(1_000_000_000).await;
-    write("many", "SHA256(toString(number))", "'x'", 20 * 1_024).await;
-    let few = "id IN (SELECT SHA256(concat('many', toString(number * 500))) FROM numbers(40))";
+    write("many", "SHA256(toString(number))", "'x'", 20 * 256).await;
+    let few = "id IN (SELECT SHA256(concat('many', toString(number * 125))) FROM numbers(40))";
     arrive(&db, &(E0 + STEP).to_string(), few).await;
-    let (_, ids, sizes) = tail(at, 12 * 1_024).await;
+    let (_, ids, sizes) = tail(at, 12 * 256).await;
     let of = stored(&db, &format!("a.epoch = {}", E0 + STEP)).await;
     assert_eq!(ids, of.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
     assert_eq!(ids.len(), 40);
@@ -1753,7 +1753,7 @@ async fn write_of_40(db: &TempDb, ids: &str, time: &str, n: u64) {
     run(db, &sql).await;
 }
 
-/// Four parts of one month, in which each of 40 authors fills a granule of 1,024 rows with times from `age` seconds before
+/// Four parts of one month, in which each of 40 authors fills a granule of 256 rows with times from `age` seconds before
 /// `E0` back to 10,000 before that, and 40 events of the minute after `E0`. The epoch `E0` has these and the event `one` of
 /// the first part.
 async fn new_events_beside_large_parts(db: &TempDb, age: u64, one: u64) {
@@ -1762,7 +1762,7 @@ async fn new_events_beside_large_parts(db: &TempDb, age: u64, one: u64) {
     for part in 0..4 {
         // one event of each part is dated in the future, as in an archive
         let time = format!("if(number = 7, {now} + 3600, {now} - {age} - number % 10000)");
-        write_of_40(db, &format!("old {part}"), &time, 40 * 1_024).await;
+        write_of_40(db, &format!("old {part}"), &time, 40 * 256).await;
     }
     write_of_40(db, "new", &format!("{now} + 60 + number"), 40).await;
     let of_page = format!(
@@ -1774,7 +1774,7 @@ async fn new_events_beside_large_parts(db: &TempDb, age: u64, one: u64) {
 // Property: a page of new events and one old one reads few granules, not one for each author in each older part for the
 // new ones, and not each one that has the time of the old one. Source of truth: docs/spec/data.md#events ("The index of the
 // times"), and the rows of `new_events_beside_large_parts`: by the authors alone, and by the times alone, the page reads
-// 160,000 of them.
+// 40,000 of them.
 #[tokio::test]
 async fn new_events_open_no_older_part() {
     let db = database().await;
@@ -1786,19 +1786,19 @@ async fn new_events_open_no_older_part() {
     let page = page.unwrap();
     assert_eq!(page.events.len(), 41);
     let read = rows(&reads.so_far(&db).await);
-    assert!(read < 20 * 1_024, "{read} rows");
+    assert!(read < 20 * 256, "{read} rows");
     assert_eq!(page.at, q.arrivals_end(Lane::Live).await.unwrap());
     // the walk of a client reads them in the same way
     let reads = Reads::from_now(&db).await;
     let (items, _) = to_its_end(&q, &by_arrival("", 500)).await;
     assert_eq!(items, stored(&db, "1").await);
     let read = rows(&reads.of(&db, "events").await);
-    assert!(read < 20 * 1_024, "{read} rows by the walk");
+    assert!(read < 20 * 256, "{read} rows by the walk");
 }
 
 // Property: a walk reads an event of the last hour by its key where its time is in many granules: an event 11 minutes old
 // is in a large part that was merged just now. Source of truth: docs/spec/api.md#arrival ("For whom the walk is"), and the
-// rows of `new_events_beside_large_parts`: by its time the page reads 160,000 of them, by its key a granule of each part.
+// rows of `new_events_beside_large_parts`: by its time the page reads 40,000 of them, by its key a granule of each part.
 #[tokio::test]
 async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
     let db = database().await;
@@ -1810,24 +1810,24 @@ async fn a_walk_reads_by_the_key_where_the_time_is_in_many_granules() {
     assert_eq!(items, stored(&db, "1").await);
     assert_eq!(items.len(), 1);
     let read = rows(&reads.of(&db, "events").await);
-    assert!((1..10 * 1_024).contains(&read), "{read} rows");
+    assert!((1..10 * 256).contains(&read), "{read} rows");
 }
 
 // Property: a page of new and old events is inside its budget also where the new ones cost more by their times than by
-// their keys, and it moves the cursor: 40 new events whose times are in each granule of 81,920 rows, and 40 old ones in
-// granules of their own. By the keys the first half takes 95,232 rows; by the times of the new ones and the keys of the
-// old ones the page is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and
-// `system.query_log`, as admin.
+// their keys, and it moves the cursor: 40 new events whose times are in each granule of 20,480 rows, and 40 old ones in
+// granules of their own. By the keys a part of the page fits; by the times of the new ones and the keys of the old ones it
+// is over each budget here. Source of truth: a direct query over `events` and `by_arrival`, and `system.query_log`, as
+// admin.
 #[tokio::test]
 async fn new_and_old_events_fit_the_budget_together() {
     let db = database().await;
     let now = E0 / 1_000;
     run(&db, "SYSTEM STOP MERGES events").await;
-    // 40 authors with 2,048 events each, of the last hour and of the same hour a year before
+    // 40 authors with 512 events each, of the last hour and of the same hour a year before
     let mut of_page = Vec::new();
     for (ids, start) in [("new", now - 3_000), ("old", now - 31_536_000)] {
         let time = format!("{start} + number % 2999");
-        write_of_40(&db, ids, &time, 40 * 2_048).await;
+        write_of_40(&db, ids, &time, 40 * 512).await;
         of_page.push(format!(
             "id IN (SELECT SHA256(concat('{ids} ', toString(number * 41))) FROM numbers(40))"
         ));
@@ -1836,7 +1836,7 @@ async fn new_and_old_events_fit_the_budget_together() {
     let q = query(&db).await;
     let expected = stored(&db, "1").await;
     assert_eq!(expected.len(), 80);
-    for max in [110_000, 130_000] {
+    for max in [23_000, 25_000] {
         let got = walk(&db, &q, &by_arrival("", 80), None, max).await;
         assert_eq!(got.items, expected, "{max}");
     }
@@ -1872,13 +1872,13 @@ async fn since_keeps_a_follower_off_the_history() {
         bodies.iter().map(|read| read.gives).collect::<Vec<_>>(),
         [40]
     );
-    assert!(rows(&bodies) < 5 * 1_024, "{} rows", rows(&bodies));
+    assert!(rows(&bodies) < 5 * 256, "{} rows", rows(&bodies));
 }
 
 // Property: when an event of the last hour is in a large part, the page is refused once and then read whole, that event by
 // its author. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and the rows of
 // `new_events_beside_large_parts` with one 11 minutes old: with it among the new ones, and by the authors alone, the page
-// reads 160,000, over the 60,000 of this budget.
+// reads 40,000, over the 15,000 of this budget.
 #[tokio::test]
 async fn a_refused_page_asks_only_the_newest_by_their_times() {
     let db = database().await;
@@ -1886,7 +1886,7 @@ async fn a_refused_page_asks_only_the_newest_by_their_times() {
     let at = q.arrivals_end(Lane::Live).await.unwrap();
     new_events_beside_large_parts(&db, 600, 60).await;
     let reads = Reads::from_now(&db).await;
-    let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(60_000));
+    let page = q.arrived(Lane::Live, || None, at, 1 << 20, budget(15_000));
     let page = page.await.unwrap();
     assert_eq!(page.events.len(), 41);
     // the rows of the epoch, the refused read of the bodies and the second one

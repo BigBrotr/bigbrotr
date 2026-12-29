@@ -80,7 +80,7 @@ pub(crate) struct Slicer {
     /// The length of the next slice; `None` before the first one.
     len: Option<u64>,
     growth: u64,
-    /// The one table of the walk is cut by months, so no read and no estimate is of months that the walk has not reached.
+    /// A table of the walk is cut by months, so no read and no estimate of it is of months that the walk has not reached.
     is_cut: bool,
     /// Each slice starts where a partition does: the text index says which rows of a part hold a word, whatever their
     /// time, so a part of a month costs as much as the month.
@@ -100,7 +100,7 @@ impl Slicer {
         }
     }
 
-    /// The slices of a table that is cut by months.
+    /// The slices of a walk that can read a table which is cut by months.
     pub(crate) fn of_cut(since: Option<u64>, now: u64, budget: u64) -> Slicer {
         Slicer {
             is_cut: true,
@@ -128,11 +128,6 @@ impl Slicer {
     /// Whether the request took no slice yet.
     pub(crate) fn is_new(&self) -> bool {
         self.len.is_none()
-    }
-
-    /// Whether a request may ask what all of its range costs.
-    pub(crate) fn sees_whole(&self) -> bool {
-        !self.is_cut
     }
 
     /// Whether a range that ends at `top` holds a second of the filter.
@@ -177,6 +172,22 @@ impl Slicer {
             to: top,
             len: end.saturating_sub(from).saturating_add(1),
         }
+    }
+
+    /// A longer slice from the top of `s`. One inside a month goes down to the start of it, whose parts are open. Any other,
+    /// only with `opens_months`, down to that of the month where the next length starts: its parts are estimated once more.
+    /// `None` when there is none.
+    pub(crate) fn longer(&self, s: &Slice, opens_months: bool) -> Option<Slice> {
+        let month = self.month(s.to);
+        let longer = if month.from < s.from {
+            month
+        } else if opens_months {
+            let next = self.slice(s.to, s.len.saturating_mul(self.growth));
+            self.slice_from(s.to, start_of_partition(next.from))
+        } else {
+            return None;
+        };
+        (longer.from < s.from).then_some(longer)
     }
 
     /// `s` without the older half of its time before the request; `None` when that is one second, or one month of a
@@ -441,6 +452,30 @@ mod tests {
         assert_eq!((ahead.from, ahead.to), (NOW + 10, None));
         assert_eq!(s.halved(&ahead), None);
         assert_eq!(s.whole(None), ahead);
+    }
+
+    // Property: a slice gets longer from the same top: first to the start of the month where it starts, which opens no month,
+    // then, only where that is asked, to that of the month 16 times as far, at last the second 0; never below `since`. Source of
+    // truth: docs/spec/api.md#read-paths ("The rest of the range of a sorted read"), the dates and lengths by hand.
+    #[test]
+    fn a_slice_gets_longer() {
+        let s = Slicer::of_cut(None, NOW, 100);
+        // 2027-01-15 08:00, 2027-01-01, and 2026-05-01, for 229 days back are 2026-05-31
+        let (hour, jan, may) = (s.next(Some(NOW)), 1_798_761_600, 1_777_593_600);
+        let month = s.longer(&hour, false).unwrap();
+        assert_eq!((month.from, month.to), (jan, Some(NOW)));
+        assert_eq!(s.longer(&month, false), None);
+        let longer = s.longer(&month, true).unwrap();
+        assert_eq!((longer.from, longer.to), (may, Some(NOW)));
+        // of many months: no step to the start of the last one
+        let days = s.slice(Some(NOW), 100 * 86_400);
+        assert_eq!(s.longer(&days, false), None);
+        // 16 times 259 days are before 2020, which is one partition
+        let all = s.longer(&longer, true).unwrap();
+        assert_eq!((all.from, s.longer(&all, true)), (0, None));
+        let s = Slicer::of_cut(Some(jan + 5), NOW, 100);
+        let all = s.longer(&hour, true).unwrap();
+        assert_eq!((all.from, s.longer(&all, true)), (jan + 5, None));
     }
 
     // Property: each slice of a search starts where a partition of `events` does, the first one with the month of the

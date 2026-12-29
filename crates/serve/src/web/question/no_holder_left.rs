@@ -1,7 +1,9 @@
 //! `/stats/no-holder-left`: the events of each month that no audited holder still has (`bigbrotr.stats.no_holder_left/1`). It
 //! says nothing of the relays that this installation does not read.
 
-use bigbrotr_core::doc::{MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, Period};
+use bigbrotr_core::doc::{
+    CollectionScope, MissingWord, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftItem, Period,
+};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
@@ -9,7 +11,7 @@ use bigbrotr_query::stats::{self, NoHolderLeftAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::Kinds;
-use super::one_month::{ByMonth, if_counted};
+use super::one_month::{ByMonth, if_counted, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -48,6 +50,7 @@ pub(super) struct Read {
     months: NoHolderLeftDoc,
     /// The month of the answer with every kind.
     month: Option<(String, Result<NoHolderLeftDoc, ReadError>)>,
+    scope: CollectionScope,
 }
 
 impl Asks for NoneLeft {
@@ -76,6 +79,7 @@ impl Asks for NoneLeft {
 
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
+        let scope = q.collection().await?;
         let paging = self.own.paging(all().limit);
         let months = stats::no_holder_left(q, &self.ask, paging, budget).await?;
         // the chart can end before the month of the answer: then the months of the first kind alone
@@ -107,7 +111,11 @@ impl Asks for NoneLeft {
             }
             None => None,
         };
-        Ok(Read { months, month })
+        Ok(Read {
+            months,
+            month,
+            scope,
+        })
     }
 
     fn question(&self) -> Question {
@@ -149,6 +157,7 @@ impl Asks for NoneLeft {
             let starts = doc.items.iter().flat_map(|items| items.iter());
             let (last, next) = self.own.cut(doc.page.next.as_deref(), starts.map(month_of));
             question.draw(self.over_time(doc, last), &counted, next);
+            question.under.extend(of_list(&read.scope));
             let line = "Relays outside this installation may still hold these events";
             question.under.push(Html::text(line));
         }

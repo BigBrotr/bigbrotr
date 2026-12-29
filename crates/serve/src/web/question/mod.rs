@@ -390,12 +390,12 @@ struct Lines {
 /// The SQL recipe that counts something from the record (docs/spec/api.md#sql-recipes).
 #[derive(Template)]
 #[template(
-    source = r##"{{ what }}: <a href="{{ site::here("sql-recipes") }}">SQL recipe <span class="d">{{ n }}</span></a>."##,
+    source = r##"{{ what }}: <a href="{{ site::here("sql-recipes") }}#{{ n }}">SQL recipe <span class="d">{{ n }}</span></a>."##,
     ext = "html"
 )]
-struct Recipe {
-    what: &'static str,
-    n: u8,
+pub(super) struct Recipe {
+    pub(super) what: &'static str,
+    pub(super) n: u32,
 }
 
 /// The block of a question on the page of the methods: its parameters and its views.
@@ -507,7 +507,7 @@ fn page<Q: Asks>(
             recipe: match of.map(doc::Question::instead) {
                 Some(Instead::Recipe(n)) if !is_kept => Some(Html::of(&Recipe {
                     what: "The numbers of an earlier day, from the record",
-                    n,
+                    n: n.into(),
                 })),
                 _ => None,
             },

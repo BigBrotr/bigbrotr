@@ -34,8 +34,8 @@ month after that. Some keep only their newest state: `authors`, `author-volume`,
 `no-holder-left`, `selective-absence`, `relay-reach`, `relay-census`, `one-group`, the ranking, and `replication` with a
 `--count-by` of `held_at_last_audit` or `content_groups`. Their line has no `--as-of`. To have such a number later, save the
 document today (`--json`). Two of them can also be counted from the record: the
-[authors](sql-recipes.md#active-authors-at-an-earlier-cut), and the
-[events that two relays share](sql-recipes.md#events-that-two-relays-share-at-an-earlier-cut).
+[authors](sql-recipes.md#12), and the
+[events that two relays share](sql-recipes.md#13).
 
 ## A folder of data
 
@@ -45,6 +45,8 @@ document today (`--json`). Two of them can also be counted from the record: the
 
 The folder can prove itself. `MANIFEST.json` has the SHA-256 of each file, and `MANIFEST.sig` is signed with the key of the
 installation, the `npub` of the line. So publish the whole folder, and cite the line with the place where the folder is.
+
+On its first day an installation has no whole day to export: the command says so, and from when on it has one.
 
 A folder that leaves your machine: write it with `--public`, which takes the secret paths of paid relays out.
 

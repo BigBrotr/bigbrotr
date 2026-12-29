@@ -21,10 +21,10 @@ use bigbrotr_query::{FirstRelays, Query, ReadError};
 use serde_json::Value;
 
 use super::blocks::{Answer, First, Notice, Source, Title};
-use super::chart::{self, Arrival, Frame, Part, Share as Of, Tables};
+use super::chart::{self, Arrival, Frame, Part, Rest, Share as Of, Tables};
 use super::fmt::{self, To};
 use super::head::{Context, Share, Visit};
-use super::html::Html;
+use super::html::{self, Html};
 use super::page::{Page, Place};
 use super::person::Person;
 use super::relay;
@@ -38,14 +38,16 @@ pub(super) const PATH: &str = "/events/{id}";
 
 /// The longest content that stands on the page without `content=all`.
 const CUT: usize = 4_096;
-/// The rows of one table of the page; `presence=` lists them all.
-const ROWS: usize = 100;
+/// The relays of one list of the page; the page of its relays has them all.
+const ROWS: usize = 10;
 /// The most tags on the page; the document has them all.
 const TAGS: usize = 20;
 /// The values of one tag on the page: a tag can have as many as the event has bytes.
 const VALUES: usize = 20;
-/// The longest signed event that stands on the page without `content=all`.
-const SIGNED: usize = 16_384;
+/// The longest signed event that stands on the page without `content=all`, in the bytes of the HTML.
+const SIGNED: usize = 12_288;
+/// The bytes of the content in the HTML, where a character can take five.
+const WRITTEN: usize = 8_192;
 /// The items of one page of relays, the most that a page has.
 const RELAYS: u16 = 500;
 /// The declared write relays on the page beside those that it lists anyway: a list can declare any number.
@@ -324,7 +326,7 @@ struct Sighted {
     session: Option<u64>,
 }
 
-fn sighted(context: &Context, seen: &[EventRelay]) -> Vec<Sighted> {
+fn sighted(context: &Context, seen: &[EventRelay]) -> First<Sighted> {
     let had = |item: &&EventRelay| {
         matches!(
             item.presence,
@@ -353,7 +355,7 @@ fn sighted(context: &Context, seen: &[EventRelay]) -> Vec<Sighted> {
             });
         }
     }
-    rows
+    First::of(rows.into_iter(), ROWS, |row| row.relay.as_str().len())
 }
 
 /// Whether an event that came `ms` after its date came before it: more than two clocks differ.
@@ -400,7 +402,7 @@ struct Gone {
     cause: Html,
 }
 
-fn gone(context: &Context, seen: &[EventRelay]) -> Vec<Gone> {
+fn gone(context: &Context, seen: &[EventRelay]) -> First<Gone> {
     let rows = seen.iter().filter_map(|item| {
         let (at_ms, session, change, why) = match item.proof.as_ref()? {
             Proof::Transition(t) => (t.at_ms, t.session, "gone", t.cause),
@@ -416,7 +418,8 @@ fn gone(context: &Context, seen: &[EventRelay]) -> Vec<Gone> {
             cause: cause(why),
         })
     });
-    rows.collect()
+    let rows: Vec<Gone> = rows.collect();
+    First::of(rows.into_iter(), ROWS, |row| row.relay.as_str().len())
 }
 
 /// A write relay of the author with the word of the event there.
@@ -427,6 +430,12 @@ struct Write {
     said: Html,
     proof: Html,
     presence: PresenceWord,
+}
+
+impl Write {
+    fn is_served(&self) -> bool {
+        self.presence == PresenceWord::Served
+    }
 }
 
 /// The words behind a write relay: how it is known.
@@ -652,6 +661,13 @@ enum Content {
     },
 }
 
+/// The bytes of the parts of a content in the HTML.
+fn written(parts: &[(String, bool)]) -> usize {
+    const LINK: usize = r#"<span class="ln"></span>"#.len();
+    let of = |(text, is_link): &(String, bool)| html::bytes(text) + if *is_link { LINK } else { 0 };
+    parts.iter().map(of).sum()
+}
+
 fn content(doc: &EventDoc, is_whole: bool) -> Content {
     let Some(text) = &doc.event.content else {
         return match doc.marks.deletion_requested {
@@ -663,10 +679,15 @@ fn content(doc: &EventDoc, is_whole: bool) -> Content {
     if text.is_empty() {
         return Content::Empty;
     }
-    let head = cut(text, CUT).filter(|_| !is_whole);
+    let mut head = cut(text, CUT).filter(|_| !is_whole).unwrap_or(text);
+    let mut parts = links(&fmt::visible(head));
+    while !is_whole && written(&parts) > WRITTEN {
+        head = cut(head, head.len() / 2).unwrap_or(head);
+        parts = links(&fmt::visible(head));
+    }
     Content::Text {
-        parts: links(&fmt::visible(head.unwrap_or(text))),
-        is_cut: head.is_some(),
+        parts,
+        is_cut: head.len() < text.len(),
     }
 }
 
@@ -778,8 +799,8 @@ struct EventPage<'a> {
     tags: First<Tag>,
     tag_names: Vec<(String, u64)>,
     timeline: Option<Html>,
-    sighted: Vec<Sighted>,
-    gone: Vec<Gone>,
+    sighted: First<Sighted>,
+    gone: First<Gone>,
     /// The document of the event, where this serve answers it.
     json: Option<String>,
     /// The relays of `presence.gone`, also those that `gone` does not have.
@@ -832,8 +853,13 @@ impl<'a> EventPage<'a> {
         };
         // its axis is the time after the date: a time before it has no place there
         let has_ahead = arrivals.iter().any(|a| a.delay_ms.is_some_and(is_ahead));
-        let timeline = (!arrivals.is_empty() && !has_ahead)
-            .then(|| chart::timeline(&frame, doc.event.created_at, &arrivals));
+        let timeline = (!arrivals.is_empty() && !has_ahead).then(|| {
+            let rest = Rest {
+                is_unread: !known.is_all,
+                json: relays_json.as_deref(),
+            };
+            chart::timeline(&frame, doc.event.created_at, &arrivals, rest)
+        });
         let first_live = doc.sightings.map(|s| match s.first_live_ms {
             None if s.by_method.req + s.by_method.neg > 0 => FirstLive::Found,
             None => FirstLive::Imported,
@@ -847,11 +873,19 @@ impl<'a> EventPage<'a> {
         });
         let content = content(doc, view.is_whole);
         let is_cut = matches!(content, Content::Text { is_cut: true, .. });
-        let signed =
-            Some(signed(doc)).filter(|text| !is_cut && (view.is_whole || text.len() <= SIGNED));
+        let signed = Some(signed(doc))
+            .filter(|text| !is_cut && (view.is_whole || html::bytes(text) <= SIGNED));
         let gone = gone(&context, seen);
         let counted = doc.presence.as_ref().map_or(0, |p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
+        let writes = declared.relays.iter().map(|named| write(&context, named));
+        let mut writes: Vec<Write> = writes.collect();
+        if writes.len() > ROWS {
+            // those that the page leaves out had it, as far as there are such
+            writes.sort_by_key(Write::is_served);
+        }
+        // the name of a relay stands in its row, and once more over the lists
+        let writes = First::of(writes.into_iter(), ROWS, |row| 2 * row.relay.as_str().len());
         let (delay, came) = match first_live {
             Some(FirstLive::After(delay)) => (Some(delay), None),
             other => (None, other),
@@ -891,12 +925,8 @@ impl<'a> EventPage<'a> {
             meter: with_relays(doc)
                 .map(|p| meter(p, known.reads))
                 .unwrap_or_default(),
-            writes: declared
-                .relays
-                .iter()
-                .map(|named| write(&context, named))
-                .collect(),
-            more_writes: declared.more,
+            more_writes: declared.more + writes.more,
+            writes: writes.rows,
             came,
             requests: requests(doc, seen, known.is_all),
             tags: tags(event_tags),
@@ -962,8 +992,15 @@ impl<'a> EventPage<'a> {
 
     /// The declared relays that did not serve it, each with its word.
     fn off(&self) -> impl Iterator<Item = &Write> {
-        let is_seen = |w: &&Write| w.presence != PresenceWord::Served;
-        self.writes.iter().filter(is_seen)
+        self.writes.iter().filter(|write| !write.is_served())
+    }
+
+    /// How many more of them the page does not name.
+    fn more_off(&self) -> u64 {
+        let write = self.doc.write_relays.as_ref();
+        let off = write.map_or(0, |write| write.declared - write.served);
+        let named = u64::try_from(self.off().count()).unwrap_or(u64::MAX);
+        off.saturating_sub(named)
     }
 
     fn not_asked(&self) -> u64 {
@@ -1018,16 +1055,8 @@ impl<'a> EventPage<'a> {
         shown.collect()
     }
 
-    fn sightings_shown(&self) -> &[Sighted] {
-        self.sighted.get(..ROWS).unwrap_or(&self.sighted)
-    }
-
-    fn gone_shown(&self) -> &[Gone] {
-        self.gone.get(..ROWS).unwrap_or(&self.gone)
-    }
-
     fn is_gone_cut(&self) -> bool {
-        u64::try_from(self.gone_shown().len()).is_ok_and(|shown| shown < self.gone_count)
+        u64::try_from(self.gone.rows.len()).is_ok_and(|shown| shown < self.gone_count)
     }
 
     fn is_valid(&self) -> bool {
@@ -1306,7 +1335,9 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::Access;
-    use bigbrotr_core::doc::{EventRelaysDoc, RetentionCause, RetentionProof, Transition};
+    use bigbrotr_core::doc::{
+        EventRelaysDoc, RetentionCause, RetentionProof, Transition, TransitionState,
+    };
 
     use super::*;
 
@@ -1513,7 +1544,7 @@ mod tests {
         let rows = super::gone(&Context::default(), std::slice::from_ref(&item));
         let of = |row: &Gone| (row.session, row.change, row.cause.to_string());
         let cause = "<code>retention</code>".to_owned();
-        let shown: Vec<_> = rows.iter().map(of).collect();
+        let shown: Vec<_> = rows.rows.iter().map(of).collect();
         assert_eq!(shown, [(gone.session, "horizon", cause)]);
         let since = |ms| super::since(std::slice::from_ref(&item), ms);
         assert_eq!(since(gone.at_ms), [1, 0, 0, 0]);
@@ -1620,5 +1651,190 @@ mod tests {
             assert!(page.contains(&line), "{line}: {page}");
             assert!(page.len() < 100_000, "{}", page.len());
         }
+    }
+
+    // Property: the page of an event is under 100 KB with the most relays that it reads, half of them with a proof that they
+    // do not have it any more, with names of ordinary length and with long ones, and with a content of the characters
+    // that take the most bytes in the HTML; what does not stand is counted, with a link to all of it. Source of truth:
+    // docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_event_has_its_budget() {
+        let doc = include_str!("../../../core/tests/golden/event-1.json");
+        let mut doc: Value = serde_json::from_str(doc).unwrap();
+        doc["presence"]["gone"] = (RELAYS / 2).into();
+        doc["presence"]["gone_by_cause"]["unexplained"] = (RELAYS / 2).into();
+        let mut doc: EventDoc = serde_json::from_value(doc).unwrap();
+        let seen = include_str!("../../../core/tests/golden/event_relays-1.json");
+        let seen: EventRelaysDoc = serde_json::from_str(seen).unwrap();
+        let had = |item: &&EventRelay| !item.sightings.is_empty();
+        let one = seen.items.iter().find(had).unwrap();
+        let long = "x".repeat(300);
+        let worst = |n: usize| "\u{1}".repeat(n);
+        // many tags that are long, and as many short ones as leave the signed event on the page
+        let [many, some] = [
+            vec![vec![worst(90); 20]; 1_000],
+            vec![vec!["abcd".to_owned(); 20]; 20],
+        ];
+        let contents = [
+            ("a text".to_owned(), &many),
+            (worst(20_000), &many),
+            ("http://a ".repeat(500), &many),
+            (worst(800), &some),
+        ];
+        let mut sizes = Vec::new();
+        for (name, (content, tags)) in ["", &long]
+            .iter()
+            .flat_map(|name| contents.iter().map(move |of| (name, of)))
+        {
+            let relays = (0..u32::from(RELAYS)).map(|n| {
+                let mut item = one.clone();
+                item.relay = format!("wss://relay-{n:03}.example.com/{name}");
+                item.sightings.truncate(1);
+                let first = item.sightings[0].first_seen_ms;
+                item.sightings[0].method = Method::Live;
+                item.sightings[0].delay_ms = Some(i64::from(n) * i64::from(n) * 997);
+                item.first_seen_ms = Some(first);
+                (item.presence, item.proof) = (PresenceWord::Served, None);
+                if n % 2 == 1 {
+                    item.presence = PresenceWord::Absent;
+                    item.proof = Some(Proof::Transition(Transition {
+                        at_ms: first + 1_000_000,
+                        session: 41_207,
+                        change: TransitionState::Gone,
+                        cause: None,
+                        method: None,
+                    }));
+                }
+                item
+            });
+            let relays: Vec<EventRelay> = relays.collect();
+            doc.event.content = Some(content.clone());
+            doc.event.tags = Some((*tags).clone());
+            let known = Beside {
+                reads: true,
+                seen: &relays,
+                is_all: false,
+                declared: &Declared {
+                    relays: relays
+                        .iter()
+                        .map(|item| Named {
+                            relay: item.relay.clone(),
+                            item: Some(item.clone()),
+                            is_secret: false,
+                        })
+                        .collect(),
+                    more: 0,
+                },
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Open,
+            };
+            let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+            let page = page.as_str();
+            let of = (name.len(), content.len());
+            sizes.push((of, page.len(), page.contains(r#"<pre class="code signed""#)));
+            assert!(
+                page.contains("?presence=served,announced\">All the relays that had it"),
+                "{of:?}"
+            );
+            assert!(
+                page.contains("?presence=absent\">all the absent relays"),
+                "{of:?}"
+            );
+            // with long names fewer of them stand
+            let more = if name.is_empty() { "490" } else { "" };
+            let more = format!("{more}</span> more declared relays are not on this page");
+            assert!(page.contains(&more), "{of:?}");
+        }
+        assert!(
+            sizes.iter().all(|(_, bytes, _)| *bytes < 100_000),
+            "{sizes:?}"
+        );
+        assert!(sizes.iter().any(|(.., is_signed)| *is_signed), "{sizes:?}");
+    }
+
+    // Property: with more sightings than the page reads, the numbers and the drawing give no exact count of the rest, with a
+    // link to all of them; and with more write relays than it has rows, the one that did not serve the event is named,
+    // and no other one is said to be without it. Source of truth: the relays here.
+    #[test]
+    fn a_cut_list_says_what_it_leaves_out() {
+        let doc = include_str!("../../../core/tests/golden/event-1.json");
+        let mut doc: Value = serde_json::from_str(doc).unwrap();
+        doc["write_relays"]["declared"] = 12.into();
+        doc["write_relays"]["served"] = 11.into();
+        doc["write_relays"]["absent"] = 1.into();
+        for word in ["announced", "unknown"] {
+            doc["write_relays"][word] = 0.into();
+        }
+        let doc: EventDoc = serde_json::from_value(doc).unwrap();
+        let seen = include_str!("../../../core/tests/golden/event_relays-1.json");
+        let seen: EventRelaysDoc = serde_json::from_str(seen).unwrap();
+        let had = |item: &&EventRelay| !item.sightings.is_empty();
+        let one = seen.items.iter().find(had).unwrap();
+        let relays = (0..u32::from(RELAYS)).map(|n| {
+            let mut item = one.clone();
+            item.relay = format!("wss://relay-{n:03}.example.com");
+            item.sightings.truncate(1);
+            item.sightings[0].method = Method::Live;
+            item.sightings[0].delay_ms = Some(i64::from(n) * 997);
+            (item.presence, item.proof) = (PresenceWord::Served, None);
+            item
+        });
+        let relays: Vec<EventRelay> = relays.collect();
+        let named = |item: &EventRelay| Named {
+            relay: item.relay.clone(),
+            item: Some(item.clone()),
+            is_secret: false,
+        };
+        let mut declared: Vec<Named> = relays[..12].iter().map(named).collect();
+        let last = declared[11].item.as_mut().unwrap();
+        last.presence = PresenceWord::Absent;
+        last.absent_as_of_ms = last.first_seen_ms;
+        let page = |is_all| {
+            let known = Beside {
+                reads: true,
+                seen: &relays,
+                is_all,
+                declared: &Declared {
+                    relays: declared
+                        .iter()
+                        .map(|of| named(of.item.as_ref().unwrap()))
+                        .collect(),
+                    more: 0,
+                },
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Open,
+            };
+            Html::of(&EventPage::new(Page::default(), &doc, &view, known)).to_string()
+        };
+        let part = page(false);
+        assert!(
+            part.contains(">At least <span class=\"d\">490</span> more sightings"),
+            "{part}"
+        );
+        assert!(part.contains(">at least 490 more<"), "{part}");
+        assert!(!part.contains("490 more sightings"), "{part}");
+        let whole = page(true);
+        assert!(
+            whole.contains("><span class=\"d\">490</span> more sightings"),
+            "{whole}"
+        );
+        assert!(whole.contains(">490 more sightings<"), "{whole}");
+        let first = part.split("write relays <").nth(1).unwrap();
+        let (first, _) = first.split_once("</p>").unwrap();
+        assert!(first.contains("relay-011.example.com"), "{first}");
+        assert!(!first.contains(" more"), "{first}");
+        assert!(part.contains(">2</span> more declared relays are not on this page"));
     }
 }

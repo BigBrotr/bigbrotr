@@ -2,16 +2,17 @@
 # of the pages. The test `web_states_matrix` of the binary builds each shape, lets the jobs of the installation count it,
 # and reads every row on it.
 #
-# [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml; `clickhouse` and `postgres` are the
-# statements that turn the record of the test into that of this shape; with `record = false` nothing is stored. No page
-# of the shape has a text of `never`.
+# [[shape]]: `collect` is the lines of the table [collect] of its bigbrotr.toml, and `tables` its other tables; `clickhouse`
+# and `postgres` are the statements that turn the record of the test into that of this shape; with `record = false` nothing
+# is stored; `ranking` writes a run of the ranking, and then does its own statements. No page of the shape has a text of
+# `never`.
 #
 # [[page]]: `routes` are the routes that the row reads: a page, a resource, or both. `ask` is the address of the page,
 # where {event} is the newest note of the record, {author} the npub of its key and {nip11} the hash of a stored NIP-11
 # document; it answers 200, or `answers`. `document` is the schema of the document, which the resource and the command
-# give; `refused` is the type of the problem that both have in its place. `on."<shape>"` is what is not as usual on a
-# shape: `missing` are the words of the closed list of the API that the page, the document and the text of the command
-# all have; `says` are texts of the page.
+# give; `refused` is the type of the problem that both have in its place, empty where a shape has the document.
+# `on."<shape>"` is what is not as usual on a shape: `missing` are the words of the closed list of the API that the page,
+# the document and the text of the command all have; `says` are texts of the page.
 # A route that is neither a page nor a document says in `elsewhere` what reads it.
 
 [[shape]]
@@ -99,7 +100,7 @@ clickhouse = [
 
 [[shape]]
 name = "census off"
-never = ["1 down", "health unknown"]
+never = ["1 down", "health unknown", "each relay in turn", "not checked yet"]
 clickhouse = [
   "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
   "TRUNCATE TABLE checks",
@@ -118,7 +119,7 @@ record = false
 
 [[shape]]
 name = "imported"
-never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it", "0 relays had it", "served by 0", "saw it on no relay"]
+never = ["0 events stored", "0 collected", "Of the 0 relays", "checks relays", "0 % covered", "absent at the last check", "collected relay had it", "0 relays had it", "served by 0", "each relay in turn", "not checked yet", "that the census checks", "saw it on no relay"]
 collect = 'relays = []'
 clickhouse = [
   "TRUNCATE TABLE checks",
@@ -132,7 +133,7 @@ clickhouse = [
   "TRUNCATE TABLE sightings",
   "INSERT INTO sightings SELECT * REPLACE ('import' AS method, 1 AS src) FROM kept",
   "DROP TABLE kept",
-  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings) SELECT 1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, (SELECT count() FROM events), (SELECT count() FROM sightings)",
+  "INSERT INTO imports (id, job, source, format, relay, started, ended, events, sightings, meta_kinds) SELECT 1, 1, 'jsonl:corpus', 'jsonl', 0, now64(3) - INTERVAL 1 DAY, now64(3) - INTERVAL 1 DAY, (SELECT count() FROM events), (SELECT count() FROM sightings), []",
 ]
 postgres = [
   "DELETE FROM role_status WHERE role = 'census'",
@@ -140,6 +141,78 @@ postgres = [
   "UPDATE relay SET health = 'unknown', health_until = NULL, evidence_at = NULL",
   "UPDATE batch SET writer = 'import:1'",
   "INSERT INTO job (name, state, ended, checkpoint) VALUES ('import:1', 'done', now(), '{\"started_ms\": 1, \"source\": {\"name\": \"jsonl:corpus\"}, \"events\": {\"new\": 8}, \"new_before\": 0, \"report\": {\"ok\": true}}')",
+]
+
+[[shape]]
+name = "no seeds" # there were some: the run of that time is in the record
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+ranking = []
+
+[[shape]]
+name = "seeds set" # and no run yet
+tables = """
+[rank]
+seeds = ["3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]"""
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+postgres = [
+  "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), jsonb_build_object('rank', '{\"state\": \"no_converged_run\", \"in_force\": null, \"last\": null, \"over\": null}'::jsonb)) ON CONFLICT (role) DO UPDATE SET fields = role_status.fields || EXCLUDED.fields",
+]
+
+[[shape]]
+name = "graph over the memory bound"
+tables = """
+[rank]
+seeds = ["3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]"""
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+postgres = [
+  "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), jsonb_build_object('rank', '{\"state\": \"over_memory_bound\", \"in_force\": null, \"last\": null, \"over\": {\"as_of\": \"2026-12-10\", \"nodes\": 600, \"edges\": 900, \"need_bytes\": 18000, \"bound_bytes\": 17999}}'::jsonb)) ON CONFLICT (role) DO UPDATE SET fields = role_status.fields || EXCLUDED.fields",
+]
+
+[[shape]]
+name = "NIP-85 off"
+tables = """
+[rank]
+seeds = ["3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]"""
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+ranking = []
+
+[[shape]]
+name = "NIP-85 served only"
+tables = """
+[rank]
+seeds = ["3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]
+[rank.publish]
+enabled = true"""
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+ranking = [
+  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, ended + INTERVAL 1 SECOND AS ended) FROM rank_runs",
+]
+
+[[shape]]
+name = "NIP-85 pushed"
+tables = """
+[rank]
+seeds = ["3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"]
+[rank.publish]
+enabled = true
+relays = ["wss://push.example.com"]
+[serve]
+surfaces = ["web", "api"]"""
+clickhouse = [
+  "INSERT INTO config_log (at, provenance, levels) VALUES (now64(3) - INTERVAL 400 DAY, 'all', '{\"default\":\"full\"}')",
+]
+ranking = [
+  "INSERT INTO rank_runs SELECT * REPLACE (unhex(repeat('5e', 32)) AS service_key, ended + INTERVAL 1 SECOND AS ended) FROM rank_runs",
 ]
 
 [[page]]
@@ -170,7 +243,8 @@ ask = "/relays?scope=known"
 document = "relays"
 [page.on]
 "monitor only" = { says = ["checked by the census"] }
-"census off" = { says = ["Health, open time and checks: not measured by this installation", "docker compose up -d --no-recreate census"] }
+"census off" = { says = ["Health, reach, open time and checks: not measured by this installation", "docker compose up -d --no-recreate census"] }
+"imported" = { says = ["Health, reach, open time and checks: not measured by this installation"] }
 
 [[page]]
 routes = ["/v1/relays/count"]
@@ -182,8 +256,8 @@ ask = "/relays/wss/relay.example.com"
 document = "relay"
 [page.on]
 "monitor only" = { missing = ["not_collected"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected"] }
-"census off" = { missing = ["not_measured"], says = ["health not measured by this installation", "Health: not measured by this installation"] }
-"imported" = { missing = ["not_collected", "not_measured"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected", "health not measured by this installation"] }
+"census off" = { missing = ["not_measured"], says = ["health not measured by this installation", "Health and reach: not measured by this installation"] }
+"imported" = { missing = ["not_collected", "not_measured"], says = ["Events seen: not collected", "Events seen, 30 d: not collected", "Declared by: not collected", "health not measured by this installation", "Health and reach: not measured by this installation"] }
 "empty" = { answers = 404, refused = "not-found" }
 
 [[page]]
@@ -241,6 +315,8 @@ document = "coverage"
 routes = ["/events", "/v1/events"]
 ask = "/events"
 document = "events"
+[page.on]
+"monitor only" = { says = ["Events: not collected"] }
 
 [[page]]
 routes = ["/events"]
@@ -299,11 +375,23 @@ refused = "not-found"
 [page.on]
 "default" = { says = ["set [rank] seeds"] }
 "empty" = { says = ["set [rank] seeds"] }
+"no seeds" = { says = ["set [rank] seeds"] }
+"seeds set" = { refused = "rank-unavailable", says = ["No ranking can be given yet"] }
+"graph over the memory bound" = { refused = "rank-unavailable", says = ["The follow graph is over the memory bound", "600"] }
+"NIP-85 off" = { refused = "", says = ["Keys by position"] }
+"NIP-85 served only" = { refused = "", says = ["Keys by position", "served"] }
+"NIP-85 pushed" = { refused = "", says = ["Keys by position", "pushed to other relays"] }
 
 [[page]]
 routes = ["/v1/rank"]
 document = "rank_estimate"
 refused = "not-found"
+[page.on]
+"seeds set" = { refused = "rank-unavailable" }
+"graph over the memory bound" = { refused = "rank-unavailable" }
+"NIP-85 off" = { refused = "" }
+"NIP-85 served only" = { refused = "" }
+"NIP-85 pushed" = { refused = "" }
 
 [[page]]
 routes = ["/stats", "/v1/stats"]
@@ -315,6 +403,7 @@ document = "stats"
 "imported" = { missing = ["not_collected", "not_measured"] }
 "provenance off" = { missing = ["not_recorded"] }
 "monitor only" = { missing = ["not_collected"] }
+"every kind meta" = { missing = ["not_measured"] }
 
 [[page]]
 routes = ["/stats/summary", "/v1/stats/summary"]
@@ -337,6 +426,7 @@ routes = ["/stats/authors", "/v1/stats/authors"]
 ask = "/stats/authors"
 document = "stats.authors"
 [page.on]
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -344,6 +434,7 @@ routes = ["/stats/author-volume", "/v1/stats/author-volume"]
 ask = "/stats/author-volume"
 document = "stats.author_volume"
 [page.on]
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -351,6 +442,7 @@ routes = ["/stats/replication", "/v1/stats/replication"]
 ask = "/stats/replication"
 document = "stats.replication"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "provenance off, then on" = { says = ["not recorded"] }
 "provenance off" = { missing = ["not_recorded"] }
 "monitor only" = { missing = ["not_collected"] }
@@ -370,6 +462,9 @@ routes = ["/stats/deletions", "/v1/stats/deletions"]
 ask = "/stats/deletions"
 document = "stats.deletions"
 [page.on]
+"every kind meta" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -392,6 +487,9 @@ routes = ["/stats/cited", "/v1/stats/cited"]
 ask = "/stats/cited"
 document = "stats.cited"
 [page.on]
+"every kind meta" = { missing = ["not_measured"], says = ["a kind that it needs is stored without its tags, at the level meta"] }
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -399,6 +497,10 @@ routes = ["/stats/deletion-compliance", "/v1/stats/deletion-compliance"]
 ask = "/stats/deletion-compliance"
 document = "stats.deletion_compliance"
 [page.on]
+"provenance off" = { says = ["not recorded"] }
+"every kind meta" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -406,6 +508,9 @@ routes = ["/stats/no-holder-left", "/v1/stats/no-holder-left"]
 ask = "/stats/no-holder-left"
 document = "stats.no_holder_left"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
+"provenance off" = { says = ["not recorded"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -413,6 +518,7 @@ routes = ["/stats/one-group", "/v1/stats/one-group"]
 ask = "/stats/one-group"
 document = "stats.one_group"
 [page.on]
+"a relay list" = { says = ["Of the 3 relays this installation collects"] }
 "provenance off" = { says = ["not recorded"] }
 "census off" = { missing = ["not_measured"] }
 "monitor only" = { missing = ["not_collected"] }
@@ -462,6 +568,9 @@ routes = ["/stats/zaps", "/v1/stats/zaps"]
 ask = "/stats/zaps"
 document = "stats.zaps"
 [page.on]
+"every kind meta" = { missing = ["not_measured"] }
+"imported" = { missing = ["not_collected"] }
+"monitor only" = { missing = ["not_collected"] }
 "empty" = { refused = "statistics-unavailable" }
 
 [[page]]
@@ -475,6 +584,12 @@ ask = "/about"
 document = "meta"
 [page.on]
 "imported" = { says = ["jsonl:corpus"] }
+"no seeds" = { says = ["no ranking: no seeds"] }
+"seeds set" = { says = ["no ranking yet: no run has converged"] }
+"graph over the memory bound" = { says = ["over_memory_bound"] }
+"NIP-85 off" = { says = ["NIP-85 publication off"] }
+"NIP-85 served only" = { says = ["the relay interface has the assertions"] }
+"NIP-85 pushed" = { says = ["the assertions go to other relays"] }
 
 [[page]]
 routes = ["/v1/status/hours"]

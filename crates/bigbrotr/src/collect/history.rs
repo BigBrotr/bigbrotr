@@ -98,6 +98,7 @@ use super::memory::{self, Charge, Lists};
 use super::refetch::Refetch;
 use super::relays::{self, Candidate, Given, Placement, Reason, Standing};
 use super::removals::{self, Audited, Proved};
+use super::requests;
 use super::rows::Board;
 use super::scheduler::audit;
 use super::scheduler::ladder::{self, Ladder};
@@ -150,6 +151,12 @@ const SET_READS: usize = 4;
 const TARGET_AFTER_S: u64 = 3_600;
 /// The first session of a relay in a process asks the targets of the requests of this long at most (start value).
 const TARGETS_BACK_S: u64 = 7 * 86_400;
+/// The first check waits at most this long for the deletion requests that came before the start of collect (start value),
+/// and not for a second try: a session whose check comes before they are read asks no target, and leaves them to a later
+/// one.
+const BEFORE_WAIT: Duration = Duration::from_secs(10);
+/// A read of them that failed is tried again after this long (start value).
+const BEFORE_AGAIN: Duration = Duration::from_secs(60);
 /// The prunes of the record are read again after this long, for the audits.
 const PRUNES_READ_S: u64 = 3_600;
 /// The audits whose rows of what is gone are read at once: the first one of a relay that keeps 30 days can name every id
@@ -543,7 +550,6 @@ impl Runner {
     ) {
         let spread = RandomState::new();
         let checker = Checker {
-            since_ms: now_ms(),
             targets: HashMap::new(),
             store: Arc::clone(&self.parts.store),
             hub: self.parts.hub.clone(),
@@ -2781,8 +2787,6 @@ impl Runner {
 /// the runner: a session holds permits for the answer until it has its ids, so the answer waits for no plan step and no
 /// end of a session (docs/spec/flow.md#idle-pools).
 struct Checker {
-    /// The start of collect, Unix milliseconds.
-    since_ms: i64,
     /// The last session of each relay that got targets, and these: no later check of it asks them again.
     targets: HashMap<RelayId, (SessionId, HashSet<EventId>)>,
     store: Arc<Store>,
@@ -2818,7 +2822,16 @@ struct Due {
 impl Checker {
     /// Runs until the runner ends it.
     async fn run(mut self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
+        // A set aborts its task when it is dropped: the read never outlives the checker.
+        let mut before = JoinSet::new();
+        let mut is_first = self.provenance;
         while let Some(check) = checks.recv().await {
+            if std::mem::take(&mut is_first) {
+                let parts = (Arc::clone(&self.store), self.hub.clone());
+                let (tried, answer) = oneshot::channel();
+                before.spawn(requests_before(parts, check.stretch.started, tried));
+                let _ = tokio::time::timeout(BEFORE_WAIT, answer).await;
+            }
             let mut asks = match self.ids(&check).await {
                 Ok(asks) => asks,
                 Err(e) => {
@@ -2899,7 +2912,7 @@ impl Checker {
             if ids.is_empty()
                 && let Some(to_ms) = to_ms.take()
             {
-                self.hub.targeted(relay, to_ms);
+                self.hub.targeted(session, relay, to_ms);
             }
             let of_due: HashSet<EventId> = ids.iter().map(|k| k.id).collect();
             let seed = self.spread.hash_one(("again", session.0));
@@ -2946,32 +2959,23 @@ impl Checker {
         let (relay, access) = (check.relay, check.access);
         let started = check.stretch.started.saturating_sub(TARGET_AFTER_S);
         let to_ms = i64::try_from(started.saturating_mul(1_000)).unwrap_or(i64::MAX);
-        let (asked, newest) = self.hub.targets_since(relay);
-        let from_ms = match asked {
-            Some(at) => at,
-            None => {
-                let last = self.store.last_ok(relay, check.stretch.started).await?;
-                let oldest = started.saturating_sub(TARGETS_BACK_S);
-                let last = last.map_or(oldest, |at| at.saturating_sub(TARGET_AFTER_S));
-                i64::try_from(last.max(oldest).saturating_mul(1_000)).unwrap_or(i64::MAX)
-            }
+        let Some((from_ms, given)) = self.hub.requests_due(relay, to_ms) else {
+            return Ok(Due::default());
         };
         let mut due = Due {
             to_ms: Some(to_ms),
             ..Due::default()
         };
-        // The read costs the sightings of its days: none for a relay that gave no request since the last one.
-        let none = from_ms >= self.since_ms && newest.is_none_or(|at| at <= from_ms);
-        if none || from_ms >= to_ms {
+        if given.is_empty() {
             return Ok(due);
         }
         let named = check.of_neg.as_ref();
         let named = named.map_or_else(Vec::new, |n| n.sampled.ids(SpotKind::Need));
-        let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        let from = UNIX_EPOCH + Duration::from_millis(u64::try_from(from_ms).unwrap_or(0));
         let seed = self.spread.hash_one(("targets", check.session.0));
         let most = u32::try_from(samples::SAMPLE + named.len()).unwrap_or(u32::MAX);
         let targets = (self.store)
-            .deletion_targets(relay, at(from_ms), at(to_ms), (most, seed), access)
+            .deletion_targets(relay, &given, from, (most, seed), access)
             .await?;
         let targets = targets.into_iter().filter(|t| !named.contains(&t.id));
         let targets = targets.take(samples::SAMPLE).map(|t| Known {
@@ -3100,6 +3104,35 @@ impl Checker {
         let found = named.among(lost.iter().map(|(_, id)| *id));
         lost.retain(|(_, id)| found.contains(id));
         Ok(lost)
+    }
+}
+
+/// Gives `hub` the deletion requests that every relay gave before this process and whose targets no session asked, those of
+/// `TARGETS_BACK_S` at most before the session of the first check, which started at the second `started`: one read for all
+/// the relays, tried until the record answers. `tried` falls after the first try, good or not.
+async fn requests_before(
+    (store, hub): (Arc<Store>, Hub),
+    started: u64,
+    tried: oneshot::Sender<()>,
+) {
+    let mut tried = Some(tried);
+    let at = |second| UNIX_EPOCH + Duration::from_secs(second);
+    let oldest = at(started.saturating_sub(TARGET_AFTER_S + TARGETS_BACK_S));
+    // Of each request the two rows that two methods can give it, and one more.
+    let most = 2 * requests::NEW + 1;
+    let cut = (u32::try_from(most).unwrap_or(u32::MAX), hub.request_seed());
+    loop {
+        match store.deletion_requests((oldest, at(started)), cut).await {
+            Ok(before) => {
+                hub.requests_before(before, most, (unix_ms(oldest), now_ms()));
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "deletion requests before the start not read; no session asks their targets yet");
+                tried.take();
+                tokio::time::sleep(BEFORE_AGAIN).await;
+            }
+        }
     }
 }
 

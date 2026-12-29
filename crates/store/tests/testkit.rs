@@ -441,8 +441,7 @@ async fn same_but_grants(db: &TempDb, user: &str, shared: &str) {
     ] {
         let mine = access(db, sql, user).await;
         assert_eq!(mine, access(db, sql, shared).await, "{user}: {what}");
-        let none = what == "roles" || (what == "profiles" && !shared.starts_with("reader"));
-        assert_eq!(mine.is_empty(), none, "{user}: {what}");
+        assert_eq!(mine.is_empty(), what == "roles", "{user}: {what}");
     }
 }
 

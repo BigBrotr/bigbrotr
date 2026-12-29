@@ -817,7 +817,7 @@ async fn relay_with_the_census_off() {
     let found = shown(addr, "/relays/wss/r8.example").await;
     let health = words(within(&found, "health"));
     assert!(
-        health.contains("Health: not measured by this installation"),
+        health.contains("Health and reach: not measured by this installation"),
         "{health}"
     );
 }
