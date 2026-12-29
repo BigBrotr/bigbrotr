@@ -1,7 +1,9 @@
 //! The machine check of docs/spec/data.md#exact-counts: no code outside the `bb.*` views and the job SQL counts a
 //! record table with a plain `count()`, `sum()` or `uniq()`, because unmerged rows count again (3x after two replays,
-//! measured).
+//! measured). And that of docs/spec/data.md#equal-rows: every read of a table that keeps equal rows, in the job SQL and in the
+//! views too, takes them as one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The record tables whose rows repeat until a merge, each with the key that makes a row unique.
@@ -135,6 +137,15 @@ fn has_word(text: &str, word: &str) -> bool {
     })
 }
 
+/// Whether the read whose table stands before `after` has a `final`, with an alias before it or none.
+fn is_final(after: &str) -> bool {
+    let next: Vec<&str> = after.split_whitespace().take(3).collect();
+    let word = |i: usize| next.get(i).map(|w| w.trim_end_matches(')'));
+    word(0) == Some("final")
+        || word(1) == Some("final")
+        || (word(0) == Some("as") && word(2) == Some("final"))
+}
+
 /// The finding of each read of a record table in `text` (lower case) that counts with a plain aggregate: its select
 /// list, from the nearest `select` before the `from` or `join`, holds `count(`, `sum(` or `uniq(`, and the read has
 /// no `final` and no `group by` of the whole key before the end of its statement (a `"` in Rust, a `;` in SQL). With
@@ -157,11 +168,7 @@ fn plain_counts(text: &str, end: char, of_cost: bool) -> Vec<(usize, String)> {
                     continue;
                 }
                 let statement = after.split(end).next().unwrap_or("");
-                let next: Vec<&str> = statement.split_whitespace().take(3).collect();
-                let finals = next.first() == Some(&"final")
-                    || (next.first() == Some(&"as") && next.get(2) == Some(&"final"))
-                    || next.get(1) == Some(&"final");
-                if finals {
+                if is_final(statement) {
                     continue;
                 }
                 let grouped = statement.split("group by").skip(1).any(|g| {
@@ -303,4 +310,304 @@ fn plain_counts_are_refused() {
         ]
     );
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The tables that keep an equal row for good, and `retention`, which keeps it until a merge.
+const KEPT: [&str; 4] = ["checks", "rounds", "relay_state_log", "retention"];
+
+/// The aggregates that a second equal row does not change, by the start of their name.
+const SAME: [&str; 7] = [
+    "max",
+    "min",
+    "argmax",
+    "argmin",
+    "any",
+    "uniq",
+    "groupuniqarray",
+];
+
+/// The aggregates that it changes, by the start of their name.
+const CHANGED: [&str; 7] = [
+    "count",
+    "sum",
+    "avg",
+    "median",
+    "quantile",
+    "grouparray",
+    "topk",
+];
+
+/// A file, a table, and how many reads of it are there.
+type Read = (&'static str, &'static str, usize);
+
+/// The reads that the form of their select does not clear, by the reason why a second equal row changes nothing. A
+/// new one is judged, then written here.
+const JUDGED: [(&str, &[Read]); 7] = [
+    (
+        "the select around it takes the newest one, a set, or each once",
+        &[
+            ("crates/jobs/sql/relay_census_day.sql", "rounds", 1),
+            ("crates/jobs/sql/relay_health_day.sql", "checks", 1),
+            ("crates/jobs/sql/relay_health_day.sql", "relay_state_log", 1),
+            ("crates/query/sql/outbox.sql", "checks", 1),
+            ("crates/store/src/lookup/relay.rs", "checks", 1),
+            ("migrations/clickhouse/0001_record.sql", "checks", 1),
+        ],
+    ),
+    (
+        "a count that only says if there is one, or an order by distinct rounds",
+        &[
+            ("crates/jobs/sql/holder_groups.sql", "checks", 1),
+            ("crates/jobs/sql/relay_census_day.sql", "checks", 1),
+            ("crates/store/src/census.rs", "rounds", 1),
+            ("crates/store/src/discover.rs", "checks", 1),
+            ("crates/store/src/lookup/evidence.rs", "checks", 1),
+        ],
+    ),
+    (
+        "windows, of which a union, a greatest end or one that holds the event is taken",
+        &[
+            ("crates/query/sql/outbox.sql", "retention", 1),
+            ("crates/store/sql/covered_window.sql", "retention", 1),
+            ("crates/store/sql/denominators.sql", "retention", 1),
+            ("crates/store/src/coverage/deletion.rs", "retention", 1),
+            ("migrations/clickhouse/0001_record.sql", "retention", 3),
+        ],
+    ),
+    (
+        "a number of stored rows: the size of a read, or a sign that something came",
+        &[
+            ("crates/jobs/sql/month_audited.sql", "retention", 1),
+            ("crates/jobs/sql/moved_touches.sql", "retention", 1),
+            ("crates/query/src/complete.rs", "retention", 1),
+            ("crates/store/src/census.rs", "checks", 1),
+        ],
+    ),
+    (
+        "the rows as they are stored, as the specification says",
+        &[
+            ("crates/jobs/src/io/export/sql/checks.sql", "checks", 1),
+            (
+                "crates/jobs/src/io/export/sql/retention.sql",
+                "retention",
+                1,
+            ),
+            ("crates/store/src/lookup/check.rs", "checks", 1),
+        ],
+    ),
+    (
+        "the table of PostgreSQL with this name, which has a key",
+        &[
+            ("crates/store/src/census/day.rs", "relay_state_log", 1),
+            ("crates/store/src/census_reads.rs", "relay_state_log", 1),
+            (
+                "crates/store/src/pg/rows/relay_state.rs",
+                "relay_state_log",
+                2,
+            ),
+        ],
+    ),
+    (
+        "which rows are there: a set of keys, and the newest check of the rows of a folder",
+        &[
+            ("crates/jobs/sql/deletion_compliance.sql", "checks", 1),
+            ("crates/jobs/src/io/views/tables.sql", "checks", 2),
+            ("crates/store/src/census/copies.rs", "relay_state_log", 1),
+        ],
+    ),
+];
+
+/// The text of a source with each comment as spaces, so a place in it stays.
+fn without_comments(text: &str, sql: bool) -> String {
+    let start = if sql { "--" } else { "//" };
+    let blank = |line: &str| {
+        let at = line
+            .find(start)
+            .filter(|at| sql || line[..*at].trim().is_empty());
+        match at {
+            Some(at) => format!("{}{}", &line[..at], " ".repeat(line.len() - at)),
+            None => line.to_owned(),
+        }
+    };
+    text.split('\n').map(blank).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether `text` calls a function whose name starts with one of `names`.
+fn calls(text: &str, names: &[&str]) -> bool {
+    text.match_indices('(').any(|(at, _)| {
+        let word = text[..at]
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()
+            .unwrap_or("");
+        names.iter().any(|n| word.starts_with(n))
+    })
+}
+
+/// Each read of a table of `KEPT` in `text` (lower case) that a second equal row can change: it has no `FINAL`, its select
+/// is no `DISTINCT`, has an aggregate of `CHANGED` or none of `SAME`, takes more than one row, and makes no set (`IN`,
+/// `EXISTS`).
+fn repeated(text: &str, end: char) -> Vec<(usize, &'static str)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    for table in KEPT {
+        for head in ["from ", "join "] {
+            for (at, _) in text.match_indices(head) {
+                let rest = text[at + head.len()..].trim_start();
+                let rest = rest.strip_prefix("bigbrotr.").unwrap_or(rest);
+                let Some(after) = rest.strip_prefix(table) else {
+                    continue;
+                };
+                let next = after.chars().next();
+                if next.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                // The select of the read, and the text before the parenthesis around it.
+                let (mut depth, mut select, mut around) = (0_i32, None, "");
+                for i in (0..at).rev() {
+                    match bytes[i] {
+                        b')' => depth += 1,
+                        b'(' if depth == 0 => {
+                            around = text[..i].trim_end();
+                            break;
+                        }
+                        b'(' => depth -= 1,
+                        b'"' if end == '"' && bytes[i - 1] != b'\\' => break,
+                        b';' if end == ';' && depth == 0 => break,
+                        b's' if depth == 0
+                            && select.is_none()
+                            && text[i..].starts_with("select") =>
+                        {
+                            select = Some(i);
+                        }
+                        _ => {}
+                    }
+                }
+                let mut depth = 0_i32;
+                let tail = after.find(|c| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    depth < 0 || c == end
+                });
+                let tail = &after[..tail.unwrap_or(after.len())];
+                let list = select.map_or("", |s| &text[s..at]);
+                let distinct = list["select".len().min(list.len())..]
+                    .trim_start()
+                    .starts_with("distinct");
+                let newest = tail
+                    .split_once("limit 1")
+                    .is_some_and(|(_, t)| t.trim_start().is_empty() || t.starts_with(" by"));
+                let set = [" in", "exists"].iter().any(|w| around.ends_with(w));
+                let same = !calls(list, &CHANGED) && calls(list, &SAME);
+                if !(is_final(after) || distinct || newest || set || same) {
+                    out.push((at, table));
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// The reads of `repeated` under `root`, by file and table, each with its lines.
+fn repeats(root: &Path) -> BTreeMap<(String, &'static str), Vec<usize>> {
+    let mut texts = product_code(root);
+    for folder in ["jobs/sql", "query/sql", "store/sql"].map(|f| root.join("crates").join(f)) {
+        for e in std::fs::read_dir(folder).into_iter().flatten() {
+            let path = e.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            texts.push((path, text));
+        }
+    }
+    let record = root.join("migrations/clickhouse/0001_record.sql");
+    texts.extend(std::fs::read_to_string(&record).map(|text| (record, text)));
+    let mut out: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    for (path, text) in texts {
+        let sql = path.extension().is_some_and(|x| x == "sql");
+        let text = without_comments(&text.to_lowercase(), sql);
+        let name = path.strip_prefix(root).unwrap().display().to_string();
+        for (at, table) in repeated(&text, if sql { ';' } else { '"' }) {
+            let line = text[..at].matches('\n').count() + 1;
+            out.entry((name.clone(), table)).or_default().push(line);
+        }
+    }
+    out
+}
+
+// Property: every statement of the product, of the job SQL and of the views that reads `checks`, `rounds`,
+// `relay_state_log` or `retention` takes equal rows as one: by `DISTINCT`, by `FINAL`, by aggregates that a second row
+// does not change, by `LIMIT 1` or as a set; each other one is judged, by hand, and has its reason in `JUDGED`. A new read
+// that counts, sums, lists or takes the newest few is found, and so is a reason that no read needs any more. Source of truth:
+// docs/spec/data.md#equal-rows, and the statements planted here, whose findings are known by construction.
+#[test]
+fn equal_rows_are_read_as_one() {
+    let judged: BTreeMap<(String, &str), usize> = JUDGED
+        .iter()
+        .flat_map(|(_, reads)| *reads)
+        .map(|&(file, table, reads)| ((file.to_owned(), table), reads))
+        .collect();
+    let found = repeats(&workspace());
+    let differ: Vec<String> = found
+        .iter()
+        .filter(|(read, lines)| judged.get(read) != Some(&lines.len()))
+        .map(|((file, table), lines)| format!("{file}: {table} at {lines:?}"))
+        .chain(
+            judged
+                .keys()
+                .filter(|read| !found.contains_key(read))
+                .map(|(file, table)| format!("{file}: {table} needs no reason any more")),
+        )
+        .collect();
+    assert_eq!(differ, [""; 0]);
+
+    let found = |text: &str| -> Vec<&str> {
+        let text = without_comments(&text.to_lowercase(), true);
+        repeated(&text, ';')
+            .into_iter()
+            .map(|(_, table)| table)
+            .collect()
+    };
+    for clear in [
+        "SELECT count() FROM (SELECT DISTINCT relay, at FROM checks WHERE at > 0)",
+        "SELECT relay, max(at), argMax(status, at), uniqExact(at) FROM bigbrotr.checks GROUP BY relay",
+        "SELECT status FROM rounds ORDER BY round DESC LIMIT 1",
+        "SELECT * FROM checks ORDER BY at DESC LIMIT 1 BY type",
+        "SELECT count() FROM events FINAL WHERE relay IN (SELECT relay FROM retention WHERE n > 0)",
+        "SELECT count() FROM relay_checks -- FROM checks",
+        "SELECT sum(n) FROM (SELECT n FROM retention AS r FINAL WHERE n > 0)",
+        "SELECT (SELECT max(at) FROM checks) AS last, count() FROM events FINAL",
+    ] {
+        assert_eq!(found(clear), [""; 0], "{clear}");
+    }
+    for (text, table) in [
+        ("SELECT count() FROM checks", "checks"),
+        (
+            "SELECT max(at), sum(ms) FROM checks AS c GROUP BY relay",
+            "checks",
+        ),
+        (
+            "SELECT quantileExact(0.5)(ms) FROM checks GROUP BY relay",
+            "checks",
+        ),
+        (
+            "SELECT groupArray(t_min) FROM bigbrotr.retention",
+            "retention",
+        ),
+        (
+            "SELECT at, ms FROM checks ORDER BY at DESC LIMIT 10",
+            "checks",
+        ),
+        (
+            "SELECT max(n) FROM (SELECT count() AS n FROM rounds GROUP BY status)",
+            "rounds",
+        ),
+        (
+            "SELECT DISTINCT r FROM (SELECT relay AS r, count() FROM relay_state_log GROUP BY r)",
+            "relay_state_log",
+        ),
+        (
+            "SELECT max(e.at) FROM events AS e FINAL JOIN (SELECT relay FROM checks) AS c USING (relay)",
+            "checks",
+        ),
+    ] {
+        assert_eq!(found(text), [table], "{text}");
+    }
 }

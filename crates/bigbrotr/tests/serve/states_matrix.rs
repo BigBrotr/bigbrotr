@@ -10,16 +10,18 @@ use bigbrotr_core::doc::MissingWord;
 use bigbrotr_core::time::created_month;
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
-use bigbrotr_jobs::stats::{day, monthly, rebuild};
+use bigbrotr_jobs::stats::{day, health, monthly, rebuild};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::conformance::{again, is_late, pairs, ranking, recorded, sha256, tick};
+use super::conformance::{
+    again, blanked, is_late, pairs, ranking, recorded, settled, sha256, tick,
+};
 use super::one_count::words;
-use super::record::{self, DAY};
+use super::record::{self, DAY, HOUR, MIN};
 use super::{installed, ops, page, serving};
 
 #[derive(Deserialize)]
@@ -83,8 +85,8 @@ fn matrix() -> Matrix {
     toml::from_str(include_str!("../../../serve/src/web/shapes.toml")).unwrap()
 }
 
-/// The record of `shape`, counted by the jobs of the installation; the id of its newest note, and the key of its author.
-async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
+/// The record of `shape`, not counted yet; the id of its newest note, and the key of its author.
+async fn written(shape: &Shape) -> (TempDb, [String; 2]) {
     let db = record::database().await;
     let names = if shape.record {
         recorded(&db).await
@@ -111,6 +113,12 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
     for sql in &shape.clickhouse {
         record::ch(&db, sql).await;
     }
+    (db, names)
+}
+
+/// `written`, counted by the jobs of the installation, with the ranking and the rows of PostgreSQL that the shape names.
+async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
+    let (db, names) = written(shape).await;
     if shape.record {
         count(&db).await;
     }
@@ -393,6 +401,337 @@ web_states_matrix! {
     nip85_off: "NIP-85 off",
     nip85_served_only: "NIP-85 served only",
     nip85_pushed: "NIP-85 pushed",
+}
+
+/// The tables of the record that can have an equal row twice, but those that nothing reads without `FINAL` or a key
+/// (docs/spec/data.md#equal-rows).
+const TWICE: [&str; 11] = [
+    "checks",
+    "rounds",
+    "relay_state_log",
+    "retention",
+    "sessions",
+    "transitions",
+    "samples",
+    "events",
+    "sightings",
+    "alias_tests",
+    "docs",
+];
+
+/// What the statistics of the days and of the months that ended count and `written` has none of. Four days of rounds and
+/// checks, and two relays more. Of the first days of a month that ended: a list of follows, a list of relays, two replies,
+/// a gift wrap, a zap, a note that one relay gave days later than another, a request to delete a note, and 24 notes on six
+/// days that one of the two relays of their author never gave. And from later the history sessions, the audits and the samples of two
+/// relays, with a horizon, and with an event that went and came back.
+async fn closed_days(db: &TempDb, author: &str) {
+    let now = record::now_ms();
+    let more = [
+        record::R::active(4, "wss://fourth.example.com", 4, "up"),
+        record::R::active(5, "wss://fifth.example.com", 5, "up"),
+    ];
+    record::registry(db, &more, now).await;
+    record::rounds(db, now - 5 * DAY, now - DAY - HOUR).await;
+    for day in 2..5 {
+        for (relay, hours) in [(1, 3), (1, 9), (3, 6)] {
+            let checks = record::answered(relay, relay, now - day * DAY - hours * HOUR);
+            record::checks(db, &checks).await;
+        }
+        let refused = record::refused_round(2, 2, now - day * DAY - HOUR, 503);
+        record::checks(db, &refused).await;
+    }
+
+    let in_month = now - 31 * DAY;
+    let day: i64 = record::date(in_month)[8..].parse().unwrap();
+    let month = (in_month / DAY - day + 1) * DAY;
+    let other = record::hex_of(2, 2);
+    let note = |n: u64| record::hex_of(1, n);
+    let tag = |words: &[&str]| words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+    let seconds = |ms: i64| u64::try_from(ms / 1000).unwrap();
+    let request = format!(r#"{{"kind":9734,"pubkey":"","tags":[["p","{author}"]]}}"#);
+    let zap = vec![
+        tag(&["p", author]),
+        tag(&["bolt11", "lnbc10n1pvjluez"]),
+        tag(&["description", &request]),
+    ];
+    let mut events = vec![
+        (21, 3, vec![tag(&["p", author])], vec![1]),
+        (
+            22,
+            10_002,
+            vec![
+                tag(&["r", "wss://relay.example.com"]),
+                tag(&["r", "wss://third.example.com"]),
+            ],
+            vec![1],
+        ),
+        (23, 1, vec![tag(&["e", &note(12)])], vec![1]),
+        (
+            24,
+            1,
+            vec![tag(&["e", &note(23)]), tag(&["p", author])],
+            vec![1],
+        ),
+        (25, 1059, vec![tag(&["p", author])], vec![1]),
+        (26, 9735, zap, vec![1]),
+        (27, 1, Vec::new(), vec![1]),
+        (28, 1, Vec::new(), vec![1, 3, 4, 5]),
+        (29, 5, vec![tag(&["e", &note(28)])], vec![1]),
+    ];
+    events.extend((40..64).map(|n| (n, 1, Vec::new(), vec![3, 4, 5])));
+    for (n, kind, tags, relays) in events {
+        let hours = i64::try_from(n).unwrap() - 20;
+        let days = if n < 40 { 0 } else { hours % 6 };
+        let at = month + days * DAY + hours * HOUR / if n < 40 { 1 } else { 4 };
+        let e = record::Ev {
+            id: note(n),
+            pubkey: other.clone(),
+            kind,
+            created_at: seconds(at),
+            tags,
+            content: String::new(),
+        };
+        record::event(db, &e).await;
+        for relay in relays {
+            record::sighting(db, &e, relay, at + 300).await;
+        }
+        if n == 27 {
+            record::sighting(db, &e, 3, at + 3 * DAY).await;
+        }
+    }
+
+    let ended = now - 2 * DAY;
+    let audited = record::ch_ms(ended + HOUR);
+    let (from, to) = (seconds(month - DAY), seconds(month + 8 * DAY));
+    for (id, relay) in [(101, 1), (102, 3)] {
+        record::session(db, id, relay, (from, to), ended).await;
+        for row in [
+            format!(
+                "sessions (id, relay, access, method, filter, t_from, t_to, started, ended, compared, status) VALUES \
+                 ({id}00, {relay}, 'anon', 'neg', '{{\"since\":{from},\"until\":{}}}', {from}, {to}, {}, {audited}, 40, 'ok')",
+                to - 1,
+                record::ch_ms(ended),
+            ),
+            // above the list of follows alone
+            format!(
+                "retention (relay, at, session, access, t_from, t_min, n) \
+                 VALUES ({relay}, {audited}, {id}00, 'anon', {from}, {}, 7)",
+                seconds(month + 90 * MIN)
+            ),
+            format!(
+                "transitions (created_at, id, relay, at, state, session) \
+                 SELECT created_at, id, {relay}, {audited}, 'gone', {id}00 FROM events \
+                 WHERE id IN (unhex('{}'), unhex('{}'))",
+                note(24),
+                note(27)
+            ),
+            format!(
+                "transitions (created_at, id, relay, at, state, session) \
+                 SELECT created_at, id, {relay}, {}, 'back', {id} FROM events WHERE id = unhex('{}')",
+                record::ch_ms(ended + 2 * HOUR),
+                note(27)
+            ),
+            format!(
+                "samples (relay, session, id, created_at, kind, claim, outcome, asked_at) \
+                 SELECT {relay}, {id}, id, created_at, kind, if(kind = 1, 'known', 'announced'), \
+                        if(id = unhex('{}'), 'not_served', 'served'), {} FROM events WHERE created_at < {to}",
+                note(24),
+                seconds(ended)
+            ),
+        ] {
+            record::ch(db, &format!("INSERT INTO {row}")).await;
+        }
+    }
+}
+
+/// What the installation says: each page as its words, each document of `/v1` and of the commands of `status` with no
+/// route, and the rows of each statistics table. What goes on by itself is blank: the times from `at_ms` on, the cost,
+/// the counters of the role, and the bytes on the disk.
+async fn said(
+    db: &TempDb,
+    (folder, env, addr): (&super::Folder, &[(&str, &str)], std::net::SocketAddr),
+    [event, author]: &[String; 2],
+    at_ms: i64,
+) -> BTreeMap<String, String> {
+    let month = created_month(u64::try_from((at_ms - 31 * DAY) / 1_000).unwrap());
+    let key = PubKey(hex::decode(author).unwrap().try_into().unwrap());
+    let npub = nip19::encode(&nip19::Input::Author(key));
+    let bearer = format!("Authorization: Bearer {}", ops());
+    let page = |ask: &str| {
+        let is_none = |(_, _, body): &(u16, String, String)| {
+            is_late(body) || body.contains("problems#busy\"")
+        };
+        let (status, _, body) = again(|| page(addr, ask, &[&bearer]), is_none);
+        (status, body)
+    };
+    // the signs of life of the roles are of the start of the test
+    tick(db).await;
+    record::pg(
+        db,
+        "UPDATE role_status SET at = now() + interval '10 minutes'",
+    )
+    .await;
+    let mut out = BTreeMap::new();
+    // the page of the status is the document of `/v1/status`, and says how long the role is up
+    let pages = matrix().page.into_iter().filter_map(|row| row.ask);
+    for ask in pages.filter(|ask| ask != "/status") {
+        let ask = ask
+            .replace("{event}", event)
+            .replace("{author}", &npub)
+            .replace("{nip11}", &sha256("bb"));
+        let (status, body) = page(&ask);
+        let text = words(&body);
+        let text = text.split("request_id").next().unwrap();
+        out.insert(ask, format!("{status} {text}"));
+    }
+    for pair in pairs(event, author, at_ms / 1_000, &month) {
+        let (status, body) = page(&pair.path);
+        out.insert(pair.path, format!("{status} {}", settled(&body)));
+    }
+    for of in ["census", "collect", "history", "relays"] {
+        let (exit, text, _) = folder.run(&["status", of, "--json"], env);
+        out.insert(
+            format!("status {of}"),
+            format!("{exit:?} {}", settled(&text)),
+        );
+    }
+    for table in counted(db).await {
+        let engine = format!(
+            "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = '{table}'"
+        );
+        let engine: String = db.clickhouse().query(&engine).fetch_one().await.unwrap();
+        let merged = if engine == "MergeTree" { "" } else { "FINAL" };
+        let rows = format!(
+            "SELECT toValidUTF8(toString(tuple(*))) AS row FROM {table} {merged} ORDER BY row"
+        );
+        let rows: Vec<String> = db.clickhouse().query(&rows).fetch_all().await.unwrap();
+        assert!(!rows.is_empty(), "{table} has no row to compare");
+        out.insert(format!("the table {table}"), rows.join("\n"));
+    }
+    for text in out.values_mut() {
+        for name in ["requests", "disk_bytes", "request_id"] {
+            *text = blanked(text, name).0;
+        }
+        *text = timeless(text, at_ms);
+    }
+    out
+}
+
+/// The statistics tables that the jobs have written.
+async fn counted(db: &TempDb) -> Vec<String> {
+    let sql = "SELECT tbl FROM derived WHERE tbl NOT IN ('id_index', 'tags', 'by_time', 'by_author', 'by_arrival') ORDER BY tbl";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|row| row.get(0)).collect()
+}
+
+/// Every statistics table from nothing, by the jobs.
+async fn count_again(db: &TempDb) {
+    for table in counted(db).await {
+        record::ch(db, &format!("TRUNCATE TABLE {table}")).await;
+        record::pg(db, &format!("DELETE FROM derived WHERE tbl = '{table}'")).await;
+    }
+    record::ch(db, "TRUNCATE TABLE derived_state").await;
+    record::pg(db, "DELETE FROM batch").await;
+    let url = db.postgres_url();
+    let job = Job {
+        store: db.store(),
+        postgres_url: &url,
+        disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
+    };
+    let days = health::run(job, SystemTime::now()).await.unwrap().unwrap();
+    assert!(!days.is_empty());
+    count(db).await;
+}
+
+/// `text` with each time from `from_ms` on as `now`: a number of seconds or of milliseconds, or a date with a time.
+fn timeless(text: &str, from_ms: i64) -> String {
+    let from = format!("{} {}", record::date(from_ms), &record::time(from_ms)[..5]);
+    let is_part = |c: char| c.is_ascii_digit() || "-:. TZ".contains(c);
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find(|c: char| c.is_ascii_digit()) {
+        let (head, tail) = rest.split_at(at);
+        out.push_str(head);
+        let digits = tail
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(tail.len());
+        let number: i64 = tail[..digits].parse().unwrap_or(0);
+        let is_date = tail.get(..16).is_some_and(|t| {
+            t.chars().all(is_part)
+                && t.replace('T', " ") >= from
+                && t.matches(['-', ':']).count() == 3
+        });
+        let end = if is_date {
+            let more = |c: char| !(c.is_ascii_digit() || ":.Z".contains(c));
+            16 + tail[16..].find(more).unwrap_or(tail.len() - 16)
+        } else {
+            digits
+        };
+        let is_now = is_date
+            || digits == 10 && number >= from_ms / 1_000
+            || digits == 13 && number >= from_ms;
+        out.push_str(if is_now { "now" } else { &tail[..end] });
+        rest = &tail[end..];
+    }
+    out + rest
+}
+
+/// What the installation says with each row of the record once, and then with each row twice.
+async fn once_and_twice() -> [BTreeMap<String, String>; 2] {
+    let at_ms = record::now_ms();
+    let matrix = matrix();
+    let shape = matrix.shape.iter().find(|shape| shape.name == "default");
+    let (db, names) = Box::pin(written(shape.unwrap())).await;
+    closed_days(&db, &names[1]).await;
+    count_again(&db).await;
+    let (folder, env) = installed(&db, "").await;
+    let (_role, addr, _) = serving(&env).await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let once = said(&db, (&folder, &env, addr), &names, at_ms).await;
+    for table in TWICE {
+        record::ch(&db, &format!("SYSTEM STOP MERGES {table}")).await;
+        record::ch(&db, &format!("INSERT INTO {table} SELECT * FROM {table}")).await;
+    }
+    count_again(&db).await;
+    let twice = said(&db, (&folder, &env, addr), &names, at_ms).await;
+    [once, twice]
+}
+
+// Property: no page, no document of `/v1` and of `status`, and no row of a statistics table changes when each row of the
+// record that can be there twice is there twice, and the jobs count it all again. Source of truth: the answers for the
+// record with each row once, which the other tests compare with the rows; docs/spec/data.md#equal-rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_row_twice_changes_no_answer() {
+    let [once, twice] = loop {
+        let day = record::now_ms() / DAY;
+        let both = Box::pin(once_and_twice()).await;
+        // the answers name the last day that ended
+        if record::now_ms() / DAY == day {
+            break both;
+        }
+    };
+    let mut wrong = String::new();
+    for (of, once) in &once {
+        let twice = twice.get(of).map_or("nothing", String::as_str);
+        let same = once.chars().zip(twice.chars()).take_while(|(a, b)| a == b);
+        let same = same.count();
+        if once != twice {
+            let near = |text: &str| -> String {
+                text.chars()
+                    .skip(same.saturating_sub(60))
+                    .take(160)
+                    .collect()
+            };
+            writeln!(
+                wrong,
+                "{of}\n  once:  {}\n  twice: {}",
+                near(once),
+                near(twice)
+            )
+            .unwrap();
+        }
+    }
+    assert!(wrong.is_empty(), "of {} answers\n{wrong}", once.len());
 }
 
 // Property (`web::matrix_routes_complete`): each route of the pages and of the API has a row in `shapes.toml`, each row
