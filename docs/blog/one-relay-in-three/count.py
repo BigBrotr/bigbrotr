@@ -2,7 +2,7 @@
 """The main numbers of the post, from results.csv. usage: python3 count.py results.csv
 
 One row for each relay, in no order. Empty: not said, or not asked.
-  found             when our installation found it: in its `first hour`, or `later`, in the 15 hours after
+  found             when it joined the list of our installation: in its `first hour`, or `later`, in the 15 hours after
   answer            to the note: taken, refused, no answer, no connection (after a login, the second answer)
   prefix            of a refusal; a prefix that fewer than five relays sent is `other prefix`
   reason            of a refusal, sorted by words in its text: a rough count

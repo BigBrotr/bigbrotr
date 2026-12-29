@@ -4,11 +4,11 @@
 
 On 28 and 29 December 2026 we made a new key, wrote one note, and sent it to 400 Nostr relays. Then we did it again with
 another key and 400 other relays. **241 of the 800 took the note. By our estimate that is one in three (32 %, give or take
-3 points) of the 1,316 relays on the open internet that had answered a question from our own BigBrotr.** Another list gives
-another share: 27 % in an earlier test.
+3 points) of the 1,316 relays on the open internet that had answered a question from BigBrotr, our program that collects the
+public events of Nostr.** Another list gives another share: 27 % in an earlier test.
 
 So two in three of these relays did not take a plain note from a new key. The relays that a client offers to a new user are
-not a random sample, and that user can see another share. But a client that sends a note and does not read the answers tells
+not a random sample, and that user can see another share. A client that sends a note and does not read the answers tells
 its user that the note is out when it may be nowhere.
 
 ## What we asked
@@ -67,8 +67,9 @@ must be met before the relay takes events. Where it is there, it is a good guide
 None of the 20 relays with `payment_required: true` took it. But more than half of the relays do not state
 `restricted_writes`, and for those the only way to know is to try.
 
-If you run a relay, set this field: `true` if only some keys or some kinds can write, `false` if not. It costs one line and
-saves a new user a refusal. NIP-11 does not count normal spam filters, so a relay with `false` can still refuse.
+If you run a relay, set this field: `true` if only some keys or some kinds can write, or if a note needs a payment or proof of
+work, `false` if not. It costs one line and saves a new user a refusal. NIP-11 does not count normal spam filters, so a relay
+with `false` can still refuse.
 
 ## The answer depends on where the list comes from
 
