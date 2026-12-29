@@ -238,7 +238,7 @@ def too_broad_page():
              "(<code>bigbrotr sql</code>), which has no request budget, only the limits of the reader profile")]
     links = "".join(f"<li>{a(p, W.esc(w))}<span class=\"muted\">{SEP}{why}</span></li>" for w, p, why in adds)
     note = W.notice("err", "Refused: the filter needs more than one request budget",
-                    f"The plan would read an estimated {n(1_900_000_000)} rows; the budget is {n(200_000_000)} rows or {q(10, 's')}. "
+                    f"To read the events with these tags takes about {n(1_900_000_000)} rows; the budget is {n(200_000_000)} rows or {q(10, 's')}. "
                     "BigBrotr refuses before it reads: it never returns part of a list as if it were the whole.",
                     f'Narrow it here:</p><ul class="adds">{links}</ul><p>'
                     "Or open the filter above, change it and show the events again.",

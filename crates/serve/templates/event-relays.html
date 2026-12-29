@@ -5,7 +5,7 @@
 <section class="block" id="list" aria-labelledby="h-list">
   <div class="head"><h2 id="h-list">{% for (word, count) in heads %}{% if !loop.first %}&nbsp;· {% endif %}{{ word }} {{ fmt::number(count) }}{% endfor %}{% if heads.is_empty() %}Relays{% endif %}</h2></div>
   {%- if let Some(p) = list.presence %}
-  <p class="lede">Of {{ fmt::number(p.relays) }} relays, at {{ self.at() }}, for an event of {{ self.created() }}.
+  <p class="lede">Of {{ fmt::number(p.relays) }} {{ fmt::things(p.relays, "relay") }}, at {{ self.at() }}, for an event of {{ self.created() }}.
   {%- if !reasons.is_empty() %} Unknown: {% for (why, count) in reasons %}{% if !loop.first %}&nbsp;· {% endif %}{{ why }} {{ fmt::number(count) }}{% endfor %}. Unknown is not absent: the record cannot say whether these relays have the event.{% endif %}</p>
   {%- else %}
   <p class="lede">{{ self.unknown("not recorded") }}: provenance was off for this event.</p>

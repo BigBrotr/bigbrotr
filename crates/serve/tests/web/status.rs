@@ -15,6 +15,7 @@ use crate::common::{
     OPS, READ, asked, get, private, query, query_over, send, start, tick, with_proxy,
 };
 use crate::markup::{said, tags, within};
+use crate::questions::words;
 
 pub(crate) const ROLES: &str = r#"
     INSERT INTO role_status VALUES
@@ -111,6 +112,9 @@ async fn status_clickhouse_down() {
     ] {
         assert!(page.text().contains(left), "{left}: {}", page.text());
     }
+    // Of 20 relays (18 live, one that connects and one that waits) none gave its whole past, and 7 a part.
+    let past = "0 of 20 relays done, 7 begun";
+    assert!(words(&tags).contains(past), "{}", words(&tags));
     for waits in [
         "<dt>waits</dt><dd class=\"w\"><code>statistics</code> for live, which is late</dd>",
         "<dt>waits</dt><dd class=\"w\"><code>backup</code> for the end of <code>statistics</code></dd>",

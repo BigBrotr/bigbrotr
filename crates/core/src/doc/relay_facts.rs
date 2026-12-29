@@ -381,6 +381,7 @@ impl RelayKeeps {
         Some(match general.map(|e| (e.time, e.count)) {
             None => "declared by kind".to_owned(),
             Some((Some(Some(s)), _)) => format!("{} declared", span(s)),
+            Some((_, Some(Some(1)))) => "1 event declared".to_owned(),
             Some((_, Some(Some(n)))) => format!("{n} events declared"),
             Some(_) => "no limit declared".to_owned(),
         })

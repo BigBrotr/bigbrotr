@@ -369,7 +369,8 @@ fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
     let measured = reach.and_then(|reach| Some((reach.reachable_share?, reach)));
     let (value, words) = if let Some((share, reach)) = measured {
         let hours = cells::hours(reach.reachable_s.saturating_add(reach.unreachable_s));
-        let words = format!("reachable, of {{}} measured in {} days", reach.days);
+        let days = fmt::counted(reach.days, "day");
+        let words = format!("reachable, of {{}} measured in {days}");
         (fmt::share(share), cells::with(&words, hours))
     } else if let Some(rounds) = cells::rounds(&doc.open_success) {
         let words = match cells::left_out(&doc.open_success) {
@@ -394,7 +395,10 @@ fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
         (cells::latency(ms), words)
     });
     let events = doc.collection.as_ref().and_then(|c| c.events_30d);
-    let events = events.map(|n| (fmt::rounded(n), "events seen in 30 days".to_owned()));
+    let events = events.map(|n| {
+        let words = format!("{} seen in 30 days", fmt::things(n, "event"));
+        (fmt::rounded(n), words)
+    });
     let answer = Answer {
         value,
         words,
@@ -417,10 +421,10 @@ fn description(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> String {
     if let Some((reach, share)) = reach.and_then(|r| Some((r, r.reachable_share?))) {
         let hours = (reach.reachable_s.saturating_add(reach.unreachable_s) + 1_800) / 3_600;
         parts.push(format!(
-            "reachable {} % of {} h measured in {} days",
+            "reachable {} % of {} h measured in {}",
             fmt::percent(share).unwrap_or_default(),
             fmt::count(hours),
-            reach.days
+            fmt::counted(reach.days, "day")
         ));
     }
     if let Some(events) = doc.collection.as_ref().and_then(|c| c.events_30d) {
@@ -756,5 +760,33 @@ impl<'a> Operator<'a> {
     /// The address of a page without its scheme: `bigbrotr.com/operators`.
     fn short(&self, url: &'a str) -> &'a str {
         url.split_once("://").map_or(url, |(_, rest)| rest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: one day measured and one event seen have the word for one, in the answer of the page and in what a shared
+    // link shows. Source of truth: the golden documents of docs/spec/api.md, with the two numbers written here.
+    #[test]
+    fn one_day_and_one_event() {
+        let text = include_str!("../../../core/tests/golden/relay-1.json");
+        let mut doc: RelayDoc = serde_json::from_str(text).unwrap();
+        doc.collection.as_mut().unwrap().events_30d = Some(1);
+        let text = include_str!("../../../core/tests/golden/stats.relay-1.json");
+        let mut stats: StatsRelayDoc = serde_json::from_str(text).unwrap();
+        stats.reach.as_mut().unwrap().days = 1;
+
+        let shared = description(&doc, Some(&stats));
+        assert!(
+            shared.contains(" h measured in 1 day · 1 event seen in 30 days."),
+            "{shared}"
+        );
+        let answer = answer(&doc, Some(&stats)).unwrap();
+        let answer = answer.as_str();
+        let one = r#"measured in <span class="d">1</span> day<"#;
+        assert!(answer.contains(one), "{answer}");
+        assert!(answer.contains("</b> event seen in 30 days"), "{answer}");
     }
 }
