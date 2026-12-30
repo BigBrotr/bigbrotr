@@ -4,7 +4,7 @@
 # (docs/spec/deploy.md) and reads the engines with its own SQL. The scripts run from the root of the repository.
 #   COMMIT    the commit under test (default: the head of origin/dev)
 #   ACC_WORK  where the downloads, the installations and the logs go
-#   ACC_BACKUP  where a script makes the folder of its backups (default /var/tmp), on another file system than ACC_WORK
+#   ACC_BACKUP  where a script makes the folder of its backups ; no default: on another disk than ACC_WORK and the system
 # Each installation is a Compose project of its own, with no published port and its own `edge` subnet, so several run
 # side by side with staging.
 ACC_NAME=$(basename "$0" .sh)
@@ -221,7 +221,8 @@ room() {
 # backup_folder GB: BACKUP is an empty folder of this script inside ACC_BACKUP, on another file system than ACC_WORK
 # (docs/spec/deploy.md#backup), with this room.
 backup_folder() {
-  BACKUP=$(cd "${ACC_BACKUP:-/var/tmp}" && pwd)/bigbrotr-acceptance-$ACC_NAME || acc_fail "no folder ACC_BACKUP=${ACC_BACKUP:-/var/tmp}"
+  [ -n "${ACC_BACKUP:-}" ] || acc_fail "name ACC_BACKUP: a folder on another disk than $ACC_WORK and the system"
+  BACKUP=$(cd "$ACC_BACKUP" && pwd)/bigbrotr-acceptance-$ACC_NAME || acc_fail "no folder ACC_BACKUP=$ACC_BACKUP"
   rm -rf "$BACKUP"; mkdir -p "$BACKUP" "$ACC_WORK"
   [ "$(stat -c %d "$BACKUP")" != "$(stat -c %d "$ACC_WORK")" ] || acc_fail "$BACKUP is on the file system of $ACC_WORK: name another place with ACC_BACKUP"
   room "$BACKUP" "$1"

@@ -89,7 +89,7 @@ allowed() {
 if [ "$mode" = start ]; then
   same_build "$DIR" collect census
   if [ -s "$RUN/RUN_START" ] && [ ! -e "$RUN/RUN_END" ]; then
-    [ $(($(date +%s%3N) - $(cat "$RUN/RUN_START"))) -gt $((seconds * 1000)) ] || acc_fail "a run of $length goes on in $RUN: remove its RUN_START to end it"
+    [ $(($(date +%s%3N) - $(cat "$RUN/RUN_START"))) -gt $((seconds * 1000 + 900000)) ] || acc_fail "a run of $length goes on in $RUN: remove its RUN_START to end it"
   fi
   rm -rf "$RUN"; mkdir -p "$RUN"
   sha > "$RUN/commit"
