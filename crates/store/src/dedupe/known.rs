@@ -150,9 +150,10 @@ impl Sighted {
     }
 }
 
-/// The ids of `keys`, each with its second, that have a sighting. An id is the hash of its event, `created_at` in it, so a row with the id has the
-/// second of the key. The seconds pick the marks, so the read never takes more of them than the keys
-/// have seconds, however wide the pages of a sparse relay are, and the ids pick the rows.
+/// The ids of `keys`, each with its second, that have a sighting. An id is the hash of its event, `created_at` in it, so
+/// a row with the id has the second of the key. The filter is the pair, so a key costs a granule in each part of its
+/// month at most, whatever the others are: with the seconds and the ids as two filters, one key in a second with a
+/// million rows makes every id of the read be looked for there, and who publishes chooses the second.
 async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, Error> {
     if keys.is_empty() {
         return Ok(Vec::new());
@@ -163,19 +164,14 @@ async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, E
         data.extend_from_slice(&id.0);
     }
     let (bytes, fields) = bytes_of(&data, 0);
-    let of = |part: &str| {
-        format!(
-            "{bytes} SELECT {part} FROM (SELECT arrayJoin(range(intDiv(length(bytes), 40))) AS n)"
-        )
-    };
-    let (seconds, ids) = (
-        of("reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8))"),
-        of("toFixedString(substring(bytes, n * 40 + 9, 32), 32)"),
-    );
+    let keys = "FROM (SELECT arrayJoin(range(intDiv(length(bytes), 40))) AS n)";
+    let id = "toFixedString(substring(bytes, n * 40 + 9, 32), 32)";
     // The read method is for the memory, as in the key read (`fallback`).
     let sql = format!(
         "SELECT created_at, id, any(kind) AS kind FROM sightings \
-         WHERE created_at IN ({seconds}) AND id IN ({ids}) \
+         PREWHERE id IN ({bytes} SELECT {id} {keys}) \
+         WHERE (created_at, id) IN ({bytes} \
+         SELECT reinterpretAsUInt64(substring(bytes, n * 40 + 1, 8)), {id} {keys}) \
          GROUP BY created_at, id SETTINGS local_filesystem_read_method = 'pread'"
     );
     with_fields(ch.query(&sql), &fields)

@@ -730,6 +730,62 @@ async fn known_read_equals_the_record() {
     }
 }
 
+// Property: an event of a crowded second costs the other keys of a read nothing: the read of both together takes the
+// granules of each alone. Source of truth: the granules that ClickHouse says it read, over a second with 200,000 sightings
+// (98 granules) and an hour with one a second.
+#[tokio::test]
+async fn a_crowded_second_costs_the_others_nothing() {
+    const CROWDED: u64 = 1_794_744_000; // 2026-11-15
+    const NOW: u64 = 1_796_083_200; // 2026-12-01
+    let db = TempDb::new().await;
+    for (rows, at) in [(200_000, "0"), (3_600, "number")] {
+        let from = if at == "0" { CROWDED } else { NOW };
+        let sql = format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {from} + {at}, SHA256(toString({from} + number)), 1, 'live', 0, now64(3), 20796, 1 \
+             FROM numbers({rows})"
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let keys = async |of: &str| -> Vec<Key> {
+        pairs(
+            &db,
+            &format!("SELECT created_at, hex(id) FROM sightings WHERE {of}"),
+        )
+        .await
+        .into_iter()
+        .map(|(created_at, id)| Key {
+            kind: Kind(1),
+            pubkey: PubKey([1; 32]),
+            created_at,
+            id,
+        })
+        .collect()
+    };
+    let now = keys(&format!("created_at >= {NOW} AND created_at % 4 = 0")).await;
+    let crowded = keys(&format!(
+        "id = SHA256(toString({CROWDED} + 77777)) AND created_at = {CROWDED}"
+    ))
+    .await;
+    assert_eq!((now.len(), crowded.len()), (900, 1));
+    let collect = db.store_as("collect").await;
+    for asked in [&now, &crowded, &[now.clone(), crowded.clone()].concat()] {
+        let known = stored(&collect, Provenance::All, asked).await.unwrap();
+        assert_eq!(known.len(), asked.len());
+    }
+    let marks: Vec<u64> = db
+        .query_log(
+            "SELECT ProfileEvents['SelectedMarks'] FROM system.query_log WHERE current_database = ? \
+             AND type = 'QueryFinish' AND query_kind = 'Select' \
+             AND startsWith(query, 'SELECT created_at, id, any(kind) AS kind FROM sightings') \
+             ORDER BY event_time_microseconds",
+            3,
+        )
+        .await;
+    assert_eq!(marks.len(), 3);
+    assert_eq!(marks[2], marks[0] + marks[1], "{marks:?}");
+}
+
 // Property: the read of a need list costs its ids, never the stretch of its piece: one stored id of a piece of a month reads some marks
 // of `sightings`, not the month. An id that `id_index` lacks is not known, so it is asked of the relay. Source of truth:
 // the rows that ClickHouse says it read, against the rows of the month.
