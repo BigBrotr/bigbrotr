@@ -1033,6 +1033,33 @@ async fn a_closed_day_goes_on_where_it_stopped() {
     assert_eq!(position(&db, "discover:links").await, Some(done));
 }
 
+// Property: a closed day is read whole with the memory of the smallest installation when one author has more events of one
+// kind, in one second, than a statement holds: a read of all of them asks for more than its 256 MiB. Source of truth:
+// docs/spec/flow.md#jobs-limits (the smallest limits) and the events written here.
+#[tokio::test]
+async fn one_author_with_more_than_a_read_holds() {
+    const EVENTS: u64 = 1_500_000;
+    let db = TempDb::new().await;
+    let store = db
+        .store_limited(
+            "workload = 'jobs', max_memory_usage = 268435456, max_bytes_before_external_group_by = 134217728, \
+             max_bytes_before_external_sort = 134217728",
+        )
+        .await;
+    collected(&db, TODAY).await;
+    let sql = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1066, unhex(repeat('9b', 32)), 1600000000, SHA256(toString(number)), unhex(repeat('00', 64)), \
+           [['r', concat('wss://n', toString(number % 90), '.example.com')]], '', 0, 'lean', {} FROM numbers({EVENTS})",
+        TODAY - 1
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let report = written(&store, T0).await;
+    assert_eq!(report.read[3].events, EVENTS);
+    let every = urls((0..90).map(|n| format!("wss://n{n}.example.com")));
+    assert_eq!(candidates(&db, "%").await, every);
+}
+
 // Property: what the engine refuses to read holds nothing that comes after it, and it alone is tried again. A read over its
 // memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day are
 // read in the same pass, and so are the sources beside a list that is left. After three refusals with no read between
