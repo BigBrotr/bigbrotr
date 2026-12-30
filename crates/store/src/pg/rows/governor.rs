@@ -67,6 +67,11 @@ pub struct Governor {
 }
 
 impl Governor {
+    /// `disk_free_min` of the tick, in bytes; `None` when the row does not hold it.
+    pub fn disk_free_min(&self) -> Option<u64> {
+        self.stages["store"]["disk_free_min_bytes"].as_u64()
+    }
+
     /// Whether collect runs at `now`: its part of the row is fresh (docs/spec/flow.md#governor). A collect that stopped
     /// leaves its last socket states in the rows.
     pub fn collect_runs(&self, now: SystemTime) -> bool {

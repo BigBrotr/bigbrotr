@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
+use crate::io::keep;
 use crate::stats::day::step::{OF_DATE, STEPS};
 use crate::stats::failed::{self, Piece};
 use crate::stats::rebuild::loaded;
@@ -398,14 +399,15 @@ pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Ta
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
 /// counts them after the removals when the relays removed 1% of its pairs, or for a table of what audits and checks found
 /// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family, and
-/// for a relay map by the rule of its marks (`marks`). A month that is kept is never due, nor is one of which the table has
+/// for a relay map by the rule of its marks (`marks`). The month that `keep` has announced waits no 30 days and
+/// for no other month: it goes a day after that, so this run is its last. A month that is kept is never due, nor is one of which the table has
 /// no row, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let due = due_since(job, session, table).await?;
     Ok(due.into_iter().map(|(_, month)| month).collect())
 }
 
-/// `due`, each month with its last run.
+/// `due`, each month with its last run; none for the one that `keep` has announced, so that it goes first.
 async fn due_since(
     job: Job<'_>,
     session: &Session,
@@ -423,6 +425,7 @@ async fn due_since(
     let runs = last_runs(session, table.name).await?;
     let names: Names = position(session, &names_of(table.name)).await?;
     let marks = Marks::of(session, &row).await?;
+    let goes = keep::goes_next(session).await?;
     let mut due = Vec::new();
     for got in growth(job, table, &runs, day).await? {
         let month = got.month;
@@ -433,13 +436,17 @@ async fn due_since(
         let last = runs.get(&month).copied();
         let moved = names.get(&month).copied().unwrap_or(0) != got.names;
         let grew = |last| {
-            let days = day - Day::from(last);
+            let days = if goes == Some(month) {
+                AGAIN_DAYS
+            } else {
+                day - Day::from(last)
+            };
             let mut inputs = got.inputs.iter();
             inputs.any(|&(now, at_run)| again(days, now, at_run))
                 || marks.is_due(month, days, got.inputs.first().map_or(0, |input| input.0))
         };
         if last.is_none_or(|last| moved || grew(last)) {
-            due.push((last, month));
+            due.push((last.filter(|_| goes != Some(month)), month));
         }
     }
     due.sort_unstable();

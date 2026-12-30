@@ -798,6 +798,25 @@ impl TempDb {
             .expect("GRANT INSERT");
     }
 
+    /// The engine refuses inserts into every record table under `free` bytes of free space, as maintain sets it
+    /// (`disk::apply_engine_setting`): above the free space of the disk, as when the disk filled up after that; 1: the
+    /// disk has room.
+    pub async fn refuse_inserts_under(&self, free: u64) {
+        let ch = self.clickhouse();
+        let record = "SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record'";
+        let tables: Vec<String> = ch
+            .query(record)
+            .fetch_all()
+            .await
+            .expect("the record tables");
+        for table in tables {
+            let sql = format!(
+                "ALTER TABLE `{table}` MODIFY SETTING min_free_disk_bytes_to_perform_insert = {free}"
+            );
+            ch.query(&sql).execute().await.expect("the engine refusal");
+        }
+    }
+
     /// A census that gave its heartbeat at `at`, and whose words of the `active` relays hold for a day from it.
     pub async fn census_measures(&self, at: SystemTime) {
         let role = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', $1, 'running', $1, '{}') \
