@@ -56,9 +56,11 @@ const BODIES: &str = "month_bodies";
 const FILLED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 2)];
 /// The same for a table that joins other rows to `month_events`: a copy that stands there already holds less.
 const JOINED_BY: &[Counted<'_>] = &[(BODIES, 8), ("sightings", 1)];
-/// The lists and the requests to vanish of the authors of that month, each once and not beside each event of its author:
-/// `<name>_part`, which the file of that name fills, and what follows the name in its `CREATE TABLE`.
-const OF_AUTHORS: [(&str, &str); 2] = [
+/// A table that lives only during the run: `<name>_part`, which the file of that name fills, and what follows the name in its
+/// `CREATE TABLE`.
+type OfRun = (&'static str, &'static str);
+/// The lists and the requests to vanish of the authors of that month, each once and not beside each event of its author.
+const OF_AUTHORS: [OfRun; 2] = [
     (
         "month_lists",
         "(pubkey FixedString(32), t_from UInt64, t_to UInt64, known UInt8, relay UInt32) \
@@ -67,6 +69,31 @@ const OF_AUTHORS: [(&str, &str); 2] = [
     (
         "month_vanished",
         "(author FixedString(32), relay UInt32, until_ca UInt64) ENGINE = MergeTree ORDER BY (author, relay)",
+    ),
+];
+/// What the deletion requests name of the events of that month, when each relay gave them, and the checks of these events:
+/// found once for the month, for a slice that looks for them itself reads most of `deletion` and `samples`
+/// (docs/spec/statistics.md#deletion-compliance). `deletion_asked` reads the one above it.
+const OF_REQUESTS: [OfRun; 4] = [
+    (
+        "deletion_hits",
+        "(created_at UInt64, id FixedString(32), author FixedString(32), tk LowCardinality(String), \
+         target FixedString(16), until_ca UInt64) ENGINE = MergeTree ORDER BY id",
+    ),
+    (
+        "deletion_asked",
+        "(created_at UInt64, id FixedString(32), relay UInt32, at DateTime64(3, 'UTC')) \
+         ENGINE = MergeTree ORDER BY (created_at, id, relay)",
+    ),
+    (
+        "deletion_vanished",
+        "(author FixedString(32), relay UInt32, until_ca UInt64, at DateTime64(3, 'UTC')) \
+         ENGINE = MergeTree ORDER BY (author, relay, until_ca)",
+    ),
+    (
+        "deletion_checked",
+        "(created_at UInt64, id FixedString(32), relay UInt32, session UInt64, at DateTime64(3, 'UTC'), \
+         is_served UInt8, is_known UInt8) ENGINE = MergeTree ORDER BY (created_at, id)",
     ),
 ];
 /// The job lock of `month_events`.
@@ -210,7 +237,8 @@ pub enum Reads {
     Ranks,
     /// No parameter: the working table of `author_volume`, which has the events of each author of the month.
     Authors,
-    /// No parameter: the targets of the deletion requests, and what a check or an audit found of them later.
+    /// No parameter: the targets of the deletion requests, from the tables of `OF_REQUESTS`, and what a check or an audit
+    /// found of them later.
     Requests,
     /// No parameter: the removals of the month with their causes, and the audits that could find one.
     Holders,
@@ -220,11 +248,13 @@ pub enum Reads {
 }
 
 impl Reads {
-    /// The parameters of a run that has made its `<table>_next`; `of`: its month `{m}` and its last insert day `{d}`.
+    /// The parameters of a run of `month` that has made its `<table>_next`; `of`: its partition `{m}` and its last insert day
+    /// `{d}`.
     async fn params(
         self,
         job: Job<'_>,
         session: &Session,
+        month: u32,
         of: Params<'_>,
     ) -> Result<Vec<(&'static str, Value)>, Error> {
         match self {
@@ -257,9 +287,16 @@ impl Reads {
                 run::statement(job, session, sql::load(GROUPS)?, of, GROUPS).await?;
                 Ok(Vec::new())
             }
-            Reads::Lists | Reads::Authors | Reads::Requests | Reads::Holders | Reads::Expected => {
+            Reads::Requests => {
+                let of_month = seconds(month)?;
+                let ends = [
+                    ("a", (*of_month.start()).into()),
+                    ("b", (*of_month.end()).into()),
+                ];
+                of_run(job, session, &OF_REQUESTS, &[of, &ends].concat()).await?;
                 Ok(Vec::new())
             }
+            Reads::Lists | Reads::Authors | Reads::Holders | Reads::Expected => Ok(Vec::new()),
         }
     }
 }
@@ -522,7 +559,7 @@ async fn months_of(
     for table in [BODIES, EVENTS] {
         place::renew(job.store, table).await?;
     }
-    for (table, _) in OF_AUTHORS {
+    for (table, _) in OF_AUTHORS.into_iter().chain(OF_REQUESTS) {
         place::drop_part(job.store, table).await?;
     }
     Ok(())
@@ -551,7 +588,12 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     let of_month = seconds(month)?;
     let pieces = pieces(job, "events", (0, d), of_month.clone(), k).await?;
     copied(job, session, copy, &pieces).await?;
-    of_authors(job, session, d, &of_month).await?;
+    let params = [
+        ("d", d.into()),
+        ("a", (*of_month.start()).into()),
+        ("b", (*of_month.end()).into()),
+    ];
+    of_run(job, session, &OF_AUTHORS, &params).await?;
     let filled = Pass::cut(job, FILLED_BY, d, of_month.clone(), k).await?;
     let params = [("d", d.into()), restricted()];
     let target = Target::Working(EVENTS);
@@ -559,25 +601,20 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     Pass::cut(job, JOINED_BY, d, of_month, k).await
 }
 
-/// Makes the tables of `OF_AUTHORS`, for the authors of `month_bodies` and the seconds `of_month`.
-async fn of_authors(
+/// Makes these tables, each whole or, when it does not fit, in parts of its keys.
+async fn of_run(
     job: Job<'_>,
     session: &Session,
-    d: u16,
-    of_month: &RangeInclusive<u64>,
+    tables: &[OfRun],
+    params: Params<'_>,
 ) -> Result<(), Error> {
-    let params = [
-        ("d", d.into()),
-        ("a", (*of_month.start()).into()),
-        ("b", (*of_month.end()).into()),
-    ];
-    for (table, form) in OF_AUTHORS {
+    for &(table, form) in tables {
         session.prove().await?;
         place::part(job.store, table, form).await?;
         let statement = Statement {
             target: Target::Part(table),
             sql: sql::load(table)?,
-            params: &params,
+            params,
         };
         let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
         in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
@@ -687,7 +724,7 @@ async fn locked(
     }
     let mut params = vec![("m", partition.into()), ("d", d.into())];
     if let Some(reads) = table.reads {
-        params.extend(reads.params(job, session, &params).await?);
+        params.extend(reads.params(job, session, month, &params).await?);
     }
     let mut names = 0;
     match (table.reads, pass) {

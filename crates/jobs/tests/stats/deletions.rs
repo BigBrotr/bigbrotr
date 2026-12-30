@@ -443,6 +443,19 @@ async fn deletion_compliance_equals_direct() {
         given(every, &[72], ASKED),
     ]);
 
+    // Two requests of one author with two scopes, both of the month: 73 gave the later one first, and a note between the two
+    // is a target of that one alone.
+    let (first, last) = (START + 100, START + 200);
+    let between = Ev::new(1, &author(9), START + 150, &id(41), D);
+    let to_73 = Ev::new(62, &author(9), first, &id(42), D).tag(&["relay", "wss://r73.example"]);
+    let to_all = Ev::new(62, &author(9), last, &id(43), D).tag(&["relay", "ALL_RELAYS"]);
+    events.extend([
+        given(old(9, 40), &[73], before),
+        given(between, &[73], before),
+        given(to_73, &[73], LATER + HOUR),
+        given(to_all, &[73], ASKED),
+    ]);
+
     // Two requests for one note: the second one counts, and what the relay said before it does not.
     let twice = given(
         Ev::new(1, &author(6), START + 50, &id(30), D),
@@ -489,8 +502,13 @@ async fn deletion_compliance_equals_direct() {
         format!("('v', unhex('{of}'), unhex('{of}'), '{scope}', {T}, ({T}, unhex('{n}')))")
     });
     rig.ch(&format!(
-        "INSERT INTO deletion (tk, target, author, scope, del_ca, last) VALUES {}",
-        vanished.join(", ")
+        "INSERT INTO deletion (tk, target, author, scope, del_ca, last) VALUES {}, \
+         ('v', unhex('{1}'), unhex('{1}'), 'wss://r73.example', {first}, ({first}, unhex('{2}'))), \
+         ('v', unhex('{1}'), unhex('{1}'), '', {last}, ({last}, unhex('{3}')))",
+        vanished.join(", "),
+        author(9),
+        id(42),
+        id(43)
     ))
     .await;
     for (relay, _, says) in &cases {
@@ -508,6 +526,7 @@ async fn deletion_compliance_equals_direct() {
     say(&rig, 50, &gone_from_50[0], Horizon(LATER)).await;
     say(&rig, 60, &twice, Check("served", LATER)).await;
     say(&rig, 70, &old(7, 33), Check("served", LATER)).await;
+    say(&rig, 73, &old(9, 40), Check("served", LATER)).await;
 
     let mut expected = Vec::new();
     for (relay, class, _) in &cases {
@@ -523,7 +542,7 @@ async fn deletion_compliance_equals_direct() {
     }
     expected.extend(["40 30023 2 1 0 1", "41 30023 3 0 1 0"].map(String::from));
     expected.extend(["50 1 2 0 0 2", "51 1 1 0 0 0", "60 1 1 0 0 0"].map(String::from));
-    expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0"].map(String::from));
+    expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0", "73 1 2 1 0 0"].map(String::from));
     expected.sort_by_key(|row| {
         row.split(' ')
             .map(|n| n.parse::<u64>().unwrap())
