@@ -86,7 +86,8 @@ async fn no_chart_reads_raw_events() {
         ("/stats/relay-reach", 4),
         ("/stats/relay-census", 6),
         ("/stats/relay-census?by=software", 3),
-        ("/stats/one-group", 11),
+        // the document of the months, and that of the month of the answer, which the line to cite names
+        ("/stats/one-group", 22),
         ("/stats/one-group?by=country", 21),
         (author.as_str(), 12),
         (document.as_str(), 8),
