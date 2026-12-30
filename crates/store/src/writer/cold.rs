@@ -96,7 +96,7 @@ pub struct Cold {
     joins: (u64, usize),
     /// The part of the lane of the bytes and the rows of `Most`, and its `cold`.
     most: (u64, usize, usize),
-    /// The rows of the buffers that came with no permit and found no place in the total.
+    /// The rows that came with no permit and found no place in the total: of the buffers, and of `waiting`.
     loose: usize,
     /// The sightings whose body the other lane has not acknowledged.
     waiting: Vec<Waiting>,
@@ -255,14 +255,15 @@ impl Cold {
         }
     }
 
-    /// The epoch that fills takes no more rows and must be sealed: `open`, with the full buffers and the waiting sightings
-    /// that go out with it, is as large as one may be (`Most`), or as many rows wait here as may with nothing that holds
-    /// back their sender.
+    /// The epoch that fills takes no more rows and must be sealed: `open`, with the full buffers that go out with it, is as
+    /// large as one may be (`Most`), or as many rows wait here as may with nothing that holds back their sender. The
+    /// sightings that wait for the other lane are of no epoch yet: with them a chain that stands still would stop the
+    /// other one.
     pub(crate) fn is_full(&self, open: &Epoch) -> bool {
         let (bytes, rows, cold) = self.most;
         open.is_over(
             bytes.saturating_sub(self.joins.0),
-            rows.saturating_sub(self.joins.1 + self.waiting.len()),
+            rows.saturating_sub(self.joins.1),
         ) || self.loose >= cold
     }
 
@@ -333,6 +334,7 @@ impl Cold {
     /// `row` waits for its body.
     fn wait(&mut self, row: SightingRow, permit: Option<Permit>) {
         let relay = RelayId(row.relay);
+        self.loose += usize::from(permit.is_none());
         let permit = permit.map(|mut p| {
             p.shrink_to(SIGHTING_BYTES);
             p
@@ -346,18 +348,22 @@ impl Cold {
         self.waiting.push(Waiting { row, permit });
     }
 
-    /// Moves into `open` the waiting sightings whose body the other lane has acknowledged. No second wait for a cold
-    /// month: they are few.
+    /// Moves into `open` the waiting sightings whose body the other lane has acknowledged, as many as it has room for and
+    /// those of one buffer in any case; the others go with the next epoch. No second wait for a cold month: they are few.
     fn release(&mut self, open: &mut Epoch) {
         let (bodies, lane) = (self.bodies.clone(), self.lane);
+        let (_, rows, cold) = self.most;
+        let room = rows.saturating_sub(self.joins.1 + open.part_rows());
         let ready = self
             .waiting
-            .extract_if(.., |w| !bodies.elsewhere(lane, &w.row.id));
+            .extract_if(.., |w| !bodies.elsewhere(lane, &w.row.id))
+            .take(room.max(cold));
         for w in ready {
             less(&mut self.relays, RelayId(w.row.relay), SIGHTING_BYTES);
             open.sighting(w.row);
-            if let Some(permit) = w.permit {
-                open.keep(permit, SIGHTING_BYTES);
+            match w.permit {
+                Some(permit) => open.keep(permit, SIGHTING_BYTES),
+                None => self.loose -= 1,
             }
         }
     }
