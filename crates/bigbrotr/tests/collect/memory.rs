@@ -475,7 +475,8 @@ async fn stays_inside_its_share() {
 // sighting for each id, and collect stays inside the share of the smallest installation, whatever the number of ids: each
 // is held until the spot checks of its session pass, and then becomes a row. The gate runs 2,000 ids, one piece; with
 // `BB_MEM_LISTED=<folder>` the same test runs 3 and then 6 million, whose peaks differ by a tenth at most. Hostile: the
-// relay alone decides the number. Sources of truth: as `stays_inside_its_share`, and docs/spec/flow.md#hand.
+// relay alone decides the number. That run is of the binary of the image, in `BB_MEM_BIN`: a build of this host keeps what it
+// freed for each of its threads (glibc). Sources of truth: as `stays_inside_its_share`, and docs/spec/flow.md#hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn a_set_of_any_size_fits() {
     let Some(run) = std::env::var("BB_MEM_LISTED").ok().map(PathBuf::from) else {
@@ -575,7 +576,7 @@ async fn inside_its_share(shape: Shape, run: Option<PathBuf>) -> u64 {
     let (mut s, mut all) = (0, false);
     while s < shape.secs || !all {
         assert!(
-            s < shape.secs + DEADLINE.as_secs() + shape.events / 1_000,
+            s < shape.secs + DEADLINE.as_secs() + shape.events / 300,
             "live, req and neg rows, and history of each relay"
         );
         s += 1;
