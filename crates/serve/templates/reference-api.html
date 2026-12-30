@@ -12,19 +12,19 @@
 </table>
 {%- endmacro -%}
 <header class="ahead">
-  <h1>HTTP API</h1>
+  <h1>{{ Place::Api.name() }}</h1>
   <p class="lede">Every resource of this installation, what it answers, and the type and meaning of each field. This page is made from <a href="/openapi.json"><code>/openapi.json</code></a>, which is generated from the code, so the two cannot differ.</p>
   <ul class="inline pagefacts">
     <li>BigBrotr <span class="d">{{ version }}</span></li>
     <li>OpenAPI <span class="d">3.1</span></li>
-    <li>error types: <a href="/docs/problems"><code>/docs/problems</code></a></li>
-    <li>how it is counted: <a href="/docs/methods"><code>/docs/methods</code></a></li>
+    <li>{{ Place::Problems.link() }}</li>
+    <li>{{ Place::Methods.link() }}</li>
   </ul>
 </header>
 <details class="side aidx">
   <summary><span><b>Paths</b></span><span class="open"></span></summary>
   <nav aria-label="Paths" class="cols">
-    <div><p class="grp">Basics</p><ul><li><a class="w" href="#start">Five requests</a></li><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="/docs/problems">Errors</a></li><li><a class="w" href="/docs/methods">How it is counted</a></li></ul></div>
+    <div><p class="grp">Basics</p><ul><li><a class="w" href="#start">Five requests</a></li><li><a class="w" href="#basics">Address, answers, null</a></li><li><a class="w" href="{{ Place::Problems.path() }}">{{ Place::Problems.name() }}</a></li><li><a class="w" href="{{ Place::Methods.path() }}">{{ Place::Methods.name() }}</a></li></ul></div>
     {%- for group in groups %}
     <div><p class="grp">{{ group.name }}</p><ul>
     {%- for entry in group.entries %}<li><a href="#{{ entry.id }}"><span class="m">{{ entry.verb }}</span><span class="p">{% for (_, piece) in entry.path %}{{ piece }}{% endfor %}</span></a></li>{% endfor -%}
@@ -55,12 +55,12 @@
   <dl class="facts">
     <dt>Address</dt><dd class="w">The address of this page. In the access mode <code>private</code> send <code>Authorization: Bearer &lt;token&gt;</code>. In <code>public</code> mode a request reads without a token, but not the paths marked <b>operator</b>.</dd>
     <dt>A document</dt><dd class="w">It starts with <code>format</code>, <code>bigbrotr.&lt;name&gt;/&lt;major&gt;</code>. A document changes only by adding: a rename, a removal or a new meaning makes <code>/2</code>.</dd>
-    <dt>Links</dt><dd class="w"><code>links.self</code> is the path that gives the same document again, <code>null</code> when no path does. A statistic also has <code>links.methods</code>, its block of <a href="/docs/methods">How it is counted</a>.</dd>
+    <dt>Links</dt><dd class="w"><code>links.self</code> is the path that gives the same document again, <code>null</code> when no path does. A statistic also has <code>links.methods</code>, its block of {{ Place::Methods.link() }}.</dd>
     <dt>A page</dt><dd class="w">It has <code>items</code> and <code>next</code>. Send <code>next</code> back as <code>cursor</code>, with the same filter; <code>null</code> is the end.</dd>
     <dt><code>null</code> and <code>0</code></dt><dd class="w"><code>null</code> is unknown or not measured. <code>0</code> is measured and zero. A value that is missing for a known cause is named in <code>missing</code>.</dd>
     <dt>Times</dt><dd class="w"><code>created_at</code> is in seconds, as signed. A time that BigBrotr measured is in milliseconds, and its name ends with <code>_ms</code>. A day is <code>YYYY-MM-DD</code>, in UTC.</dd>
     <dt>Ids</dt><dd class="w">Lower-case hex in answers. A request can also have <code>note1…</code>, <code>nevent1…</code>, <code>naddr1…</code>, <code>npub1…</code> and <code>nprofile1…</code>.</dd>
-    <dt>Errors</dt><dd class="w"><code>application/problem+json</code> with a <code>type</code> of <a href="/docs/problems">one closed list</a>.</dd>
+    <dt>Errors</dt><dd class="w"><code>application/problem+json</code> with a <code>type</code> of one closed list ({{ Place::Problems.link() }}).</dd>
   </dl>
 </section>
 {%- for group in groups %}

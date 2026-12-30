@@ -104,7 +104,7 @@ async fn the_amounts_are_claims_of_the_document() {
     let text = words(within(&every, "main"));
     let mut from = 0;
     for part in [
-        "How much do zap receipts state?",
+        "How much money do zap receipts claim?",
         "Receipt amounts (unverified)",
         "A receipt is a claim of its publisher: it proves no payment.",
         "100.0 % of all the receipts that count in the period were signed by the 10 servers that signed the most.",

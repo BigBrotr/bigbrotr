@@ -84,7 +84,7 @@ async fn map_cdn_apart() {
         counts["scope"].as_str().unwrap()
     );
     let stats = tags(asked(addr, "/stats", OPS).await.text());
-    let answer = answer_of(&stats, "Where do the relays answer from?");
+    let answer = answer_of(&stats, "Relays by country and network: where they are");
     assert_eq!(answer, said, "{counts}");
 
     // the registry still has the places when the configuration names no geo database: the map shows none, and so does the
@@ -92,7 +92,7 @@ async fn map_cdn_apart() {
     let app = private(&db, query(&db, "bigbrotr").await).await;
     let addr = start(app, http::api(), web::pages()).await;
     let stats = tags(asked(addr, "/stats", OPS).await.text());
-    let answer = answer_of(&stats, "Where do the relays answer from?");
+    let answer = answer_of(&stats, "Relays by country and network: where they are");
     assert!(answer.starts_with("clearnet has the most: "), "{answer}");
 }
 

@@ -27,10 +27,9 @@ use super::state;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/map";
+pub(super) const PATH: &str = Place::Map.path();
 const JSON: &str = "/v1/relays/count";
 const PER_DAY: &str = "/v1/stats/relay-census?by=network";
-const TITLE: &str = "Relays by country and network";
 /// How the page counts.
 const METHOD: [&str; 5] = [
     "A place is that of the address on which the relay answered, seen from this installation: the ISO 3166 code of \
@@ -83,7 +82,7 @@ pub(super) async fn map(
         has_geo: app.installation.about.geo,
     };
     let per_day = PerDay::new(&here, stats::relay_census(q, &ask, all(), budget).await);
-    let base = visit.page(TITLE);
+    let base = visit.at(Place::Map);
     let page = MapPage::new(
         base,
         &address,
@@ -257,7 +256,6 @@ impl<'a> MapPage<'a> {
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
-                place: Some(Place::Relays),
                 tables,
                 numbers: numbers.chain(of_days).collect(),
                 method: METHOD.iter().map(|line| fmt::said(line)).collect(),
@@ -270,11 +268,7 @@ impl<'a> MapPage<'a> {
                 }),
                 ..base
             },
-            title: Title {
-                kind: TITLE.to_owned(),
-                ..Title::default()
-            }
-            .into(),
+            title: Title::at(Place::Map).into(),
             answer: answer(
                 networks,
                 shown.then_some(&placed[..]),

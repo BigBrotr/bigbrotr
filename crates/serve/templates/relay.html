@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
-<nav class="back" aria-label="Where this page is"><a href="/relays">Relays</a></nav>
+<nav class="back" aria-label="Where this page is">{{ Place::Relays.link() }}</nav>
 {{ title }}
 {%- if !lines.is_empty() %}
 <ul class="inline sub2">{% for line in lines %}<li>{{ line }}</li>{% endfor %}</ul>

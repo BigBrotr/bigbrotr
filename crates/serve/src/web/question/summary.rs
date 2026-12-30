@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+    Grain, Headline, Period, Question as Of, SUMMARY_ASKS, StatsSummaryDoc, SummaryItem, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -117,8 +117,8 @@ impl Asks for Summary {
 
     fn words() -> Words {
         Words {
-            asks: "How did the headline numbers change?",
-            theme: Theme::Size,
+            asks: SUMMARY_ASKS,
+            theme: Theme::Published,
             meaning: "The headline numbers as this installation showed them: for each month the first and the last value that \
                       its log holds, each with the day of its count.",
             question: Some(Of::Summary),

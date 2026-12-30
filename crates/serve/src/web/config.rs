@@ -19,7 +19,7 @@ use super::page::{Page, Place};
 use crate::http::params::Params;
 use crate::http::{App, Limits, Listed, Problem};
 
-pub(super) const PATH: &str = "/config";
+pub(super) const PATH: &str = Place::Configuration.path();
 const JSON: &str = "/v1/config";
 /// The items of a list of the file in its row; the document has them all.
 const ITEMS: usize = 12;
@@ -121,10 +121,10 @@ impl<'a> ConfigPage<'a> {
         let json = context.json(JSON.to_owned());
         ConfigPage {
             page: Page {
-                title: "Configuration".to_owned(),
+                title: Place::Configuration.name().to_owned(),
                 context,
                 as_of_ms: Some(doc.as_of_ms),
-                place: Some(Place::Config),
+                place: Some(Place::Configuration),
                 sources: vec![Source {
                     json,
                     ..Source::new(&["bigbrotr.config/1"], doc.as_of_ms)
@@ -133,9 +133,8 @@ impl<'a> ConfigPage<'a> {
                 ..Page::default()
             },
             title: Title {
-                kind: "Configuration".to_owned(),
                 facts: facts.into(),
-                ..Title::default()
+                ..Title::at(Place::Configuration)
             }
             .into(),
             doc,

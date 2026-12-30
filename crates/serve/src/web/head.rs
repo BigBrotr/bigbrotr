@@ -13,7 +13,7 @@ use bigbrotr_query::{Budget, Query};
 use super::blocks::First;
 use super::fmt::{self, To};
 use super::html::Html;
-use super::page::{Page, Reader};
+use super::page::{Page, Place, Reader};
 use super::state::{self, Lens};
 use crate::http::{App, Caller, Client, Mounted, Problem};
 
@@ -220,7 +220,15 @@ impl Visit {
         &self.context
     }
 
-    /// The frame of a page with `title`, the thing first: `Coverage`.
+    /// The frame of the page `place`, with its name.
+    pub fn at(&self, place: Place) -> Page {
+        Page {
+            place: Some(place),
+            ..self.page(place.name())
+        }
+    }
+
+    /// The frame of a page with `title`, the thing first: `Author npub1…`.
     pub fn page(&self, title: impl Into<String>) -> Page {
         Page {
             title: title.into(),

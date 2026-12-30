@@ -26,7 +26,7 @@ use crate::http::api::now_ms;
 use crate::http::api::relays::matching;
 use crate::http::params::{self, Params};
 
-pub(super) const PATH: &str = "/relays";
+pub(super) const PATH: &str = Place::Relays.path();
 const JSON: &str = "/v1/relays";
 /// The sizes of a page; the first is that of a request that names none.
 const SIZES: [u16; 3] = [50, 100, 500];
@@ -112,7 +112,7 @@ pub(super) async fn relays(
         here,
     };
     Ok(Html::of(&ListPage::new(
-        visit.page("Relays"),
+        visit.at(Place::Relays),
         &asked,
         &doc,
         now_ms(),
@@ -661,11 +661,7 @@ impl ListPage {
         });
         let is_first = !asked.address.has("cursor");
         ListPage {
-            title: Title {
-                kind: "Relays".to_owned(),
-                ..Title::default()
-            }
-            .into(),
+            title: Title::at(Place::Relays).into(),
             answer: answer(doc, asked),
             totals: totals(doc),
             notices: notices(asked),
@@ -703,7 +699,6 @@ impl ListPage {
             next,
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
-                place: Some(Place::Relays),
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
                 sources: vec![source],
                 // the command has no filter on one relay

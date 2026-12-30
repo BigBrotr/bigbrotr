@@ -11,8 +11,8 @@
 <ul>{% for kind in list %}<li><a href="#{{ kind.name }}"><span class="m">{{ kind.status }}</span><span class="p">{{ kind.name }}</span></a></li>{% endfor %}</ul>
 {%- endmacro -%}
 <header class="ahead">
-  <ol class="crumbs" aria-label="Where this page is"><li><a href="/docs">HTTP API</a></li><li aria-current="page">Error types</li></ol>
-  <h1>Error types</h1>
+  <ol class="crumbs" aria-label="Where this page is"><li>{{ Place::Api.link() }}</li><li aria-current="page">{{ Place::Problems.name() }}</li></ol>
+  <h1>{{ Place::Problems.name() }}</h1>
   <p class="lede">Every error is one of these types. The <code>type</code> of an error is <code>/docs/problems#&lt;type&gt;</code>, its entry on this page. The command line prints the same document with <code>--json</code> when a command fails.</p>
   <ul class="inline pagefacts"><li><code>application/problem+json</code>, RFC 9457, schema <code>bigbrotr.problem/1</code></li></ul>
 </header>

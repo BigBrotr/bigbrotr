@@ -25,7 +25,7 @@ use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
 
-pub(super) const PATH: &str = "/status";
+pub(super) const PATH: &str = Place::Status.path();
 const JSON: &str = "/v1/status";
 
 /// `GET /status`; `refresh=off`: the page without its script.

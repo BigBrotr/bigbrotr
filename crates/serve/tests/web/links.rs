@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 
-use bigbrotr_core::doc::RouteAccess;
+use bigbrotr_core::doc::{QUESTIONS, RouteAccess};
 use bigbrotr_query::LOOK;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::testkit::TempDb;
@@ -251,6 +251,65 @@ pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
     alone
 }
 
+/// The name of each page with one address (docs/spec/web.md#names); a page of the statistics has that of its question.
+fn name_of(path: &str) -> Option<&'static str> {
+    const PAGES: [(&str, &str); 16] = [
+        ("/relays", "Relays"),
+        ("/relays/compare", "Compare relays"),
+        ("/map", "Relays by country and network"),
+        ("/events", "Events"),
+        ("/kinds", "Kinds"),
+        ("/stats", "Statistics"),
+        ("/stats/summary", "How did the main numbers change?"),
+        ("/coverage", "Coverage"),
+        ("/rank", "Ranking"),
+        ("/about", "About"),
+        ("/status", "Status"),
+        ("/config", "Configuration"),
+        ("/login", "Operator login"),
+        ("/docs", "HTTP API"),
+        ("/docs/methods", "How it is counted"),
+        ("/docs/problems", "Error types"),
+    ];
+    let page = PAGES.iter().find(|(own, _)| *own == path);
+    let question = || {
+        let of = path.strip_prefix("/stats/")?.replace('-', "_");
+        QUESTIONS.iter().find(|question| question.name == of)
+    };
+    page.map(|(_, name)| *name)
+        .or_else(|| Some(question()?.asks))
+}
+
+/// The links of the page `target` that lead to another page as a whole and have other words than its name, or its name, a
+/// colon and what it answers. One with a filter or an anchor leads to a view and says what that has, and one to the page
+/// itself is a choice of it. A tab stands under its name, the verdict says the state, and the label of a number the number.
+fn other_names(target: &str, tags: &[Tag]) -> Vec<String> {
+    let own = target.split('?').next();
+    let mut other = Vec::new();
+    let mut within = "";
+    for (at, tag) in tags.iter().enumerate() {
+        match tag.name.as_str() {
+            "nav" | "p" if tag.is("tabs") || tag.is("fig-label") => within = &tag.name,
+            name if name.strip_prefix('/') == Some(within) => within = "",
+            _ => {}
+        }
+        let path = tag
+            .get("href")
+            .filter(|_| tag.name == "a" && within.is_empty() && !tag.is("verdict"));
+        let Some(name) = path.filter(|path| Some(*path) != own).and_then(name_of) else {
+            continue;
+        };
+        let words = tags[at..].iter().take_while(|tag| tag.name != "/a");
+        let words: String = words.map(|tag| tag.text.as_str()).collect();
+        let words = words.replace('\u{a0}', " ");
+        let rest = words.trim().strip_prefix(name);
+        if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(": ")) {
+            other.push(format!("{words:?} for {name:?}"));
+        }
+    }
+    other
+}
+
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.
 async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
     let answer = if is_operator {
@@ -296,6 +355,8 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
             });
             assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
+        let other = other_names(target, &found);
+        assert!(other.is_empty(), "{target}: {other:?}");
         let wrong = out_of_place(&found);
         assert!(wrong.is_none(), "{target}: {wrong:?} is out of place");
         links.extend(
@@ -312,9 +373,9 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
+// parts; a link to a page has the name of that page; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` and a
 // `<span>` hold what HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
-// themselves, the routes of the build, docs/spec/web.md#text, "An internal name", and #pages, "Links", and the content
+// themselves, the routes of the build, docs/spec/web.md#names, #text, "An internal name", and #pages, "Links", and the content
 // models of `summary` and `span` in the HTML standard (phrasing content; in a summary also one heading).
 #[tokio::test]
 async fn every_link_leads_somewhere_for_a_visitor() {

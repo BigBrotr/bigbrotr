@@ -242,7 +242,7 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
         Some(name) => Html::text(name),
         None => Html::text("no name in the kind registry of this release"),
     };
-    let family = of.family.as_str();
+    let family = of.family;
     let class = of.class.map(|class| match class {
         KindClass::Regular => "regular",
         KindClass::Replaceable => "replaceable",
@@ -254,8 +254,8 @@ fn facts(context: &Context, of: &KindItem) -> Vec<Html> {
     // the family of a number that nobody named says nothing
     facts.extend(of.name.as_ref().map(|_| {
         Html::of(&OfFamily {
-            family,
-            href: context.to(kind_list::PATH, &format!("?family={family}")),
+            family: family.name(),
+            href: context.to(kind_list::PATH, &format!("?family={}", family.as_str())),
         })
     }));
     facts.extend(class.map(|class| Html::text(&format!("class {class}"))));
@@ -301,7 +301,7 @@ fn shown(
         events: context.to("/events", &format!("?kinds={kind}")),
         kind,
         page: Page {
-            place: Some(Place::Statistics),
+            place: Some(Place::Kinds),
             cli: Some(format!("bigbrotr kinds --kinds {kind}")),
             sources: vec![Source {
                 json: context.json(format!("/v1/kinds?kinds={kind}")),

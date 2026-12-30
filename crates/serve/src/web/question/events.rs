@@ -441,9 +441,9 @@ impl Events {
                         (kind_said(*kind), context.kind(*kind), Some(own))
                     }
                     (None, Some(family), _) => {
-                        let family = family.as_str();
-                        let own = self.own.to(&["by", "cursor"], &[("family", family)]);
-                        (family.to_owned(), Some(own.clone()), Some(own))
+                        let with = [("family", family.as_str())];
+                        let own = self.own.to(&["by", "cursor"], &with);
+                        (family.name().to_owned(), Some(own.clone()), Some(own))
                     }
                     (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None, None),
                     (None, None, _) => ("defined by no NIP".to_owned(), None, None),

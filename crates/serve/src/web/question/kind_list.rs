@@ -25,7 +25,7 @@ use super::events::months_with_events;
 use super::own::{Own, month_of};
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
-use super::{Counted, INDEX, behind, no_document, not_yet, unread};
+use super::{Counted, behind, no_document, not_yet, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 use crate::web::address::Address;
@@ -38,7 +38,7 @@ use crate::web::html::Html;
 use crate::web::page::{Page, Place};
 use crate::web::state;
 
-pub(super) const PATH: &str = "/kinds";
+pub(super) const PATH: &str = Place::Kinds.path();
 /// The rows of a page: a document has the months of all of them, and so many small lines with their numbers have room
 /// (docs/spec/web.md#speed).
 const ROWS: u16 = 35;
@@ -76,8 +76,6 @@ struct OfKinds {
 #[template(path = "kinds.html")]
 struct Kinds {
     page: Page,
-    /// The catalogue, where this serve has it.
-    index: Option<String>,
     title: Html,
     families: Html,
     notices: Vec<Html>,
@@ -106,7 +104,7 @@ pub(super) async fn kinds(
     };
     let base = Page {
         tables,
-        ..visit.page("Kinds")
+        ..visit.at(Place::Kinds)
     };
     let not_yet = match read(&visit, &own, &families).await {
         Ok(Some(read)) => Ok(read),
@@ -190,7 +188,7 @@ async fn so_far(
 
 /// The first cells of the row of a kind: its name, its NIP, its family and what is kept of it here.
 fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
-    let family = of.family.as_str();
+    let family = [("family", of.family.as_str())];
     let nip = of.nip.as_ref();
     vec![
         Cell::name(
@@ -201,7 +199,7 @@ fn facts(own: &Own, of: &KindItem) -> Vec<Cell> {
             &nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
             None,
         ),
-        Cell::name(family, Some(own.to(&["cursor"], &[("family", family)]))),
+        Cell::name(of.family.name(), Some(own.to(&["cursor"], &family))),
         Cell::name(kept(of.level), None),
     ]
 }
@@ -330,22 +328,14 @@ fn shown(
 ) -> Html {
     let context = visit.context();
     let mut page = Kinds {
-        index: context.to(INDEX, ""),
-        title: Title {
-            kind: "Kinds".to_owned(),
-            ..Title::default()
-        }
-        .into(),
+        title: Title::at(Place::Kinds).into(),
         families: choices(own, families).into(),
         notices: Vec::new(),
         head: "The kinds".to_owned(),
         table: None,
         denominator: None,
         pager: None,
-        page: Page {
-            place: Some(Place::Statistics),
-            ..base
-        },
+        page: base,
     };
     let read = match read {
         Ok(read) => read,
@@ -444,7 +434,7 @@ fn choices(own: &Own, families: &[Family]) -> Choices {
         is_here: families.is_empty(),
     };
     let of = Family::ALL.into_iter().map(|family| Choice {
-        text: family.as_str().to_owned(),
+        text: family.name().to_owned(),
         href: to(family.as_str()),
         is_here: families.contains(&family),
     });

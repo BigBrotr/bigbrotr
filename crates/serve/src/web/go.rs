@@ -310,7 +310,7 @@ struct GoPage {
 
 impl GoPage {
     fn new(base: Page, input: &str, answer: Answer) -> GoPage {
-        let notice = notice(&answer, base.login());
+        let notice = notice(&answer, base.login().is_some());
         let is_secret = matches!(answer, Answer::Secret);
         let is_form = matches!(
             answer,
