@@ -4,10 +4,10 @@
 {%- let tab = "list" %}
 {% include "relays-tabs.html" %}
 {{ answer }}
-<ul class="inline sub2">{% for (total, href) in totals %}<li>{% if let Some(href) = href %}<a href="{{ href }}">{{ total }}</a>{% else %}{{ total }}{% endif %}</li>{% endfor %}</ul>
 {%- for notice in notices %}
 {{ notice }}
 {%- endfor %}
+{{ views }}
 <div class="listpage">
 <nav class="presets" aria-label="Ready filters">{% for (words, href) in presets %}<a href="{{ href }}">{{ words }}</a>{% endfor %}</nav>
 <p class="ponly"><a href="#filters">Filters</a>: {{ in_force }}</p>
