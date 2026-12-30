@@ -28,8 +28,8 @@ use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
-    Block, BlockAck, Checkpoint, Epoch, ImportSighting, ImportWriter, SessionMethod, SessionRow,
-    Writer,
+    Block, BlockAck, Checkpoint, Claim, Epoch, ImportSighting, ImportWriter, SampleOutcome,
+    SampleRow, SessionMethod, SessionRow, Writer,
 };
 use bigbrotr_store::{Error, Store};
 
@@ -2162,7 +2162,7 @@ async fn imports_row(db: &TempDb, run: NonZeroU16) {
 /// A record that collect and two imports wrote: the events of `events()` with their transitions, the four that import 1
 /// alone brought and the seven that import 2 alone brought, three of them in a month that nobody else has. Import 1 saw
 /// three events of collect too, and import 2 the same three and two of import 1. An audit found one event of each import
-/// gone. Returns the events of import 1 and of import 2.
+/// gone, and a spot check asked for it. Returns the events of import 1 and of import 2.
 async fn two_imports() -> (TempDb, Vec<Event>, Vec<Event>) {
     let (db, local, relays) = setup().await;
     let november = month("2024-11").start_s();
@@ -2179,6 +2179,9 @@ async fn two_imports() -> (TempDb, Vec<Event>, Vec<Event>) {
     let of_two = [&two[..], &shared, &one[..2]].concat();
     imported(&db, TWO, import_block(&of_two, relays[1])).await;
     audited(&db, relays[0], &[(&one[0], 1), (&two[0], 1)]).await;
+    let [of_one, of_two] = [&one[0], &two[0]].map(|e| hex::encode(e.id.0));
+    let both = format!("id IN (unhex('{of_one}'), unhex('{of_two}'))");
+    checked(&db, &both, month("2025-04")).await;
     (db, one, two)
 }
 
@@ -2194,6 +2197,7 @@ async fn checksums(db: &TempDb) -> Vec<String> {
         of("events", ""),
         of("sightings", "', toString(src), '"),
         of("transitions", ""),
+        of("samples", ""),
     ]
     .join(" UNION ALL ");
     let sql = format!("SELECT r FROM ({sql}) ORDER BY r");
@@ -2226,13 +2230,13 @@ async fn imports(db: &TempDb) -> Vec<u16> {
 }
 
 // Property: after `prune --import 2` the sightings of import 2 and the events that it alone brought are gone, one with
-// a transition too, and `bb.event_by_id` finds none of them; every row of collect and of import 1 has the checksum that
-// it had, also the events that import 2 saw as well. One `prune_log` row is `done` with the rows removed, no key is left,
-// the touched partitions are marked for compaction, the four locators are queued, and `doctor` exits 0. The `imports` row
-// and the job row of the run are gone, and its number is never given again, also when a restore lost the sequence. The
-// same prune again finds nothing. The next import of the same rows is a new run that stores every body again. Source of
-// truth: docs/spec/data.md#prune ("One import run"), docs/spec/cli.md#import, the events written here and the checksums
-// before the prune.
+// a transition and a sample too, and `bb.event_by_id` finds none of them; every row of collect and of import 1 has the
+// checksum that it had, also the events that import 2 saw as well. One `prune_log` row is `done` with the rows removed,
+// no key is left, the touched partitions are marked for compaction, the four locators are queued, and `doctor` exits 0.
+// The `imports` row and the job row of the run are gone, and its number is never given again, also when a restore lost
+// the sequence. The same prune again finds nothing. The next import of the same rows is a new run that stores every
+// body again. Source of truth: docs/spec/data.md#prune ("One import run"), docs/spec/cli.md#import, the events written
+// here and the checksums before the prune.
 #[tokio::test]
 async fn import_removes_one_run() {
     let (db, one, two) = Box::pin(two_imports()).await;
@@ -2259,8 +2263,8 @@ async fn import_removes_one_run() {
         }
     }
 
-    // 7 events, their 7 sightings and the 5 of the shared events, and one transition.
-    assert_eq!((doc.events, doc.rows, doc.id), (Some(7), 20, Some(1)));
+    // 7 events, their 7 sightings and the 5 of the shared events, one transition and one sample.
+    assert_eq!((doc.events, doc.rows, doc.id), (Some(7), 21, Some(1)));
     assert_eq!(doc.months, [202_411, 202_501, 202_503]);
     let run = doc.import.unwrap();
     assert_eq!(
@@ -2268,7 +2272,7 @@ async fn import_removes_one_run() {
         (Some("jsonl:2"), Some("2026-12-12"))
     );
     assert_eq!((run.sightings, run.events_kept), (12, 0));
-    let logged = "sightings,transitions,events".to_owned();
+    let logged = "sightings,transitions,samples,events".to_owned();
     assert_eq!(
         forms_logged(&db).await,
         [(
@@ -2279,11 +2283,12 @@ async fn import_removes_one_run() {
             3
         )]
     );
-    assert_eq!(log(&db).await[0].5, 20);
+    assert_eq!(log(&db).await[0].5, 21);
     assert_eq!(keys_left(&db).await, 0);
     let mut want = marks(&["sightings"], &[202_411, 202_501, 202_503]);
     want.extend(marks(&["events"], &[202_411, 202_503]));
     want.extend(marks(&["transitions"], &[202_411]));
+    want.extend(marks(&["samples"], &[202_504]));
     assert_eq!(marked(&db).await, want);
     assert_eq!(doc.rebuilds.len(), 4, "{:?}", doc.rebuilds);
     doctor_clean(&db).await;
@@ -3006,11 +3011,11 @@ fn now_ms() -> i64 {
     i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap()
 }
 
-// Property (race): provenance goes `off` between the stop of a `prune --import 2` after step 0, 1 or 2 and the next start,
-// which finishes it, on the day after the insert day of the import. Collect can have received a copy of each event of
-// import 2 in between and written nothing, so each one stays, also one whose key step 1 wrote; the sightings of import 2
-// go. Its transitions stay but where step 2 had taken them. `prune_kept` names each one, so `doctor` exits 0. Source of
-// truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
+// Property (race): provenance goes `off` between the stop of a `prune --import 2` after step 0, 1 or 2 and the next
+// start, which finishes it, on the day after the insert day of the import. Collect can have received a copy of each
+// event of import 2 in between and written nothing, so each one stays, also one whose key step 1 wrote; the sightings
+// of import 2 go. Its transitions and its sample stay but where step 2 had taken them. `prune_kept` names each one, so
+// `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import-events ("asks again"), the rows before.
 #[tokio::test]
 async fn import_goes_on_after_provenance_went_off() {
     for stop in [0u8, 1, 2] {
@@ -3026,7 +3031,8 @@ async fn import_goes_on_after_provenance_went_off() {
             let taken = ids(&two);
             want.retain(|r| {
                 let mut words = r.split(' ');
-                words.next() != Some("transitions") || !taken.contains(words.next().unwrap())
+                let points = ["transitions", "samples"].contains(&words.next().unwrap());
+                !points || !taken.contains(words.next().unwrap())
             });
         }
         assert_eq!(checksums(&db).await, want, "step {stop}");
@@ -3671,7 +3677,7 @@ async fn author_and_id_exact() {
         (
             w.to_owned(),
             arg.to_owned(),
-            "sightings,transitions,events".to_owned(),
+            "sightings,transitions,samples,events".to_owned(),
             "done".to_owned(),
             3u8,
         )
@@ -3725,6 +3731,143 @@ async fn author_and_id_exact() {
         )
     );
     doctor_clean(&db).await;
+}
+
+/// A spot check of each stored event that `of` finds, on relay 1 in `at`, as collect writes it.
+async fn checked(db: &TempDb, of: &str, at: Month) {
+    let sql = format!(
+        "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
+         SELECT 1, cityHash64(id, {at}), id, created_at, kind, 'elsewhere', 'served', toDateTime64({at} + 3600, 3), 20797 \
+         FROM (SELECT DISTINCT id, created_at, kind FROM events WHERE {of})",
+        at = at.start_s()
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+}
+
+/// Where the record names one of `ids`, of events or of keys: the 32-byte columns of the tables of its storage policy,
+/// `<table>.<column>`.
+async fn naming(db: &TempDb, ids: &[[u8; 32]]) -> Vec<String> {
+    let columns: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT c.table, c.name FROM system.columns AS c \
+             JOIN system.tables AS t ON t.database = c.database AND t.name = c.table \
+             WHERE c.database = currentDatabase() AND c.type = 'FixedString(32)' AND t.storage_policy = 'record' \
+             ORDER BY ALL",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let ids: Vec<String> = ids.iter().map(hex::encode).collect();
+    let mut naming = Vec::new();
+    for (table, column) in columns {
+        let sql = format!("SELECT count() FROM `{table}` WHERE has(?, lower(hex(`{column}`)))");
+        let rows = db.clickhouse().query(&sql).bind(&ids).fetch_one::<u64>();
+        if rows.await.unwrap() > 0 {
+            naming.push(format!("{table}.{column}"));
+        }
+    }
+    naming
+}
+
+// Property: after `--id`, `--author` and `--kinds` no table of the record names an event that they removed, none names
+// the author, and every row of another event stays. So it is for `samples` too, which has the checks of an event in the
+// months of the checks and not in the one of the event. A check counts once at two unmerged copies, in the dry run as
+// in the action, and the partitions of the checks are marked for compaction. Source of truth: the ids of the events,
+// looked for in each 32-byte column of the record (`system.columns`); docs/spec/data.md#stays-removed.
+#[tokio::test]
+async fn no_table_names_a_removed_event() {
+    let (db, events) = form_setup().await;
+    for m in ["2025-02", "2025-03", "2025-03"] {
+        checked(&db, "1", month(m)).await;
+    }
+    let before = record_rows(&db).await;
+    let (one, author) = (&events[0], events[2].pubkey);
+    let everywhere = ["events.id", "samples.id", "sightings.id", "transitions.id"];
+    assert_eq!(naming(&db, &[one.id.0]).await, everywhere);
+    let mut gone = Vec::new();
+    // Each event has two sightings and two checks; `audit_months` says which have transitions.
+    for (action, takes, rows) in [
+        (Action::Id(one.id), of(&events, |e| e.id == one.id), 5 + 1),
+        (
+            Action::Author(author),
+            of(&events, |e| e.pubkey == author),
+            8 * 5,
+        ),
+        (
+            kinds("4", None, None, Level::Skip),
+            of(&events, |e| e.kind.0 == 4 && e.pubkey != author),
+            8 * 5 + 4 * 3,
+        ),
+    ] {
+        let dry = prune::apply(db.store(), action.clone(), None, true).await;
+        let doc = confirmed(db.store(), action).await;
+        assert_eq!((dry.unwrap().rows, doc.rows), (rows, rows), "{doc:?}");
+        let ids: Vec<[u8; 32]> = takes.iter().map(|e| e.id.0).collect();
+        assert_eq!(naming(&db, &ids).await, Vec::<String>::new());
+        gone.extend(takes);
+        assert_eq!(record_rows(&db).await, without(&before, &gone));
+    }
+    assert_eq!(naming(&db, &[author.0]).await, Vec::<String>::new());
+    let marked = marked(&db).await;
+    let of_checks: BTreeSet<_> = marked.into_iter().filter(|m| m.0 == "samples").collect();
+    assert_eq!(of_checks, marks(&["samples"], &[202_502, 202_503]));
+    assert_eq!(keys_left(&db).await, 0);
+    doctor_clean(&db).await;
+}
+
+// Property: a prune that removes events removes nothing while the journal holds the samples of a cut epoch, which the
+// next start of collect writes, also of an event that went in between; after that start it runs, and nothing names the
+// event.
+// Source of truth: `naming` of the event, and docs/spec/collect.md#prune-pause (step 3).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_waits_for_the_samples_that_come_again() {
+    let (db, events) = form_setup().await;
+    let e = &events[0];
+    let mut writer = db.writer().await;
+    let (relay, id) = (RelayId(1), writer.session_ids().next().await.unwrap());
+    let mut epoch = testkit::epoch(3);
+    epoch.push_session(session(id, relay, SessionMethod::Req));
+    let sample = SampleRow {
+        relay,
+        session: id,
+        id: e.id,
+        created_at: e.created_at,
+        kind: e.kind,
+        claim: Claim::Elsewhere,
+        outcome: SampleOutcome::NotServed,
+        asked_at_ms: W_MS,
+    };
+    epoch.push_sample(sample).unwrap();
+    testkit::seal(&mut epoch, now_ms(), W_MS + 2_000);
+    let hold = "ALTER TABLE samples ADD CONSTRAINT held CHECK relay = 0";
+    db.clickhouse().query(hold).execute().await.unwrap();
+    writer.commit(&epoch).await.unwrap_err();
+    drop(writer);
+    let release = "ALTER TABLE samples DROP CONSTRAINT held";
+    db.clickhouse().query(release).execute().await.unwrap();
+
+    let before = record_rows(&db).await;
+    let action = || Action::Id(e.id);
+    let refused = prune::apply(db.store(), action(), Some(&action().name()), false).await;
+    let refused = refused.unwrap_err();
+    assert!(
+        matches!(refused, Error::CollectNotStopped { .. }),
+        "{refused}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("writes its last 1 epochs again"),
+        "{refused}"
+    );
+    assert_eq!(record_rows(&db).await, before);
+
+    db.writer().await.complete_journal().await.unwrap();
+    let stands = naming(&db, &[e.id.0]).await;
+    assert!(stands.contains(&"samples.id".to_owned()), "{stands:?}");
+    confirmed(db.store(), action()).await;
+    assert_eq!(naming(&db, &[e.id.0]).await, Vec::<String>::new());
 }
 
 // Property: `--id` of a stored event, a dry run too, exits 1 and changes nothing after a rebuild of `id_index` that
@@ -4200,7 +4343,7 @@ async fn kinds_list_removes_two_stored_kinds() {
         (
             "kind".to_owned(),
             format!(r#"{{"kinds":[{kind}]}}"#),
-            "sightings,transitions,events".to_owned(),
+            "sightings,transitions,samples,events".to_owned(),
             "done".to_owned(),
             3,
         )

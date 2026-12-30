@@ -1,20 +1,24 @@
 //! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
 //! kind, by author, by id"): step 1 writes the keys of the events that the selection finds into
-//! `prune_keys`; step 2 deletes their sightings and transitions, step 3 the events, each with a lightweight delete that
-//! names the rows by the keys; the end deletes the sightings and transitions of the keys again and then the run's keys.
+//! `prune_keys`; step 2 deletes their sightings, transitions and samples, step 3 the events, each with a lightweight
+//! delete that names the rows by the keys; the end deletes those of step 2 again and then the run's keys.
 //! Space returns when maintain compacts each marked partition.
 
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
+    Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub, parts, room,
+    window,
 };
 use crate::locator::{Incomplete, Look};
 use crate::ops::bulk;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
+
+/// The most keys of a run in one set of a read of `samples`: 175 MB (measured).
+const SET: u64 = 1_000_000;
 
 /// Which events a form by key removes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +120,8 @@ impl Select {
     }
 }
 
-/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and `POINTERS`.
+/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and of what points to
+/// them.
 pub(super) fn keys(id: u64, p: u32) -> String {
     format!(
         "(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id} AND {})",
@@ -124,7 +129,7 @@ pub(super) fn keys(id: u64, p: u32) -> String {
     )
 }
 
-/// What the selection removes: its events and the rows of `POINTERS` that point to them per partition, each key once,
+/// What the selection removes: its events and the rows that point to them per partition, each key once,
 /// and an estimate of the space that the compaction of those partitions frees. `Err(PruneIndexIncomplete)` when `--id`
 /// finds no event while `id_index` is incomplete: it can be stored where the index does not reach it yet
 /// (docs/spec/data.md#locators).
@@ -168,7 +173,7 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     let n: u64 = events.iter().map(|(_, n)| n).sum();
     let mut rows = n;
     let mut bytes = freed(store, "events", &[], &events).await?;
-    for (table, key) in POINTERS {
+    for (table, key) in POINTERS.into_iter().chain([SAMPLES]) {
         let table = table.as_str();
         let pointers: Vec<(u32, u64)> = ch
             .query(&format!(
@@ -290,10 +295,10 @@ impl Rows {
         let all = self.partitions.iter().map(|(p, _)| *p).collect();
         let mut left = Vec::new();
         for next in room::smallest_first(store, table, all).await? {
-            if let Some((p, filter)) = self.partitions.iter().find(|(p, _)| *p == next)
-                && any(store, table, filter).await?
-            {
-                left.push((*p, filter.as_str()));
+            for (p, filter) in self.partitions.iter().filter(|(p, _)| *p == next) {
+                if any(store, table, filter).await? {
+                    left.push((*p, filter.as_str()));
+                }
             }
         }
         Ok(left)
@@ -327,12 +332,20 @@ impl Rows {
     }
 }
 
-/// The first partition that the deletes `steps`, in their order, still have a row in, with its table.
+/// The first partition that the deletes after `step` still have a row in, with its table: `pointers` (step 2), `events`
+/// (step 3), `pointers` again (the end).
 pub(super) async fn first_left(
     store: &Store,
-    steps: &[Rows],
+    step: u8,
+    pointers: [Rows; 3],
+    events: Rows,
 ) -> Result<Option<(&'static str, u32)>, Error> {
-    for rows in steps {
+    let (before, after) = match step {
+        1 => (None, Some(events)),
+        2 => (Some(events), None),
+        _ => (None, None),
+    };
+    for rows in before.iter().chain(&pointers).chain(&after) {
         if let Some((p, _)) = rows.left(store).await?.first() {
             return Ok(Some((rows.table.as_str(), *p)));
         }
@@ -340,9 +353,56 @@ pub(super) async fn first_left(
     Ok(None)
 }
 
-/// The rows of `POINTERS` of the keys.
-fn pointer_rows(id: u64, months: &[u32]) -> [Rows; 2] {
-    POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)))
+/// The rows of `samples` that `filters` find, which point to an event. An event has its checks in any partition of the
+/// table, and maintain writes each one again on its own, so every delete needs the room of the largest.
+pub(super) async fn samples(store: &Store, filters: Vec<String>) -> Result<Rows, Error> {
+    let (table, key) = SAMPLES;
+    let asked = parts(store, &[table.as_str()]).await?;
+    let largest = asked.iter().max_by_key(|p| p.bytes).map(|p| p.value);
+    let of = |filter| largest.map(|largest| (largest, filter));
+    Ok(Rows {
+        table,
+        key,
+        partitions: filters.into_iter().filter_map(of).collect(),
+    })
+}
+
+/// The keys of the run `id` as filters of `samples`: each one is a read of the whole table, so they are as few as sets
+/// of `SET` keys can be. A month of events goes into one set, at any size, as in `keys`.
+async fn sets(store: &Store, id: u64) -> Result<Vec<String>, Error> {
+    let of_months: Vec<(u32, u64)> = bulk::limited(store.clickhouse())
+        .query(&format!(
+            "SELECT {PARTITION} AS p, count() FROM prune_keys WHERE run = {id} GROUP BY p ORDER BY p"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("count the keys of the prune"))?;
+    let mut sets: Vec<(Vec<String>, u64)> = Vec::new();
+    for (p, n) in of_months {
+        match sets.last_mut() {
+            Some((months, held)) if *held + n <= SET => {
+                months.push(p.to_string());
+                *held += n;
+            }
+            _ => sets.push((vec![p.to_string()], n)),
+        }
+    }
+    let filter = |(months, _): (Vec<String>, u64)| {
+        format!(
+            "(created_at, id) IN (SELECT created_at, id FROM prune_keys \
+             WHERE run = {id} AND {PARTITION} IN ({}))",
+            months.join(", ")
+        )
+    };
+    Ok(sets.into_iter().map(filter).collect())
+}
+
+/// The rows of the keys that point to an event.
+async fn pointer_rows(store: &Store, id: u64, months: &[u32]) -> Result<[Rows; 3], Error> {
+    let [sightings, transitions] =
+        POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)));
+    let samples = samples(store, sets(store, id).await?).await?;
+    Ok([sightings, transitions, samples])
 }
 
 /// The events of the keys, by the key of `events`, so the engine reads only their granules.
@@ -356,10 +416,10 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
     })
 }
 
-/// Step 2, and again at the end: the rows of `POINTERS` of the keys. Returns the rows removed.
+/// Step 2, and again at the end: the rows of the keys that point to an event. Returns the rows removed.
 pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let mut removed = 0;
-    for rows in pointer_rows(id, &months(store, id).await?) {
+    for rows in pointer_rows(store, id, &months(store, id).await?).await? {
         removed += rows.delete(store, lock).await?;
     }
     Ok(removed)
@@ -371,10 +431,10 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
     event_rows(id, &months).delete(store, lock).await
 }
 
-/// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
-/// `POINTERS` (step 2), the events (step 3), `POINTERS` again (the end). Before step 1 no key is written, so it is the
-/// smallest partition of the events that the selection finds, which holds more than the sightings and the transitions
-/// of its month.
+/// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the rows that
+/// point to an event (step 2), the events (step 3), the first ones again (the end). Before step 1 no key is written, so
+/// it is the smallest partition of the events that the selection finds, which holds more than the sightings and the
+/// transitions of its month.
 pub(super) async fn next(
     store: &Store,
     id: u64,
@@ -394,14 +454,8 @@ pub(super) async fn next(
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = months(store, id).await?;
-    let [sightings, transitions] = pointer_rows(id, &months);
-    let events = event_rows(id, &months);
-    let steps = match step {
-        1 => vec![sightings, transitions, events],
-        2 => vec![events, sightings, transitions],
-        _ => vec![sightings, transitions],
-    };
-    first_left(store, &steps).await
+    let pointers = pointer_rows(store, id, &months).await?;
+    first_left(store, step, pointers, event_rows(id, &months)).await
 }
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.

@@ -52,7 +52,7 @@ use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
-use crate::pg::rows::{job, live_journal};
+use crate::pg::rows::{epoch_journal, job};
 use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{Lowering, RemovalDoor, Rewrite, Runs};
 use crate::{Error, Store, ch_error, pg_error, postgres_client};
@@ -167,8 +167,8 @@ pub struct Args {
     /// With --before: drop only the sightings and transitions of those months; the events stay
     #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
-    /// Remove the stored rows of these kinds, with their sightings and transitions: numbers and closed ranges,
-    /// 4,1059,30000-30099
+    /// Remove the stored rows of these kinds, with their sightings, transitions and spot checks: numbers and closed
+    /// ranges, 4,1059,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
     pub kinds: Option<KindList>,
     /// Lower for good the events that are deleted, expired or vanished up to the last closed day: --to says how far
@@ -177,10 +177,11 @@ pub struct Args {
     /// With --kinds or --marked: keep their rows at this poorer level in place of removing them
     #[arg(long, value_name = "LEVEL", value_enum, requires = "lowered")]
     pub to: Option<Poorer>,
-    /// Remove every stored event of one author, with their sightings and transitions: hex, npub1… or nprofile1…
+    /// Remove every stored event of one author, with their sightings, transitions and spot checks: hex, npub1… or
+    /// nprofile1…
     #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
     pub author: Option<String>,
-    /// Remove one stored event, with its sightings and transitions: hex, note1… or nevent1…
+    /// Remove one stored event, with its sightings, transitions and spot checks: hex, note1… or nevent1…
     #[arg(long, value_name = "REF", conflicts_with = "before")]
     pub id: Option<String>,
     /// Print the plan and change nothing
@@ -546,8 +547,11 @@ const POINTERS: [(Table, &str); 2] = [
     (Table::Sightings, "created_at, id, relay, method, src"),
     (Table::Transitions, "created_at, id, relay, at"),
 ];
-/// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3).
+/// `samples` points to an event by the same columns, and its partitions are the months of the checks. So a form by
+/// partition drops its months (`TABLES`), and a form by key deletes the rows of its events (`keys::samples`).
+const SAMPLES: (Table, &str) = (Table::Samples, "relay, session, id");
+/// The tables that a form which removes events takes rows from, in the order of the steps: the rows that point to an
+/// event (step 2), then the events (step 3).
 const TABLES: [&str; 4] = ["sightings", "transitions", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
@@ -1756,17 +1760,16 @@ async fn free(pause: Option<Pause>) {
     }
 }
 
-/// `Err(CollectNotStopped)` while `live_journal` holds epochs of a collect that did not end its chain: its next start
-/// writes them again, also the events that this prune removes or lowers.
+/// `Err(CollectNotStopped)` while the journals hold epochs of a collect that did not end its chain: its next start writes
+/// them again, also what they say of the events that this prune removes or lowers.
 async fn no_epoch_comes_back(store: &Store) -> Result<(), Error> {
-    let held = live_journal::list(store.postgres()).await?;
-    if held.is_empty() {
+    let epochs = epoch_journal::come_again(store.postgres()).await?;
+    if epochs == 0 {
         return Ok(());
     }
     Err(Error::CollectNotStopped {
         detail: format!(
-            "collect stopped in the middle of its work, and its next start writes its last {} epochs again",
-            held.len()
+            "collect stopped in the middle of its work, and its next start writes its last {epochs} epochs again"
         ),
         fix: format!("{}, then run the prune again", Service::Collect.start()),
     })
@@ -1932,11 +1935,9 @@ impl Form {
 
     /// The tables whose rows the steps remove or write.
     fn tables(&self) -> Vec<&'static str> {
-        let pointers = POINTERS.map(|(table, _)| table.as_str());
         match self {
-            Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
-            Form::Provenance(_) => pointers.to_vec(),
-            Form::Keys(_) | Form::Import(_) => [&pointers[..], &["events"]].concat(),
+            Form::Months(_) | Form::Keep(_) | Form::Keys(_) | Form::Import(_) => TABLES.to_vec(),
+            Form::Provenance(_) => POINTERS.map(|(table, _)| table.as_str()).to_vec(),
             Form::Level(_) | Form::Marked(_) => vec!["events"],
         }
     }
