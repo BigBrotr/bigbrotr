@@ -3,7 +3,6 @@
 -- the tables made from it again; every other table keeps its rows. So a change edits this file in place, before the tag
 -- 1.0.0 and after it.
 -- What no count gives again has no place here: a log of what was shown, a run of the ranking, a state of the past.
--- A table that reads another one of this file has its entry in READS of crates/store/src/migrations/statistics.rs.
 -- A table name has no database, as in 0001_record.sql.
 
 -- maintain is the only writer of these tables. A step fills <table>_next, made
@@ -686,10 +685,10 @@ CREATE TABLE IF NOT EXISTS month_events (
   restricted UInt8 COMMENT '1: a relay serves the kind only to a party.',
   superseded UInt8 COMMENT '1: a version that is not the current one.',
   deleted    UInt8 COMMENT '1: its author asked to delete it, or it is a request to vanish.',
-  vanished   Array(UInt32) COMMENT 'The canonical relays that its author vanished from at or after it; 0: every relay.',
+  vanished   Array(UInt32) COMMENT 'Of the canonical relays in copies those that its author vanished from at or after it; 0: every relay.',
   expires    UInt64 COMMENT 'When it expires, Unix seconds; 0: never.',
   list_known UInt8 COMMENT '1: the relay list of the author at created_at is held with its tags.',
-  write_relays Array(UInt32) COMMENT 'The canonical relays that this list names to write.',
+  write_relays Array(UInt32) COMMENT 'Of the canonical relays in copies those that this list names to write.',
   first      DateTime64(3, 'UTC') COMMENT 'Its first sighting anywhere.',
   copies     Array(Tuple(relay UInt32, given UInt8, served UInt8, audited UInt8, since DateTime64(3, 'UTC'),
                          own Array(DateTime64(3, 'UTC')), open UInt8,

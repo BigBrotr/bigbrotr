@@ -68,54 +68,6 @@ fn printed(changes: Changes) -> (String, Value) {
     (migrate(&doc, &PIPE), serde_json::to_value(&doc).unwrap())
 }
 
-/// Property: the release of each key that the parser reads is the one of docs/spec/config.md. Source of truth: the
-/// column `From` of the row of the key, else the clause of the `Release:` line of its section that names it; a section
-/// whose `Release:` line is not "per row" names the release of each of its keys there too.
-#[test]
-fn key_releases() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/config.md");
-    let spec = std::fs::read_to_string(path).unwrap();
-    // `v0.1 (list, required), v0.3 (…)`: a key is read from the first release that its cell names.
-    let first = |text: &str| -> String {
-        let start = text.find("v0.").unwrap_or_else(|| panic!("{text}"));
-        let end = |c: char| !(c.is_ascii_digit() || c == '.' || c == 'v');
-        text[start..].split(end).next().unwrap().to_owned()
-    };
-    for key in KEYS {
-        let path = key.path();
-        let section = key.table.split('.').next().unwrap();
-        let part = spec.split(&format!("\n## [{section}]\n")).nth(1).unwrap();
-        let at = part.find("\nRelease: ").unwrap() + 1;
-        let release = part[at..].lines().next().unwrap();
-        let cell = [format!("| `{}` |", key.name), format!("| `[{path}]` |")];
-        let mut header = "";
-        let mut row = None;
-        for line in part[..at].lines() {
-            if line.starts_with("| Key |") {
-                header = line;
-            }
-            if cell.iter().any(|c| line.starts_with(c)) {
-                row = Some((header, line));
-                break;
-            }
-        }
-        let (header, row) = row.unwrap_or_else(|| panic!("{path} has no row"));
-        let from = if header.ends_with("| From |") {
-            first(row.trim_end_matches(" |").rsplit(" | ").next().unwrap())
-        } else {
-            let clause = release
-                .split("), ")
-                .find(|c| c.contains(&format!("`{}`", key.name)));
-            first(clause.unwrap_or_else(|| panic!("{path}: {release}")))
-        };
-        assert_eq!(key.release, from, "{path}");
-        assert!(
-            release == "Release: per row" || release.contains(&from),
-            "{path}: {release}"
-        );
-    }
-}
-
 /// Property: `new keys` are the keys that the minor release of the binary added and the file does not write, a whole
 /// new table once; `removed keys` those of the file that the binary does not read, in the order of the file, each with
 /// the error of `config check`. Both are in the text and in the document. Source of truth: docs/spec/cli.md#migrate and

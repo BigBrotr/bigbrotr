@@ -3,7 +3,7 @@
 -- map, the census record, the logs of what was shown, and the materialized views. The tables that maintain can count again
 -- are in statistics.sql, and all that keeps no row (views, users, rights, limits) is in views.sql: migrate runs both after
 -- this file.
--- Until the tag 1.0.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER
+-- Until the tag 1.0.0 a schema change edits this file in place: no second file, and no ALTER
 -- TABLE, DROP or RENAME. migrate refuses a database that other statements of this file made; a comment is no statement, so
 -- it changes nothing (docs/spec/data.md#migrations).
 -- A table name has no database: migrate runs each statement in the database of its engine URL (bigbrotr in an

@@ -168,7 +168,7 @@
 <section id="states">
 <h2>Closed lists of states</h2>
 <p>Use these lists to check a value, to parse it, or to choose its mark on a page.</p>
-<p>This is the contract for every value that comes from a closed list. Each list is written out here in full, with the words of the specification (<code>docs/spec/README.md</code>, Vocabulary). A value that is not in its list is a bug. Adding a value is an additive change, and a client must accept a value it does not know; renaming or removing one breaks the contract (it needs <code>/2</code> in the JSON format and a new major API path). Values are lower-case English words, the same in JSON, in SQL, in the file and in the web interface. Where a page or a message shows a value, it writes the value exactly as stored, in mono (<code>absent</code>, <code>not_asked</code>, <code>rate-limited</code>). Headings and sentences may use plain words ("down for 3 rounds", "not asked"), but they never use another value.</p>
+<p>This is the contract for every value that comes from a closed list. Each list is written out here in full, with the words of the specification (<code>docs/spec/README.md</code>, Vocabulary). A value that is not in its list is a bug. Adding a value is an additive change, and a client must accept a value it does not know; from <code>1.0.0</code> renaming or removing one breaks the contract (it needs <code>/2</code> in the JSON format and a new major API path). Values are lower-case English words, the same in JSON, in SQL, in the file and in the web interface. Where a page or a message shows a value, it writes the value exactly as stored, in mono (<code>absent</code>, <code>not_asked</code>, <code>rate-limited</code>). Headings and sentences may use plain words ("down for 3 rounds", "not asked"), but they never use another value.</p>
 <p class="rule">Every closed list has one field name and one owner that writes it; readers never compute it again.</p>
 <p class="rule">Unknown is not zero: a value that BigBrotr did not measure is <code>null</code> in JSON and SQL, and for people a word with its reason ("not asked", "not recorded"). The dash "–" means only that the value cannot exist (the delay of a <code>req</code> sighting).</p>
 
@@ -954,7 +954,7 @@ GET /v1/events/5c8e04b7…6071/relays?presence=unknown&amp;limit=1</pre>
 <p class="rule">The error types are one closed list for the API and the CLI. <code>503 index-incomplete</code> keeps "not indexed yet" from looking like "does not exist". On the CLI a 4xx type never exits 1, the class that a script retries.</p>
 
 <h3>Versions</h3>
-<p><code>/v1</code> changes only by adding: a new field, a new resource, a new value in an open list (a client must accept a value it does not know). A rename, a removal or a new meaning makes <code>/2</code> of the document. A document is settled from the stage whose held-out exit script reads it, every document from v0.7, and all are frozen at v1.0, each with its committed schema.</p>
+<p>Until <code>1.0.0</code> a document may change in any way. From <code>1.0.0</code> <code>/v1</code> changes only by adding: a new field, a new resource, a new value in an open list (a client must accept a value it does not know); a rename, a removal or a new meaning makes <code>/2</code> of the document.</p>
 
 <h3>Null and zero</h3>
 <table class="k2">

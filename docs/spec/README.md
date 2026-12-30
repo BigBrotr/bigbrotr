@@ -27,12 +27,10 @@ This folder is the specification of BigBrotr: the decided design, one version on
 
 The plan (releases, issues, decisions) is in `ROADMAP.md` and `DECISIONS.md` at the root of the repository; the exit tables are in `docs/EXIT.md`.
 
-Release: —
-
 <a id="cite"></a>
 ## How to cite
 
-Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. Every section ends with one line, `Release: v0.3`: the release that builds it; `per row` when a table names releases per row.
+Cite a section by file and anchor: `docs/spec/collect.md#dedupe-map`. Every section has a stable anchor, written on the line before its heading as `<a id="dedupe-map"></a>` (GitHub keeps the `id` of an empty `a` element; it drops other heading attributes). An anchor does not change when the title changes; a new section gets a new id in lower case with hyphens. A part that is not built says so with its issue.
 
 Every number carries its status: `(measured)` with where it was measured (the test corpus, the development disk), `(estimate)`, or `(start value)` for a threshold set after a real run. A line `Open:` marks a point that waits for a test or for the owner; nothing else is tentative.
 
@@ -45,23 +43,7 @@ Every number carries its status: `(measured)` with where it was measured (the te
 
 Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") are not used for a measurement.
 
-The stages that `Release:` lines name, each for one need ([product.md#releases](product.md#releases)). v0.1 to v0.10 are build stages, the groups of features: a feature starts when its dependencies are closed, whatever its stage, and no stage after v0.1 has a close, an exit exam or a tag of its own. None keeps data for the next. v1.0 is the harden phase: it judges every exit table, holds every long proof, and ends with the first release, `0.1.0`, for the owner's own production. A stage name is no version, and everything may change until the release `1.0.0` ([DECISIONS.md](../../DECISIONS.md#product-and-releases)):
-
-| Release | Name | The need it serves |
-|---|---|---|
-| v0.1 | tracer | a verified record that an independent oracle confirms (developers) |
-| v0.2 | engine | history and flow control on 200 relays; the logical model (developers) |
-| v0.3 | keep | the first stage that installs from the documentation: install, collect every relay of the registry (the seed list and the relays the user adds), back up and restore; the physical layout |
-| v0.4 | read | the query core, statistics with coverage, export and import, `keep` |
-| v0.5 | observatory | the full census, NIP-66, Tor, AUTH, the audit and `refetch` |
-| v0.6 | surfaces | the HTTP API, the web pages, public mode, arm64 |
-| v0.7 | stable | the `--json`, API and configuration formats (frozen at `1.0.0`), attested releases |
-| v0.8 | analytics | arrival spread, answers to id checks, deletion compliance, events no audited holder still has, author-selective absence |
-| v0.9 | protocols | the archive relay and NIP-50 |
-| v0.10 | graph | follow history, counts per key, relay reach, zap receipt amounts (unverified), ranking, NIP-85 |
-| v1.0 | validate | the hardening, every long proof, the release `0.1.0`, the first production install |
-
-Release: —
+The stages v0.1 to v1.0 are groups of work, no versions: [ROADMAP.md](../../ROADMAP.md).
 
 <a id="no-trail"></a>
 ## Nothing built on the way leaves a trail
@@ -97,8 +79,6 @@ Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 Dead code: `crates/net/src/addr/cdn.rs` (the build script).
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
-
-Release: v0.2 (one file of tables per engine, `views.sql` and `schema::no_trail`)
 
 <a id="vocabulary"></a>
 ## Vocabulary
@@ -498,5 +478,3 @@ client accepts a value that it does not know.
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
 | problem type | `type` | the list of `api.md#errors`, kebab-case, after `/docs/problems#` | yes |
 | exit code | — | `0`, `1`, `2`, `3`, `4`, `130` | no |
-
-Release: v0.1; the names of this section on every surface v0.3 and v0.4, each with its issue ([api.md#names](api.md#names))

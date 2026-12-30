@@ -11,8 +11,6 @@ Numbers marked (measured) name their source: the test corpus (2026-03-15 to 2026
 - **Publication is opt-in** and needs an explicit setting ([enable](#enable)).
 - **Publication never probes.** The builder reads the census rows of `checks` of the last 24 h with the documents and the addresses that they name, `rounds`, the outcome of the round that the census has just judged with the time of its evidence (G1, [rules](#rules)), and the socket state of the relay in `relay_status`. It never opens a connection to a measured relay.
 
-Release: v0.5.
-
 <a id="today"></a>
 ## Today's NIP-66
 
@@ -25,8 +23,6 @@ Text read in `nostr-protocol/nips` at commit `7b2b463` (2026-12-02). Status `dra
 Upstream history (read with `gh` on `nostr-protocol/nips`): PR #1986 (2025-08) removed the meaning "published when the relay is online" and the global tags such as `p`. On issue #2171 the NIP-66 author wrote that output definitions were removed deliberately, because every attempt to define them stalled the NIP, and proposed dot-notation label namespaces. The owner's PR #2241 is open since 2026-02-26 with 0 reviews.
 
 Other practice: nostr.watch relaymon re-checks a healthy relay when its result is 1 day old, publishes state changes as kinds 1066 and 20166 (ephemeral, `status` up or down) and trust scores as kind 30385, and merges path URLs by NIP-11 hash plus per-host overrides written by hand (measured, the relaymon configuration and code of nostr.watch).
-
-Release: none (reference).
 
 <a id="weak-points"></a>
 ## Weak points
@@ -53,8 +49,6 @@ Release: none (reference).
 
 The weakness is not the number of tags. A reader cannot tell what an absent value means. BigBrotr answers W1, W4, W5 and W6 with the `c` tag of layer 2, the rule of [expiration](#expiration) and the liveness rule of [readers](#readers); W7, W8 and W10 with its own writing rules in layer 1; W16 with the `extension` tag of the 10166 ([extended tags](#extended)). The rest stays as upstream defines it.
 
-Release: none (reference).
-
 <a id="internal-model"></a>
 ## The internal model in brief
 
@@ -74,8 +68,6 @@ How storage maps to publication:
 | the newest census check that ran did not answer, and a later round was answered by collect | no tag for the part that failed or was refused: no `c open` and `rtt-open`, or no `c read` and `rtt-read` (G1) |
 
 For `ssl`, the stored row has the result in `verify`. A certificate that does not verify has the stored reason `tls`, and the published reason is the `verify` value (`expired`, `hostname`, …). When `verify` is `error` (the handshake itself failed), the published reason is the stored one, what ended the handshake: `tls`, `timeout` or `protocol`.
-
-Release: v0.5.
 
 <a id="enable"></a>
 ## Turning publication on
@@ -119,8 +111,6 @@ publication
 
 This is the file above with a `[census] geo_database`. The relays of the line `30166` are the active ones with health `up`. The limits are those of the stored NIP-11 of each publish relay; one that no census has read counts as having none. A publish relay below the smallest event of a relay that answered every check has a line of its own: `left out of the 30166 delivery: wss://relay.example.org (max_event_tags 13, the smallest event has 14 tags)` ([size](#size)). The place is the one of the newest round. Without the engines these are not known, and a note says why. With the publication off the block is the one line `effect    census publishes NIP-66: no`, also with a key in place. A key file that breaks a file rule is an error (exit 2), and what the edit changes is said with every other change ([config.md#config-check](config.md#config-check)). `served` says who can read the events from the installation's own relay interface; without `"relay"` in `[serve] surfaces` it says `no`, and an empty `relays` is then an error.
 
-Release: v0.5.
-
 <a id="layers"></a>
 ## What an event carries
 
@@ -131,8 +121,6 @@ Release: v0.5.
 | Extended tags | TLS, DNS, network, HTTP and write-retention facts, in BigBrotr's format `bigbrotr-1` | BigBrotr; declared by one `extension` tag in its 10166 | only with `[census.publish] extended = true` | not proposed |
 
 A reader that knows only layer 1 keeps working, because layer 2 and the extended tags only add tags.
-
-Release: v0.5.
 
 <a id="layer-1"></a>
 ## Layer 1: base tags
@@ -164,8 +152,6 @@ BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent 
 | `pow` | `write` failed with `pow` (3rd element: the difficulty); else NIP-11 `min_pow_difficulty > 0` (3rd element: that value) | `write` ok; else a NIP-11 `limitation` whose `min_pow_difficulty` is absent or 0 |
 
 A `write` that failed with `auth-required` never sets `R auth`: NIP-78 asks relays to require AUTH for the probe's kind 30078, so the answer may be about the kind, not the relay ([census.md#write-probe](census.md#write-probe)). A `write` that failed with `restricted` or `blocked` sets no `writes` value: a relay with a kind allow-list refuses kind 30078 and accepts the kinds people publish; NIP-11 then decides. A `write` that is ok `after-auth` sets no `writes` value from the probe; it does say `!payment` and `!pow`, as the relay took the event of a key that paid nothing and made no work. The difficulty of a refused `write` is the largest number from 1 to 256 in the answer of the relay, which can also name the smaller one of the event ("difficulty 2 is less than 30"); with no such number, or with a `min_pow_difficulty` over 256, `pow` has no 3rd element. A document with no `limitation`, or with a `min_pow_difficulty` that is no number, says nothing of `pow`. Why `!auth` needs the write side: clients read `R` to choose where to publish, and a relay that needs AUTH only to write (an inbox, a paid relay with free reads, a web-of-trust relay) answers anonymous reads; a relay that sends an `AUTH` challenge and an empty `EOSE` to anonymous reads hides what it holds behind AUTH.
-
-Release: v0.5.
 
 <a id="layer-2"></a>
 ## Layer 2: outcome tags
@@ -209,8 +195,6 @@ Reason vocabulary:
 
 A reader keeps an unknown reason as text and treats it as `error`.
 
-Release: v0.5
-
 <a id="rules"></a>
 ### Rules
 
@@ -225,8 +209,6 @@ Release: v0.5
 
 Times in BigBrotr: `open`, `read` share `created_at` (no time element) when their check is the evidence of the event; in an event that rests on a socket or a connection of collect they carry the time of their check. `write`, `stored`, `retained` carry the probe time. `nip11` (hourly), `http`, `dns`, `ssl` (6-hourly) carry their check time. `net` and `geo` carry the time of the latest `dns` check that returned the address ([census.md#checks](census.md#checks)), and that of the `open` when the host of the URL is an IP address, which no `dns` check resolves.
 
-Release: v0.5.
-
 <a id="expiration"></a>
 ## Expiration
 
@@ -239,8 +221,6 @@ A 30166 expires 3 × `frequency` after its `created_at`; with `frequency = 3600`
 - **In the archive** a copy of an own 30166 that collect fetched from a relay is an event of the network ([own events](#own-events)), and the bound above is not for it. Without the tag it has no NIP-40 mark, so the relay interface serves it as any archived event, with no age rule, while it is the current version of its address. So the last 30166 of a relay that is no longer up stays served there after its `own_events` row is gone: at most one event per relay, as on a publish relay. The reader's rule is the same on each of these ways.
 - The write probe's event is no 30166 and has its own rule ([census.md#write-probe](census.md#write-probe)).
 - An alias or blocked relay gets no new event; its old one expires. No NIP-09 deletion is sent, for these or for a relay that is no longer up: a kind 5 for each outage is one more event on the relay each time.
-
-Release: v0.5.
 
 <a id="extended"></a>
 ## Extended tags (opt-in)
@@ -292,8 +272,6 @@ Rules for a reader:
 
 **Label namespaces.** The ASN labels use the namespace `IANA-asn` and the country labels `ISO-3166-1`. These names are final for `bigbrotr-1`. Why: each names the registry that owns the values, as `ISO-639-1` already does in live events and in NIP-32. BigBrotr publishes its format without waiting for an upstream agreement: a different name agreed before v1.0 edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)); one agreed after v1.0 is the next format version, and a reader tells the two apart by the `extension` tag of the 10166.
 
-Release: v0.5.
-
 <a id="size"></a>
 ## Size bounds
 
@@ -319,8 +297,6 @@ Rule: the builder makes one event for the strictest publish relay, from the `max
 
 It never drops layer 2 and never cuts the middle of a part. A reader sees a coherent event or a smaller coherent event. A publish relay whose limits are below the smallest event (`d n rtt-* R` + layer 2) is left out of the 30166 delivery and named by `config check`; it does not shrink the event for the others.
 
-Release: v0.5.
-
 <a id="cadence"></a>
 ## When a 30166 is published
 
@@ -331,8 +307,6 @@ Release: v0.5.
 - Only for relays that are up by rule G1 ([rules](#rules)).
 - Never for `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a failed, refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
 - Never re-dated: a value older than the age of [G4](#rules) is left out, not refreshed.
-
-Release: v0.5.
 
 <a id="own-events"></a>
 ## Own events and their delivery
@@ -363,8 +337,6 @@ flowchart LR
 - **Served** events are read from `own_events`, never from `events`: own events are not rows of `events` or `sightings`. A copy that the collector later fetches from a relay is stored as any event of the network.
 - The write probe's test events are not own events: they are probes, signed by the probe key, sent to the probed relay only and never served, under the rules of [census.md#write-probe](census.md#write-probe). The probe key's kind 0 belongs to the write probe too.
 
-Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-85).
-
 <a id="announcement"></a>
 ## The monitor announcement: kind 10166
 
@@ -381,8 +353,6 @@ Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-8
 
 The vantage `g` is the tag NIP-66 gives so that a reader can read the RTT values: every latency, and every relay this monitor does not reach, is a fact of one place. With `vantage = "auto"` the census reads its egress address from the source address of its own connections (the address the system picks for a connection to a canary relay); an address in a private or shared block (behind NAT) gives no place, and `config check` then says "vantage unknown: set [census.publish] vantage". The address is never stored or published; only the 2-character cell is, and the same cell goes into each `rounds` row ([census.md#canary](census.md#canary)). `config check` and the start line of the census print the vantage that the 10166 carries when publication is turned on. The 10166 is published when publishing starts and at once when its tags change. It does not expire and is not a liveness signal.
 
-Release: v0.5.
-
 <a id="monitor-identity"></a>
 ## Kind 0 and kind 10002
 
@@ -390,8 +360,6 @@ Release: v0.5.
 - **Kind 0:** always while publication is on. Content: `name` and `nip05` only when `[identity]` sets them ([census.md#identity](census.md#identity)); an `about` that says what the key is (a NIP-66 monitor run with BigBrotr, its version, the operators page, and the `[identity] contact` when set); `website`, the method page. No name is invented on the user's behalf (P12): without `[identity] name` the profile has no `name`, and `config check` says so. Why always: NIP-66 says that monitors SHOULD publish a kind 0, readers list monitors by it, and a key that publishes facts about relays with no profile gives a reader nothing to weigh.
 - **The method page:** `https://bigbrotr.com/nip66`, a page of the documentation site, not versioned, one constant in the binary. It says what BigBrotr's events mean beyond the text of NIP-66: rule G1, the 24 h medians and their clock, the expiry at 3 × `frequency`, the `c` tag, the `g` and CDN rules, and what a refusal hides. The kind 0 names it in `website`, and every 10166 in its `method` tag ([announcement](#announcement)).
 - **Probe key kind 0:** when the write probe is on, a kind 0 for the probe key says only "BigBrotr write probe", with the operators page as `website`, and never names the identity key; it goes only to `[census.publish] relays` while publication is on ([census.md#write-probe](census.md#write-probe)).
-
-Release: v0.5.
 
 <a id="readers"></a>
 ## How readers behave
@@ -409,8 +377,6 @@ Release: v0.5.
 - **Filters that work on relays:** `#n`, `#N`, `#R`, `#g` (prefix ladder), `#l` with `#L` (language; with the extension also country and ASN), `#c` (events that report a check), `#s`.
 
 What can break: content that is not NIP-11 (already a bug).
-
-Release: v0.5.
 
 <a id="examples"></a>
 ## Examples
@@ -520,8 +486,6 @@ Today this relay looks like "no NIP-11, no read or write data". Here the reader 
 
 With `extended = false` the `extension` and `source` tags are absent; with `vantage = ""` the `g` tag is absent.
 
-Release: v0.5.
-
 <a id="upstream"></a>
 ## Upstream proposal
 
@@ -537,8 +501,6 @@ Not proposed: G1 and the `p` tag (upstream removed both in #1986), the `d` root 
 
 Owner steps: the owner opens the small PR and closes #2241 when the small PR is ready.
 
-Release: after v0.5 is built (BigBrotr is the implementation the PR points to).
-
 <a id="adoption"></a>
 ## Adoption order
 
@@ -547,11 +509,7 @@ Release: after v0.5 is built (BigBrotr is the implementation the PR points to).
 3. **Open the small PR** (owner step, after v0.5 is built) with BigBrotr as the implementation.
 4. **Follow review.** If reviewers rename an element of the `c` tag or the `timeout` rule before merge, BigBrotr follows in the next release. From v1.0 a change to the extended format is the next name, and `bigbrotr-1` stays valid; before v1.0 the change edits `bigbrotr-1` ([README.md#no-trail](README.md#no-trail)).
 
-Release: v0.5.
-
 <a id="open"></a>
 ## Open points
 
 - `rtt-read` under this installation's own load. The census `read` runs while collect may read history from the same host, and a relay that queues the requests of one address then answers this monitor more slowly than a client with no load. The `open` rows hold `host_sockets`. The 7-day run of v1.0 compares, per software family, the median `read` time of the rows with and without a history session of this installation on the host; when they differ, only the idle rows enter the published median.
-
-Release: v0.5

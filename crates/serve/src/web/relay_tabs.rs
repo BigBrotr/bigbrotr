@@ -500,6 +500,8 @@ struct Collection {
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
+    /// The count of the bands failed, for this relay or for every one, or nobody can say it.
+    failed: Option<Html>,
     bands: Option<Html>,
     /// How far back it is read, in words.
     history: Html,
@@ -624,6 +626,7 @@ fn of_collection(
                 .unwrap_or_default(),
         ),
         vantage: cells::vantage(&doc.latency.vantage),
+        failed: coverage::not_counted(coverage),
         bands,
         history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
         is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
@@ -1004,6 +1007,7 @@ mod tests {
             declared: None,
             delays: delays(buckets),
             vantage: None,
+            failed: None,
             bands: None,
             history: Html::default(),
             is_asked: false,

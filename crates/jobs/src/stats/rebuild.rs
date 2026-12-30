@@ -19,6 +19,7 @@ use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::richer::{self as richer_rows, Richer};
 
 use crate::Error;
+use crate::stats::day::coverage;
 use crate::stats::day::pass::{Source, Wanted};
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step, ZAPS, census_days};
 use crate::stats::day::{self, Failure, LOCK, last_closed, pass};
@@ -1505,6 +1506,11 @@ impl Rebuild<'_> {
         // The job row ends with the table and not with the run: one that still runs asks for its table again.
         let rows = self.rows.get(name).map_or(&[][..], Vec::as_slice);
         failed::settle_all(self.session, name).await?;
+        if let Table::Day(step) = table
+            && step.leaves_out()
+        {
+            coverage::settle(self.session, name).await?;
+        }
         self.session
             .change_with(self.job, name, rows, |row| {
                 row.done_ins = read.done;

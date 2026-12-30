@@ -661,7 +661,7 @@ fn own_hosts_are_host_names() {
 fn pace_gaps_match_spec() {
     let text = spec("config.md");
     let part = text.split("<a id=\"resources\"></a>").nth(1).unwrap();
-    let part = &part[..part.find("\nRelease:").unwrap()];
+    let part = part.split("\n## ").nth(1).unwrap();
     let spec_row = |first: &str| -> Vec<&str> {
         let line = part
             .lines()
