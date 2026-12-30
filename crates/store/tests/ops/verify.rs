@@ -1881,21 +1881,28 @@ async fn a_verify_stopped_in_its_transaction_ends_its_row() {
     let stop = async {
         let waits = "SELECT EXISTS (SELECT FROM pg_stat_activity \
                      WHERE datname = current_database() AND wait_event_type = 'Lock')";
-        while !db.postgres().query_one(waits, &[]).await.unwrap().get(0) {
+        let waiting = async || -> bool {
+            let row = db.postgres().query_one(waits, &[]).await;
+            row.unwrap().get(0)
+        };
+        while !waiting().await {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         other.batch_execute("ROLLBACK").await.unwrap();
     };
+    let how = v();
     let work = verify::run_until(
         db.store(),
         &target,
         None,
         Scope::Next,
-        &v(),
+        &how,
         Hooks::default(),
         stop,
     );
-    let e = with_go_ahead(&db, &collect, work).await.unwrap_err();
+    let e = Box::pin(with_go_ahead(&db, &collect, work))
+        .await
+        .unwrap_err();
     assert_eq!(e.exit_code(), 130, "{e}");
     let status = Coordination::connect(&db.postgres_url()).await.unwrap();
     let status = status.backup_status(SystemTime::now()).await.unwrap();

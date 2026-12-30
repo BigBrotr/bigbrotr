@@ -416,7 +416,7 @@ async fn a_target_that_loses_a_request_ends_no_run() {
     restores_to_its_rows(&db, &manifest(&bucket, &doc.id).await, "lost").await;
 
     assert_eq!(lost(&asked).len(), 3, "{asked:?}");
-    let asked = asked.lock().unwrap();
+    let asked = asked.lock().unwrap().clone();
     let sent = asked
         .iter()
         .filter(|(what, lost)| what.starts_with("PUT ") && !lost);
