@@ -67,28 +67,44 @@ pub(crate) async fn last_epoch(
     Ok(epoch.map(|n| u64::try_from(n).unwrap_or(0)))
 }
 
-/// The acknowledged epochs of `writer` from the number `from` on, at most `limit`, the lowest first. A writer has one
-/// chain in flight, so none of its epochs can still come below one of them (docs/spec/flow.md#epoch-number).
+/// The epochs of a writer at one instant (docs/spec/flow.md#epoch-number).
+#[derive(Debug)]
+pub struct Epochs {
+    /// Those that are acknowledged, the lowest first. A writer has one chain in flight, so none of its epochs can still come
+    /// below one of them.
+    pub acknowledged: Vec<u64>,
+    /// The number that it holds. Without one, each row of the writer that is in the store is of an acknowledged epoch.
+    pub open: Option<u64>,
+}
+
+/// The epochs of `writer`, the acknowledged ones from the number `from` on, at most `limit`.
 pub(crate) async fn epochs_from(
     c: &impl GenericClient,
     writer: BodyWriter,
     from: u64,
     limit: i64,
-) -> Result<Vec<u64>, Error> {
+) -> Result<Epochs, Error> {
     let at = "read the epochs of a writer";
-    c.query(
-        "SELECT epoch FROM batch WHERE writer = $1 AND epoch >= $2 ORDER BY epoch LIMIT $3",
-        &[
-            &writer.to_string(),
-            &i64::try_from(from).unwrap_or(i64::MAX),
-            &limit,
-        ],
-    )
-    .await
-    .map_err(pg_error(at))?
-    .iter()
-    .map(|r| get::<i64>(r, 0, at).map(|n| u64::try_from(n).unwrap_or(0)))
-    .collect()
+    let row = c
+        .query_one(
+            "SELECT ARRAY(SELECT epoch FROM batch WHERE writer = $1 AND epoch >= $2 ORDER BY epoch LIMIT $3), \
+                    (SELECT min(epoch) FROM open_epoch WHERE writer = $1)",
+            &[
+                &writer.to_string(),
+                &i64::try_from(from).unwrap_or(i64::MAX),
+                &limit,
+            ],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let number = |n| u64::try_from(n).unwrap_or(0);
+    Ok(Epochs {
+        acknowledged: get::<Vec<i64>>(&row, 0, at)?
+            .into_iter()
+            .map(number)
+            .collect(),
+        open: get::<Option<i64>>(&row, 1, at)?.map(number),
+    })
 }
 
 /// The last acknowledged epoch of each insert day, of any writer, in the order of the days: (`ins`, `epoch`).
