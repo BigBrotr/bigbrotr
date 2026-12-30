@@ -14,7 +14,7 @@ clearnet  up 1,712 · down 331 · dormant 16,612 · median open 188 ms
 tor       up 21 · down 14 · dormant 292 · median open 1,910 ms
 vantage   v4 and v6 · geohash u0 · AS 24940
           every latency and "unreachable" is from here
-checks    265,180 rows · rounds unknown 0
+checks    rounds unknown 0
 last 24 h discovered 525 · validated 61 · aliases found 212
           went down 38 · came back 44
 no relay  1,204 URLs in 30 d · no-name 812 · timeout 240 · http 96 · tls 56

@@ -130,10 +130,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     let c = &doc.checks;
     s.row(
         "checks",
-        &[vec![
-            counted(style, c.rows, "row", "rows"),
-            format!("rounds unknown {}", n(c.rounds_unknown)),
-        ]],
+        &[vec![format!("rounds unknown {}", n(c.rounds_unknown))]],
     );
     outward(&mut s, doc, style);
     // The URLs of relays: text from strangers (docs/spec/security.md#output).
@@ -471,7 +468,6 @@ pub(super) mod tests {
                 asn: Some(24_940),
             },
             checks: Checks {
-                rows: 265_180,
                 rounds_unknown: 0,
                 canary_pool: 9,
                 canary_now: vec![

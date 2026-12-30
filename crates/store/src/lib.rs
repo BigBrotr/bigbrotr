@@ -233,8 +233,8 @@ impl Error {
         matches!(self, Error::ClickHouse { source, .. } if client::is_refused(source))
     }
 
-    /// ClickHouse answered the statement with an error, so one of other rows can pass. Not so when it had no place for it,
-    /// or cancelled it for a `migrate`.
+    /// ClickHouse answered the statement with an error, so one of other rows can pass. Not so when it had no place for
+    /// it, or cancelled it for a `migrate`.
     pub fn is_of_statement(&self) -> bool {
         matches!(
             self,

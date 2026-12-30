@@ -794,11 +794,11 @@ async fn made(db: &TempDb, events: &[Made]) {
     }
 }
 
-// Property: whatever the size of a read, the reads of what arrived, by whole day and by number, take each event once and
-// no other, and none holds more events than its size: with many events of one author in one second, authors and ids that
-// share their first bytes or are all 00 or ff, times at both ends, copies that are not merged, a day with one event or
-// none, and bodies of an older day. A read of arrivals that is left for another pass lacks none of its events. Source of
-// truth: the random events written here, by the rule of each source.
+// Property: whatever the size of a read, the reads of what arrived, by whole day and by number, take each event once
+// and no other, and none holds more events than its size: with many events of one author in one second, authors and ids
+// that share their first bytes or are all 00 or ff, times at both ends, copies that are not merged, a day with one
+// event or none, and bodies of an older day. A read of arrivals that is left for another pass lacks none of its events.
+// Source of truth: the random events written here, by the rule of each source.
 #[tokio::test]
 async fn each_event_is_in_one_read() {
     use rand::rngs::StdRng;
@@ -905,8 +905,8 @@ async fn each_event_is_in_one_read() {
 
 // Property: the reads of a closed day follow the order of `events`, so they read each row about once, however many kinds
 // and parts the day has; together they find each event once, and the URLs of the first kind, of a large one and of the
-// last. Source of truth: `read_rows` of the engine for these reads and for the one that finds their ends, the rows written here (two
-// parts, 100 kinds of 500 rows in each, and one of 50,000), and docs/spec/data.md#events (the key).
+// last. Source of truth: `read_rows` of the engine for these reads and for the one that finds their ends, the rows
+// written here (two parts, 100 kinds of 500 rows in each, and one of 50,000), and docs/spec/data.md#events (the key).
 #[tokio::test]
 async fn a_closed_day_is_read_once() {
     const ROWS: u64 = 100_000;
@@ -967,8 +967,8 @@ async fn in_reads(store: &Store, ms: i64, size: u64) -> Result<Report, Error> {
     report
 }
 
-/// `n` events of kind 1 of one author in one second that arrived in the insert day `ins`, the ids from `first` on in their
-/// order; each names `wss://n<n>.example.com`, and as text `more`, a SQL expression.
+/// `n` events of kind 1 of one author in one second that arrived in the insert day `ins`, the ids from `first` on in
+/// their order; each names `wss://n<n>.example.com`, and as text `more`, a SQL expression.
 async fn one_author(db: &TempDb, ins: i64, first: u32, n: u32, more: &str) {
     let sql = format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
@@ -980,10 +980,10 @@ async fn one_author(db: &TempDb, ins: i64, first: u32, n: u32, more: &str) {
 }
 
 // Property: a closed day goes on where it stopped, with reads of another size too: after a write that fails and after a
-// stop between a read and its position no event before the position is read again, also when the event of the position is
-// gone; events that went or came meanwhile stop nothing, and one that came after the position is found. A position with no
-// place, the form of an installation before the places, begins the day after it. Source of truth: docs/spec/census.md
-// (read-cut), the 41 events of one author and one second written here, and what the reports count.
+// stop between a read and its position no event before the position is read again, also when the event of the position
+// is gone; events that went or came meanwhile stop nothing, and one that came after the position is found. A position
+// with no place, the form of an installation before the places, begins the day after it. Source of truth:
+// docs/spec/census.md (read-cut), the 41 events of one author and one second written here, and what the reports count.
 #[tokio::test]
 async fn a_closed_day_goes_on_where_it_stopped() {
     let db = TempDb::new().await;
@@ -1047,9 +1047,9 @@ async fn a_closed_day_goes_on_where_it_stopped() {
     assert_eq!(position(&db, "discover:links").await, Some(done));
 }
 
-// Property: a closed day is read whole with the memory of the smallest installation when one author has more events of one
-// kind, in one second, than a statement holds: a read of all of them asks for more than its 256 MiB. Source of truth:
-// docs/spec/flow.md#jobs-limits (the smallest limits) and the events written here.
+// Property: a closed day is read whole with the memory of the smallest installation when one author has more events of
+// one kind, in one second, than a statement holds: a read of all of them asks for more than its 256 MiB. Source of
+// truth: docs/spec/flow.md#jobs-limits (the smallest limits) and the events written here.
 #[tokio::test]
 async fn one_author_with_more_than_a_read_holds() {
     const EVENTS: u64 = 1_500_000;
@@ -1074,12 +1074,13 @@ async fn one_author_with_more_than_a_read_holds() {
     assert_eq!(candidates(&db, "%").await, every);
 }
 
-// Property: what the engine refuses to read holds nothing that comes after it, and it alone is tried again. A read over its
-// memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day are
-// read in the same pass, and so are the sources beside a list that is left. After three refusals with no read between
-// them the rest of the day waits as a range of its own, so the next pass goes on after them. A pass tries what is left and
-// nothing else, and the first one with the memory for it reads it. Source of truth: docs/spec/census.md (read-cut); the events written here, 4 MB of tags
-// each, some 60 MB, for a statement of 40 MB; the statements in `system.query_log`.
+// Property: what the engine refuses to read holds nothing that comes after it, and it alone is tried again. A read over
+// its memory is cut again, and only an event that does not fit alone is left; the others of its day and of the next day
+// are read in the same pass, and so are the sources beside a list that is left. After three refusals with no read
+// between them the rest of the day waits as a range of its own, so the next pass goes on after them. A pass tries what
+// is left and nothing else, and the first one with the memory for it reads it. Source of truth: docs/spec/census.md
+// (read-cut); the events written here, 4 MB of tags each, some 60 MB, for a statement of 40 MB; the statements in
+// `system.query_log`.
 #[tokio::test]
 async fn what_does_not_fit_holds_nothing() {
     let db = TempDb::new().await;

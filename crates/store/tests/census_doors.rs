@@ -563,7 +563,7 @@ fn network(word: &str) -> Network {
 
 /// The rows of `status census` that the test counts with its own SQL: relays by state, health and network in the order
 /// of the stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
-async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
+async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64) {
     let state = |w: &str| match w {
         "active" => RelayState::Active,
         "dormant" => RelayState::Dormant,
@@ -614,7 +614,6 @@ async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
         candidates("waiting").await,
         candidates("expired").await,
         ch("SELECT count() FROM rounds WHERE status = 'unknown'").await,
-        ch("SELECT count() FROM checks").await,
     )
 }
 
@@ -709,10 +708,9 @@ async fn status_equals_sql() {
             empty.holder,
             &empty.newest_round,
             empty.rounds_unknown,
-            empty.checks_rows,
             empty.last_check_ms
         ),
-        (0, 0, 0, 0, None, &None, 0, 0, None)
+        (0, 0, 0, 0, None, &None, 0, None)
     );
 
     db.postgres()
@@ -762,7 +760,7 @@ async fn status_equals_sql() {
     latest(&db, "nip11", 1, T0 + 9 * ROUND_MS).await;
 
     let got = census_status(&census).await.unwrap();
-    let (relays, waiting, expired, unknown, rows) = counted(&db).await;
+    let (relays, waiting, expired, unknown) = counted(&db).await;
     assert_eq!(relays.len(), 13, "{relays:?}");
     assert_eq!(got.relays, relays);
     assert_eq!(
@@ -780,8 +778,7 @@ async fn status_equals_sql() {
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));
-    assert_eq!((got.rounds_unknown, got.checks_rows), (unknown, rows));
-    assert_eq!((unknown, rows), (3, 5));
+    assert_eq!((got.rounds_unknown, unknown), (3, 3));
     assert_eq!(got.last_check_ms, Some(T0 + 6 * ROUND_MS));
     assert_eq!(got.holder, None);
 

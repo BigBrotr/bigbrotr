@@ -269,10 +269,10 @@ async fn a_failed_statistic_is_said_everywhere() {
     is_whole(groups).await;
 }
 
-/// Property: when a pass of the discovery cannot read an event, `status`, `doctor`, `/status` and `/v1/status` say so with
-/// the reason, the day whose relays can be missing and the next try of the census, not of maintain, and no answer of a
-/// statistic speaks of it. The next pass that reads it ends that. Source of truth: docs/spec/census.md (read-left), the
-/// event of 60 MB and the statement of 40 MB, which this test sets.
+/// Property: when a pass of the discovery cannot read an event, `status`, `doctor`, `/status` and `/v1/status` say so
+/// with the reason, the day whose relays can be missing and the next try of the census, not of maintain, and no answer
+/// of a statistic speaks of it. The next pass that reads it ends that. Source of truth: docs/spec/census.md
+/// (read-left), the event of 60 MB and the statement of 40 MB, which this test sets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_discovery_is_said_everywhere() {
     let db = record::database().await;

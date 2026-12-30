@@ -11,8 +11,8 @@ use crate::{Error, Store, ch_error};
 /// The sampled rows of one read, about. With 128 of them one read in 10^10 has 1.7 times its size (a Poisson count); a
 /// read that does not fit, whatever its size, is cut again (`Store::cut_again`).
 const SAMPLED: u64 = 128;
-/// The sample of what arrived counts the ids of a kind up to so many (start value): an hour of a list has fewer, and its
-/// read then counts none. What is more is counted by each read for its own part, so no statement holds every id.
+/// The sample of what arrived counts the ids of a kind up to so many (start value): an hour of a list has fewer, and
+/// its read then counts none. What is more is counted by each read for its own part, so no statement holds every id.
 const COUNTED: u64 = 10_000;
 
 /// A place in the order of `events` (docs/spec/data.md#events): the key of an event that is there or is not. A row of
@@ -197,9 +197,9 @@ fn sampling(most: u64) -> (u64, u64) {
 }
 
 impl Store {
-    /// The reads that take what `arrived` for `sources`, of about `most` events each: none for a source that got nothing.
-    /// One read of `by_arrival` samples what arrived for all of them; of whole days each source has a sample of its own,
-    /// and one read at least.
+    /// The reads that take what `arrived` for `sources`, of about `most` events each: none for a source that got
+    /// nothing. One read of `by_arrival` samples what arrived for all of them; of whole days each source has a sample
+    /// of its own, and one read at least.
     pub async fn arrived_of(
         &self,
         sources: &[Events],
@@ -275,9 +275,10 @@ impl Store {
 mod tests {
     use super::*;
 
-    // Property (`store::cuts_follow_the_key`): the reads of a cut follow each other from its start to its end, whatever the
-    // sample holds: many events of one author and one second stand in several reads, copies of one event in one, and the
-    // rows after the last place of the sample in the last read, so none is empty. Source of truth: the places written here.
+    // Property (`store::cuts_follow_the_key`): the reads of a cut follow each other from its start to its end, whatever
+    // the sample holds: many events of one author and one second stand in several reads, copies of one event in one,
+    // and the rows after the last place of the sample in the last read, so none is empty. Source of truth: the places
+    // written here.
     #[test]
     fn cuts_follow_the_key() {
         let place = |kind, author, created_at, id| Place {

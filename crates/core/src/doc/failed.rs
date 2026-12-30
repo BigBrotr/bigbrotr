@@ -140,8 +140,8 @@ impl FailedTable {
     }
 }
 
-/// Those of `failed` that failed themselves in one name, with the first of them: `overlap`, `overlap and 2 more`. `None`
-/// with no failure.
+/// Those of `failed` that failed themselves in one name, with the first of them: `overlap`, `overlap and 2 more`.
+/// `None` with no failure.
 pub fn failed_first(failed: &[FailedTable]) -> Option<(String, &FailedTable)> {
     let mut own = failed.iter().filter(|failed| failed.waits_for.is_none());
     let first = own.next()?;

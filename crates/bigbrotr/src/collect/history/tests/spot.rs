@@ -975,7 +975,7 @@ async fn known_set_of_wide_window() {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), window, (r, Access::Anon))
+    let set = relay_set(db.store(), window, (r, Access::Anon), |_| true)
         .await
         .unwrap();
 
@@ -1603,14 +1603,15 @@ async fn late_event_not_asked() {
 /// A checker on the record of `db`.
 async fn checker(db: &TempDb) -> Checker {
     let store = Arc::new(db.store_as("collect").await);
+    let hub = Hub::new().0;
     Checker {
         targets: HashMap::new(),
         store: Arc::clone(&store),
-        hub: Hub::new().0,
+        hub: hub.clone(),
         actors: Actors::default(),
         provenance: true,
         spread: std::hash::RandomState::new(),
-        pools: Elsewhere::new(store, 7),
+        pools: Elsewhere::new((store, hub), 7),
     }
 }
 
@@ -1803,6 +1804,52 @@ async fn pool_read_past_unclaimed_ids() {
         assert_eq!(elsewhere.len(), want.len(), "{window:?}");
         let got: BTreeSet<EventId> = elsewhere.iter().map(|k| k.id).collect();
         assert_eq!(got, ids(&want.iter().collect::<Vec<_>>()), "{window:?}");
+    }
+}
+
+// spot::a_month_with_nothing_is_not_asked. Property: a check asks the record what its relay gave only of a month of which
+// the relay gave something before the session began. So an id that live gave in this run, before the session, is still one
+// that the walk misses, and so is one of a month that the check itself reads first. Race: the id came in the second in
+// which the session began. Source of truth: docs/spec/collect.md#given-months, one event in the record, and the times by
+// hand.
+#[tokio::test]
+async fn a_month_with_nothing_is_not_asked() {
+    let db = TempDb::new().await;
+    let r = registered(&db, "wss://r.example").await;
+    let events = of_kinds(&[1], NOV_1 + 9 * 86_400);
+    let e = &events[0];
+    sightings_by_writer_as(&db, &[(e, r)], Method::Live).await;
+    let mut check = november(r, HashMap::new(), DEC_1);
+    check.stretch.started += 60;
+    let began = check.stretch.given_by();
+    let nov = Partition::of(NOV_1);
+    // What an earlier read found of the month, when an id of it came in this run, and whether the check asks the event.
+    for (name, before, gave_at, asked) in [
+        ("nobody read it", None, None, true),
+        ("it was there", Some(vec![(r, nov)]), None, true),
+        ("nothing", Some(Vec::new()), None, false),
+        (
+            "live gave it before the session",
+            Some(Vec::new()),
+            Some(began),
+            true,
+        ),
+        (
+            "and after it began",
+            Some(Vec::new()),
+            Some(began + 1),
+            false,
+        ),
+    ] {
+        let mut c = checker(&db).await;
+        if let Some(rows) = before {
+            c.hub.months().given().before(&[nov], rows);
+        }
+        if let Some(at_ms) = gave_at {
+            c.hub.months().given().gave(r, e.created_at, at_ms);
+        }
+        let known = c.ids(&check).await.unwrap().known;
+        assert_eq!(known.iter().any(|k| k.id == e.id), asked, "{name}");
     }
 }
 

@@ -38,8 +38,8 @@ pub const READ_URLS: usize = 50_000;
 /// The bytes of these texts at most (start value): `READ_URLS` texts of a usual length take 2 MB, of the longest one
 /// hundreds.
 pub const READ_BYTES: usize = 16 << 20;
-/// The events of one read, about at most (start value, docs/spec/census.md#read-cut): its memory grows with them, 150 MiB
-/// for so many contact lists, and a statement of a job has 256 MiB in the smallest installation.
+/// The events of one read, about at most (start value, docs/spec/census.md#read-cut): its memory grows with them, 150
+/// MiB for so many contact lists, and a statement of a job has 256 MiB in the smallest installation.
 pub const READ_EVENTS: u64 = 250_000;
 /// A URL text is cut here, past the longest URL of the rules: the cut text is refused as too long.
 const TEXT_CHARS: usize = 2 * bigbrotr_core::url::MAX_CHARS;
@@ -635,9 +635,9 @@ impl Queue {
         job::set_position(&self.lock.pg, name, &checkpoint, at).await
     }
 
-    /// Writes how the pass that ends at `now_ms` went, where every role reads what failed (docs/spec/statistics.md#failed):
-    /// why it did not read some events, and when the next pass tries them; `None`: it left nothing, and after such a pass
-    /// this writes nothing.
+    /// Writes how the pass that ends at `now_ms` went, where every role reads what failed
+    /// (docs/spec/statistics.md#failed): why it did not read some events, and when the next pass tries them; `None`: it
+    /// left nothing, and after such a pass this writes nothing.
     pub async fn outcome(
         &self,
         failed: Option<(FailedWhy, String)>,
@@ -688,9 +688,9 @@ pub fn candidate(url: RelayUrl, source: &str, from: Option<EventId>, at: SystemT
 mod tests {
     use super::*;
 
-    // Property (`store::a_position_is_read_back`): a checkpoint of the form with no place, as every installation has it, is
-    // the end of a day, and one with a place in a day and with what is left is read back whole. Source of truth: the texts
-    // written here.
+    // Property (`store::a_position_is_read_back`): a checkpoint of the form with no place, as every installation has
+    // it, is the end of a day, and one with a place in a day and with what is left is read back whole. Source of truth:
+    // the texts written here.
     #[test]
     fn a_position_is_read_back() {
         let read = |text: &str| -> Position { serde_json::from_str(text).unwrap() };

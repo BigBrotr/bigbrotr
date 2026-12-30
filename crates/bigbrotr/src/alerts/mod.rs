@@ -76,8 +76,8 @@ const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
 /// table that ended, so one kill, as at a restart of the host, holds nothing back.
 const KILLS: i64 = 2;
-/// `StatisticFailed`, `DiscoveryFailed`: a try that fails is made again in an hour at most, so by now two of them have most often failed, and
-/// what another statement took at that moment is no more the cause (start value).
+/// `StatisticFailed`, `DiscoveryFailed`: a try that fails is made again in an hour at most, so by now two of them have
+/// most often failed, and what another statement took at that moment is no more the cause (start value).
 const FAILED_MS: i64 = 2 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 pub(crate) const DISK_DAYS: u64 = 14;

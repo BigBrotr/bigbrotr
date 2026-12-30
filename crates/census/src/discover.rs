@@ -174,8 +174,8 @@ impl Report {
 /// for all of them.
 const LISTS: [Events; 3] = [Events::RelayLists, Events::Contacts, Events::Monitors];
 const LISTS_JOB: &str = "discover:event";
-/// Links are read by closed insert day: they are in every kind, so a read costs the tags of each event that arrived, and
-/// one read of a day costs less than one an hour.
+/// Links are read by closed insert day: they are in every kind, so a read costs the tags of each event that arrived,
+/// and one read of a day costs less than one an hour.
 const LINKS_JOB: &str = "discover:links";
 
 /// One pass over the stored events at `at_ms` (docs/spec/census.md#sources). With `since` it reads every source from
@@ -400,10 +400,10 @@ impl<'a> Sorter<'a> {
         self.read(&all, None).await
     }
 
-    /// Reads `all`, each of any size and of another source of one `Arrived` (`Store::in_parts`). A read that does not fit
-    /// in its memory is cut again, down to one event; what the engine refuses still, or for another cause, goes to
-    /// `left`, and the reads after it go on. With `closed`, the insert day of `all`, the position of the links is written
-    /// after each read, so a pass that stops goes on there.
+    /// Reads `all`, each of any size and of another source of one `Arrived` (`Store::in_parts`). A read that does not
+    /// fit in its memory is cut again, down to one event; what the engine refuses still, or for another cause, goes to
+    /// `left`, and the reads after it go on. With `closed`, the insert day of `all`, the position of the links is
+    /// written after each read, so a pass that stops goes on there.
     async fn read(&mut self, all: &[Cut], closed: Option<Day>) -> Result<(), Error> {
         let cuts = match self.store.in_parts(all, self.size).await {
             Ok(cuts) => cuts,
@@ -502,8 +502,8 @@ impl<'a> Sorter<'a> {
         }
     }
 
-    /// Writes how the pass went that ended at `now_ms` with `read`, for the status: what it could not read, or that it left
-    /// nothing. The next one is `wait_ms` later.
+    /// Writes how the pass went that ended at `now_ms` with `read`, for the status: what it could not read, or that it
+    /// left nothing. The next one is `wait_ms` later.
     async fn outcome(
         &self,
         read: &Result<(), Error>,
@@ -609,8 +609,8 @@ impl<'a> Sorter<'a> {
         Ok(())
     }
 
-    /// The position of the job `name`: everything up to `read`, and to `place` of the day after it, is read for the last
-    /// time, but `left`.
+    /// The position of the job `name`: everything up to `read`, and to `place` of the day after it, is read for the
+    /// last time, but `left`.
     async fn done(
         &self,
         name: &str,
