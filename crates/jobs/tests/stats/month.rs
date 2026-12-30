@@ -210,9 +210,9 @@ async fn slices_sum() {
 
 // Property: the due tables of a month run together, from one read of its events: `month_events` alone reads `sightings`
 // over the month, once per slice, and the slices do not overlap; `month_bodies` alone reads `events` over it, once.
-// `deletion_compliance` reads the sightings and the bodies of the requests that it found by their keys, and no other
-// table reads either. Every table has one `as_of` and the rows that a run of it alone gives. Source of truth:
-// `system.query_log`, and the runs of one table.
+// The working tables of the deletion requests read the sightings and the bodies of the requests that were found by their
+// keys, and `deletion` and `samples` once for the month, not in each slice; no other table reads any of the four. Every table
+// has one `as_of` and the rows that a run of it alone gives. Source of truth: `system.query_log`, and the runs of one table.
 #[tokio::test]
 async fn one_read_for_all() {
     let rig = Rig::new().await;
@@ -250,7 +250,15 @@ async fn one_read_for_all() {
     apart(&slices);
     let kinds: Vec<String> = all
         .iter()
-        .chain(&["month_bodies", "month_events"])
+        .chain(&[
+            "month_bodies",
+            "month_events",
+            "month_vanished",
+            "deletion_hits",
+            "deletion_asked",
+            "deletion_vanished",
+            "deletion_checked",
+        ])
         .map(|k| format!("'{k}'"))
         .collect();
     let of = async |table: &str| -> Vec<String> {
@@ -262,9 +270,17 @@ async fn one_read_for_all() {
         );
         rig.db.query_log(&sql, 2).await
     };
-    let read = [("sightings", "month_events"), ("events", "month_bodies")];
-    for (table, by) in read {
-        assert_eq!(of(table).await, ["deletion_compliance", by], "{table}");
+    let (asked, vanished) = ("deletion_asked", "deletion_vanished");
+    assert_eq!(of("sightings").await, [asked, vanished, "month_events"]);
+    assert_eq!(of("events").await, [asked, "month_bodies"]);
+    // `month_events` reads it for the causes of the removals.
+    let deletion = ["deletion_hits", vanished, "month_events", "month_vanished"];
+    assert_eq!(of("deletion").await, deletion);
+    assert_eq!(of("samples").await, ["deletion_checked"]);
+    for table in ["deletion_hits", vanished, "deletion_checked"] {
+        let sent = sent(&rig, table, 2).await;
+        let filled = sent.iter().filter(|s| s.query.contains("INSERT INTO"));
+        assert_eq!(filled.count(), months.len(), "{table}");
     }
     assert_eq!(sent(&rig, "month_bodies", 2).await.len(), months.len());
 
