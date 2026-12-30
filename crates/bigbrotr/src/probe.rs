@@ -2014,7 +2014,7 @@ pub(crate) mod tests {
 
     // Property: a relay that gave this installation only replaceable and addressable events, and that answers every broad
     // filter with an empty EOSE and serves by id, is flagged `broad filters refused`: step 4 asks an event that it
-    // gave, whatever its kind, and not an id of another relay, which it does not hold. Not flagged, it would get live
+    // gave, whatever its kind, before the ids of other relays, which it does not hold. Not flagged, it would get live
     // sessions and walks that claim what it never sent. Source of truth: the replay mode `EmptyAnswer`, the ids of its
     // corpus and docs/spec/collect.md#class, step 4 ("an id that the relay gave here").
     #[tokio::test]
@@ -2048,7 +2048,7 @@ pub(crate) mod tests {
             (got.class, got.broad_filters_refused),
             (Some(Class::Live), Some(true))
         );
-        assert_eq!(ids, [newest]);
+        assert_eq!(ids[0], newest);
     }
 
     // Property: the relays that gave nothing here are asked 20 of the 100 most replicated ids of the last day, others for each

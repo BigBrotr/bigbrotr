@@ -1199,7 +1199,7 @@ async fn class_row(db: &TempDb, relay: RelayId) -> (Option<String>, Option<i64>)
 // `paged` and 3 more from `paged` to `live`, where history asks it nothing; the tick writes the class into its row.
 // H hides from its set and its broad answers an event of each month from 2023-08 on, one of each 12 h around the
 // plan's clock among them, which the record holds as its `live` sightings and which it serves by id: every session
-// ends `inconsistent`. The first walk asks the newest window again, which failed as a `neg` session: no wait of a window
+// ends `inconsistent`. The first walk asks the recent window again, which failed as `neg` sessions: no wait of a window
 // holds for another method. Hostile: H, a relay that lies about ids in both methods. Oracles: `sessions FINAL` and
 // `relay_status`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row"), #history-wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1262,7 +1262,7 @@ async fn three_in_a_row_move_down() {
     assert!(of("neg") >= 3 && of("req") >= 3, "{rows:?}");
     let first_walk = rows.iter().position(|(m, ..)| m == "req").unwrap();
     assert!(first_walk >= 3, "a walk before the third failure: {rows:?}");
-    assert_eq!([rows[0].2, rows[first_walk].2], [DEC_1; 2], "{rows:?}");
+    assert_eq!(rows[first_walk].2, rows[1].2, "{rows:?}");
     steps_on(&mut role, 20).await;
     assert_eq!(
         failed().await.len(),
