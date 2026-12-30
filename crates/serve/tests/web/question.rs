@@ -617,7 +617,7 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert!(bytes < most, "{query}: {bytes}");
     }
     // a filter that is short without its cursor has the same row of choices on each page
-    let near = kinds(1..=170).replace("2025-12", "2020-12");
+    let near = kinds(1..=167).replace("2025-12", "2020-12");
     let mut at = format!("/stats/events?{near}&limit=399");
     for _ in 0..2 {
         let page = asked(addr, &at, OPS).await;

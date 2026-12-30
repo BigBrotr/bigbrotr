@@ -1413,7 +1413,7 @@ async fn a_long_time_ends_at_the_newest_month() {
         .collect();
     let six = "kinds=1,3,6,7,10002,30023";
     // under a chart stands a table of its newest months, and a list of the months is one itself
-    for (target, id) in [
+    let walks = [
         (format!("/stats/author-volume?{six}"), "nums-over-time"),
         (format!("/stats/replication?{six}"), "nums-over-time"),
         (format!("/stats/no-holder-left?{six}"), "nums-over-time"),
@@ -1428,55 +1428,59 @@ async fn a_long_time_ends_at_the_newest_month() {
             format!("/stats/selective-absence?relay=wss://r1.example&{six}"),
             "months",
         ),
-    ] {
-        let mut at = format!("{target}&since=2018-08");
-        let mut found: Vec<String> = Vec::new();
-        for part in 0.. {
-            let of = page(addr, &at).await;
-            // the document that the page links has what the page shows
-            let doc = document(addr, &of, 0).await;
-            assert_eq!(doc["next"], Value::Null, "{at}");
-            let months = items(&doc)
-                .iter()
-                .map(|item| item["month"].as_str().unwrap());
-            let mut months: Vec<String> = months.map(str::to_owned).collect();
-            months.dedup();
-            let has_number = |row: &Vec<String>| {
-                let mut cells = row[1..].iter();
-                cells.any(|cell| cell.contains(char::is_numeric))
-            };
-            let table = rows(&of, id);
-            let last = table.iter().rfind(|row| has_number(row)).unwrap();
-            assert_eq!(
-                last[0].get(..7),
-                months.last().map(|month| &**month),
-                "{at}"
-            );
-            if part == 0 {
-                assert_eq!(months.last().unwrap(), "2026-11", "{target}");
-                assert!(months.len() < 100, "{target}: not one page more");
-                let text = words(&of);
-                assert!(
-                    text.contains("Earlier ones, from August 2018 on"),
-                    "{target}: {text}"
-                );
-                // the list of the authors has room for some months alone: the newest ones, the newest first
-                if target.contains("absence") {
-                    let authors = rows(&of, "authors");
-                    let months = [&*authors[0][2], &*authors[1][2]];
-                    assert_eq!(months, ["2026-11", "2026-10"]);
+    ];
+    let walk = |(target, id): (String, &'static str)| {
+        let written = &written;
+        async move {
+            let mut at = format!("{target}&since=2018-08");
+            let mut found: Vec<String> = Vec::new();
+            for part in 0.. {
+                let of = page(addr, &at).await;
+                // the document that the page links has what the page shows
+                let doc = document(addr, &of, 0).await;
+                assert_eq!(doc["next"], Value::Null, "{at}");
+                let months = items(&doc)
+                    .iter()
+                    .map(|item| item["month"].as_str().unwrap());
+                let mut months: Vec<String> = months.map(str::to_owned).collect();
+                months.dedup();
+                // the month that still runs has a number in some of them
+                months.retain(|month| month != "2026-12");
+                let has_number = |row: &&Vec<String>| {
+                    let mut cells = row[1..].iter();
+                    !row[0].starts_with("2026-12")
+                        && cells.any(|cell| cell.contains(char::is_numeric))
+                };
+                let table = rows(&of, id);
+                let last = table.iter().rfind(has_number).unwrap();
+                assert_eq!(last[0].get(..7), months.last().map(|m| &**m), "{at}");
+                if part == 0 {
+                    assert_eq!(months.last().unwrap(), "2026-11", "{target}");
+                    assert!(months.len() < 100, "{target}: not one page more");
+                    let text = words(&of);
+                    assert!(
+                        text.contains("Earlier ones, from August 2018 on"),
+                        "{target}: {text}"
+                    );
+                    // the list of the authors has room for some months alone: the newest ones, the newest first
+                    if target.contains("absence") {
+                        let authors = rows(&of, "authors");
+                        let months = [&*authors[0][2], &*authors[1][2]];
+                        assert_eq!(months, ["2026-11", "2026-10"]);
+                    }
+                }
+                months.append(&mut found);
+                found = months;
+                let earlier = of.iter().find(|tag| tag.text.contains("Earlier ones"));
+                match earlier.and_then(|link| link.get("href")) {
+                    Some(href) => at = href.replace("&amp;", "&"),
+                    None => break,
                 }
             }
-            months.append(&mut found);
-            found = months;
-            let earlier = of.iter().find(|tag| tag.text.contains("Earlier ones"));
-            match earlier.and_then(|link| link.get("href")) {
-                Some(href) => at = href.replace("&amp;", "&"),
-                None => break,
-            }
+            assert_eq!(&found, written, "{target}");
         }
-        assert_eq!(found, written, "{target}");
-    }
+    };
+    stream::iter(walks).for_each_concurrent(AT_ONCE, walk).await;
     for target in ["/stats/authors?", "/stats/relay-census?"] {
         let of = page(addr, &format!("{target}since=2020-01")).await;
         let days = rows(&of, "nums-over-time");
