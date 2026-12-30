@@ -81,9 +81,8 @@ the phase `build` only (`AGENTS.md`, "Build phase"):
   `tools/longrun`. No soak line.
 
 The owner sets the phase. `AGENTS.md`, this file and the agent files hold the
-rules of the current phase only: the PR that sets `harden` brings its rules
-back from the commit `3d6ad9aa`, the last one with both. At a full word cap,
-cut what is said twice, never a rule that an agent needs.
+rules of the current phase only: the PR that sets `harden` writes the rules of that
+phase, from what is known on that day.
 
 ## One session
 

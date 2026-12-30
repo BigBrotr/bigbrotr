@@ -5,7 +5,7 @@ usage: tools/profile                       the values, the row of each parameter
        tools/profile --json                the same as JSON: tools/next, tools/merge-train, tools/status, tools/signs
                                            and tools/publish-issues read it
        tools/profile --apply               write model and effort into .claude/agents/*.md and .claude/settings.json
-       tools/profile --check [--offline]   the caps, the front matter, warnings; exit 1 on a failure
+       tools/profile --check [--offline]   the parameters, the texts that the loop reads, the front matter; exit 1 on a failure
        tools/profile --measure-host        tools/gate full in 1..lanes clean checkouts at once; writes host_slots,
                                            and gate_kb from the first gate, which runs alone
        tools/profile --matrix              the matrix as Markdown (docs/0-profile.md of the playbook holds the same)

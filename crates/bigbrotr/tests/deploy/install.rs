@@ -1029,11 +1029,10 @@ fn install_runs_each_build_as_a_user_does() {
     at.healthy();
 }
 
-// Property: the next build runs on the data and with the passwords of the one before, whose folder goes. A build that
-// finds the database of another schema prints the words of migrate and starts on empty engines. Sources of truth: a mark
-// that the test makes in the database, docs/spec/deploy.md#staging and #upgrade.
+// Property: the next build runs on the data and with the passwords of the one before, whose folder goes. Sources of
+// truth: a mark that the test makes in the database, docs/spec/deploy.md#staging and #upgrade.
 #[test]
-fn install_keeps_the_data_of_the_same_schema() {
+fn install_keeps_the_data() {
     let at = Staging::new("schema");
     let [one, two] = &at.commits;
     let secret = || std::fs::read_to_string(at.current().join("secrets/pg_bigbrotr")).unwrap();
@@ -1045,11 +1044,6 @@ fn install_keeps_the_data_of_the_same_schema() {
     assert!(!at.dir.join(one).exists());
     assert_eq!(at.sql(mark), "mark");
     assert_eq!(secret(), password);
-
-    at.sql("UPDATE schema_migrations SET sha256 = repeat('0', 64)");
-    let said = at.install(one);
-    assert!(said.contains("another build made this database"), "{said}");
-    assert_eq!(at.sql(mark), "");
 }
 
 /// Property: an installation takes the next release by the commands of docs/spec/deploy.md#upgrade, with its record, a

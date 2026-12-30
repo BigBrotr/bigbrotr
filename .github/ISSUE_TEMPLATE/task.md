@@ -2,7 +2,7 @@
 name: Task
 about: One work item, one mechanism. One PR does one issue or a bundle of up to 20 issues on one subject.
 ---
-<!-- Title: the outcome, not the activity. At most 400 words, one complete mechanism inside one
+<!-- Title: the outcome, not the activity. One complete mechanism inside one
 lane, no line limit. Acceptance: 3 to 6 boxes, each a command, a test name or a file; one is enough for an
 owner step, a "Hardening", "Close" or "Study:" issue. Only a "Hardening" or a "Close" issue takes several PRs
 (Refs #N). A study: title "Study: <question>", no Lane: line, Depends on: the issue or Close that gives it what it
