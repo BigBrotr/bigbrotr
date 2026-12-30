@@ -180,6 +180,7 @@ impl Asks for Summary {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();

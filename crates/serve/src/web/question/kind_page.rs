@@ -360,9 +360,10 @@ fn shown(
     let counted = Counted {
         complete: &doc.complete,
         citation: &doc.citation,
+        missing: &doc.missing,
     };
     let periods = events_by_month(doc);
-    notices.extend(unfinished(context, &doc.complete));
+    notices.extend(unfinished(context, &doc.complete, &doc.missing));
     notices.extend(behind(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),

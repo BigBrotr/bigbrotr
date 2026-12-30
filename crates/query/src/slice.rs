@@ -202,6 +202,29 @@ impl Slicer {
         (half.from > s.from).then_some(half)
     }
 
+    /// A range longer than `short` and shorter than `long` with the same end, in the middle between the two; `None` when no
+    /// second, or no month of a search, starts one.
+    pub(crate) fn between(&self, long: &Slice, short: &Slice) -> Option<Slice> {
+        let least = match self.of_months {
+            // the time before the first month is one partition
+            true => long.from.max(MONTHS.start - 1),
+            false => long.from,
+        };
+        let mut from = least + short.from.saturating_sub(least) / 2;
+        if self.of_months {
+            from = start_of_partition(from);
+            if from <= long.from {
+                from = start_of_partition(short.from.saturating_sub(1));
+            }
+        }
+        (long.from < from && from < short.from).then(|| self.slice_from(short.to, from))
+    }
+
+    /// What `long` has before `short`, which ends where it does and is shorter.
+    pub(crate) fn older(&self, long: &Slice, short: &Slice) -> Slice {
+        self.slice_from(Some(short.from.saturating_sub(1)), long.from)
+    }
+
     /// Whether `s` is longer than the first slice of a request can be.
     pub(crate) fn is_long(&self, s: &Slice) -> bool {
         if self.of_months {
@@ -521,6 +544,54 @@ mod tests {
         assert_eq!(s.month(Some(old - 1)).from, 0);
         assert_eq!(s.month(Some(old)).from, old);
         assert_eq!(s.month(None).from, jan);
+    }
+
+    // Property: between two ranges with one end the search for the longest one that fits leaves out no start: whichever
+    // second it is, or month of a search, the halves end at it, in 31 steps at most, and what a range has before a shorter
+    // one is the time between their starts. Source of truth: the starts, by hand.
+    #[test]
+    fn a_range_between_two() {
+        let month = |at| start_of_partition(at);
+        let (jan, last) = (1_798_761_600, 2_208_988_800);
+        for (s, longest) in [
+            (
+                Slicer::of_count(None, NOW, 100),
+                [1, 5, NOW / 2, NOW - 3, NOW - 2],
+            ),
+            (
+                Slicer::of_months(None, NOW, 100),
+                [
+                    MONTHS.start,
+                    month(1_583_020_800),
+                    month(1_700_000_000),
+                    month(jan - 1),
+                    jan,
+                ],
+            ),
+        ] {
+            for fits in longest {
+                let (mut long, mut short) = (s.whole(Some(NOW)), s.month(Some(NOW)));
+                short.from = NOW.max(jan);
+                let mut steps = 0;
+                while let Some(of) = s.between(&long, &short) {
+                    assert!(long.from < of.from && of.from < short.from);
+                    let older = s.older(&of, &short);
+                    assert_eq!((older.from, older.to), (of.from, Some(short.from - 1)));
+                    match of.from >= fits {
+                        true => short = of,
+                        false => long = of,
+                    }
+                    steps += 1;
+                }
+                assert_eq!(short.from, fits, "{steps} steps");
+                assert!(steps <= 31, "{fits}: {steps}");
+            }
+        }
+        // no month between the time before 2020 and its first month, nor between two neighbours
+        let s = Slicer::of_months(None, last, 100);
+        let of = |from| s.slice_from(Some(last), from);
+        assert_eq!(s.between(&of(0), &of(MONTHS.start)), None);
+        assert_eq!(s.between(&of(month(jan - 1)), &of(jan)), None);
     }
 
     // Property: the slices of a request take at most three quarters of its budget together, one longer than an hour at

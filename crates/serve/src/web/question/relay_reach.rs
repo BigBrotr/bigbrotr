@@ -131,6 +131,7 @@ impl Asks for Reached {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let items = doc.items.as_deref().unwrap_or_default();
         let days = fmt::counted(doc.params.days, "ended day");

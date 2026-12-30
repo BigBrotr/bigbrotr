@@ -42,8 +42,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
-    Rebuilding, StatsQuestion, Theme,
+    self, Citation, Complete, FailedTable, Instead, METHODS, Missing, MissingWord, ProblemField,
+    QUESTIONS, Rebuilding, StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -265,18 +265,29 @@ enum Body {
 struct Counted<'a> {
     complete: &'a Complete,
     citation: &'a Citation,
+    missing: &'a Missing,
 }
 
 impl Counted<'_> {
     /// The last day in the numbers, days since 1970-01-01.
     fn last_day(&self) -> i64 {
-        Date::parse_day(&self.citation.cut.as_of).map_or(0, Date::days)
+        last_day(self.citation)
     }
 
     /// The end of the last day in the numbers.
     fn as_of_ms(&self) -> i64 {
-        (self.last_day() + 1) * DAY_MS
+        end_ms(self.citation)
     }
+}
+
+/// The end of the last day in the numbers that `citation` cites.
+fn end_ms(citation: &Citation) -> i64 {
+    (last_day(citation) + 1) * DAY_MS
+}
+
+/// The last day in them, days since 1970-01-01.
+fn last_day(citation: &Citation) -> i64 {
+    Date::parse_day(&citation.cut.as_of).map_or(0, Date::days)
 }
 
 /// The page of the question `Q` for a request.
@@ -508,7 +519,7 @@ fn page<Q: Asks>(
                 }
             )));
         }
-        notices.extend(unfinished(context, counted.complete));
+        notices.extend(unfinished(context, counted.complete, counted.missing));
         notices.extend(behind(day, now_ms));
         let line = format!(
             "The numbers are counted once a day, and complete to {}.",
@@ -671,15 +682,34 @@ fn wrong(errors: &[ProblemField]) -> Html {
     .into()
 }
 
-/// What a table of the answer does not have yet: it is built again, or its last run failed.
-fn unfinished(context: &Context, complete: &Complete) -> impl Iterator<Item = Html> {
+/// What a table of the answer does not have yet: it is built again, or its last run failed, or nobody can say that now.
+fn unfinished(
+    context: &Context,
+    complete: &Complete,
+    missing: &Missing,
+) -> impl Iterator<Item = Html> {
     let rebuilt = complete.rebuilding.as_ref().map(rebuilt);
     // the rebuild that failed is the one that the first notice tells of
     let failed = complete
         .failed
         .as_ref()
         .map(|of| failure(context, of, &complete.complete_to));
-    failed.or(rebuilt).into_iter()
+    let in_doubt = in_doubt(missing, &complete.complete_to);
+    failed.or(rebuilt).into_iter().chain(in_doubt)
+}
+
+/// The state of the counts cannot be read (`Query::failed`), so nobody can say whether the last one failed.
+pub(in crate::web) fn in_doubt(missing: &Missing, complete_to: &str) -> Option<Html> {
+    state::word("failed", missing)?;
+    let notice = Notice {
+        lead: "It is not known now whether the last count of these numbers failed".to_owned(),
+        lines: vec![fmt::said(&format!(
+            "PostgreSQL does not answer, or maintain has not read the state of its jobs yet. The numbers here are right, and complete to {}.",
+            said(complete_to)
+        ))],
+        ..Notice::default()
+    };
+    Some(notice.into())
 }
 
 /// The last run of a table failed: the numbers are those of the runs before it. The name of the table is for the one who
