@@ -18,9 +18,8 @@
 # engines. A 65-minute run starts so: its check counts the relays whose first sighting of an event came since
 # RUN_START, and history does not ask again the windows that kept data covers, so on kept data only a relay with a new
 # event counts.
-# A run holds the stack (docs/EXIT.md, "Runs": the run's build replaces the soak for the time of the run): install
-# refuses while the RUN_START of a run folder ($STAGING/run*: run65m of v0.1-collect.sh, run-v0.2 of v0.2-run.sh) is
-# under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the data,
+# A run holds the stack (docs/spec/deploy.md#staging): install refuses while the RUN_START of a run folder
+# ($STAGING/run-<length>, of tests/acceptance/run.sh) is under 65 minutes old or unreadable. A new build removes every RUN_START, and so does each drop of the data,
 # before it, so the check of a run never counts the rows of two builds or of none. One install at a time
 # ($STAGING/.install.lock).
 # Before each down that removes the containers of a stack, install stops the stack and keeps the log lines of its

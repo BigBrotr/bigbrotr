@@ -38,11 +38,10 @@ pub enum Item {
     },
 }
 
-/// One row of the table: its number, its stage, its items in the order of its cell, and the text measures that it
+/// One row of the table: its number, its items in the order of its cell, and the text measures that it
 /// needs named (`gives_way`).
 pub struct Row {
     pub row: u8,
-    pub stage: &'static str,
     pub test: &'static str,
     pub items: &'static [Item],
     pub named: &'static [&'static str],
@@ -121,7 +120,6 @@ pub const ROW5_PARTS: [(&str, &[&str]); 11] = [
 pub const ROWS: [Row; 8] = [
     Row {
         row: 0,
-        stage: "v0.2",
         test: "completeness",
         items: &[
             pass(&["missing"], None, Op::Equal, 0.0),
@@ -131,7 +129,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 1,
-        stage: "v0.2",
         test: "1 x and 10 x live",
         items: &[
             Item::Setup(1.0),
@@ -147,7 +144,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 2,
-        stage: "v0.2",
         test: "saturation",
         items: &[
             pass(&["events_per_s"], None, Op::AtLeast, 3858.0),
@@ -158,7 +154,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 3,
-        stage: "v0.2",
         test: "1 x live + unlimited history, 1 h",
         items: &[
             Item::Setup(1.0),
@@ -182,7 +177,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 4,
-        stage: "v0.2",
         test: "clickhouse stopped 60 s",
         items: &[
             Item::Setup(60.0),
@@ -194,7 +188,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 5,
-        stage: "v0.2",
         test: "hostile relays",
         items: &[
             Item::Pass {
@@ -250,7 +243,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 6,
-        stage: "v0.3",
         test: "id_index rebuild at 10 x live",
         items: &[
             // "at 10 × live": the setup, the writer rate over live while the rebuild runs.
@@ -263,7 +255,6 @@ pub const ROWS: [Row; 8] = [
     },
     Row {
         row: 7,
-        stage: "v0.3",
         test: "8 GiB volume, guards, prune",
         items: &[
             Item::Pass {
@@ -294,11 +285,10 @@ pub const ROWS: [Row; 8] = [
     },
 ];
 
-/// Row 17 of docs/EXIT.md#v0.3, the read load: the numbers of its pass cell in their order, on the `read` measures
-/// of docs/spec/code.md#load-report (`loadtest::read_pass_values_match_exit_md`). `judge_as("read", …)` judges it.
+/// The row `read` of docs/EXIT.md#load-test: the numbers of its pass values in their order, on the `read` measures of
+/// docs/spec/code.md#load-report (`loadtest::read_pass_values_match_exit_md`). `judge_as("read", …)` judges it.
 pub const READ: Row = Row {
-    row: 17,
-    stage: "v0.3",
+    row: 8,
     test: "read load",
     items: &[
         pass(&["chain_p50_s"], None, Op::Below, 2.0),

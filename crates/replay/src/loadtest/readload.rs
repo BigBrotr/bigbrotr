@@ -1,4 +1,4 @@
-//! The read load (docs/spec/code.md#load-test, row "Read load"; docs/EXIT.md#v0.3 row 17): three phases on one stack
+//! The read load (docs/spec/code.md#load-test, row "Read load"; docs/EXIT.md#load-test, row `read`): three phases on one stack
 //! at 20,000 events/s with 15 copies each (300,000 sightings/s): the writer alone, the writer with 128 clients of the
 //! lookup views, the writer with those and 32 clients of heavy scans. The writer is collect of the test-dial build,
 //! fed by the replay relays: the `replay` crate depends on `core` only (docs/spec/code.md#dependency-rules), so the

@@ -293,7 +293,7 @@ async fn migrate_dry_run_applies_nothing() {
 /// pending, with its type, and applies nothing, so `migrate` then applies every migration of this binary and exits 0;
 /// a second run applies nothing and says so; `--json` prints `bigbrotr.migrate/1` with `ok`. Source of truth: the
 /// files of migrations/ and their first lines (the type), read here, and the line of a pending migration of
-/// docs/spec/cli.md#migrate, as the upgrade check of docs/EXIT.md#v0.3 (row 3) reads it from a file.
+/// docs/spec/cli.md#migrate, as `tests/acceptance/upgrade.sh` reads it from a file.
 #[tokio::test]
 async fn migrate_applies_once() {
     let db = TempDb::unmigrated().await;
@@ -3452,7 +3452,7 @@ async fn sql_through_the_binary() {
         "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n"
     );
 
-    // The part of docs/EXIT.md#v0.3 row 4: `reader` returns a stored id from the view `bb.event` (`bb_event` in a
+    // As `tests/acceptance/install.sh` asks: `reader` returns a stored id from the view `bb.event` (`bb_event` in a
     // test database, docs/spec/code.md#isolation).
     db.clickhouse()
         .query(

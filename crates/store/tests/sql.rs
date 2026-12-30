@@ -448,7 +448,7 @@ fn document_errors(schema: &Value, text: &str) -> Vec<String> {
 // Property: the committed schema of `bigbrotr.sql/1` requires the four keys of every document, each with its JSON
 // type: `format` (its one value `bigbrotr.sql/1`), `ok`, `items` (an array of objects) and `next` (`null`). Source of
 // truth: the keys listed here by hand from docs/spec/cli.md#sql (`{"format", "ok", "items", "next": null}`) and from
-// the held-out tests/acceptance/v0.3-install.sh (`.format == "bigbrotr.sql/1"`, `.items[0]` an object); the schema is
+// tests/acceptance/install.sh (`.format == "bigbrotr.sql/1"`, `.items[0]` an object); the schema is
 // the committed file crates/store/schemas/sql-1.json.
 #[test]
 fn schema_holds_the_read_keys() {

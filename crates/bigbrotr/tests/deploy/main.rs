@@ -1,4 +1,4 @@
-//! The files of the dev Compose stack and the v0.1 tracer (docs/spec/deploy.md#services, docs/EXIT.md#v0.1): the relay
+//! The files of the dev Compose stack and the tracer (docs/spec/deploy.md#services): the relay
 //! lists agree, the configurations are valid, the memory limits are the shares, the dev ClickHouse has the storage
 //! policies and is healthy only on its real server, the healthcheck of collect is the release form, the image toolchain
 //! is the pinned one, and a command that a test runs in a container reads no stdin. Each file is read as text here; the
@@ -113,7 +113,7 @@ fn tracer_lines() -> Vec<String> {
 // Property: config/tracer.toml collects exactly the 20 lines of config/tracer-relays.txt, in order, each already in
 // its canonical form; they span at least 5 software families, and each of the first 4 (the relays of the live oracle)
 // has one. Source of truth: the families of tests/acceptance/data/families.tsv (the test corpus, NIP-11 software) and
-// the URL rules of docs/spec/census.md#url-rules; the counts of docs/EXIT.md#v0.1 and docs/spec/code.md#acceptance.
+// the URL rules of docs/spec/census.md#url-rules; the counts of docs/spec/code.md#acceptance.
 #[test]
 fn tracer_files_agree() {
     let lines = tracer_lines();

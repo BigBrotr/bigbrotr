@@ -556,7 +556,7 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
     admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| None).unwrap()
 }
 
-// Property (docs/EXIT.md#v0.4, row 11): with `keep = "4 months"` just after six whole months, two rounds remove the two
+// Property (docs/spec/config.md#keep): with `keep = "4 months"` just after six whole months, two rounds remove the two
 // oldest, one each, and a third removes none; the first second that a month is older than the duration is the first
 // second of a month in UTC. With a size below all ClickHouse data and above that data without the oldest month, one
 // round removes the oldest month and the next one none. After each case the record holds the planted events of every

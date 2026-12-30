@@ -22,8 +22,8 @@ const EXIT: &str = include_str!("../../../docs/EXIT.md");
 const CODE: &str = include_str!("../../../docs/spec/code.md");
 const RECORD_DDL: &str = include_str!("../../../migrations/clickhouse/0001_record.sql");
 
-/// The cells of the rows of the table under `<a id="load-test"></a>`: `(row, stage, cell)`.
-fn exit_rows() -> Vec<(u8, String, String)> {
+/// The cells of the rows of the table under `<a id="load-test"></a>`: `(row, cell)`.
+fn exit_rows() -> Vec<(String, String)> {
     let table = EXIT
         .split("<a id=\"load-test\"></a>")
         .nth(1)
@@ -33,11 +33,20 @@ fn exit_rows() -> Vec<(u8, String, String)> {
         .skip_while(|l| !l.starts_with('|'))
         .take_while(|l| l.starts_with('|'))
         .filter_map(|l| {
-            let cells: Vec<&str> = l.trim_matches('|').split('|').map(str::trim).collect();
-            let row = cells.first()?.parse().ok()?;
-            Some((row, cells.get(1)?.to_string(), cells.get(2)?.to_string()))
+            let (row, cell) = l.trim_matches('|').split_once('|')?;
+            Some((row.trim().to_owned(), cell.trim().to_owned()))
         })
+        .skip(2)
         .collect()
+}
+
+/// The cell of the row `row`.
+fn exit_cell(row: &str) -> String {
+    let (_, cell) = exit_rows()
+        .into_iter()
+        .find(|(r, _)| r == row)
+        .unwrap_or_else(|| panic!("row {row} in docs/EXIT.md"));
+    cell
 }
 
 /// The numbers of a cell in their order: `3,858` is one number, `1.1` one, `50%` is 50.
@@ -79,22 +88,17 @@ fn numbers(cell: &str) -> Vec<f64> {
 }
 
 // Property: every pass value and setup number the harness uses for rows 0 to 7 is the number of the cell of
-// docs/EXIT.md#load-test at the same place, and the stage is the cell's. Source of truth: the table, read here by a
-// parser that shares no code with the harness.
+// docs/EXIT.md#load-test at the same place. Source of truth: the table, read here by a parser that shares no code with the harness.
 #[test]
 fn pass_values_match_exit_md() {
-    let exit = exit_rows();
-    assert_eq!(exit.len(), 8, "rows 0 to 7 of the table");
+    let rows: Vec<String> = exit_rows().into_iter().map(|(r, _)| r).collect();
+    assert_eq!(rows, ["0", "1", "2", "3", "4", "5", "6", "7", "read"]);
     assert_eq!(
         numbers("at least 3,858 events/s, live p95 ≤ 1.1 ×, 50%"),
         vec![3858.0, 1.1, 50.0]
     );
     for row in &ROWS {
-        let (_, stage, cell) = exit
-            .iter()
-            .find(|(r, _, _)| *r == row.row)
-            .unwrap_or_else(|| panic!("row {} in docs/EXIT.md", row.row));
-        assert_eq!(stage, row.stage, "stage of row {}", row.row);
+        let cell = exit_cell(&row.row.to_string());
         let ours: Vec<f64> = row
             .items
             .iter()
@@ -105,7 +109,7 @@ fn pass_values_match_exit_md() {
                 Item::Check { .. } => None,
             })
             .collect();
-        assert_eq!(ours, numbers(cell), "row {}: {cell}", row.row);
+        assert_eq!(ours, numbers(&cell), "row {}: {cell}", row.row);
     }
 }
 
@@ -185,7 +189,7 @@ fn measures(row: u8, failing: &str) -> Vec<Measure> {
 // the two documents, read here by a parser that shares no code with the harness.
 #[test]
 fn row5_checks_every_part() {
-    let (_, _, cell) = exit_rows().into_iter().find(|(r, _, _)| *r == 5).unwrap();
+    let cell = exit_cell("5");
     let parts: Vec<&str> = cell.split(';').map(str::trim).collect();
     assert_eq!(parts.len(), ROW5_PARTS.len(), "{cell}");
     for (part, (phrase, _)) in parts.iter().zip(ROW5_PARTS) {
@@ -2778,22 +2782,6 @@ fn every_start_of_a_service_changes_its_reading() {
     assert!(err.contains("no container of collect"), "{err}");
 }
 
-/// The cells of row `row` of the table of docs/EXIT.md under the anchor `stage` (`v0.3`): the check and the pass
-/// value.
-fn stage_row(stage: &str, row: u8) -> (String, String) {
-    let table = EXIT
-        .split(&format!("<a id=\"{stage}\"></a>"))
-        .nth(1)
-        .unwrap_or_else(|| panic!("docs/EXIT.md has the anchor {stage}"));
-    let head = format!("| {row} |");
-    let line = table
-        .lines()
-        .find(|l| l.starts_with(&head))
-        .unwrap_or_else(|| panic!("row {row} of {stage}"));
-    let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
-    (cells[1].to_owned(), cells[2].to_owned())
-}
-
 /// Row 0 of the harness (every item of the library module, which the tests above call), and the tests of its check
 /// over held history.
 mod row0 {
@@ -3180,7 +3168,7 @@ mod readload {
         chain_of, each_lookup_answers, lookup_ids, measures_of,
     };
 
-    use super::{TempCh, TempStack, code_md_measures, numbers, row0, stage_row, temp_stack};
+    use super::{TempCh, TempStack, code_md_measures, exit_cell, numbers, row0, temp_stack};
 
     // Property: the ids that the lookup clients draw from are the `n` ids of the served log with the least
     // `cityHash64`: with no line, none; with a log inside the part of the hash range that `lookup_ids` groups
@@ -3222,30 +3210,22 @@ mod readload {
         assert_eq!(least, whole());
     }
 
-    // Property: the pass values of the read load are the numbers of the pass cell of row 17 of docs/EXIT.md#v0.3
-    // in their order, its setup (300,000 sightings/s and 20,000 events/s fed, 128 and 32 clients) the numbers of
-    // its check cell, and the names the harness writes those of the row `read` of docs/spec/code.md#load-report.
+    // Property: the numbers of the row `read` of docs/EXIT.md#load-test are, in their order, the setup of the harness
+    // (300,000 sightings/s and 20,000 events/s fed, 128 and 32 clients) and its pass values, and the names the harness writes those of the row `read` of docs/spec/code.md#load-report.
     // Source of truth: the two documents, read by the parser of `pass_values_match_exit_md`, which shares no code
     // with the harness.
     #[test]
     fn read_pass_values_match_exit_md() {
-        let (check, passes) = stage_row("v0.3", 17);
-        assert_eq!(READ.stage, "v0.3");
-        let ours: Vec<f64> = READ
-            .items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Pass { exit, .. } => Some(*exit),
-                Item::Setup(n) => Some(*n),
-                Item::Check { .. } => None,
-            })
-            .collect();
-        assert_eq!(ours, numbers(&passes), "{passes}");
-        let setup = numbers(&check);
         let fed = FED_EVENTS_PER_S * f64::from(u32::try_from(COPIES).unwrap());
-        assert_eq!(setup[..2], [fed, FED_EVENTS_PER_S], "{check}");
         let clients = [POINT_CLIENTS, SCAN_CLIENTS].map(|c| f64::from(u32::try_from(c).unwrap()));
-        assert_eq!(setup[setup.len() - 2..], clients, "{check}");
+        let mut ours = vec![fed, FED_EVENTS_PER_S, clients[0], clients[1]];
+        ours.extend(READ.items.iter().filter_map(|i| match i {
+            Item::Pass { exit, .. } => Some(*exit),
+            Item::Setup(n) => Some(*n),
+            Item::Check { .. } => None,
+        }));
+        let cell = exit_cell("read");
+        assert_eq!(ours, numbers(&cell), "{cell}");
 
         let names: Vec<String> = measures_of(&vec![phase(300_000.0, 20_000.0); 3])
             .iter()
@@ -3282,12 +3262,12 @@ mod readload {
         }
     }
 
-    // Property: the judge of row 17 passes a run whose writer keeps its rate in phase 3 and fails one whose phase 3
+    // Property: the judge of the read load passes a run whose writer keeps its rate in phase 3 and fails one whose phase 3
     // writer rate falls below phase 1, in sightings or in events, naming that measure; a run without phase 3 (no
     // scans ran) is not run, never passed, and so is a run whose writer sealed no epoch in phase 2; a lookup p99 in
     // phase 2 over its limit fails though phase 3 is fast; the epochs of a phase read as a count and a p50, a NaN
     // or a cut answer is a harness error.
-    // Source of truth: the pass values of docs/EXIT.md#v0.3 row 17 and rates planted here.
+    // Source of truth: the row `read` of docs/EXIT.md#load-test and rates planted here.
     #[test]
     fn judge_fails_a_planted_drop() {
         let judge = |p: &[PhaseMeasures]| pass::judge_as("read", &READ, &measures_of(p), None);

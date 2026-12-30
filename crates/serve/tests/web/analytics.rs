@@ -1276,7 +1276,7 @@ async fn a_month_that_waits_has_the_one_before_it() {
 
 // Property (`web::analytics_pages_from_documents`, the page of a relay; `stats_words_v08`): the three blocks of the tab
 // Collection have the numbers of the documents that the tab names; and no page of these questions has a word that says more
-// than was measured. Source of truth: the documents over the same socket, docs/EXIT.md#v0.8, row 5.
+// than was measured. Source of truth: the documents over the same socket.
 #[tokio::test]
 async fn stats_words_v08() {
     let db = filled().await;

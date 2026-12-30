@@ -1,7 +1,7 @@
 //! The row `idle` of the report (docs/spec/code.md#load-report, docs/spec/flow.md#idle-pools): after the last row
 //! the harness stops every replay relay, waits for idle, and reads the bytes of each pool of collect and the
 //! container and start time of collect; it reads the same container and start time after `up`. It compares nothing:
-//! the held-out script requires them equal.
+//! `load.sh` requires them equal.
 
 use std::io;
 use std::time::Duration;
@@ -93,7 +93,7 @@ pub fn pools_from_scrape(text: &str) -> io::Result<[u64; 3]> {
 
 /// Waits for idle once no relay can send (docs/spec/flow.md#idle-pools): `bb_store_cold_bytes` 0 at every scrape
 /// for `QUIET`. Then it scrapes `/metrics` once and reads the container of collect, in that order: a start between
-/// the two reads then pairs the bytes of the old process with the new start time, which the held-out script
+/// the two reads then pairs the bytes of the old process with the new start time, which `load.sh`
 /// fails; the other order would pair the old start time with the empty pools of a fresh process.
 pub async fn read(stack: &Stack) -> io::Result<Idle> {
     let addr = stack.metrics_addr();

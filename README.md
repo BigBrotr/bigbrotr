@@ -95,7 +95,7 @@ One Rust binary, ClickHouse for the record, PostgreSQL for coordination, Docker 
 | What | Where |
 |---|---|
 | How everything works | [`docs/spec/`](docs/spec/) |
-| What comes when | [`ROADMAP.md`](ROADMAP.md), with the proofs of each stage in [`docs/EXIT.md`](docs/EXIT.md) |
+| What comes when | [`ROADMAP.md`](ROADMAP.md), with what a release must show in [`docs/EXIT.md`](docs/EXIT.md) |
 | Why it is so | [`DECISIONS.md`](DECISIONS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
 | How it looks | [`design/`](design/README.md) |
 | Rules, set-up and commands | [`AGENTS.md`](AGENTS.md) |

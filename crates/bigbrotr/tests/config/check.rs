@@ -1463,7 +1463,7 @@ fn a_relay_of_the_list_counts_alone() {
 }
 
 /// Property: on the load test file `config check` prints 3,600 sockets as 2,000 live and a history pool of 1,600, and
-/// exits 0. Source of truth: docs/EXIT.md#v0.2 row 1 and the setup of docs/spec/flow.md#load-test (`memory = "24GB"`,
+/// exits 0. Source of truth: the setup of docs/spec/flow.md#load-test (`memory = "24GB"`,
 /// 2,000 relays, `bandwidth = "20MB/s"`, `connections = "auto"`).
 #[test]
 fn load_test_file_gives_3600_sockets() {
