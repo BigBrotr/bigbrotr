@@ -153,6 +153,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
                 why: url.clone(),
             }],
             ways: vec![format!("bigbrotr event {name}")],
+            is_unread: true,
         }
         .into(),
         avatar: avatar::avatar(&PubKey([7; 32]), 24),

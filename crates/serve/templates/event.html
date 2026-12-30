@@ -70,7 +70,7 @@
   <dt>stored here on</dt><dd><span class="d nowrap">{{ doc.insert_day }}</span></dd>
   <dt>what is kept</dt><dd>{% if self.is_valid() %}every field{% else %}not every field: level <span class="d">{{ self.level() }}</span>{% endif %}</dd>
   <dt>marks</dt><dd class="w">{% for mark in self.marks() %}{% if !loop.first %}<br>{% endif %}{{ mark }}{% endfor %}{% if self.marks().is_empty() %}none{% endif %}</dd>
-  <dt>arrivals kept</dt><dd class="w">{% if doc.presence.is_some() %}of every relay{% else %}no: which relays had it is not known{% endif %}</dd></dl>
+  <dt>arrivals kept</dt><dd class="w">{{ self.arrivals() }}</dd></dl>
 </section>
 </div>
 {%- if self.has_relays() %}

@@ -630,6 +630,58 @@ async fn relay_summary_reads() {
     assert!(page > 0 && page <= relay + stats, "{sent:?}");
 }
 
+// Property: what a tab reads beside the document of the relay takes no page: where that read fails, the notice stands in
+// its place, and the relay with its state, its other blocks and its tabs is there. What the request has wrong is the answer
+// of the page. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; a table of this test's own database that
+// is not there.
+#[tokio::test]
+async fn a_tab_fails_alone() {
+    for (table, view, lost, kept) in [
+        ("relay_lag", "summary", "Statistics of 30 days", "sheet"),
+        (
+            "relay_lag",
+            "collection",
+            "Months of its removals and of its delay",
+            "history",
+        ),
+        (
+            "coverage_span",
+            "collection",
+            "Months of its history",
+            "removals",
+        ),
+        ("docs", "docs", "Documents", ""),
+    ] {
+        let db = watched().await;
+        let addr = serve(&db).await;
+        let target = format!("{ONE}?view={view}");
+        let lost = format!("{lost}: not read this time");
+        // the title, the state and the answer, up to the tabs
+        let head = |page: &[Tag]| {
+            let mut parts = within(page, "main").split(|t| t.name == "nav");
+            words(parts.nth(1).unwrap())
+        };
+        let whole = shown(addr, &target).await;
+        assert!(!words(&whole).contains(&lost), "{}", words(&whole));
+        let sql = format!("DROP TABLE {table} SYNC");
+        db.clickhouse().query(&sql).execute().await.unwrap();
+        let left = shown(addr, &target).await;
+        let text = words(&left);
+        assert!(text.contains(&lost), "{lost}: {text}");
+        assert!(!text.contains("after the next count"), "{text}");
+        assert!(head(&left).contains("r1.example"), "{text}");
+        // the answer of the summary is of its statistics
+        if view != "summary" {
+            assert_eq!(head(&left), head(&whole), "{lost}");
+        }
+        if !kept.is_empty() {
+            assert!(!words(within(&left, kept)).is_empty(), "{kept}: {text}");
+        }
+        let wrong = asked(addr, &format!("{ONE}?view=docs&cursor=x"), OPS).await;
+        assert_eq!(wrong.status, 400, "{}", wrong.text());
+    }
+}
+
 // Property (`web::relay_paths_as_api`): a relay whose path has the words of a view, a separator or an escape opens its own
 // page, as in the API, and `?view=` is never a part of the address of a relay. Source of truth: the six relays of
 // `relay_path_vs_subresource` (crates/serve/tests/http/http.rs) and the names that their pages print.
