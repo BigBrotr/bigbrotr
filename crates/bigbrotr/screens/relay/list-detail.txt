@@ -8,17 +8,14 @@ wss://nos.lol             ● active  up      nip77  143 ms
   declared by 1 author · serves direct-message kinds without AUTH
 wss://relay.primal.net    ● active  up      paged  188 ms
   access payment · writes stored, readable late
-  keeps not audited, declared by kind · declared by 0 authors
+  keeps not asked again yet, declared by kind · declared by 0 authors
 wss://relay.nostr.bg      ◐ active  up      paged  402 ms
   it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
-  access not measured by this installation · writes not tested
-  keeps not audited
+  access not measured here · writes not tested · keeps not asked again yet
 wss://relay.noswhere.com  ● active  up      live   347 ms
-  access not measured by this installation · writes not tested
-  keeps not audited
+  access not measured here · writes not tested · keeps not asked again yet
 wss://relay.example.net   ○ active  down    —      —
-  access not measured by this installation · writes not tested
-  keeps not audited
+  access not measured here · writes not tested · keeps not asked again yet
 … 1,476 more
 1,482 matching
 collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604

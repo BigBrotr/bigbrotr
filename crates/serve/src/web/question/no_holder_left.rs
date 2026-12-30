@@ -301,7 +301,8 @@ impl NoneLeft {
                     ),
                     (
                         fmt::number(item.not_audited),
-                        "of them had a holder that was not asked again yet, and are not known".to_owned(),
+                        "of them had a holder that was not asked again yet, and are not known"
+                            .to_owned(),
                     ),
                 ],
             }

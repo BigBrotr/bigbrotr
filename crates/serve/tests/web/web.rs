@@ -162,7 +162,7 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
         content: fmt::visible(&written.content),
         source: source.into(),
         missing: state::block(
-            &url,
+            Some(&url),
             bigbrotr_core::doc::MissingWord::NotRecorded,
             &Reason {
                 text: url.clone(),

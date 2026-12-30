@@ -667,11 +667,6 @@ mod tests {
         let Body::Html(parts) = block.body else {
             panic!("a chart of a read that failed");
         };
-        assert!(
-            parts
-                .as_str()
-                .contains("Not read this time."),
-            "{parts}"
-        );
+        assert!(parts.as_str().contains("Not read this time."), "{parts}");
     }
 }

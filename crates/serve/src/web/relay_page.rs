@@ -100,7 +100,9 @@ impl Of<'_> {
         let text = match word {
             MissingWord::NotCollected => self.not_collected,
             MissingWord::NotMeasured => "no census round checks this relay from here",
-            MissingWord::NotRecorded => "this installation did not store in these days which relays had an event",
+            MissingWord::NotRecorded => {
+                "this installation did not store in these days which relays had an event"
+            }
             MissingWord::NotYet => "the next daily count adds them",
             MissingWord::Failed => "the last count failed, and it is tried again",
             _ => "the document of the relay has no value of them",

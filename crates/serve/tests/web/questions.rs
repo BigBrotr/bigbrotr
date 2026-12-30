@@ -1026,7 +1026,10 @@ async fn the_catalogue_says_why_there_is_no_number() {
     )
     .await;
     for (days, wanted) in [
-        (1, "not counted yet: an event has 7 days to arrive on other relays"),
+        (
+            1,
+            "not counted yet: an event has 7 days to arrive on other relays",
+        ),
         (60, "not counted yet"),
     ] {
         let start = format!(
@@ -1647,7 +1650,11 @@ async fn the_first_month_has_its_answer() {
         ] {
             assert!(text.contains(part), "{target}: {part}: {text}");
         }
-        assert_eq!(text.matches("are not counted yet.").count(), 1, "{target}: {text}");
+        assert_eq!(
+            text.matches("are not counted yet.").count(),
+            1,
+            "{target}: {text}"
+        );
         let is_empty = ["none seen", "No notes", "None has a date"];
         assert!(
             is_empty.iter().all(|words| !text.contains(words)),

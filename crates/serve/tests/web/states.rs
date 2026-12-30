@@ -523,7 +523,10 @@ async fn the_author_page() {
         )
         .await;
     pages
-        .shows(&of(&bare), &["The relay list of this key: not measured here"])
+        .shows(
+            &of(&bare),
+            &["The relay list of this key: not measured here"],
+        )
         .await;
     let lacking = pages.lacking;
 

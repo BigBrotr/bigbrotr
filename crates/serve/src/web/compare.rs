@@ -79,7 +79,10 @@ pub(super) async fn compare(
     for (of, e) in failed {
         unread.extend(or_unread(&of, Err::<(), _>(e))?.err());
     }
-    let overlaps = or_unread("The events that they share", overlaps(&visit, &columns).await)?;
+    let overlaps = or_unread(
+        "The events that they share",
+        overlaps(&visit, &columns).await,
+    )?;
     let mut page = ComparePage::new(base, columns, unknown, overlaps, now_ms);
     let unread = unread.into_iter().map(|unread| unread.notice);
     page.unread.splice(..0, unread);
