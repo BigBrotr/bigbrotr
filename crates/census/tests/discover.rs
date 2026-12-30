@@ -797,7 +797,8 @@ async fn made(db: &TempDb, events: &[Made]) {
 // Property: whatever the size of a read, the reads of what arrived, by whole day and by number, take each event once and
 // no other, and none holds more events than its size: with many events of one author in one second, authors and ids that
 // share their first bytes or are all 00 or ff, times at both ends, copies that are not merged, a day with one event or
-// none, and bodies of an older day. Source of truth: the random events written here, by the rule of each source.
+// none, and bodies of an older day. A read of arrivals that is left for another pass lacks none of its events. Source of
+// truth: the random events written here, by the rule of each source.
 #[tokio::test]
 async fn each_event_is_in_one_read() {
     use rand::rngs::StdRng;
@@ -889,6 +890,14 @@ async fn each_event_is_in_one_read() {
                 assert_eq!(events, u64::try_from(want.len()).unwrap(), "{at}");
                 assert_eq!(found.len(), want.len(), "{at}");
                 assert_eq!(urls(found), want, "{at}");
+                // What a cut of arrivals becomes when it is left: every event of it is still there.
+                if epochs.is_some() {
+                    let whole: Vec<Cut> = cuts.iter().map(|cut| cut.of_every_day()).collect();
+                    let reads = whole.iter().map(|cut| store.mentions(cut));
+                    let reads: Vec<_> = stream::iter(reads).buffered(4).collect().await;
+                    let texts = reads.into_iter().flat_map(|part| part.unwrap().texts);
+                    assert!(urls(texts.map(|m| m.text)).is_superset(&want), "{at}");
+                }
             }
         }
     }
