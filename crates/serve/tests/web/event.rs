@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::common::{Answer, HOUR, OPS, app, asked, get, limited, start};
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{AUTHOR, D, located};
+use crate::recorded::{AUTHOR, D};
 use crate::story::{
     ARTICLE, DELETED, FIRST, LIST, LOWERED, MADE, MESSAGE, NOTE, REACTION, REQUEST, SECRET,
     VERSION, WRITTEN, id, story,
@@ -167,7 +167,6 @@ async fn one_read_over_the_budget_takes_its_block() {
         ),
     ] {
         let db = story("mara", "a text").await;
-        located(&db).await;
         let app = limited(&db, small, Trust::default()).await;
         let addr = start(app, http::api(), web::pages()).await;
         let target = format!("/events/{}", id(n));

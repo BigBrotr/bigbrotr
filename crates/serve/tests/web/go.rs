@@ -152,12 +152,12 @@ async fn no_secret_in_a_url() {
         );
         db.query_log(&sql, rows).await
     };
-    // an id that nothing has is asked for, and stands in the log
+    // an id that nothing has is asked for, and as much of it as the parts of the key below stands in the log
     let id = "ab".repeat(32);
     let page = typed(addr, "/events", "ids", &id).await;
     let page = get(addr, page.header("location").unwrap()).await;
     assert_eq!(page.status, 200, "{}", page.text());
-    assert!(!logged(&id, 1).await.is_empty());
+    assert!(!logged(&id[..12], 1).await.is_empty());
     for part in [&key[..12], &hex[..12], "abcdef"] {
         assert_eq!(logged(part, 0).await, Vec::<String>::new(), "{part}");
     }
