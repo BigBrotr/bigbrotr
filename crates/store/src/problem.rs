@@ -11,7 +11,7 @@ use crate::reach::{self, Unreachable};
 use crate::{Engine, Error};
 
 /// The way back from a release that refuses the record: nothing of the record was changed.
-const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
+pub(crate) const OLD_RELEASE: &str = "put back the compose.yaml that ran before, which upgrade keeps as compose.yaml.<version>, then: \
                            bigbrotr config env && docker compose up -d";
 
 impl Error {

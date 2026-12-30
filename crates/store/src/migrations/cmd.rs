@@ -47,7 +47,10 @@ impl MigrateCmd {
         for a in &doc.applied {
             tracing::info!(engine = %a.engine, version = a.version, name = %a.name, "migration applied");
         }
-        if doc.views == ViewsState::Applied {
+        if doc.statistics == FileState::Applied {
+            tracing::info!(counted_again = %doc.counted_again.join(", "), "statistics.sql applied");
+        }
+        if doc.views == FileState::Applied {
             tracing::info!("views.sql applied: the views, the rights and the limits of ClickHouse");
         }
         Ok(doc)
@@ -65,9 +68,14 @@ pub struct MigrateDoc {
     pub applied: Vec<Applied>,
     /// With `--dry-run`: each pending migration, in the order of application; else empty.
     pub pending: Vec<Planned>,
+    // docs/spec/data.md#statistics-file.
+    /// The statistics tables of ClickHouse, each made new when this binary has it in another form.
+    pub statistics: FileState,
+    /// The statistics tables whose numbers are counted again for that: those made new, and those made from them.
+    pub counted_again: Vec<String>,
     // docs/spec/data.md#views-file.
     /// The views, the rights and the limits of ClickHouse, which hold no row.
-    pub views: ViewsState,
+    pub views: FileState,
     /// The check of the backup before the migrations.
     pub backup: BackupCheck,
     /// Each heavy migration in the ledger after the run, with the state of its rewrite.
@@ -92,15 +100,15 @@ pub struct Applied {
     pub name: String,
 }
 
-/// What a run did with the views, the rights and the limits of ClickHouse. A closed list.
+/// What a run did with a file of ClickHouse that is no migration. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
-pub enum ViewsState {
-    /// They are those of this binary.
+pub enum FileState {
+    /// What it makes is that of this binary.
     Current,
-    /// They were of another build, or a run stopped in them: this run made them again.
+    /// It was of another build, or a run stopped in it: this run applied it.
     Applied,
-    /// The same with `--dry-run`: the next run makes them again.
+    /// The same with `--dry-run`: the next run applies it.
     Pending,
 }
 
@@ -178,9 +186,14 @@ pub struct Rewrite {
     pub state: String,
 }
 
+fn state(waited: bool, now: FileState) -> FileState {
+    if waited { now } else { FileState::Current }
+}
+
 /// `--dry-run`: reads the ledgers, the backup and the size of each rewrite; writes nothing and takes no lock.
 pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, Error> {
-    let pending = super::pending(store, o.files, super::On::Any).await?;
+    let mut pending = super::pending(store, o.files, super::On::Any).await?;
+    pending.todo.check(store).await?;
     let backup = backup_check(store, o, &pending.todo.files).await?;
     // Before the first PostgreSQL file there is no `governor` table.
     let governed = !pending
@@ -197,10 +210,9 @@ pub(super) async fn plan(store: &Store, o: &Options<'_>) -> Result<MigrateDoc, E
         ok: true,
         applied: Vec::new(),
         pending: planned,
-        views: match pending.todo.views {
-            Some(_) => ViewsState::Pending,
-            None => ViewsState::Current,
-        },
+        statistics: state(pending.todo.statistics.is_some(), FileState::Pending),
+        counted_again: pending.todo.counted_again(),
+        views: state(pending.todo.views.is_some(), FileState::Pending),
         backup,
         rewrites: rewrites(store, o.files, &pending.clickhouse).await?,
         schema: SchemaAfter {
@@ -231,10 +243,9 @@ pub(super) async fn doc(
             })
             .collect(),
         pending: Vec::new(),
-        views: match done.applied.views {
-            Some(_) => ViewsState::Applied,
-            None => ViewsState::Current,
-        },
+        statistics: state(done.applied.statistics.is_some(), FileState::Applied),
+        counted_again: done.applied.counted_again(),
+        views: state(done.applied.views.is_some(), FileState::Applied),
         backup: done.backup.clone(),
         rewrites: rewrites(store, o.files, &in_ledger).await?,
         schema: SchemaAfter {

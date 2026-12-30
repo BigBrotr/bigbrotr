@@ -5,8 +5,9 @@
 //! which a schema change edits in place; from that tag a file is never edited after it merges
 //! (docs/spec/data.md#fold). The ledger keeps the fingerprint of each applied file (`fingerprint`), and a ledger that
 //! differs from the files of this binary, or that names a version above the last one it knows, is refused before
-//! anything is applied: so is a database that an earlier content of a file made. What keeps no row in ClickHouse is in a
-//! file of its own, which runs again whole when it changed (`views`).
+//! anything is applied: so is a database that an earlier content of a file made. Two files of ClickHouse are no part of that
+//! ledger: a table that can be counted again is made new when its statement changed (`statistics`), and what keeps no row
+//! runs again whole (`views`).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
@@ -25,6 +26,7 @@ pub mod reader;
 pub mod rewrite;
 pub mod schema;
 pub mod secret;
+mod statistics;
 pub mod users;
 mod views;
 
@@ -34,13 +36,16 @@ use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
-    Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
-    SchemaAfter, ViewsState,
+    Applied, BackupCheck, BackupResult, FileState, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
+    SchemaAfter,
 };
 pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
+pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
+pub use self::statistics::{READS, STATISTICS};
 pub use self::views::{VIEWS, view};
+use self::statistics::Change;
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
 use crate::coordination::Coordination;
@@ -134,8 +139,9 @@ pub const POSTGRES: &[Migration] = &[Migration {
 pub struct Files<'a> {
     pub clickhouse: &'a [Migration],
     pub postgres: &'a [Migration],
-    /// What runs after the ClickHouse files, `VIEWS`. None: not all of them are here, as in a restore of an earlier
-    /// schema, whose next `migrate` runs it.
+    /// What runs after the ClickHouse files, `STATISTICS`, then `VIEWS`. None: not all of them are here, as in a restore
+    /// of an earlier schema, whose next `migrate` runs it.
+    pub statistics: Option<&'a str>,
     pub views: Option<&'a str>,
 }
 
@@ -143,6 +149,7 @@ impl<'a> Files<'a> {
     pub const BINARY: Files<'static> = Files {
         clickhouse: CLICKHOUSE,
         postgres: POSTGRES,
+        statistics: Some(STATISTICS),
         views: Some(VIEWS),
     };
 
@@ -180,6 +187,8 @@ pub enum Step {
         version: u32,
         name: &'static str,
     },
+    /// The tables of `STATISTICS` that changed.
+    Statistics,
     /// The file of the views, `VIEWS`.
     Views,
 }
@@ -272,7 +281,7 @@ struct Row {
 }
 
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
-/// version, then the views.
+/// version, then the statistics and the views.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
@@ -285,13 +294,15 @@ pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
 #[derive(Debug, Default)]
 pub(crate) struct Todo<'a> {
     pub(crate) files: Vec<(Engine, &'a Migration)>,
+    /// The file of the statistics and what it changes; none when the database has it.
+    pub(crate) statistics: Option<(&'a str, Change<'a>)>,
     /// The file of the views; none when the database has it.
     pub(crate) views: Option<&'a str>,
 }
 
 impl Todo<'_> {
     fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.views.is_none()
+        self.files.is_empty() && self.statistics.is_none() && self.views.is_none()
     }
 
     fn steps(&self) -> Vec<Step> {
@@ -300,13 +311,30 @@ impl Todo<'_> {
             version: m.version,
             name: m.name,
         });
-        files.chain(self.views.map(|_| Step::Views)).collect()
+        files
+            .chain(self.statistics.iter().map(|_| Step::Statistics))
+            .chain(self.views.map(|_| Step::Views))
+            .collect()
+    }
+
+    fn counted_again(&self) -> Vec<String> {
+        let change = self.statistics.as_ref().map(|(_, change)| change);
+        change.map_or_else(Vec::new, |change| change.counted_again.clone())
+    }
+
+    /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed.
+    async fn check(&mut self, store: &Store) -> Result<(), Error> {
+        match &mut self.statistics {
+            Some((file, change)) => statistics::check(store, file, change).await,
+            None => Ok(()),
+        }
     }
 
     /// The name of the last step, as the announcement says it.
     fn last(&self) -> String {
-        match (self.views, self.files.last()) {
-            (None, Some((_, m))) => m.full_name(),
+        match (self.views, &self.statistics, self.files.last()) {
+            (None, None, Some((_, m))) => m.full_name(),
+            (None, Some(_), _) => "statistics".to_owned(),
             _ => "views".to_owned(),
         }
     }
@@ -345,14 +373,15 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     lock::clear(store.postgres()).await?;
-    let todo = pending(store, o.files, On::Lock(store.postgres()))
+    let mut todo = pending(store, o.files, On::Lock(store.postgres()))
         .await?
         .todo;
+    todo.check(store).await?;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
         .transpose()?;
-    // The views hold no row, so they need no way back but the earlier build.
+    // The views hold no row and the statistics none that is the only one, so they need no way back but the earlier build.
     let backup = cmd::backup_check(store, o, &todo.files).await?;
     if !todo.is_empty() {
         let pg = store.postgres();
@@ -439,6 +468,11 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
             todo.files.push((*engine, m));
         }
     }
+    if let Some(file) = files.statistics
+        && let Some(change) = statistics::change(store.clickhouse(), file).await?
+    {
+        todo.statistics = Some((file, change));
+    }
     if let Some(file) = files.views
         && views::wait(store.clickhouse(), file).await?
     {
@@ -489,12 +523,15 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
             tokio::try_join!(
                 clickhouse_open(&ch),
                 clickhouse_ledger(&ch),
+                statistics::change(&ch, STATISTICS),
                 views::wait(&ch, VIEWS)
             )
         };
-        let ((open, tables), rows, waits) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
+        let ((open, tables), rows, change, waits) =
+            tokio::time::timeout(NOW, read).await.ok()?.ok()?;
         let behind = || {
-            let what = "the views and the rights of clickhouse are of another build, or migrate stopped in them";
+            let what = "the views, the rights or the tables of the statistics in clickhouse are of another build, or \
+                        migrate stopped in them";
             Error::Behind {
                 details: vec![what.to_owned()],
             }
@@ -502,7 +539,7 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
         checked(Engine::ClickHouse, &rows)
             .and_then(|()| check_half_built(files, &rows, &open, tables))
             .err()
-            .or_else(|| waits.then(behind))
+            .or_else(|| (waits || change.is_some()).then(behind))
     };
     let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
     clickhouse.or(postgres)
@@ -531,7 +568,7 @@ async fn set_mark(ch: &Client, mark: &str) -> Result<(), Error> {
 async fn clickhouse_open(ch: &Client) -> Result<(String, u64), Error> {
     ch.query(
         "SELECT anyIf(comment, name = 'schema_migrations'), \
-                countIf(name NOT IN ('schema_migrations', 'schema_views')) \
+                countIf(name NOT IN ('schema_migrations', 'schema_statistics', 'schema_views')) \
          FROM system.tables WHERE database = currentDatabase()",
     )
     .fetch_one()
@@ -601,7 +638,7 @@ pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
         database: String::new(),
         reads_threads: 0,
     };
-    if of(Engine::ClickHouse) || todo.views.is_some() {
+    if of(Engine::ClickHouse) || todo.statistics.is_some() || todo.views.is_some() {
         let ch = store.clickhouse();
         ch.query_raw(LEDGER_CLICKHOUSE)
             .execute()
@@ -621,6 +658,9 @@ pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
             Engine::ClickHouse => apply_clickhouse(store, m, &target).await?,
             Engine::Postgres => apply_postgres(store, m).await?,
         }
+    }
+    if let Some((file, change)) = &todo.statistics {
+        statistics::apply(store, file, change, &target).await?;
     }
     match todo.views {
         Some(file) => views::apply(store, file, &target).await,

@@ -445,7 +445,7 @@ When a table is rebuilt:
 
 | Trigger | Tables |
 |---|---|
-| a migration adds or changes the table | that table |
+| `migrate` of a build that adds or changes the table ([data.md#statistics-file](data.md#statistics-file)) | that table, and each table that is made from one that changed |
 | a relay map reload ([data.md#canonical](data.md#canonical)) | what the changed addresses touch, in `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `author_relay`, `relay_lag`, `relay_first`, `restricted_served`, `arrival_spread` and `seen_day` (its `events_on_relays`); the touched months of `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author`; whole, when they are touched: `coverage_span`, `coverage_month`, `id_checks`, `relay_removal_month`, `relay_census_day`, `relay_declared`, `relay_list_stats` and `author_dist` (its `seen_on_relays`) ([#moved](#moved)) |
 | a `refetch` of kind 5 or 62 that ended ([A level raise](#level-raise), rule 5) | `deletion` |
 | a `refetch` of kind 3, 10000 or 10002 that ended (rule 5 too), and a prune action but `--author` that took events or sightings of these kinds, or lowered marked events to `meta` ([#changed-authors](#changed-authors)) | `list_span`, `write_relay_span`; not `write_relay_span` after `prune --before` or a round of `keep`, for it keeps the lists of a removed month |

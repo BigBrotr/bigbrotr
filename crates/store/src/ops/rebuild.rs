@@ -541,7 +541,7 @@ pub(super) async fn queue_statistics(
 
 /// What an event left of a statistics table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Left {
+pub(crate) enum Left {
     /// No row: the load of a backup, which holds none of these tables. The table holds no day either, so nobody takes
     /// the numbers of an empty table for those of the day of the backup.
     Nothing,
@@ -553,7 +553,7 @@ pub(super) enum Left {
 /// Marks each of the statistics `tables` `rebuilding` in the transaction `pg` of the event that took rows of it: until
 /// its rebuild ends, no job writes a day into it, and none makes a headline or a ranking from it. Returns the rows for
 /// `copy_state`. A table with no row is new: nothing reads it, and its first rebuild makes it.
-pub(super) async fn statistics_lost(
+pub(crate) async fn statistics_lost(
     pg: &impl GenericClient,
     tables: &[String],
     left: Left,
@@ -600,7 +600,7 @@ async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Resu
 }
 
 /// The copy of `row` in `derived_state`.
-pub(super) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error> {
+pub(crate) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error> {
     let ms = row
         .updated
         .duration_since(UNIX_EPOCH)
@@ -627,7 +627,7 @@ pub(super) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
 }
 
 /// A partition id of `events` as a month: `YYYY-MM`, or the name of an overflow partition.
-fn shown(partition: &str) -> String {
+pub(crate) fn shown(partition: &str) -> String {
     match partition {
         "0" => "before 2020".to_owned(),
         "1" => "from 2040".to_owned(),

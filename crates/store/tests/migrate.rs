@@ -12,7 +12,7 @@ use bigbrotr_core::kinds::{Family, LINES, Line};
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
-    POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
+    POSTGRES, SCHEMA_WAIT, STATISTICS, SchemaLock, Target, TargetOf, VIEWS, migrate, statements,
 };
 use bigbrotr_store::ops::backup::manifest::{
     Cut, Manifest, ManifestFormat, SchemaFiles, SchemaVersions,
@@ -46,7 +46,7 @@ fn files_in(engine: &str) -> Vec<(u32, String, String)> {
     let mut out: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "sql") && !p.ends_with("views.sql"))
+        .filter(|p| p.extension().is_some_and(|x| x == "sql") && !p.ends_with("statistics.sql") && !p.ends_with("views.sql"))
         .map(|p| {
             let stem = p.file_stem().unwrap().to_str().unwrap().to_owned();
             let (n, name) = stem.split_once('_').unwrap();
@@ -453,10 +453,12 @@ async fn stopped_file_finishes() {
     }
 }
 
-/// The files of ClickHouse in the order of `migrate`, each with its name: the numbered ones, then the views.
+/// The files of ClickHouse in the order of `migrate`, each with its name: the numbered ones, the statistics, then the views.
 fn ch_files() -> Vec<(String, &'static str)> {
     let numbered = CLICKHOUSE.iter().map(|m| (m.file(), m.sql));
-    numbered.chain([("views.sql".to_owned(), VIEWS)]).collect()
+    let beside = [("statistics.sql", STATISTICS), ("views.sql", VIEWS)];
+    let beside = beside.map(|(file, sql)| (file.to_owned(), sql));
+    numbered.chain(beside).collect()
 }
 
 /// A case that panicked fails the test with its own message.

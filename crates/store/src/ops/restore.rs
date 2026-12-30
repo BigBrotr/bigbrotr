@@ -144,8 +144,9 @@ pub const SAMPLE: u64 = 100_000;
 /// write of it leaves, and four of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
 /// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it
 /// fills another table.
-const SEEDED: [&str; 9] = [
+const SEEDED: [&str; 10] = [
     "schema_migrations",
+    "schema_statistics",
     "schema_views",
     "chain_token",
     "collect_fence",
@@ -889,11 +890,12 @@ fn known(m: &Manifest) -> Files<'static> {
         &list[..list.partition_point(|x| x.version <= version)]
     };
     let clickhouse = upto(Engine::ClickHouse, m.schema.clickhouse);
-    // The views name the columns of the last schema.
+    // The views name the columns of the last schema, and the statistics are those that the views read.
     let whole = clickhouse.len() == migrations::list(Engine::ClickHouse).len();
     Files {
         clickhouse,
         postgres: upto(Engine::Postgres, m.schema.postgres),
+        statistics: Files::BINARY.statistics.filter(|_| whole),
         views: Files::BINARY.views.filter(|_| whole),
     }
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, MigrateDoc, Migration, Mode, Options, SchemaLock, Step, VIEWS,
-    ViewsState, statements,
+    FileState, statements,
 };
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{Manual, TempDb};
@@ -120,7 +120,7 @@ async fn another_file_keeps_every_row() {
 
     let doc = run(db.store(), &another()).await.unwrap();
     assert!(
-        doc.views == ViewsState::Applied && doc.applied.is_empty(),
+        doc.views == FileState::Applied && doc.applied.is_empty(),
         "{doc:?}"
     );
     assert_eq!(rows(&db).await, held);
@@ -232,7 +232,7 @@ async fn a_role_holds_the_views_off() {
     assert_eq!(seen.version, "views");
     assert_eq!(made(&db).await, first);
     holder.release().await.unwrap();
-    assert_eq!(run.await.unwrap().views, ViewsState::Applied);
+    assert_eq!(run.await.unwrap().views, FileState::Applied);
     assert_ne!(made(&db).await, first);
 }
 
@@ -276,7 +276,7 @@ async fn a_sentence_is_no_other_table() {
     ] {
         match check(with(file, column, to)).await {
             Ok(doc) => assert!(
-                same && doc.pending.is_empty() && doc.views == ViewsState::Current,
+                same && doc.pending.is_empty() && doc.views == FileState::Current,
                 "{to}"
             ),
             Err(e) => assert!(!same && matches!(e, Error::Changed { .. }), "{to}: {e}"),

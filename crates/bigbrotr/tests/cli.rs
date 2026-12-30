@@ -130,7 +130,7 @@ fn files() -> Vec<(String, u64, String)> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".sql") && n != "views.sql")
+            .filter(|n| n.ends_with(".sql") && n != "statistics.sql" && n != "views.sql")
             .collect();
         names.sort();
         for n in names {

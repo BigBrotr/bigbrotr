@@ -226,7 +226,7 @@ impl TempDb {
             .expect("connect to the test database");
         let todo = Todo {
             files: POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect(),
-            views: None,
+            ..Todo::default()
         };
         if let Err(e) = apply(&store, &todo).await {
             panic!("the PostgreSQL files in {name}: {e}");

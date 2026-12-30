@@ -51,7 +51,7 @@ Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
 - Its ordinary edge cases are part of it, built and tested now: an empty or a largest input, a boundary of a window or a page, an unknown id, a duplicate, a relay that answers late or closes, a value at its limit.
 - Only the move-out list goes to hardening: crash, kill, power loss, cache drop; a race that needs a held step or a rare interleaving; load, scale, a memory or time bound; property tests, fuzz, mutants; exactness after a replay, a retry or a rebuild, idempotence beyond the plain repeat; hostile relay behaviour beyond the rejection of bad input, unless the issue is about it and in flight; rows of `docs/EXIT.md`, the load test, a held-out script or a long run; a test that pins a schema or a format to an earlier state.
 - A box of that list moves, word for word (a case met on the way: as a new box), into a comment on the issue "Hardening v1.0: <lane>" of its issue's first lane, else its second, never on "Close"; nobody edits that issue's body. Its own issue stays as it is. In doubt: build it.
-- Schema changes edit `migrations/<engine>/0001_record.sql` or `views.sql` in place (`docs/spec/data.md#fold`).
+- Schema changes edit `migrations/<engine>/0001_record.sql`, `statistics.sql` or `views.sql` in place (`docs/spec/data.md#fold`).
 
 ## Project rules
 

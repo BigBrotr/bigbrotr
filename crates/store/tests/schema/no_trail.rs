@@ -234,7 +234,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         .1;
     let mut out = Vec::new();
 
-    // 1. One migration file per engine, with the views of ClickHouse beside it, and no statement in them for an earlier
+    // 1. One migration file per engine, with the statistics and the views of ClickHouse beside it, and no statement in them for an earlier
     // state.
     for engine in ["clickhouse", "postgres"] {
         let dir = format!("migrations/{engine}/");
@@ -250,7 +250,8 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
         }
         for f in &found {
             let file = format!("{engine}/{f}");
-            let listed = file == "clickhouse/views.sql" || AFTER_THE_TAG.contains(&file.as_str());
+            let beside = ["clickhouse/statistics.sql", "clickhouse/views.sql"];
+            let listed = beside.contains(&file.as_str()) || AFTER_THE_TAG.contains(&file.as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
                     "{dir}{f}:1: rule 1: a second migration file before the tag 1.0.0"
@@ -260,7 +261,11 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
     }
     for (path, text) in files
         .iter()
-        .filter(|(p, _)| p.ends_with("/0001_record.sql") || p.ends_with("/views.sql"))
+        .filter(|(p, _)| {
+            ["0001_record.sql", "statistics.sql", "views.sql"]
+                .iter()
+                .any(|file| p.starts_with("migrations/") && p.ends_with(&format!("/{file}")))
+        })
     {
         // The statements come in the order of the text: each is found after the end of the one before it.
         let mut end = 0;

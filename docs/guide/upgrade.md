@@ -34,6 +34,9 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
   roles go on. Type the same command again some minutes later.
 - `status` says `SchemaBehind`: `migrate` did not run, or it stopped in the middle. Type `docker compose up -d` again; no event
   is lost.
+- `migrate` is refused with `other columns in tables of the statistics`: you removed old months with `prune` or `keep`, and
+  their numbers do not fit this version. Nothing was changed. Go on with the old version, or give these numbers up with the
+  command that `migrate` prints and upgrade again.
 - `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
   the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
   `compose.yaml.0.1.0` and `compose.yaml`:

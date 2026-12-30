@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use bigbrotr_store::migrations::{
-    BackupCheck, BackupResult, MigrateFormat, SchemaAfter, ViewsState,
+    BackupCheck, BackupResult, MigrateFormat, SchemaAfter, FileState,
 };
 use serde_json::{Value, json};
 
@@ -47,7 +47,9 @@ fn printed(changes: Changes) -> (String, Value) {
         ok: true,
         applied: Vec::new(),
         pending: Vec::new(),
-        views: ViewsState::Current,
+        statistics: FileState::Current,
+        counted_again: Vec::new(),
+        views: FileState::Current,
         backup: BackupCheck {
             result: BackupResult::NotNeeded,
             tag: "pre-0.2.0".to_owned(),

@@ -1547,6 +1547,7 @@ fn insert_day(day: Day) -> Result<u16, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use bigbrotr_store::migrations::{READS, STATISTICS};
     use bigbrotr_store::ops::prune::statistics::{Of, TABLES};
 
     use super::{FROM_SIGHTINGS, Table, tables};
@@ -1579,5 +1580,24 @@ mod tests {
         keep.sort_unstable();
         copied.sort_unstable();
         assert_eq!(copied, keep);
+    }
+
+    // Property: the file of the statistics makes each table that a rebuild writes, and `migrate` counts a table again with
+    // the tables that it reads. Source of truth: the steps, the monthly tables and those of the month end.
+    #[test]
+    fn migrate_knows_who_reads_a_table() {
+        let tables = tables().unwrap();
+        let mut reads: Vec<_> = (tables.iter())
+            .map(|table| (table.name(), table.after()))
+            .filter(|(_, after)| !after.is_empty())
+            .collect();
+        let mut known = READS.to_vec();
+        reads.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(known, reads);
+        for table in tables {
+            let head = format!("CREATE TABLE IF NOT EXISTS {} (", table.name());
+            assert_eq!(STATISTICS.matches(&head).count(), 1, "{head}");
+        }
     }
 }

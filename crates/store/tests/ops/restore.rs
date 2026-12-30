@@ -389,7 +389,7 @@ async fn backup_of_other_schema_files_is_refused() {
         .collect();
     assert_eq!(
         written["schema_files"],
-        serde_json::json!({"clickhouse": clickhouse, "postgres": postgres})
+        serde_json::json!({"clickhouse": clickhouse, "postgres": postgres, "statistics": {}})
     );
 
     let proofs = async || -> i64 {
@@ -405,12 +405,16 @@ async fn backup_of_other_schema_files_is_refused() {
             && reason.contains(concat!("bigbrotr ", env!("CARGO_PKG_VERSION")))
             && fix.contains("no other build can")
     };
-    for case in ["another fingerprint", "no fingerprint"] {
+    for case in ["another fingerprint", "no fingerprint", "other columns"] {
         let mut m = written.clone();
-        if case == "another fingerprint" {
-            m["schema_files"]["postgres"][0] = serde_json::json!("0".repeat(64));
-        } else {
-            m.as_object_mut().unwrap().remove("schema_files");
+        match case {
+            "another fingerprint" => {
+                m["schema_files"]["postgres"][0] = serde_json::json!("0".repeat(64));
+            }
+            "no fingerprint" => {
+                m.as_object_mut().unwrap().remove("schema_files");
+            }
+            _ => m["schema_files"]["statistics"]["kind_day"] = serde_json::json!("day Date"),
         }
         target
             .put(&path, serde_json::to_vec(&m).unwrap())
@@ -682,7 +686,7 @@ async fn refuses_non_empty() {
         .clickhouse()
         .query(
             "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'schema_views', 'kinds')",
+             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'schema_statistics', 'schema_views', 'kinds')",
         )
         .fetch_one()
         .await

@@ -15,6 +15,7 @@ use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, NoHolderLeftAsk, OverlapAsk, Paging, SelectiveAbsenceAsk,
 };
 use bigbrotr_store::governor::Turns;
+use bigbrotr_store::migrations::{self, Files, MigrateDoc, Options, STATISTICS, statements};
 use bigbrotr_store::ops::backup::{self, ConfigFile, Run};
 use bigbrotr_store::ops::prune::statistics::{self, Kept};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
@@ -2001,4 +2002,74 @@ async fn a_first_month_after_the_first_rebuild() {
     for refused in answers().await {
         assert!(refused.is_none(), "{refused:?}");
     }
+}
+
+/// `migrate` of a build whose `statistics.sql` is `file`.
+async fn migrate(rig: &Rig, file: &str) -> Result<MigrateDoc, bigbrotr_store::Error> {
+    let o = Options {
+        files: Files {
+            statistics: Some(file),
+            ..Files::BINARY
+        },
+        ..Options::new()
+    };
+    Box::pin(migrations::run(rig.db.store(), &o)).await
+}
+
+/// `STATISTICS` with `from`, which the statement of each of `tables` has once, as `to`.
+fn another(tables: &[&str], from: &str, to: &str) -> String {
+    let mut file = STATISTICS.to_owned();
+    for table in tables {
+        let head = format!("CREATE TABLE IF NOT EXISTS {table} (");
+        let one = statements(STATISTICS).into_iter().find(|s| s.contains(&head));
+        let one = one.unwrap();
+        assert_eq!(one.matches(from).count(), 1, "{table}");
+        file = file.replacen(one, &one.replace(from, to), 1);
+    }
+    file
+}
+
+// Property: the tables that a newer build made new, and those made from them, have after the next run of maintain the
+// rows that they had, those of a month that `prune --before` removed too; no other table is counted. A build with other
+// columns of a table with such a month is refused, and goes on once `rebuild --drop-removed` gave the month up in this one
+// table. Source of truth: the rows of the jobs before.
+#[tokio::test]
+async fn a_table_made_new_has_its_numbers_again() {
+    let (rig, _) = Box::pin(days_and_months()).await;
+    prune_before(&rig, "2026-10").await;
+    let removed = "SELECT count() > 20 FROM prune_stats WHERE month = 202609 AND row = ''";
+    assert_eq!(rig.read(removed).await, ["true"]);
+    let before = every_row(&rig).await;
+    let made = ["kind_day", "zap_invoice", "relay_day"];
+    let sync = "min_rows_to_fsync_after_merge = 1";
+    let file = another(&made, sync, &format!("{sync}, merge_max_block_size = 4096"));
+    let doc = migrate(&rig, &file).await.unwrap();
+    for table in made {
+        assert_eq!(rows(&rig, table).await, Vec::<String>::new(), "{table}");
+    }
+    let of = |rig: &BTreeMap<String, String>| -> BTreeMap<String, String> {
+        let epoch = |at: &String| at.split(' ').next().unwrap().to_owned();
+        rig.iter().map(|(table, at)| (table.clone(), epoch(at))).collect()
+    };
+    let waits = checkpoints(&rig).await;
+    let report = trigger(&rig, D + 2).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let after = every_row(&rig).await;
+    for (table, rows) in &before {
+        assert_eq!(&after[table], rows, "{table}");
+    }
+    let (was, now) = (of(&waits), of(&checkpoints(&rig).await));
+    let counted: Vec<&String> = was.keys().filter(|table| was[*table] != now[*table]).collect();
+    assert_eq!(counted, doc.counted_again.iter().collect::<Vec<_>>());
+
+    let more = another(&["kind_day"], ") ENGINE", ", more UInt8) ENGINE");
+    let e = migrate(&rig, &more).await.unwrap_err();
+    assert!(matches!(e, bigbrotr_store::Error::MigrateRefused { .. }), "{e}");
+    assert!(e.to_string().contains("kind_day ("), "{e}");
+    asked(&rig, "kind_day", &[202_608, 202_609], D + 2).await;
+    let doc = migrate(&rig, &more).await.unwrap();
+    assert!(doc.counted_again.contains(&"kind_day".to_owned()), "{doc:?}");
+    assert_eq!(rows(&rig, "author_day").await, before["author_day"]);
+    let kept = "SELECT count() > 20 FROM prune_stats WHERE month = 202609 AND row = '' AND tbl != 'kind_day'";
+    assert_eq!(rig.read(kept).await, ["true"]);
 }

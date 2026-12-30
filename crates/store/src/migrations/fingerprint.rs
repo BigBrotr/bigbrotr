@@ -10,7 +10,7 @@ pub(super) fn of(sql: &str) -> String {
 
 /// The tokens of `sql`: a quoted text, a word, or any other byte that is no white space. No comment, and no `COMMENT`
 /// with the text behind it.
-fn tokens(sql: &[u8]) -> Vec<&[u8]> {
+pub(super) fn tokens(sql: &[u8]) -> Vec<&[u8]> {
     let (mut tokens, mut rest) = (Vec::new(), sql);
     while let Some(first) = rest.first() {
         let left_out = comment(rest).max(words_of_a_column(rest));
@@ -73,7 +73,7 @@ pub(super) fn quoted(sql: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrations::{CLICKHOUSE, Target, VIEWS, statements};
+    use crate::migrations::{CLICKHOUSE, STATISTICS, Target, VIEWS, statements};
     use crate::testkit::TempDb;
 
     fn line(sql: &str) -> String {
@@ -158,7 +158,7 @@ mod tests {
             line(&form.unwrap_or_else(|e| panic!("{e}: {sql}")))
         };
         let target = Target::of(db.store().clickhouse()).await.unwrap();
-        let all = [CLICKHOUSE[0].sql, VIEWS].map(statements).concat();
+        let all = [CLICKHOUSE[0].sql, STATISTICS, VIEWS].map(statements).concat();
         assert!(all.len() > 250, "{}", all.len());
         for statement in all {
             let statement = &target.statement(statement);
