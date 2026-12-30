@@ -18,7 +18,7 @@ use super::newest::{Newest, Room, newest};
 use super::one_month::{ByMonth, not_recorded};
 use super::over_time::{Earlier, csv_of};
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table, by_month};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -214,6 +214,7 @@ fn periods(read: &Read) -> Periods<'_> {
         period: Period::Month,
         as_of: &read.counted_to,
         coverage: None,
+        failed: months_failed(&read.months.complete),
         is_after_end: false,
         skipped: &[],
         left_out: &[],

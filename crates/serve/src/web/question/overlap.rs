@@ -12,7 +12,7 @@ use bigbrotr_query::stats::{self, OverlapAsk, Sort};
 use super::one_month::{Found, found, months_of, of_list};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::Periods;
+use super::periods::{Periods, months_failed};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::overlap_of;
@@ -220,6 +220,7 @@ fn periods(doc: &OverlapDoc) -> Periods<'_> {
         period: Period::Month,
         as_of: &doc.citation.cut.as_of,
         coverage: None,
+        failed: months_failed(&doc.complete),
         is_after_end: true,
         skipped: &[],
         left_out: &[],

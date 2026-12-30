@@ -10,7 +10,7 @@ use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading
 use super::newest::{Newest, Room, newest};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::{Own, month_of, word};
-use super::periods::{Periods, Point, State};
+use super::periods::{Periods, Point, State, months_failed};
 use super::{Asks, Counted, Question};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
@@ -209,6 +209,7 @@ impl Authors {
             period: self.period(),
             as_of: &doc.citation.cut.as_of,
             coverage: Some(&doc.coverage),
+            failed: months_failed(&doc.complete),
             is_after_end: false,
             skipped: &[],
             left_out: &[],
