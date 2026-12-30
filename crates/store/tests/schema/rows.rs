@@ -10,7 +10,6 @@ use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::refetch;
@@ -181,56 +180,6 @@ async fn collect_part_says_its_stop_and_start() {
         governor::start_collect(pg, 11, true).await.unwrap();
         assert_eq!(stages().await, started);
     }
-}
-
-// Property: a mark of a marked day changes nothing, its first time stays; marks of other tables or days are kept
-// apart; a mark of `by_arrival`, which no one writes, is refused on read. Source of truth: the key (tbl, ins) of
-// docs/spec/data.md#postgresql and the marks written here.
-#[tokio::test]
-async fn marked_day_is_idempotent() {
-    let db = TempDb::postgres_only().await;
-    let pg = db.postgres();
-    assert!(
-        marked_day::mark(pg, Locator::Tags, DAY, t(DAY_START))
-            .await
-            .unwrap()
-    );
-    assert!(
-        !marked_day::mark(pg, Locator::Tags, DAY, t(DAY_START + 60))
-            .await
-            .unwrap()
-    );
-    assert!(
-        marked_day::mark(pg, Locator::IdIndex, DAY, t(DAY_START + 60))
-            .await
-            .unwrap()
-    );
-    assert!(
-        marked_day::mark(pg, Locator::Tags, DAY - 1, t(DAY_START + 60))
-            .await
-            .unwrap()
-    );
-    let mark = |tbl, ins, since| Mark {
-        tbl,
-        ins,
-        since: t(since),
-    };
-    assert_eq!(
-        marked_day::list(pg).await.unwrap(),
-        [
-            mark(Locator::IdIndex, DAY, DAY_START + 60),
-            mark(Locator::Tags, DAY - 1, DAY_START + 60),
-            mark(Locator::Tags, DAY, DAY_START),
-        ]
-    );
-
-    pg.execute(
-        "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_arrival', 1, now())",
-        &[],
-    )
-    .await
-    .unwrap();
-    assert!(marked_day::list(pg).await.is_err());
 }
 
 // Property: a pause written for one host is read back from each of its 3 relays, also those without a row before,
@@ -1138,7 +1087,7 @@ async fn own_event_sends_are_due() {
     assert_eq!(own_events::times(pg, &id(0xaa), 0).await.unwrap(), []);
 }
 
-// Property: what collect writes reaches both engines: the four PostgreSQL tables through the row functions, as the
+// Property: what collect writes reaches both engines: the three PostgreSQL tables through the row functions, as the
 // one PostgreSQL role, which owns them (no grant: docs/spec/code.md#isolation); and a session row as the ClickHouse
 // user collect, whose final version (remote_ids 70,000, status inconsistent) reads back alone from sessions FINAL.
 // Source of truth: the owner of each table in pg_tables, and the rows written here.
@@ -1149,13 +1098,13 @@ async fn collect_user_writes() {
     let owned: i64 = pg
         .query_one(
             "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user \
-               AND tablename IN ('refetch', 'governor', 'relay_status', 'marked_day')",
+               AND tablename IN ('refetch', 'governor', 'relay_status')",
             &[],
         )
         .await
         .unwrap()
         .get(0);
-    assert_eq!(owned, 4);
+    assert_eq!(owned, 3);
     let (_, r) = host(&db, "collect.example", 1).await;
     let row = refetch::Row {
         id: id(9),
@@ -1169,15 +1118,9 @@ async fn collect_user_writes() {
             .unwrap(),
         1
     );
-    assert!(
-        marked_day::mark(pg, Locator::ByTime, DAY, t(DAY_START))
-            .await
-            .unwrap()
-    );
     assert_eq!(refetch::count(pg).await.unwrap(), 1);
     assert!(governor::read(pg).await.unwrap().is_some());
     assert!(relay_status::read(pg, r[0]).await.unwrap().is_some());
-    assert_eq!(marked_day::list(pg).await.unwrap().len(), 1);
 
     let collect = db.clickhouse_as("collect");
     // The open row of the session, then its final row: ReplacingMergeTree(ended) keeps the final one.

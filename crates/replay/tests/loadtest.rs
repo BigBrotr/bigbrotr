@@ -1989,7 +1989,7 @@ fn row5_reads_relay_status_from_postgresql() {
 
 /// The crash drill's checks on the record tables of the migrations (docs/spec/code.md#crash-drill).
 mod crash_drill {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::thread::JoinHandle;
@@ -2000,9 +2000,9 @@ mod crash_drill {
 
     use super::{PG_RECORD_DDL, T0, TempCh, TempPg, ch_url, pg_ddl, psql};
 
-    /// Insert days: the drill's restart marked `MARKED`, not `UNMARKED`.
-    const MARKED: u32 = 20_800;
-    const UNMARKED: u32 = 20_801;
+    /// Two insert days.
+    const FIRST_DAY: u32 = 20_800;
+    const SECOND_DAY: u32 = 20_801;
 
     fn hex(b: u8) -> String {
         format!("{b:02x}").repeat(32)
@@ -2016,7 +2016,8 @@ mod crash_drill {
         for &(n, ms) in events {
             let id = hex(n);
             bodies.push(format!(
-                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [], '', 0, 'full', {ins})",
+                "(1, unhex('{pk}'), 1700000000, unhex('{id}'), unhex('{sig}'), [['t', 'x'], ['t'], ['client', 'y']], \
+                 '', 0, 'full', {ins})",
                 pk = hex(0xaa),
                 sig = "00".repeat(64)
             ));
@@ -2042,6 +2043,24 @@ mod crash_drill {
             index.join(", ")
         ))
         .unwrap();
+        for (table, row) in [
+            ("by_time", "(1, 1700000000, unhex('ID'), unhex('aaaaaaaa'))"),
+            (
+                "by_author",
+                "(unhex('aaaaaaaaaaaaaaaa'), 1700000000, 1, unhex('ID'))",
+            ),
+            (
+                "tags",
+                "('t', 'x', 1700000000, 1, unhex('aaaaaaaa'), substring(unhex('ID'), 1, 4))",
+            ),
+        ] {
+            let rows = events
+                .iter()
+                .map(|(n, _)| row.replace("ID", &hex(*n)[..16]));
+            let rows = rows.collect::<Vec<_>>().join(", ");
+            ch.query(&format!("INSERT INTO {name}.{table} VALUES {rows}"))
+                .unwrap();
+        }
         ch.query(&format!(
             "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
             sightings.join(", ")
@@ -2066,15 +2085,22 @@ mod crash_drill {
 
     // Property: the drill finds a lost acknowledged epoch and a lost locator row. Three epochs (W at T0 + 1, 2 and
     // 3 s), each its own part; the part of epoch 2 is dropped by hand between the read before the drop and the read
-    // after it: the cycle reports `1 lost`. One `id_index` row deleted on the marked day and one on an unmarked day:
-    // 2 locator gaps, `1 locator gaps outside marked days`. Rows that no window holds do not count: a live row
+    // after it: the cycle reports `1 lost`. Two `id_index` rows deleted, one of an event with a second body row:
+    // `2 locator gaps`; a row of each other locator is found missing too, and an event that lacks two is one gap. Rows that no window holds do not count: a live row
     // received after the last W (a copy of the next collect), and a `req` row in the window of epoch 1 (its
     // recovery). Source of truth: the rows planted and removed by hand in the tables of the migration; the part names
     // come from ClickHouse's own `_part`.
     #[test]
     fn detects_a_lost_epoch() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let (ch, name) = (&db.ch, db.name.as_str());
@@ -2082,9 +2108,9 @@ mod crash_drill {
         ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
             .unwrap();
         let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
-        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
-        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
-        epoch(&db, UNMARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        epoch(&db, FIRST_DAY, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, FIRST_DAY, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, SECOND_DAY, &[(5, T0 + 2001), (6, T0 + 2999)]);
         let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
         let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
         let windows = crash::windows(&acked);
@@ -2100,25 +2126,24 @@ mod crash_drill {
         // Rows of the next collect.
         ch.query(&format!(
             "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
-             (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1), \
-             (1700000000, unhex('{}'), 3, 'req', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1)",
+             (1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {SECOND_DAY}, 1), \
+             (1700000000, unhex('{}'), 3, 'req', 0, fromUnixTimestamp64Milli({}), {SECOND_DAY}, 1)",
             hex(7),
             w(3) + 1,
             hex(1),
             T0 + 500
         ))
         .unwrap();
-        // A second body row of event 1 on the unmarked day (a later copy at another level): its gap stays on the
-        // day of its first body row, whose locator insert wrote its row.
+        // A second body row of event 1 (a later copy at another level): the event is one gap all the same.
         ch.query(&format!(
             "INSERT INTO {name}.events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-             VALUES (1, unhex('{}'), 1700000000, unhex('{}'), unhex('{}'), [], '', 0, 'lean', {UNMARKED})",
+             VALUES (1, unhex('{}'), 1700000000, unhex('{}'), unhex('{}'), [], '', 0, 'lean', {SECOND_DAY})",
             hex(0xaa),
             hex(1),
             "00".repeat(64)
         ))
         .unwrap();
-        // The locator rows that the drop took: event 1 (marked day), event 6 (unmarked).
+        // The locator rows that the drop took: those of the events 1 and 6.
         for n in [1, 6] {
             ch.query(&format!(
                 "DELETE FROM {name}.id_index WHERE id8 = unhex('{}') SETTINGS mutations_sync = 2",
@@ -2132,8 +2157,19 @@ mod crash_drill {
         assert_eq!(present, 2);
         let gaps = crash::gaps(ch, name, w(3)).unwrap();
         // Event 3 and 4 lost their sightings with the part, so they are no acknowledged event any more.
-        assert_eq!(gaps, BTreeMap::from([(MARKED, 1), (UNMARKED, 1)]));
-        let marked = BTreeSet::from([MARKED]);
+        assert_eq!(gaps, 2);
+        for (table, key, n, want) in [
+            ("by_time", "id8", 5, 3),
+            ("by_author", "id8", 5, 3),
+            ("tags", "id4", 2, 4),
+        ] {
+            let of = &hex(n)[..if key == "id4" { 8 } else { 16 }];
+            ch.query(&format!(
+                "DELETE FROM {name}.{table} WHERE {key} = unhex('{of}') SETTINGS mutations_sync = 2"
+            ))
+            .unwrap();
+            assert_eq!(crash::gaps(ch, name, w(3)).unwrap(), want, "{table}");
+        }
         let cycle = Cycle {
             cycle: 1,
             load_s: 180,
@@ -2143,27 +2179,21 @@ mod crash_drill {
             lost_unsynced_bytes: 1,
             cold_bytes_max: Some(1),
             pinned_relays: 1,
-            locator_gaps: gaps.values().sum(),
-            locator_gaps_outside_marked: crash::outside(&gaps, &marked),
-            skipped_inserts: 0,
-            skipped_outside_marked: 0,
-            marked_days: marked.into_iter().collect(),
+            locator_gaps: gaps,
             invariants: Some(0),
             why: None,
         };
         let md = crash::render("dev-test", 1, &[cycle]);
         assert!(
             md.ends_with(
-                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 pinned relays at the kills · 1 locator gaps \
-                 outside marked days · 0 skipped locator inserts outside marked days · 0 invariant violations\n"
+                "✗ 0 of 1 cycles · 3 acknowledged epochs · 1 lost · 1 pinned relays at the kills · 2 locator gaps \
+                 · 0 invariant violations\n"
             ),
             "{md}"
         );
 
         // The same reads with nothing dropped find nothing.
         assert_eq!(crash::present(&acked, &after, &after), 3);
-        let all = BTreeSet::from([MARKED, UNMARKED]);
-        assert_eq!(crash::outside(&gaps, &all), 0);
         // An epoch logged without its batch row is lost whatever its rows.
         let cut = crash::acked(&logged, &[(1, w(1)), (2, w(2))]);
         assert_eq!(
@@ -2177,17 +2207,15 @@ mod crash_drill {
         assert_eq!(crash::present(&cut, &after, &after), 2);
     }
 
-    /// A PostgreSQL database named as `db`, with the `relay` ids 1 to 3 and the tables `cursor` and `marked_day` of
-    /// the migrations.
+    /// A PostgreSQL database named as `db`, with the `relay` ids 1 to 3 and the table `cursor` of the migrations.
     fn pg_beside(db: &TempCh) -> TempPg {
         psql("postgres", &format!("CREATE DATABASE {}", db.name));
         let pg = TempPg(db.name.clone());
         psql(
             &db.name,
             &format!(
-                "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (1), (2), (3);\n{};\n{};",
-                pg_ddl(PG_RECORD_DDL, "cursor"),
-                pg_ddl(PG_RECORD_DDL, "marked_day")
+                "CREATE TABLE relay (id integer PRIMARY KEY); INSERT INTO relay VALUES (1), (2), (3);\n{};",
+                pg_ddl(PG_RECORD_DDL, "cursor")
             ),
         );
         pg
@@ -2215,7 +2243,14 @@ mod crash_drill {
     #[test]
     fn pinned_rows_not_counted() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let _pg = pg_beside(&db);
@@ -2223,9 +2258,9 @@ mod crash_drill {
         let w = |s: u64| i64::try_from(T0 + s * 1000).unwrap();
         let p = T0 + 1500;
         // Relays 1 and 2 each get a live copy of every event.
-        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
-        epoch(&db, MARKED, &[(5, p - 1), (3, p), (4, T0 + 1800)]);
-        epoch(&db, MARKED, &[(6, T0 + 2500)]);
+        epoch(&db, FIRST_DAY, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, FIRST_DAY, &[(5, p - 1), (3, p), (4, T0 + 1800)]);
+        epoch(&db, FIRST_DAY, &[(6, T0 + 2500)]);
         psql(
             name,
             &format!("INSERT INTO cursor (relay, pos, pinned) VALUES (1, 0, {p}), (3, 0, NULL)"),
@@ -2260,62 +2295,6 @@ mod crash_drill {
         // Relay 2 has no pinned time: its row of event 6, after P, loses epoch 3.
         drop_rows(&db, 2, T0 + 2500, T0 + 2500);
         assert_eq!(crash::present(&acked, &before, &read(&pinned)), 1);
-    }
-
-    // Property: a skip line of an acknowledged epoch whose table and insert day have no `marked_day` row counts in
-    // `skipped_outside_marked`; once the epoch transaction's row is there it does not; a skip line of an epoch that was
-    // not acknowledged counts in neither count. Source of truth: the `marked_day` rows written by psql into the table
-    // of migrations/postgres/0001_record.sql and read back by the drill's own SQL; the skip lines in the form of
-    // crates/bigbrotr/src/logs.rs with the fields of the `tracing::warn!` of crates/store/src/writer.rs.
-    #[test]
-    fn skip_line_needs_marked_day() {
-        let db = TempCh::new();
-        let _pg = pg_beside(&db);
-        let name = db.name.as_str();
-        let line = |epoch: u64, ins: u32| {
-            format!(
-                "{{\"level\":\"WARN\",\"msg\":\"locator insert skipped; its insert day is marked\",\
-                 \"table\":\"id_index\",\"ins\":{ins},\"epoch.id\":{epoch}}}\n"
-            )
-        };
-        let acked = crash::acked(&BTreeMap::from([(1, 6)]), &[(1, 1000)]);
-        let marked = || crash::marked_of(&psql(name, crash::MARKED_SQL)).unwrap();
-        let skip = |log: &str| crash::skipped(log, &acked, &marked());
-        let ours = line(1, MARKED);
-        assert_eq!(
-            skip(&ours),
-            crash::Skipped {
-                inserts: 1,
-                outside_marked: 1
-            },
-            "no marked_day row"
-        );
-        // A row of another table, or of another day, does not mark it.
-        psql(
-            name,
-            &format!(
-                "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', {MARKED}, now()), \
-                 ('id_index', {UNMARKED}, now())"
-            ),
-        );
-        assert_eq!(skip(&ours).outside_marked, 1);
-        psql(
-            name,
-            &format!(
-                "INSERT INTO marked_day (tbl, ins, since) VALUES ('id_index', {MARKED}, now())"
-            ),
-        );
-        assert_eq!(
-            skip(&ours),
-            crash::Skipped {
-                inserts: 1,
-                outside_marked: 0
-            }
-        );
-        // Epoch 2 was never acknowledged: its skip, on a day with no row, counts in neither.
-        let theirs = line(2, MARKED + 7);
-        assert_eq!(skip(&theirs), crash::Skipped::default());
-        assert_eq!(skip(&[ours, theirs].concat()).inserts, 1);
     }
 
     /// Sends `sql` with the query id `id` (`Ch` sends none) from a thread of its own, which returns the answer.
@@ -2371,23 +2350,30 @@ mod crash_drill {
     #[tokio::test]
     async fn the_start_repair_loses_no_epoch() {
         let db = TempCh::new();
-        for table in ["events", "sightings", "id_index"] {
+        for table in [
+            "events",
+            "sightings",
+            "id_index",
+            "by_time",
+            "by_author",
+            "tags",
+        ] {
             db.table(table);
         }
         let (ch, name) = (&db.ch, db.name.as_str());
         ch.query(&format!("SYSTEM STOP MERGES {name}.sightings"))
             .unwrap();
         let w = |s: i64| i64::try_from(T0).unwrap() + s * 1000;
-        epoch(&db, MARKED, &[(1, T0 + 100), (2, T0 + 900)]);
-        epoch(&db, MARKED, &[(3, T0 + 1500), (4, T0 + 2000)]);
-        epoch(&db, MARKED, &[(5, T0 + 2001), (6, T0 + 2999)]);
+        epoch(&db, FIRST_DAY, &[(1, T0 + 100), (2, T0 + 900)]);
+        epoch(&db, FIRST_DAY, &[(3, T0 + 1500), (4, T0 + 2000)]);
+        epoch(&db, FIRST_DAY, &[(5, T0 + 2001), (6, T0 + 2999)]);
         let logged = BTreeMap::from([(1, 6), (2, 6), (3, 6)]);
         let acked = crash::acked(&logged, &[(1, w(1)), (2, w(2)), (3, w(3))]);
         let dropped = part(&db, w(1), w(2));
         let sighting = |n: u8| {
             format!(
                 "INSERT INTO {name}.sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT 1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {UNMARKED}, 1",
+                 SELECT 1700000000, unhex('{}'), 3, 'live', 0, fromUnixTimestamp64Milli({}), {SECOND_DAY}, 1",
                 hex(n),
                 w(1)
             )

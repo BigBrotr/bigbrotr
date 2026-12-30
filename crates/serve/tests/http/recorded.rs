@@ -1,13 +1,9 @@
 //! A small installation, written by hand: 20 relays, 40 events of one author, two sightings, sessions, checks, and one
 //! closed day of every statistics table that a route reads.
 
-use std::time::SystemTime;
-
-use bigbrotr_store::ops::{Hooks, repair};
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
-
 use crate::world::{self, R};
+use bigbrotr_store::locator::Locator;
+use bigbrotr_store::testkit::{self, TempDb};
 
 /// The insert day of every row, 2026-12-09, the newest closed one.
 pub(crate) const D: u16 = 20_796;
@@ -98,19 +94,17 @@ pub(crate) async fn located(db: &TempDb) {
         ))
         .await
         .unwrap();
-    for l in [
-        Locator::IdIndex,
-        Locator::Tags,
-        Locator::ByTime,
-        Locator::ByAuthor,
-    ] {
-        marked_day::mark(db.postgres(), l, D.into(), SystemTime::now())
-            .await
-            .unwrap();
-    }
-    repair::rebuild_marked_with(db.store(), None, Hooks::default())
-        .await
-        .unwrap();
+    testkit::locate(
+        db.store(),
+        &[
+            Locator::IdIndex,
+            Locator::Tags,
+            Locator::ByTime,
+            Locator::ByAuthor,
+        ],
+        "1",
+    )
+    .await;
 }
 
 /// The user that loads the dictionary of the canonical relays, which a write of the registry needs.

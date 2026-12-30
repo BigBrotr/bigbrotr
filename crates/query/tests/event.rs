@@ -12,10 +12,9 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_query::{Newest, Query, ReadError, in_a_slot};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::Target;
-use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::testkit::TempDb;
-use std::time::SystemTime;
+use bigbrotr_store::testkit::{self, TempDb};
 
 use common::whole::Whole as _;
 use common::{
@@ -305,9 +304,7 @@ async fn not_known_is_null() {
     )
     .await;
     done(&db, "deletion", 20_785, "ok").await;
-    marked_day::mark(db.postgres(), Locator::Tags, INS, SystemTime::now())
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::Tags, false).await;
     let gap = get(&q, 1).await;
     let marked = unmarked(Some(true), Some(false));
     assert_eq!((gap.marks, gap.references), (marked, None));
@@ -320,7 +317,7 @@ async fn not_known_is_null() {
         missing(&gap),
         [deletion, by_deletion, "references"].map(|field| (field, not_measured))
     );
-    rebuild(&db, &[Locator::Tags]).await;
+    testkit::is_whole(db.postgres(), Locator::Tags, true).await;
     assert_eq!(get(&q, 1).await.references, one);
     assert_eq!(get(&q, 2).await.marks, unmarked(no, no));
 

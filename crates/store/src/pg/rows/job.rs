@@ -1147,8 +1147,6 @@ pub struct JobsDone {
     pub backup: Option<SystemTime>,
     /// The derived tables that are not whole, statistics and read indexes, each since when, the oldest first.
     pub incomplete: Vec<(String, SystemTime)>,
-    /// The oldest mark of an insert day whose rows a read index can lack.
-    pub marked_since: Option<SystemTime>,
     /// Each of the asked jobs whose newest run has not ended, with its `STARTS`.
     pub starts: BTreeMap<String, i64>,
 }
@@ -1174,7 +1172,6 @@ async fn jobs_done(
                     ARRAY(SELECT tbl FROM derived WHERE state <> 'ok' ORDER BY coalesce(since, updated), tbl), \
                     ARRAY(SELECT coalesce(since, updated) FROM derived WHERE state <> 'ok' \
                           ORDER BY coalesce(since, updated), tbl), \
-                    (SELECT min(since) FROM marked_day), \
                     (SELECT jsonb_object_agg(name, checkpoint -> $8) FROM job \
                      WHERE name = ANY($7) AND checkpoint -> $8 IS NOT NULL)",
             &[
@@ -1198,8 +1195,7 @@ async fn jobs_done(
             .into_iter()
             .zip(get::<Vec<SystemTime>>(&row, 4, at)?)
             .collect(),
-        marked_since: get(&row, 5, at)?,
-        starts: json(&row, 6, at)?
+        starts: json(&row, 5, at)?
             .as_ref()
             .and_then(|all| all.as_object())
             .into_iter()

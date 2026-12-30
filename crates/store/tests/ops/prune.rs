@@ -17,6 +17,7 @@ use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::verify::{self, Scope};
@@ -25,7 +26,6 @@ use bigbrotr_store::ops::prune::{
     self, Action, Args, HeldDoc, History, KindList, Month, Poorer, PruneDoc,
 };
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsCmd, OpsReport, compact, rebuild};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{
     Block, BlockAck, Checkpoint, Epoch, ImportSighting, ImportWriter, SessionMethod, SessionRow,
@@ -2466,21 +2466,15 @@ async fn import_that_did_not_end() {
 }
 
 // Property (fault injection): an import whose block was cut between its bodies and its acknowledgement is removed whole,
-// also once maintain has released the number of that block, which no table names then. The release marks the insert day of
-// the block for each locator, before the prune or after it; the rebuild of each locator, which the prune queues, leaves no
-// mark, and `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import, docs/spec/flow.md#epoch-number (rule 3),
+// also once maintain has released the number of that block, which no table names then, and
+// before it. After the rebuild of each locator, which the prune queues, `doctor` exits 0. Source of truth: docs/spec/data.md#prune-import, docs/spec/flow.md#epoch-number (rule 3),
 // the rows before the import.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn import_cut_in_a_block() {
-    let marks = async |db: &TempDb| -> i64 {
-        let sql = "SELECT count(*) FROM marked_day";
-        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
-    };
     let released = async |db: &TempDb| {
         let now = std::time::SystemTime::now();
         let freed = db.store().free_stopped_writers(now).await.unwrap();
         assert!(matches!(freed[..], [(_, Ok(1))]), "{freed:?}");
-        assert_eq!(marks(db).await, 4);
     };
     for first in [true, false] {
         let (db, _, relays) = setup().await;
@@ -2519,7 +2513,6 @@ async fn import_cut_in_a_block() {
                 .await
                 .unwrap();
         }
-        assert_eq!(marks(&db).await, 0);
         doctor_clean(&db).await;
     }
 }
@@ -2881,6 +2874,40 @@ async fn a_prune_waits_for_the_epochs_that_come_again() {
     db.writer().await.complete_journal().await.unwrap();
     confirmed(db.store(), action()).await;
     assert_eq!(ids_in(&db, "events", "1").await.len(), before.len() - 1);
+}
+
+// Property: a `prune --to` lowers nothing while the journal holds an epoch of a killed collect, which its next start would
+// write again at the level of before; after that start it runs, and the next start brings no richer row. Source of truth:
+// the levels of `events` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prune_to_a_level_waits_for_the_epochs_that_come_again() {
+    let (mut db, events, relays) = setup().await;
+    db.sync_with(|| Ok(()));
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(0);
+    epoch.push(copy(&events[0], relays[0], W_MS), Seen::New);
+    testkit::seal(&mut epoch, SEAL_MS, W_MS);
+    testkit::commit(&mut writer, &mut epoch).await.unwrap();
+    drop(writer);
+    let kind = events[0].kind.0;
+    let action = || Action::Kinds {
+        list: KindList::parse(&kind.to_string()).unwrap(),
+        stores: vec![Level::Lean],
+        to: Some(Poorer::Lean),
+        before: None,
+    };
+    let richer = format!("kind = {kind} AND level = 'full'");
+    let before = ids_in(&db, "events", &richer).await;
+    assert!(before.contains(&hex::encode(events[0].id.0)));
+    let refused = prune::apply(db.store(), action(), Some(&action().name()), false).await;
+    let e = refused.unwrap_err();
+    assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
+    assert_eq!(ids_in(&db, "events", &richer).await, before);
+
+    db.writer().await.complete_journal().await.unwrap();
+    confirmed(db.store(), action()).await;
+    db.writer().await.complete_journal().await.unwrap();
+    assert_eq!(ids_in(&db, "events", &richer).await, BTreeSet::new());
 }
 
 // Property: a prune says that a step is done, in `prune_log`, only after a good call of the disk: with the disk refusing
@@ -3700,8 +3727,8 @@ async fn author_and_id_exact() {
 #[tokio::test]
 async fn id_while_index_rebuilds() {
     use super::compact::ROOM;
+    use bigbrotr_store::locator::Locator;
     use bigbrotr_store::ops::rebuild::{self, Step};
-    use bigbrotr_store::pg::rows::marked_day::Locator;
     let (db, events) = form_setup().await;
     let before = record_rows(&db).await;
     let id = events[5].id;
@@ -3740,8 +3767,8 @@ async fn id_while_index_rebuilds() {
 #[tokio::test]
 async fn id_while_index_empties_before_step_1() {
     use super::compact::ROOM;
+    use bigbrotr_store::locator::Locator;
     use bigbrotr_store::ops::rebuild::{self, Step};
-    use bigbrotr_store::pg::rows::marked_day::Locator;
     let (db, events) = form_setup().await;
     let before = record_rows(&db).await;
     // of 2025-01, a month that the `--before` below keeps
@@ -3805,28 +3832,21 @@ async fn id_while_index_empties_before_step_1() {
 }
 
 // Property (edge: an unknown id): `--id` of an id that no stored event has removes nothing and writes no row; while
-// a day of `id_index` is marked for rebuild, the index cannot prove that, and the same prune exits 1 and changes
-// nothing. Source of truth: docs/spec/data.md#locators (a miss while a day is marked proves nothing), the
-// mark written here.
+// `id_index` waits for its whole rebuild, the index cannot prove that, and the same prune exits 1 and changes nothing.
+// Source of truth: docs/spec/data.md#locators (a miss proves nothing then), the state written here.
 #[tokio::test]
 async fn id_while_index_incomplete() {
     let (db, events) = form_setup().await;
     let unknown = Action::Id(bigbrotr_core::EventId([0xab; 32]));
     assert_eq!(confirmed(db.store(), unknown.clone()).await.id, None);
-    bigbrotr_store::pg::rows::marked_day::mark(
-        db.postgres(),
-        bigbrotr_store::pg::rows::marked_day::Locator::IdIndex,
-        20_797,
-        std::time::SystemTime::now(),
-    )
-    .await
-    .unwrap();
+    let id_index = bigbrotr_store::locator::Locator::IdIndex;
+    bigbrotr_store::testkit::is_whole(db.postgres(), id_index, false).await;
     let name = unknown.name();
     let e = prune::apply(db.store(), unknown, Some(&name), false)
         .await
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
-    // A stored id is found through the index while a day is marked.
+    // A stored id is found through the index all the same.
     let doc = confirmed(db.store(), Action::Id(events[5].id)).await;
     assert_eq!(doc.events, Some(1));
     assert_eq!(forms_logged(&db).await.len(), 1);

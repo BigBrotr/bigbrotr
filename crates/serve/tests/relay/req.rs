@@ -118,7 +118,7 @@ async fn a_req_replaces() {
     // the first read, so that nothing but the lock holds the next ones
     assert_eq!(client.req(&[json!({ "ids": [TWIN1] })]).await.0, [TWIN1]);
 
-    let lock = "BEGIN; LOCK TABLE marked_day IN ACCESS EXCLUSIVE MODE";
+    let lock = "BEGIN; LOCK TABLE open_epoch IN ACCESS EXCLUSIVE MODE";
     db.postgres().batch_execute(lock).await.unwrap();
     client.ask("REQ", &[json!({ "limit": 3 })]).await;
     client.send(&json!(["REQ", "gone", { "limit": 3 }])).await;

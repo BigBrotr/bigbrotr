@@ -9,7 +9,7 @@
 //! healths of the registry (`judge`), and the round is sent as one epoch, its checks before its `rounds` row, so a
 //! round row never comes without its checks and a stopped round stores none (`epochs`). The rows go to the census chain
 //! of the store (`chain::census`), which writes them in its 10 s epochs; when the chain is held, the next
-//! judgement waits and the loop with it (docs/spec/flow.md#path, step 12).
+//! judgement waits and the loop with it (docs/spec/flow.md#path, step 11).
 //!
 //! A run holds the census lock from `start` to its end (docs/spec/census.md#life-cycle, "Census not running"): its
 //! rounds are numbered on from the last round of the database, and a lost lock ends it at once, whatever the run

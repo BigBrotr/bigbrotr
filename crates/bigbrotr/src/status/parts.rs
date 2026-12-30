@@ -53,8 +53,6 @@ pub(crate) struct CollectDoc {
     pub(crate) memory: Memory,
     /// The history credit, bytes.
     pub(crate) credit_bytes: u64,
-    /// The insert days whose locators maintain rebuilds.
-    pub(crate) marked_days: u64,
     pub(crate) limits: StageLimits,
     /// `network` of `bigbrotr.status/1`.
     pub(crate) network: Option<NetworkPace>,
@@ -372,7 +370,6 @@ impl Parts for View {
             history_epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             memory: self.doc.memory,
             credit_bytes: g.credit,
-            marked_days: self.marked_days,
             limits: StageLimits {
                 bandwidth_bytes_per_s: self.limits.bandwidth,
                 new_connections_per_s: self.limits.new_connections_per_second.into(),

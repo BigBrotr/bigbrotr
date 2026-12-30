@@ -176,13 +176,13 @@ pub enum Error {
     PruneIndexIncomplete {
         detail: String,
         fix: String,
-        /// The insert days whose rows the table lacks; empty for the whole table.
-        days: Vec<i32>,
-        progress: u8,
+        /// How much of the table is there, in percent; `None`: the event is being stored.
+        progress: Option<u8>,
     },
-    /// A prune that pauses the writers of bodies gave up its wait for them to stop, before its first step
-    /// (docs/spec/collect.md#prune-pause, step 3). `detail` names the writer, collect or an import, and what still ran of
-    /// it: its lock, or its inserts with that lock free. `fix` is the way on.
+    /// A prune gave up its wait: for the writers of bodies to stop, before its first step (docs/spec/collect.md#prune-pause,
+    /// step 3), or for a statement that writes stored rows again (docs/spec/data.md#no-row-comes-back). `detail` names the
+    /// writer, collect or an import, and what still ran of it: its lock, or its inserts with that lock free; or the
+    /// statement. `fix` is the way on.
     CollectNotStopped { detail: String, fix: String },
     /// A query with the id of `table` of the form `form` (`chain` of collect, `census` of the census) still runs
     /// (ClickHouse code 216): an insert of an earlier process that the engine did not stop in 60 s, an earlier insert of
@@ -207,6 +207,9 @@ pub enum Error {
     /// that pushed them. No row of the epoch is written and nothing is acknowledged (docs/spec/collect.md#levels,
     /// #nip77).
     ProvenanceOffRow { table: &'static str, rows: u64 },
+    /// ClickHouse took the rows of `table` for the stored bodies of a cut epoch or block, and `lacks` of them have none
+    /// there: the epoch stays in its journal and the block keeps its number (docs/spec/data.md#unclean-stop).
+    LocatorRows { table: &'static str, lacks: u64 },
     /// An event that this installation signed names a relay by a secret path: a bug of the code that made it. It is not
     /// stored and goes nowhere (docs/spec/nip66.md#own-events). No text of it is here, for the path is a credential.
     SecretNamed { kind: i32 },
@@ -350,6 +353,10 @@ impl fmt::Display for Error {
                 f,
                 "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
             ),
+            Error::LocatorRows { table, lacks } => write!(
+                f,
+                "{lacks} stored bodies of a cut epoch or block have no row in {table} after its insert; it stays open"
+            ),
             Error::SecretNamed { kind } => write!(
                 f,
                 "an own event of kind {kind} names a relay by a secret path: a bug; it was not stored"
@@ -408,6 +415,7 @@ impl std::error::Error for Error {
             | Error::MigrateRefused { .. }
             | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
+            | Error::LocatorRows { .. }
             | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. }
