@@ -32,6 +32,10 @@ const PACE: u64 = 4_000_000;
 const EXACT: u64 = 1_000_000;
 /// The rows of the granules of `by_arrival` at the ends of a range of epochs, of all parts (start value: 64 granules).
 const ENDS: u64 = 65_536;
+/// How long after its seal an epoch can wait for its acknowledgement, in seconds (start value). An arrival that is older, above
+/// the last acknowledged epoch and in no open one of collect is of a writer that stopped: its body is stored, and no epoch
+/// says so.
+const ACKNOWLEDGED: u64 = 60;
 /// The fewest rows of a statement whose time says how fast the next ones read: a shorter one is mostly its way to the
 /// engine and back.
 const TIMED: u64 = HELD / 4;
@@ -446,12 +450,12 @@ impl Reads<'_> {
     ) -> Result<Option<Vec<(u64, u64)>>, ReadError> {
         let look = self.q.look(Locator::ByArrival).await?;
         let seen = self.q.acknowledged(day).await?;
-        let new = seen.new_after(day).filter(|_| !seen.is_import_near);
-        let Some(new) = new.filter(|new| *new <= HELD) else {
+        let Some(new) = seen.new_after(day).filter(|new| *new <= HELD) else {
             return Ok(None);
         };
         // the number of an epoch is the millisecond of its seal, and its insert day that of the seal
         let from = (u64::from(day) + 1) * 86_400_000;
+        let to = seen.last.max(now().saturating_sub(ACKNOWLEDGED) * 1_000);
         let open: Vec<String> = seen.open.iter().map(u64::to_string).collect();
         let without = match open.is_empty() {
             true => String::new(),
@@ -460,11 +464,10 @@ impl Reads<'_> {
         let sql = format!(
             "SELECT {} AS g, toBool({}) AS is_asked, uniqExact(created_at, kind, id8, pk4) AS n, \
              sum(n) OVER () AS ids, sum(count()) OVER () AS arrivals \
-             FROM bigbrotr.by_arrival WHERE epoch BETWEEN {from} AND {}{without} \
+             FROM bigbrotr.by_arrival WHERE epoch BETWEEN {from} AND {to}{without} \
              GROUP BY g, is_asked ORDER BY is_asked DESC, g LIMIT {}",
             groups.sql(),
             whole.of_event(),
-            seen.last,
             groups.keys(),
         );
         let budget = crate::Budget {

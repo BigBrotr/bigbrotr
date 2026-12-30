@@ -712,8 +712,9 @@ async fn latest_skips_and_cdn() {
 }
 
 // Property: a walk of the checks gives each row once, also when a page ends between two lookups of one instant that
-// differ only in their address, and shows of the `ssl` rows of the host only those of the port of the URL.
-// Source of truth: the rows below, in the order of the spec (newest first, one instant by address).
+// differ only in their address, and when each row is there four times (docs/spec/data.md#equal-rows): each page but the
+// last is full, and two checks that differ in one value alone stay two. It shows of the `ssl` rows of the host only those
+// of the port of the URL. Source of truth: the rows below, in the order of the spec (newest first, one instant by address).
 #[tokio::test]
 async fn checks_walk_by_address_and_port() {
     let (db, store) = database().await;
@@ -731,16 +732,29 @@ async fn checks_walk_by_address_and_port() {
     )
     .await;
     let net = [Some("192.0.2.1"), Some("192.0.2.2"), Some("192.0.2.3")];
-    for limit in [1, 2, 100] {
-        for (relay, verify) in [(PLAIN, "ok"), (OTHER_PORT, "expired")] {
-            let pages = page(&store, relay, None, limit).await;
-            let items: Vec<_> = pages.iter().flat_map(|p| &p.items).collect();
-            let (ssl, nets) = items.split_last().unwrap();
-            assert_eq!(ssl.verify.as_deref(), Some(verify), "{relay} {limit}");
-            let ips: Vec<_> = nets.iter().map(|i| i.ip.as_deref()).collect();
-            assert_eq!(ips, net, "{relay} {limit}");
+    for times in [1, 4] {
+        for limit in [1, 2, 3, 4, 100] {
+            for (relay, verify) in [(PLAIN, "ok"), (OTHER_PORT, "expired")] {
+                let of = format!("{relay} {limit} {times}");
+                let pages = page(&store, relay, None, limit).await;
+                assert_eq!(pages.len(), 4_usize.div_ceil(limit), "{of}");
+                let items: Vec<_> = pages.iter().flat_map(|p| &p.items).collect();
+                let (ssl, nets) = items.split_last().unwrap();
+                assert_eq!(ssl.verify.as_deref(), Some(verify), "{of}");
+                let ips: Vec<_> = nets.iter().map(|i| i.ip.as_deref()).collect();
+                assert_eq!(ips, net, "{of}");
+            }
+        }
+        for _ in 0..2 * (4 - times) / 3 {
+            ch(&db, "INSERT INTO checks SELECT * FROM checks").await;
         }
     }
+    let slower = CheckRow {
+        ms: Some(4_321),
+        ..placed(CheckKind::Net, at, FIRST)
+    };
+    census(&db, vec![slower]).await;
+    assert_eq!(page(&store, PLAIN, None, 100).await[0].items.len(), 5);
 }
 
 /// The alert facts of `relay`, as name, `since_ms` and `value`.

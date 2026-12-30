@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{FailedTable, FirstCount, Missing, MissingWord};
+use bigbrotr_core::doc::{DISCOVERY, FailedTable, FirstCount, Missing, MissingWord};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::pg::rows::role_status::Role;
 
@@ -48,9 +48,9 @@ impl Query {
             let missing = Missing(not_read::<()>(None).into_iter().collect());
             return FirstCount { missing, ..first };
         };
-        // a run of the ranking holds back no count
+        // a run of the ranking and a pass of the discovery hold back no count
         let is_read = |table: &str| match tables {
-            [] => table != RANK,
+            [] => ![RANK, DISCOVERY].contains(&table),
             tables => tables.contains(&table),
         };
         match of(&failed, is_read, asked) {

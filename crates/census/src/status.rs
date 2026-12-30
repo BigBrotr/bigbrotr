@@ -343,7 +343,6 @@ pub fn document(
             asn: newest.and_then(|r| r.row.vantage_asn),
         },
         checks: Checks {
-            rows: s.checks_rows,
             rounds_unknown: s.rounds_unknown,
             canary_pool: u32::try_from(canary.len()).unwrap_or(u32::MAX),
             canary_now: match newest {
@@ -624,8 +623,6 @@ fn sends(of: &RelaySends) -> PublishRelay {
 /// The `checks` line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Checks {
-    /// Rows of `checks`, of the census and of collect.
-    pub rows: u64,
     /// Stored rounds with status `unknown`.
     pub rounds_unknown: u64,
     // docs/spec/census.md#canary.
@@ -699,7 +696,6 @@ mod tests {
             holder,
             newest_round: newest,
             rounds_unknown: 1,
-            checks_rows: 17,
             last_check_ms: Some(T0 - 1),
         }
     }
@@ -800,12 +796,11 @@ mod tests {
         );
         assert_eq!(
             (
-                doc.checks.rows,
                 doc.checks.rounds_unknown,
                 doc.checks.canary_pool,
                 doc.checks.canary_now.as_slice()
             ),
-            (17, 1, 2, ["wss://a.example".to_owned()].as_slice())
+            (1, 2, ["wss://a.example".to_owned()].as_slice())
         );
         assert_eq!((doc.dormant.addresses, doc.dormant.refused), (4, 3));
         let json = serde_json::to_value(&doc).unwrap();

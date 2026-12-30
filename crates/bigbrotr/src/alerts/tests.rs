@@ -236,7 +236,7 @@ pub(super) fn calm() -> Inputs {
 /// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
 /// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 20] = [
+const BY_HAND: [(&str, Edit, Edit); 21] = [
     (
         "CollectionPaused",
         |i| i.paused = Some(false),
@@ -389,6 +389,11 @@ const BY_HAND: [(&str, Edit, Edit); 20] = [
         |i| i.failed = Some(vec![(failed("overlap", None), 7_200_000)]),
     ),
     (
+        "DiscoveryFailed",
+        |i| i.failed = Some(vec![(failed("discovery", None), 7_199_999)]),
+        |i| i.failed = Some(vec![(failed("discovery", None), 7_200_000)]),
+    ),
+    (
         "TextIndexStopped",
         |i| i.index_stop = None,
         |i| {
@@ -514,7 +519,12 @@ fn rules_match_spec() {
         .collect();
     assert_eq!(
         warnings,
-        BTreeSet::from(["ChainSlow", "PartsHigh", "StatisticFailed"])
+        BTreeSet::from([
+            "ChainSlow",
+            "DiscoveryFailed",
+            "PartsHigh",
+            "StatisticFailed"
+        ])
     );
 
     let base = calm();
@@ -1676,7 +1686,8 @@ pub(crate) fn failed(table: &str, waits_for: Option<&str>) -> FailedTable {
 }
 
 // Property: `StatisticFailed` names the first table that failed for 2 h, how long and why, and counts the others that
-// failed so long: not one that failed later, and not one that only waits. Source of truth: docs/spec/flow.md#failed-statistic,
+// failed so long: not one that failed later, not one that only waits, and not the discovery of relays, which has a
+// warning of its own. Source of truth: docs/spec/flow.md#failed-statistic,
 // the tables and times written here.
 #[test]
 fn a_failed_statistic_is_named() {
@@ -1687,12 +1698,15 @@ fn a_failed_statistic_is_named() {
         (failed("zap_month", None), 2 * hour),
         (failed("kind_day", None), hour),
         (failed("replication_month", Some("overlap")), 3 * hour),
+        (failed("discovery", None), 4 * hour),
     ]);
     assert_eq!(
+        (rule("DiscoveryFailed").condition)(&i).as_deref(),
+        Some("discovery failed for 4 h: there was not enough memory for it")
+    );
+    assert_eq!(
         (rule("StatisticFailed").condition)(&i).as_deref(),
-        Some(
-            "overlap and 1 more statistic failed for 3 h 5 min: there was not enough memory for it"
-        )
+        Some("overlap and 1 more failed for 3 h 5 min: there was not enough memory for it")
     );
     i.failed = Some(vec![(
         failed("replication_month", Some("overlap")),

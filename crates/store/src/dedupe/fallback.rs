@@ -13,15 +13,26 @@
 //! The `PREWHERE` reads the column `id` alone of the marks that the key picks. The read method is for the memory: the
 //! default of the engine keeps about 100 KB for each read that misses the page cache to the end of the query, so a full
 //! queue would pass the limit of the query on a large record and be sent again with no end.
+//!
+//! The filter of a read is one set of keys, and the engine looks for the whole set in each part of each month that one of
+//! them has. So one old event among those of now makes all of them be looked for in the parts of its month too, and who
+//! publishes chooses `created_at`. The keys of a read therefore go in groups by month (`by_month`), each with a set of
+//! its own.
+
+use std::collections::BTreeMap;
 
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::{Deserialize, Serialize};
 
 use crate::client::{Client, Query};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, calendar, ch_error};
 
 /// The most keys of one read: the size of the queue of the known read.
 pub const BATCH: usize = 50_000;
+
+/// The most groups of months of one read (start value). Each group is a part of the statement with sets to build, so more
+/// of them make the read of a few keys slower.
+const GROUPS: usize = 4;
 
 /// The hex characters of one parameter: the default `http_max_field_value_size` of ClickHouse.
 const FIELD: usize = 128 * 1024;
@@ -139,10 +150,19 @@ where
 {
     let mut found = Vec::new();
     for batch in keys.chunks(BATCH) {
-        let (rows, fields) = of_keys(batch);
+        let (mut selects, mut fields) = (Vec::new(), Vec::new());
+        for keys in by_month(batch) {
+            let (rows, more) = of_keys(&keys, fields.len());
+            selects.push(format!(
+                "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id"
+            ));
+            fields.extend(more);
+        }
+        // One statement: a lane of the writer has few places in the engine (docs/spec/deploy.md#places). The setting is
+        // for all of it.
         let sql = format!(
-            "SELECT {columns} {rows} GROUP BY kind, pubkey, created_at, id \
-             SETTINGS local_filesystem_read_method = 'pread'"
+            "{} SETTINGS local_filesystem_read_method = 'pread'",
+            selects.join(" UNION ALL ")
         );
         let rows: Vec<R> = with_fields(ch.query(&sql), &fields)
             .fetch_all()
@@ -153,8 +173,27 @@ where
     Ok(found)
 }
 
-/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads.
-pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
+/// `keys` in at most `GROUPS` groups, none for no key: the month with the most keys alone, the others in time order, as
+/// many months in each group.
+fn by_month(keys: &[Key]) -> Vec<Vec<Key>> {
+    let mut months: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
+    for key in keys {
+        let month = months.entry(calendar::partition(key.created_at));
+        month.or_default().push(*key);
+    }
+    let most = months.iter().max_by_key(|(_, keys)| keys.len());
+    let Some(alone) = most.map(|(month, _)| *month) else {
+        return Vec::new();
+    };
+    let mut groups: Vec<Vec<Key>> = months.remove(&alone).into_iter().collect();
+    let others: Vec<Vec<Key>> = months.into_values().collect();
+    let size = others.len().div_ceil(GROUPS - 1).max(1);
+    groups.extend(others.chunks(size).map(<[Vec<Key>]>::concat));
+    groups
+}
+
+/// `FROM events` with the filter of `keys`, at most `BATCH`, and the parameters that it reads, numbered from `first`.
+pub(crate) fn of_keys(keys: &[Key], first: usize) -> (String, Vec<String>) {
     let mut data = Vec::with_capacity(keys.len() * KEY_BYTES);
     for k in keys {
         data.extend_from_slice(&k.kind.0.to_le_bytes());
@@ -162,7 +201,7 @@ pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
         data.extend_from_slice(&k.created_at.to_le_bytes());
         data.extend_from_slice(&k.id.0);
     }
-    let (bytes, fields) = bytes_of(&data);
+    let (bytes, fields) = bytes_of(&data, first);
     // The offsets are those of `KEY_BYTES`, from 1.
     let rows = format!(
         "FROM events \
@@ -180,7 +219,7 @@ pub(crate) fn of_keys(keys: &[Key]) -> (String, Vec<String>) {
 
 /// The first 8 bytes of ids as a subquery, and the parameters that it reads.
 pub(crate) fn id8s_of(ids: &[[u8; 8]]) -> (String, Vec<String>) {
-    let (bytes, fields) = bytes_of(ids.as_flattened());
+    let (bytes, fields) = bytes_of(ids.as_flattened(), 0);
     let ids = format!(
         "({bytes} SELECT toFixedString(substring(bytes, n * 8 + 1, 8), 8) \
          FROM (SELECT arrayJoin(range(intDiv(length(bytes), 8))) AS n))"
@@ -188,25 +227,96 @@ pub(crate) fn id8s_of(ids: &[[u8; 8]]) -> (String, Vec<String>) {
     (ids, fields)
 }
 
-/// `data` as the string parameters of a query, in hex, and the `WITH` that joins them again as `bytes`.
-pub(super) fn bytes_of(data: &[u8]) -> (String, Vec<String>) {
+/// `data` as the string parameters of a query, in hex, numbered from `first`, and the `WITH` that joins them again as
+/// `bytes`.
+pub(super) fn bytes_of(data: &[u8], first: usize) -> (String, Vec<String>) {
     let hex = hex::encode(data);
     // Hex is ASCII, so every cut is at a character boundary.
     let fields: Vec<String> = (0..hex.len())
         .step_by(FIELD)
         .map(|at| hex[at..hex.len().min(at + FIELD)].to_owned())
         .collect();
-    let params: Vec<String> = (0..fields.len())
+    let params: Vec<String> = (first..first + fields.len())
         .map(|n| format!("{{k{n}:String}}"))
         .collect();
     let bytes = format!("WITH unhex(concat({})) AS bytes", params.join(", "));
     (bytes, fields)
 }
 
-/// `query` with the `fields` of `bytes_of`.
+/// `query` with the `fields` of `bytes_of`, the first of them number 0.
 pub(crate) fn with_fields(mut query: Query, fields: &[String]) -> Query {
     for (n, field) in fields.iter().enumerate() {
         query = query.param(&format!("k{n}"), field);
     }
     query
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn key(created_at: u64, n: u8) -> Key {
+        Key {
+            kind: Kind(1),
+            pubkey: PubKey([n; 32]),
+            created_at,
+            id: EventId([n; 32]),
+        }
+    }
+
+    fn months(keys: &[Key]) -> Vec<u32> {
+        let mut months: Vec<u32> = keys
+            .iter()
+            .map(|k| calendar::partition(k.created_at))
+            .collect();
+        months.dedup();
+        months
+    }
+
+    // Property: the groups hold each key once, with its repeats, in at most `GROUPS` groups; no month is in two of them,
+    // and no month has more keys than the one that is alone. Source of truth: the keys themselves.
+    proptest! {
+        #[test]
+        fn each_key_is_in_one_group(
+            keys in prop::collection::vec(
+                (prop_oneof![0..u64::MAX, 1_577_000_000u64..2_210_000_000, 1_790_000_000u64..1_797_000_000], any::<u8>()),
+                0..300,
+            )
+        ) {
+            let mut keys: Vec<Key> = keys.into_iter().map(|(at, n)| key(at, n)).collect();
+            let groups = by_month(&keys);
+            prop_assert!(groups.len() <= GROUPS && groups.iter().all(|g| !g.is_empty()));
+            let mut all = groups.concat();
+            all.sort();
+            keys.sort();
+            prop_assert_eq!(&all, &keys);
+            let mut of_groups: Vec<u32> = groups.iter().flat_map(|g| months(g)).collect();
+            let count = of_groups.len();
+            of_groups.sort_unstable();
+            of_groups.dedup();
+            prop_assert_eq!(of_groups.len(), count, "a month in two groups");
+            if let Some(first) = groups.first() {
+                prop_assert_eq!(months(first).len(), 1);
+                for month in of_groups {
+                    let n = keys.iter().filter(|k| calendar::partition(k.created_at) == month).count();
+                    prop_assert!(n <= first.len());
+                }
+            }
+        }
+    }
+
+    // Property: a thousand months are as many groups as a few, of as many months each. Source of truth: the months, a key
+    // in the middle of each, by hand: 242 partitions, of which one is alone and the others are three groups.
+    #[test]
+    fn a_thousand_months_are_four_groups() {
+        const MONTH: u64 = 2_629_800;
+        let keys: Vec<Key> = (0..1_000).map(|n| key(n * MONTH + MONTH / 2, 1)).collect();
+        let groups = by_month(&keys);
+        let months: Vec<usize> = groups.iter().map(|g| months(g).len()).collect();
+        assert_eq!(months, [1, 81, 81, 79]);
+        assert_eq!(groups.iter().map(Vec::len).sum::<usize>(), 1_000);
+        assert!(by_month(&[]).is_empty());
+    }
 }

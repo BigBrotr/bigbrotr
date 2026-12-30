@@ -58,13 +58,34 @@ async fn one_sync_from_migrate_to_the_clean_stop() {
         let said = String::from_utf8_lossy(&out.stderr);
         serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{command}: {e}: {said}"))
     };
-    let synced = "SELECT count() FROM system.tables WHERE database = currentDatabase() \
-                  AND match(engine_full, 'fsync_after_insert = 1')";
-    let of_an_epoch = u64::try_from(bigbrotr_store::disk_sync::SYNCED.len()).unwrap();
-    let rare = count(&db, synced).await - of_an_epoch;
+    let synced = async || -> Vec<String> {
+        let sql = "SELECT name FROM system.tables WHERE database = currentDatabase() \
+                   AND match(engine_full, 'fsync_after_insert = 1') ORDER BY name";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let before = synced().await;
     assert_eq!(document("doctor")["disk"]["epoch_sync"], "each_insert");
     assert_eq!(document("migrate")["ok"], true);
-    assert_eq!(count(&db, synced).await, rare);
+    let after = synced().await;
+    let of_an_epoch: Vec<&String> = before.iter().filter(|t| !after.contains(t)).collect();
+    assert_eq!(
+        of_an_epoch,
+        [
+            "alias_tests",
+            "by_arrival",
+            "checks",
+            "events",
+            "hosts",
+            "relay_state_log",
+            "relays",
+            "rounds",
+            "samples",
+            "sessions",
+            "sightings",
+            "transitions",
+        ]
+    );
+    assert!(after.iter().all(|t| before.contains(t)), "{after:?}");
     assert_eq!(document("doctor")["disk"]["epoch_sync"], "once");
 
     let now_s = u64::try_from(start::now_ms() / 1000).unwrap();
