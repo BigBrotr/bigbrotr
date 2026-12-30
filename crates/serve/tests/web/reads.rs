@@ -105,7 +105,10 @@ async fn no_chart_reads_raw_events() {
             doors.len() * 2,
         )
         .await;
-    let of_doors = sent.split(|(sql, _)| sql.starts_with(mark)).skip(1);
+    let of_doors: Vec<_> = sent
+        .split(|(sql, _)| sql.starts_with(mark))
+        .skip(1)
+        .collect();
     let raw_of = |sent: &[(String, String)]| -> Vec<String> {
         let is_raw = |table: &str| RAW.iter().any(|raw| table.ends_with(&format!(".{raw}")));
         // the log names no table for a table function, and the marks of a table grow with its rows
@@ -114,7 +117,10 @@ async fn no_chart_reads_raw_events() {
         });
         raw.map(|(sql, _)| sql.clone()).collect()
     };
-    let read: Vec<(usize, Vec<String>)> = of_doors.map(|sent| (sent.len(), raw_of(sent))).collect();
+    let read: Vec<(usize, Vec<String>)> = of_doors
+        .iter()
+        .map(|sent| (sent.len(), raw_of(sent)))
+        .collect();
     assert_eq!(read.len(), doors.len());
     let raw_at = |door: &str| -> &[String] {
         let at = doors.iter().position(|(d, _)| *d == door).unwrap();
@@ -133,12 +139,13 @@ async fn no_chart_reads_raw_events() {
         };
         assert_eq!(raw.len(), wanted, "{door}: {raw:#?}");
     }
-    // one assertion for every page, so that one run says all the numbers
-    let sent: Vec<(&str, usize)> = doors
-        .iter()
-        .zip(&read)
-        .map(|((door, _), (n, _))| (*door, *n))
-        .collect();
-    let is_within = sent.iter().zip(&doors).all(|((_, n), (_, most))| n <= most);
-    assert!(is_within, "{sent:?}");
+    // one assertion for every page, so that one run says all that send more
+    let over = doors.iter().zip(&of_doors);
+    let over = over.filter(|((_, most), sent)| sent.len() > *most);
+    let over = over.map(|((door, most), sent)| {
+        let sent: Vec<&str> = sent.iter().map(|(sql, _)| sql.as_str()).collect();
+        format!("{door}: {} for {most}\n{}", sent.len(), sent.join("\n"))
+    });
+    let over: Vec<String> = over.collect();
+    assert!(over.is_empty(), "{}", over.join("\n\n"));
 }
