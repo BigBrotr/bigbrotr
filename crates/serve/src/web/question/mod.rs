@@ -809,20 +809,6 @@ pub(in crate::web) fn in_doubt(missing: &Missing, complete_to: &str) -> Option<H
     Some(notice.into())
 }
 
-/// The state of the counts cannot be read (`Query::failed`), so nobody can say whether the last one failed.
-pub(in crate::web) fn in_doubt(missing: &Missing, complete_to: &str) -> Option<Html> {
-    state::word("failed", missing)?;
-    let notice = Notice {
-        lead: "It is not known now whether the last count of these numbers failed".to_owned(),
-        lines: vec![fmt::said(&format!(
-            "PostgreSQL does not answer, or maintain has not read the state of its jobs yet. The numbers here are right, and complete to {}.",
-            said(complete_to)
-        ))],
-        ..Notice::default()
-    };
-    Some(notice.into())
-}
-
 /// The last run of a table failed: the numbers are those of the runs before it.
 pub(in crate::web) fn failure(of: &FailedTable, complete_to: &str) -> Html {
     let numbers = match of.months.is_empty() {
