@@ -396,7 +396,7 @@ async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
         .query(
-            "SELECT name, replaceRegexpOne(create_table_query, ' COMMENT \\'statistics.sql \\\\w+\\'$', '') \
+            "SELECT name, replaceRegexpOne(create_table_query, ' COMMENT \\'statistics.sql \\\\w+ \\\\w+\\'$', '') \
              FROM system.tables WHERE database = currentDatabase() \
              UNION ALL SELECT concat('grant to ', assumeNotNull(user_name)), toString(access_type) \
              FROM system.grants WHERE database = currentDatabase() AND user_name IS NOT NULL",

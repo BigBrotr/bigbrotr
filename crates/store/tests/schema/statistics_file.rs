@@ -232,6 +232,50 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     assert!(migrations::refused(&c, Some(&url)).await.is_none());
 }
 
+// Property: a copy of a table of the statistics that a person made in the same database, which has the comment of the
+// table, is no table of any build: this build and one with another statement both leave it as it is, and it keeps no role
+// from starting; a table of the build before that the file does not name goes, with the table of its step. Source of
+// truth: the rows of the copy, and the names in the engine.
+#[tokio::test]
+async fn a_copy_of_a_person_stays() {
+    let db = TempDb::new().await;
+    let odd = "CREATE TABLE IF NOT EXISTS odd (a UInt8) ENGINE = MergeTree ORDER BY a;";
+    run(db.store(), &format!("{STATISTICS}\n{odd}"))
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2026-11-20', 1, 20796, 5)",
+        "CREATE TABLE kept AS kind_day",
+        "INSERT INTO kept SELECT * FROM kind_day",
+        "CREATE TABLE odd_next AS odd",
+        "CREATE TABLE kept_odd AS odd",
+    ] {
+        ch(&db, sql).await;
+    }
+    let mine = async || -> (Vec<String>, u64) {
+        let names = "SELECT name FROM system.tables WHERE database = currentDatabase() \
+                     AND (startsWith(name, 'odd') OR startsWith(name, 'kept')) ORDER BY name";
+        let names = db.clickhouse().query(names).fetch_all().await.unwrap();
+        let rows = "SELECT count() FROM kept";
+        (
+            names,
+            db.clickhouse().query(rows).fetch_one().await.unwrap(),
+        )
+    };
+    let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
+    assert_eq!(back, [Step::Statistics]);
+    let stay = ["kept", "kept_odd"].map(str::to_owned).to_vec();
+    assert_eq!(mine().await, (stay.clone(), 1));
+    assert_eq!(
+        migrations::migrate(db.store(), Mode::Check).await.unwrap(),
+        []
+    );
+    run(db.store(), &with("kind_day", KEY.0, KEY.1))
+        .await
+        .unwrap();
+    assert_eq!(mine().await, (stay, 1));
+}
+
 // Property: a first run that stopped leaves no table of its build to another one: the next build makes each table by its
 // own statement. Source of truth: the key of the table that the first run had made.
 #[tokio::test]

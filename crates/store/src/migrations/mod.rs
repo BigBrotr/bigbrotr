@@ -169,6 +169,10 @@ pub fn list(engine: Engine) -> &'static [Migration] {
     Files::BINARY.of(engine)
 }
 
+/// What a role and a command say while a migration waits, or a table of the statistics is that of another build, which can
+/// be a later one too.
+pub const OTHER_SCHEMA: &str = "the schema is not the one of this binary";
+
 /// `Apply` applies what is pending with the `Options::new` of a run with no backup target (the test kit); `Check` only
 /// reads the ledgers, also after the connection of the store ended, so a role refuses a schema it does not know before
 /// it starts.
@@ -1052,14 +1056,15 @@ mod tests {
     // takes it. Source of truth: the refusal of 26.8.73 on a pool of 3 (`DECISIONS.md`).
     #[test]
     fn no_table_has_a_projection() {
-        use crate::migrations::CLICKHOUSE;
+        use crate::migrations::{CLICKHOUSE, STATISTICS};
 
-        for file in CLICKHOUSE {
-            let code = file.sql.lines().map(|l| l.split("--").next().unwrap_or(""));
+        let files = CLICKHOUSE.iter().map(|file| (file.name, file.sql));
+        for (name, sql) in files.chain([("statistics.sql", STATISTICS)]) {
+            let code = sql.lines().map(|l| l.split("--").next().unwrap_or(""));
             let found: Vec<&str> = code
                 .filter(|l| l.to_uppercase().contains("PROJECTION"))
                 .collect();
-            assert!(found.is_empty(), "{}: {found:?}", file.name);
+            assert!(found.is_empty(), "{name}: {found:?}");
         }
     }
 

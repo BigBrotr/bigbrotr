@@ -1590,7 +1590,7 @@ async fn schema_states() {
     let (version, name, sha, applied): (i32, String, String, SystemTime) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
     let c = live_only(&db, &urls(&net));
-    logged(&c, "the schema is older than this binary", 1).await;
+    logged(&c, "the schema is not the one of this binary", 1).await;
     assert_eq!(record(&db).await, (0, 0, 0, 0), "older: nothing written");
     db.postgres()
         .execute(
@@ -1674,7 +1674,7 @@ async fn postgres_tables(db: &TempDb) -> i64 {
 }
 
 // Property: collect started before `migrate` waits and starts after it. On an empty pair, and in the middle of an
-// upgrade (the ClickHouse files applied, no PostgreSQL table yet), it logs that the schema is older, holds no collect
+// upgrade (the ClickHouse files applied, no PostgreSQL table yet), it logs that the schema is another one, holds no collect
 // lock and makes nothing. Race: of three that wait, one starts once `migrate` applied the rest, and the others exit 1
 // at its lock. The one that runs has cleared the clean-stop mark, and its clean stop sets it. Sources of truth: the
 // start table of docs/spec/deploy.md#upgrade; docs/spec/collect.md#role; docs/spec/statistics.md#clean-stop;
@@ -1685,10 +1685,10 @@ async fn unmigrated_waits_then_starts() {
     // The user `collect` of the server, which the schema file makes: a new engine has it only after a first `migrate`.
     let _users = TempDb::new().await;
     let db = TempDb::unmigrated().await;
-    let older = "the schema is older than this binary";
+    let other = "the schema is not the one of this binary";
     let mut waiting = vec![live_only(&db, &urls(&net)), live_only(&db, &urls(&net))];
     for c in &waiting {
-        logged(c, older, 1).await;
+        logged(c, other, 1).await;
     }
     assert_eq!(
         holders(&db, COLLECT).await,
@@ -1700,13 +1700,15 @@ async fn unmigrated_waits_then_starts() {
     let half = Options {
         files: Files {
             postgres: &[],
+            statistics: None,
+            views: None,
             ..Files::BINARY
         },
         ..Options::new()
     };
     migrations::run(db.store(), &half).await.unwrap();
     waiting.push(live_only(&db, &urls(&net)));
-    logged(&waiting[2], older, 1).await;
+    logged(&waiting[2], other, 1).await;
     assert!(waiting.iter().all(|c| !c.ended()));
     assert_eq!(
         holders(&db, COLLECT).await,

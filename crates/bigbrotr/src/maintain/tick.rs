@@ -253,7 +253,7 @@ impl Maintain<'_> {
         let Some(lock) = &self.lock else { return };
         self.unproven = match engine.of(lock.pending(self.store)).await {
             Some(Ok(pending)) if pending.is_empty() => None,
-            Some(Ok(_)) => Some("the schema is older than this binary".to_owned()),
+            Some(Ok(_)) => Some(migrations::OTHER_SCHEMA.to_owned()),
             Some(Err(e)) => Some(e.line()),
             None => Some(silent("ClickHouse", self.answer_wait)),
         };

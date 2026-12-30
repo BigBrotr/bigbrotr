@@ -5,6 +5,7 @@ use bigbrotr_core::doc::{FailedWhy, ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::service::Service;
 
 use crate::calendar::dates;
+use crate::migrations::OTHER_SCHEMA;
 use crate::ops::APPLY;
 use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
@@ -191,7 +192,7 @@ impl Error {
             ),
             Error::Behind { .. } => (
                 ProblemType::SchemaMismatch,
-                "the schema is not the one of this binary",
+                OTHER_SCHEMA,
                 "bigbrotr migrate",
             ),
             Error::Changed { .. } | Error::Newer { .. } => (

@@ -1,7 +1,8 @@
 //! The file `statistics.sql`: the tables that maintain can count again from the record, and the working tables of its jobs
-//! (docs/spec/data.md#statistics-file). A table is that of this binary when its own comment, the mark, names the statement
-//! of the file; `migrate` makes every other table of the file new. The statement that makes a table writes its mark, and a
-//! copy of the table, by which a step puts its rows in place, has it too, so no stop parts a table from its mark.
+//! (docs/spec/data.md#statistics-file). A table is that of this binary when its own comment, the mark, names the table and
+//! the statement of the file; `migrate` makes every other table of the file new. The statement that makes a table writes
+//! its mark, and a copy of the table, by which a step puts its rows in place, has it too, so no stop parts a table from its
+//! mark. A copy under another name, also one that a person made, is not the table that its mark names, and stays.
 //!
 //! The numbers of a month that a prune removed are the one thing that no count gives again. They stand in the record as
 //! rows of the table (docs/spec/data.md#prune-stats), which fit no other columns, so `migrate` refuses such a file.
@@ -21,7 +22,7 @@ use crate::{Error, Store, ch_error, pg_error};
 
 pub const STATISTICS: &str = include_str!("../../../../migrations/clickhouse/statistics.sql");
 
-/// The start of each mark; the fingerprint of the statement follows (docs/spec/data.md#fingerprint).
+/// The start of each mark; the name of the table and the fingerprint of its statement follow (docs/spec/data.md#fingerprint).
 const MARK: &str = "statistics.sql ";
 
 /// The wait for the last sessions of maintain, which has let go of the schema lock, to end.
@@ -91,7 +92,7 @@ fn wanted(file: &str) -> BTreeMap<&str, Table<'_>> {
         if let Some(name) = tokens.iter().skip_while(|t| **t != "EXISTS").nth(1) {
             let table = Table {
                 statement,
-                mark: format!("{MARK}{}", fingerprint::of(statement)),
+                mark: format!("{MARK}{name} {}", fingerprint::of(statement)),
                 columns: columns(&tokens),
             };
             tables.insert(*name, table);
@@ -195,14 +196,10 @@ pub(super) async fn change(ch: &Client, file: &str) -> Result<Option<Change>, Er
     let wanted = wanted(file);
     let other = (wanted.iter()).filter(|(name, table)| marks.get(**name) != Some(&table.mark));
     let made: Vec<String> = other.map(|(name, _)| (*name).to_owned()).collect();
-    // A table of a step is a copy of its table, with its mark.
-    let of = |name: &String| {
-        let table = OF_A_STEP.iter().find_map(|end| name.strip_suffix(end));
-        table.unwrap_or(name).to_owned()
-    };
-    let gone: BTreeSet<String> = marks.keys().map(of).collect();
-    let gone: Vec<String> = (gone.into_iter())
-        .filter(|name| !wanted.contains_key(name.as_str()))
+    let is_marked = |name: &str, mark: &str| mark.starts_with(&format!("{MARK}{name} "));
+    let gone: Vec<String> = (marks.into_iter())
+        .filter(|(name, mark)| is_marked(name, mark) && !wanted.contains_key(name.as_str()))
+        .map(|(name, _)| name)
         .collect();
     Ok((!made.is_empty() || !gone.is_empty()).then_some(Change { made, gone }))
 }
@@ -307,7 +304,7 @@ pub(super) async fn apply(
         of_any_size(ch, &sql, format!("make the table {name}")).await?;
     }
     for name in &change.gone {
-        // The table itself last: its mark names the others.
+        // The table itself last: without it no run looks for the others.
         for end in OF_A_STEP.iter().chain(&[""]) {
             let table = format!("{name}{end}");
             let sql = format!("DROP TABLE IF EXISTS `{table}` SYNC");
