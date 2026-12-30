@@ -161,8 +161,12 @@ pub(super) async fn relay(
         Ok(doc) => doc,
         Err(e) => return go::no_relay(&visit, &e).ok_or_else(|| e.into()),
     };
+    let base = page(visit.page(format!("{} · relay", url.host())), &url, &doc);
+    if doc.state == RelayState::Alias {
+        return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
+    }
     let compared = go_on::with(super::compare::PATH, "r", url.as_str());
-    let base = visit.page(format!("{} · relay", url.host())).going_on(&[
+    let base = base.going_on(&[
         Go::Thing(
             super::compare::PATH,
             compared,
@@ -170,10 +174,6 @@ pub(super) async fn relay(
         ),
         Go::Of("overlap", "relay", url.as_str().to_owned()),
     ]);
-    let base = page(base, &url, &doc);
-    if doc.state == RelayState::Alias {
-        return Ok(Html::of(&AliasPage::new(base, &of, &doc)).into_response());
-    }
     let read = or_unread(tab.reads(), read)?;
     let not_collected = not_collected(&visit, &doc).await;
     let of = Of {
