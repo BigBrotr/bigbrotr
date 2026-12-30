@@ -24,7 +24,7 @@
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
-# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the profile caps, the design site check when the branch changes design/. Under one minute when warm.
+# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the check of tools/profile, the design site check when the branch changes design/. Under one minute when warm.
 # full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, the tests
 # of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
 # each test binary is in a share of "tests", and every tool self-test. No release build: hosted
@@ -199,7 +199,7 @@ rust() {
 
 # $1: the line of state, from "tools/gate fast" alone. The train and hosted CI always run the whole of it.
 fast() {
-  # The words of the rule files, the agents and the host against tools/profile (0.1 s), before
+  # The rule files, the agents and the host against tools/profile (0.1 s), before
   # the compiler: its lines show only when red.
   out=$(python3 tools/profile --check --offline 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
   if [ -n "${1:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${GATE_TRAIN:-}" != 1 ] && texts_only "$1"; then
@@ -1030,7 +1030,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     if drew; then exit 12; fi
     git switch -q --orphan alone; git checkout -q dev-now -- . ; ci alone; if drew; then exit 13; fi  # no common commit, the same design
     echo c > design/x/a; drew || exit 14
-    # A rule file over its cap stops fast before the compiler.
+    # A failed check of tools/profile stops fast before the compiler.
     if said=$(python3() { return 1; }; fast "$(state)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "18. fast and a change of texts: case $?"
   rm -rf "$ws"
   echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"

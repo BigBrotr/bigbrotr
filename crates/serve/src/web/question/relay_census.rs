@@ -170,6 +170,7 @@ impl Asks for Census {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let span = self.own.span(&doc.range, Period::Day);
         let mut question = Question {

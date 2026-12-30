@@ -1,0 +1,7 @@
+#!/bin/sh
+# Pulls the images of the engines of compose.yaml. A pull that breaks is tried once more: one lost answer of Docker Hub
+# is no fault of the build that waits for it.
+set -eu
+cd "$(dirname "$0")/../../../.."
+pull() { docker compose pull --quiet clickhouse postgres; }
+pull || { echo "pull-engines: the pull broke, it is tried once more" >&2; sleep 10; pull; }

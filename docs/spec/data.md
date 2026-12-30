@@ -1302,6 +1302,7 @@ GROUP BY day, relay, access, method;
 
 - **Kept at insert.** Its view `session_span_of_sessions` writes it at each insert into `sessions`: a session that covered nothing and found nothing has no window here, and neither has one that asked the present state of people alone ([collect.md#present-state](collect.md#present-state)): no count has its months. A window that comes twice is there once, so a row that is sent again, or unmerged rows, change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
 - **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the sessions of one month: 34 months with 6.6 million sessions take 8 s and 38 MB of memory at most (measured), where one statement for all of them takes 851 MB and fails at a limit of 500 MB; the rows are there twice, 10 MB more, until a merge. A count does not wait for it and is right meanwhile: the table is never emptied, and windows that are there already add nothing. Only after an unclean stop the sessions of the epoch that it cut are missing until then. A restore that lost a month first takes the month out of the windows of `sessions` ([#lost-month](#lost-month)), so none is here.
+- **What it does not have: the saturated seconds** of a session. `coverage_span` has them (`holes`) from the close of the day, and until then a count takes such a second as covered.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias leave `sessions` as it is, and a horizon that a removal at the relay made is in `retention`, which the count reads beside this table.
 - **What a reader learns.** When a session of a relay ended, the time and the kinds that it asked, and whether it found an event: no number, no id and no kind of an event. A relay that gave only events of the restricted kinds has the same rows as any other.
 
@@ -2733,7 +2734,7 @@ An edit cannot take a user, a profile, a resource or a workload back from a serv
 |---|---|
 | A test database `t_<unix>_<random>` | new for each test ([code.md#isolation](code.md#isolation)) |
 | Hosted CI | new engines in every job |
-| Staging | `deploy/staging/install` deletes the data folder of the stack when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
+| Staging | `deploy/staging/install --fresh` drops the data of the stack; without it the install stops when `migrate` says that another build made the database ([deploy.md#staging](deploy.md#staging)) |
 | The stacks of the load test, the crash drill, the deploy tests and the jobs of `tools/longrun` | a Compose project of their own, whose volumes go at each run |
 | The databases `bigbrotr` and `bb` of the shared development pair (the tracer of `compose.yaml`) | by hand, the two commands below: only these databases go |
 | An installation of a build before `1.0.0`, a `0.x` release too | the data folder is deleted, as the message says; [export](cli.md#export) before it and [import](cli.md#import) after it keep the events |

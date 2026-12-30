@@ -138,6 +138,7 @@ impl Asks for Delays {
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
+            missing: &doc.missing,
         };
         let periods = periods(doc);
         let items = self.of_month(read);
