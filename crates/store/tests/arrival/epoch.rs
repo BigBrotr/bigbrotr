@@ -69,10 +69,7 @@ async fn numbers_rise_across_writers() {
     let (live, bulk) = (session(&db).await, session(&db).await);
     let import = session(&db).await;
     let run = of_run(7);
-    assert_eq!(
-        open_epoch::take(&live, LIVE, 1_000, &[]).await.unwrap(),
-        1_000
-    );
+    assert_eq!(open_epoch::take(&live, LIVE, 1_000).await.unwrap(), 1_000);
     // (the writer, its seal time, the number, the open row that is acknowledged after the take)
     let takes = [
         (run, 400, 1_001, None),
@@ -99,7 +96,7 @@ async fn numbers_rise_across_writers() {
             }
             BodyWriter::Import(_) => &import,
         };
-        let number = open_epoch::take(client, writer, sealed, &[]).await.unwrap();
+        let number = open_epoch::take(client, writer, sealed).await.unwrap();
         assert_eq!(number, want, "{writer} at {sealed}");
         let number = i64::try_from(number).unwrap();
         assert!(number > before, "{number} after {before}");
@@ -119,7 +116,7 @@ async fn numbers_rise_across_writers() {
         ))
         .await
         .unwrap();
-    let waiting = tokio::spawn(async move { open_epoch::take(&import, run, 6_000, &[]).await });
+    let waiting = tokio::spawn(async move { open_epoch::take(&import, run, 6_000).await });
     let not_granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     while pg_count(&db, not_granted).await == 0 {
@@ -131,12 +128,12 @@ async fn numbers_rise_across_writers() {
     let before = open_rows(&db).await;
     db.refuse_insert_postgres("open_epoch").await;
     let client = session(&db).await;
-    let refused = open_epoch::take(&client, LIVE, 20_000, &[]).await;
+    let refused = open_epoch::take(&client, LIVE, 20_000).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(open_rows(&db).await, before);
     db.allow_insert_postgres("open_epoch").await;
     assert_eq!(
-        open_epoch::take(&session(&db).await, LIVE, 20_000, &[])
+        open_epoch::take(&session(&db).await, LIVE, 20_000)
             .await
             .unwrap(),
         20_000
@@ -150,9 +147,7 @@ async fn first_number_of_an_empty_database() {
     for (sealed, want) in [(1_796_812_938_212, 1_796_812_938_212), (0, 1), (-5, 1)] {
         let db = TempDb::new().await;
         assert_eq!(
-            open_epoch::take(db.postgres(), LIVE, sealed, &[])
-                .await
-                .unwrap(),
+            open_epoch::take(db.postgres(), LIVE, sealed).await.unwrap(),
             want
         );
     }
@@ -179,7 +174,7 @@ async fn end_of_walk() {
     ];
     for (acknowledged, open, want) in cases {
         let pg = db.postgres();
-        pg.batch_execute("TRUNCATE batch, open_epoch")
+        pg.batch_execute("TRUNCATE batch, open_epoch, open_body")
             .await
             .unwrap();
         for (i, epoch) in acknowledged.iter().enumerate() {
@@ -208,7 +203,7 @@ async fn end_of_walk() {
     // history is, also after a first epoch of a restart, which has W 0.
     let pg = db.postgres();
     pg.batch_execute(
-        "TRUNCATE batch, open_epoch;
+        "TRUNCATE batch, open_epoch, open_body;
          INSERT INTO batch VALUES (10, 'live', to_timestamp(100), 0, 0, 0), (20, 'bulk', to_timestamp(900), 0, 0, 0),
              (30, 'live', 'epoch', 0, 0, 0);
          INSERT INTO open_epoch VALUES (25, 'bulk'), (35, 'live')",

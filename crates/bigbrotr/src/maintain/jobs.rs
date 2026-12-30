@@ -26,19 +26,21 @@ use bigbrotr_jobs::{Error, NoRoom};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk, Turns};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
 use bigbrotr_store::migrations::{Files, SchemaLock};
 use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
-use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
+use bigbrotr_store::ops::rebuild::{self, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
-    Checked, Facts, Hooks, OpsCmd, bulk, compact, prune, repair, scrub, text_index, view_tables,
+    Checked, Facts, OpsCmd, bulk, compact, prune, scrub, text_index, view_tables,
 };
 use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::search::{Built, Search};
+use super::tick::Released;
 use crate::config::QuietHour;
 use crate::date::{Date, unix_ms};
 use crate::rebuild::slice_rows;
@@ -59,9 +61,6 @@ const SAMPLE: NonZeroU64 = match NonZeroU64::new(100_000) {
 };
 /// The wait after a run that found its lock taken: a job of another maintain, or a `bigbrotr rebuild`, runs.
 const TAKEN_MS: i64 = MINUTE_MS;
-/// The wait after a run of `marked_days` (start value). Under load the chain marks the day of now again and again, and
-/// with no wait the heavy jobs after it in the table would never start.
-const MARKED_EVERY_MS: i64 = MINUTE_MS;
 /// How long after its hour a due backup waits for the end of a long job at most (start value).
 const BACKUP_WAITS_MS: i64 = 60 * MINUTE_MS;
 /// What a job waits for that gives way to live, in `waiting` of the status row.
@@ -86,7 +85,7 @@ pub(crate) struct Job {
     go_ahead: bool,
     /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
     /// steps: a due backup that waited for its end as long as it can (`backup_waits`) starts beside it and goes
-    /// between two of them, and so do the marked days. At the history guard its run ends, but that of `statistics`.
+    /// between two of them. At the history guard its run ends, but that of `statistics`.
     turns: bool,
 }
 
@@ -101,7 +100,6 @@ enum Work {
     Backup,
     BackupVerify,
     Locators,
-    MarkedDays,
     Rebuilds,
     Monthly,
     Compaction,
@@ -156,13 +154,12 @@ impl Job {
 /// the backup, before the jobs that can run for hours, and its verify after it. A backup that is due while a job with
 /// `turns` runs waits for its end, so that one heavy job works on the disk; an hour after its own, and beside a job that
 /// stands still, it goes between two steps of the job. A `prune` that stopped in the middle ends at once: until then an
-/// answer can hold what a person took out of the record. The marked days, seconds each, go between two steps of such a job
-/// at once, for it can wait for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself,
+/// answer can hold what a person took out of the record. `keep` waits for the go-ahead itself,
 /// but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 17] = [
+pub(crate) const TABLE: [Job; 16] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -196,10 +193,6 @@ pub(crate) const TABLE: [Job; 17] = [
     },
     daily("backup", Work::Backup),
     daily("backup_verify", Work::BackupVerify),
-    Job {
-        every: Every::Needed,
-        ..daily("marked_days", Work::MarkedDays)
-    },
     Job {
         every: Every::Needed,
         turns: true,
@@ -456,8 +449,8 @@ pub(crate) struct Jobs {
     running: Vec<Running>,
     /// A backup is done, so there is one to verify.
     backed_up: bool,
-    /// What the locators lacked at the last `start`.
-    lacking: Lacking,
+    /// The locators that needed a whole rebuild at the last `start`.
+    lacking: Vec<Locator>,
     /// Up to when the log said which steps of the jobs wrote to the disk.
     spills_told: SystemTime,
     /// A job ended since that look.
@@ -520,7 +513,7 @@ impl Jobs {
             last: BTreeMap::new(),
             running: Vec::new(),
             backed_up: false,
-            lacking: Lacking::default(),
+            lacking: Vec::new(),
             spills_told: SystemTime::now(),
             spills_due: false,
             part_out_ms: None,
@@ -656,8 +649,17 @@ impl Jobs {
         self.index = Some(last);
     }
 
+    /// `Store::free_stopped_writers` at `now`, on the store of the jobs.
+    pub(crate) fn release(
+        &self,
+        now: SystemTime,
+    ) -> JoinHandle<Result<Released, bigbrotr_store::Error>> {
+        let with = Arc::clone(&self.with);
+        tokio::spawn(async move { with.store.free_stopped_writers(now).await })
+    }
+
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
-    /// two of the locators only while these lack rows, `prune` only while a removal has stopped in the middle, the rewrite
+    /// rebuild of the locators only while one lacks rows, `prune` only while a removal has stopped in the middle, the rewrite
     /// of a heavy migration only while one is queued, the build of the text index only while a partition lacks it,
     /// `refetch` only while a kind waits for it, and the ranking only with seeds.
     fn exists(&self, job: &Job) -> bool {
@@ -665,8 +667,7 @@ impl Jobs {
         match job.work {
             Work::Backup => target,
             Work::BackupVerify => target && self.backed_up,
-            Work::Locators => !self.lacking.whole.is_empty(),
-            Work::MarkedDays => self.lacking.days,
+            Work::Locators => !self.lacking.is_empty(),
             Work::Prune => self.stopped_prune,
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
             Work::TextIndex => {
@@ -817,7 +818,7 @@ impl Jobs {
         let now_ms = unix_ms(now);
         self.lacking = rebuild::lacking(store).await.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "what the locators lack was not read; the next tick reads it");
-            Lacking::default()
+            Vec::new()
         });
         match rewrite::read(store, self.with.files, self.with.config.disk_free_min).await {
             Ok(open) => self.rewrites = Some(open),
@@ -877,8 +878,7 @@ impl Jobs {
         let (mut bulk, mut named) = (None, false);
         for job in self.table {
             let mut same = self.running.iter().filter(|r| r.job.heavy == job.heavy);
-            let between = matches!(job.work, Work::Backup | Work::MarkedDays);
-            let beside = between && same.clone().any(|r| r.job.turns);
+            let beside = job.work == Work::Backup && same.clone().any(|r| r.job.turns);
             let busy = same.any(|r| !(beside && r.job.turns));
             if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
                 continue;
@@ -886,11 +886,7 @@ impl Jobs {
             let last = self.last.get(job.name).copied();
             let free_min = self.with.config.disk_free_min;
             // Beside a job that stands still, for live or for free space, it holds nothing up.
-            if beside
-                && job.work == Work::Backup
-                && !for_live
-                && backup_waits(last, now_ms, self.with.quiet_ms)
-            {
+            if beside && !for_live && backup_waits(last, now_ms, self.with.quiet_ms) {
                 let may = match bulk {
                     Some(b) => b,
                     None => *bulk.insert(governor::go_ahead(store, free_min).await),
@@ -902,11 +898,9 @@ impl Jobs {
                 }
             }
             if job.go_ahead {
-                // The marked days take seconds each, and until they are rebuilt no search has a whole answer. A backup
-                // beside a job waits for live before each of its own steps.
-                let beside_live = job.work == Work::MarkedDays || beside;
+                // A backup beside a job waits for live before each of its own steps.
                 let may = match bulk {
-                    _ if beside_live => governor::go_ahead_beside_live(store, free_min).await,
+                    _ if beside => governor::go_ahead_beside_live(store, free_min).await,
                     Some(b) => b,
                     None => *bulk.insert(governor::go_ahead(store, free_min).await),
                 };
@@ -917,7 +911,7 @@ impl Jobs {
                 };
                 if !starts {
                     // The first one is that which starts when live is in time again.
-                    let first = for_live && !beside_live && !one_runs && !named;
+                    let first = for_live && !beside && !one_runs && !named;
                     if first && self.wanted(job, store, now).await {
                         self.waiting.push(wait(job, LIVE));
                         named = true;
@@ -1127,7 +1121,7 @@ async fn once(job: &'static Job, with: &With, now: SystemTime, beside: bool) -> 
 
 /// Whether the job builds locators from `events`, so that a damaged part of it ends each run.
 fn reads_the_record(job: &Job) -> bool {
-    matches!(job.work, Work::Locators | Work::MarkedDays)
+    job.work == Work::Locators
 }
 
 fn failed(job: &Job, now: SystemTime, e: &Error) -> Ran {
@@ -1293,7 +1287,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::Locators => {
             let mut failed = None;
             // Read again under the lock of the heavy jobs: another process can have ended a rebuild since the tick.
-            for tbl in rebuild::lacking(store).await?.whole {
+            for tbl in rebuild::lacking(store).await? {
                 let locator = tbl.as_str();
                 tracing::info!(locator, "the whole rebuild of a locator starts");
                 let mut progress = |m: &MonthDone| {
@@ -1324,15 +1318,6 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 }
             }
             failed.map_or(Ok(End::Done), |e| Err(e.into()))
-        }
-        Work::MarkedDays => {
-            let min = Some(config.disk_free_min);
-            let days = repair::rebuild_marked_with(store, min, Hooks::default()).await?;
-            tracing::info!(
-                days = days.len(),
-                "marked insert days of the locators are rebuilt"
-            );
-            Ok(End::Again(MARKED_EVERY_MS))
         }
         Work::TextIndex => Ok(
             match Box::pin(with.search.build(store, config.disk_free_min)).await? {

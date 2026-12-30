@@ -12,9 +12,9 @@ use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, FirstRelays, Head, LookupError, Seen};
 use bigbrotr_store::periods::{Of, PeriodRow, Periods};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::cost::costed;
 use crate::doors::{Rest, USE_SQL, refused, rows};

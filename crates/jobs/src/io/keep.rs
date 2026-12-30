@@ -13,10 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::governor::{self, Bulk};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::prune::{self, Goes, Kept, Month, statistics};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
 use clickhouse::{RowOwned, RowRead};
 

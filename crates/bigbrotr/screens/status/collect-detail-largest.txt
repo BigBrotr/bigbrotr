@@ -41,8 +41,8 @@ engine    parts 87          —       —                 slow above 300 parts,
                                                       delayed inserts 0
 wanted    9,999,999,999,999 115740  9,999,999,999,999 ██████████ 100 %
           ids               d 17 h  ids/s             of 9,999,999,999,999
-derived   id_index, tags,   1.4 s   —                 marked days
-          by_time,                                    9,999,999,999,999
+derived   id_index, tags,   1.4 s   —                 —
+          by_time,
           by_author
 
 governor  credit 100 % · parts 87 · merges 31 % · wanted 9,999,999,999,999

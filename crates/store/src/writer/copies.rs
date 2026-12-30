@@ -73,8 +73,8 @@ impl CopyDoor {
     }
 
     /// `hold` with no wait: `None` while a statement removes rows.
-    pub(crate) async fn try_hold(store: &Store) -> Result<Option<CopyDoor>, Error> {
-        let session = Session::open(&store.pg_config, store.clickhouse()).await?;
+    pub(crate) async fn try_hold(store: &Store, ch: &Client) -> Result<Option<CopyDoor>, Error> {
+        let session = Session::open(&store.pg_config, ch).await?;
         let holds = session.lock.try_share().await?;
         Ok(holds.then_some(CopyDoor(session)))
     }

@@ -30,12 +30,14 @@ use crate::dedupe::KnownId;
 use crate::dedupe::fallback::Key;
 use crate::dedupe::known::stored;
 use crate::disk_sync::DiskSync;
+use crate::locator::Locator;
 use crate::migrations::{Mode, POSTGRES, Target, Todo, VIEWS, apply, migrate, statements};
 use crate::ops::prune::Poorer;
+use crate::ops::rebuild;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::doubt::DOUBT;
+use crate::writer::doubt::{self, DOUBT};
 use crate::writer::{
     Ack, Acked, CensusEpoch, ColdBytes, Epoch, Lane, Lanes, Refused, StateLogRow, Writer, lower,
     lower_to,
@@ -146,7 +148,7 @@ impl TempDb {
         db.migrate().await
     }
 
-    /// Applies every migration, then gives the pair its users.
+    /// Applies every migration, then gives the pair its users, as the command `migrate` does.
     async fn migrate(self) -> TempDb {
         // Boxed, as the users below: this future is part of the future of every test.
         if let Err(e) = Box::pin(migrate(&self.store, Mode::Apply)).await {
@@ -1629,4 +1631,26 @@ fn unix_s() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+/// Writes the rows of `locators` for the rows of `events` that `filter` keeps, as the chain does after its bodies: for the
+/// bodies that a test wrote by SQL.
+pub async fn locate(store: &Store, locators: &[Locator], filter: &str) {
+    for &locator in locators {
+        let insert = rebuild::Rows::of_chain(locator).insert(filter);
+        let insert = doubt::in_one_go(store.clickhouse().query(&insert));
+        insert.execute().await.expect("the locator rows");
+    }
+}
+
+/// `locator` waits for its whole rebuild from now on, or is whole again, as a rebuild says it.
+pub async fn is_whole(pg: &tokio_postgres::Client, locator: Locator, whole: bool) {
+    let state = if whole { "ok" } else { "rebuilding" };
+    pg.execute(
+        "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ($1, 0, $2, now()) \
+         ON CONFLICT (tbl) DO UPDATE SET state = EXCLUDED.state, updated = EXCLUDED.updated",
+        &[&locator.as_str(), &state],
+    )
+    .await
+    .expect("the state of a locator");
 }

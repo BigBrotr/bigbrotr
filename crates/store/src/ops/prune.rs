@@ -47,9 +47,9 @@ use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
 use crate::disk_sync::Since;
 use crate::locator::Incomplete;
+use crate::locator::Locator;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::pg::rows::{job, live_journal};
@@ -899,9 +899,13 @@ impl Stopped {
             Stopped::NoRoom(stopped) => stopped.error(action),
             Stopped::IndexIncomplete(run, lacks) => Error::PruneIndexIncomplete {
                 detail: format!(
-                    "prune {} waits for id_index: the index is being rebuilt and hides the event. Nothing is removed, \
-                     and the event is still stored; its prune_log row {} stays running at step {} of 3",
+                    "prune {} waits: {}. Nothing is removed, and the event is still stored; its prune_log row {} stays \
+                     running at step {} of 3",
                     run.form.describe(),
+                    match lacks.progress {
+                        Some(_) => "id_index is being rebuilt and hides the event",
+                        None => "the event is being stored now",
+                    },
                     run.id,
                     run.step
                 ),
@@ -910,7 +914,6 @@ impl Stopped {
                      stopped: bigbrotr prune {}",
                     action.flags()
                 ),
-                days: lacks.days.clone(),
                 progress: lacks.progress,
             },
         }
