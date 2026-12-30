@@ -188,7 +188,6 @@ fn needs(command: &Command) -> &'static [&'static str] {
         Command::Relay(RelayCmd::Show(args)) if !(args.sessions || args.checks || args.nip11) => {
             &["collect.auth", "resources.own_hosts"]
         }
-        Command::Relay(RelayCmd::List(_)) => &["resources.own_hosts"],
         // Without `--dry-run` it only asks collect.
         Command::Relay(RelayCmd::Sync(args)) if args.dry_run => {
             &["resources.own_hosts", "serve.url"]
@@ -289,6 +288,9 @@ mod tests {
                 Some("own_hosts, url"),
             ),
             ("maintain", "relay sync 1 --month 2026-11", None),
+            // its items hold no interval of the census, which alone goes by `own_hosts`
+            ("maintain", "relay list", None),
+            ("maintain", "relay list --candidates", None),
             ("collect", "doctor --probe", Some("[search] enabled")),
             ("maintain", "doctor --probe", Some("bandwidth")),
             ("collect", "doctor", None),
@@ -372,6 +374,7 @@ mod tests {
         "reconcile",
         "restore",
         "backup list",
+        "relay list",
         "relay alias",
         "relay block",
         "relay unblock",
@@ -416,7 +419,6 @@ mod tests {
         "key show",
         "key new nip85",
         "key import identity file",
-        "relay list",
         "relay show 1",
         "relay add wss://relay.example.com",
         "relay check wss://relay.example.com",
