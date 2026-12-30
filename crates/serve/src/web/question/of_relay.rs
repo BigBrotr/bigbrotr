@@ -2,9 +2,7 @@
 //! checks, what it did with the deletion requests, and the events that it was expected to hold. Each is the table that the
 //! page of its question has for one relay.
 
-use bigbrotr_core::doc::{
-    Citation, Complete, DeletionComplianceDoc, MissingWord, SelectiveAbsenceDoc, SpotChecksDoc,
-};
+use bigbrotr_core::doc::{DeletionComplianceDoc, MissingWord, SelectiveAbsenceDoc, SpotChecksDoc};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
@@ -16,7 +14,7 @@ use bigbrotr_query::stats::{
 use super::kinds::NOTE;
 use super::own::{month_of, of_one};
 use super::table::Cell;
-use super::{Asks, Counted, Lines, deletion_compliance, selective_absence, spot_checks};
+use super::{Asks, Lines, deletion_compliance, end_ms, selective_absence, spot_checks};
 use crate::web::address::Address;
 use crate::web::blocks::{Source, failed};
 use crate::web::fmt;
@@ -170,10 +168,6 @@ impl OfRelay {
     }
 }
 
-fn end_ms(complete: &Complete, citation: &Citation) -> i64 {
-    Counted { complete, citation }.as_of_ms()
-}
-
 /// What stands in the place of numbers that are not there.
 fn no_numbers(head: &str, e: &ReadError) -> Html {
     match e {
@@ -222,7 +216,7 @@ fn of_checks(
     let (body, source) = match doc {
         Err(e) => (no_numbers(head, e), None),
         Ok(doc) => {
-            let as_of_ms = end_ms(&doc.complete, &doc.citation);
+            let as_of_ms = end_ms(&doc.citation);
             let with = [("since", since), ("sort", "relay")];
             let source = request.source::<Page>("bb.id_checks", as_of_ms, &with);
             let body = match state::word("items", &doc.missing) {
@@ -265,7 +259,7 @@ fn of_deletions(
     let (body, source) = match doc {
         Err(e) => (no_numbers(head, e), None),
         Ok(doc) => {
-            let as_of_ms = end_ms(&doc.complete, &doc.citation);
+            let as_of_ms = end_ms(&doc.citation);
             let note = NOTE.to_string();
             let with = [("since", since), ("kinds", &*note)];
             let source = request.source::<Page>("bb.deletion_compliance", as_of_ms, &with);
@@ -316,7 +310,7 @@ fn of_absence(
         }
         Some((_, Err(e))) => (no_numbers(name, e), None),
         Some((month, Ok(doc))) => {
-            let as_of_ms = end_ms(&doc.complete, &doc.citation);
+            let as_of_ms = end_ms(&doc.citation);
             let limit = KINDS.to_string();
             let with = [("month", &**month), ("sort", "events"), ("limit", &*limit)];
             let source = request.source::<Page>("bb.selective_absence", as_of_ms, &with);
