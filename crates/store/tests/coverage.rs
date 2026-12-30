@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::policy::Removed;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, SessionId, Window};
 use bigbrotr_store::Store;
@@ -1214,6 +1215,52 @@ async fn sight(db: &TempDb, n: u8, created_at: u64, kind: u16, relay: u32, metho
         .execute()
         .await
         .unwrap();
+}
+
+// Property: `given_in` names each relay that gave this installation an id of the asked months, once for each, whatever the
+// method and the kind: at the first and at the last second of a month, before 2020, and from 2040, also above 32 bits. It
+// leaves out an imported sighting and a month that was not asked. Source of truth: the rows written here and the calendar,
+// by hand.
+#[tokio::test]
+async fn given_in_names_the_relays_of_each_month() {
+    const NOV_2023: u64 = 1_698_796_800;
+    const DEC_2023: u64 = 1_701_388_800;
+    const Y2020: u64 = 1_577_836_800;
+    const Y2040: u64 = 2_208_988_800;
+    let db = TempDb::new().await;
+    for (n, created_at, kind, relay, method, src) in [
+        (1, NOV_2023, 1, ASKED, "req", 0),
+        (2, NOV_2023 + 60, 1, ASKED, "live", 0),
+        (3, DEC_2023 - 1, 1059, OTHER_B, "neg_auth", 0),
+        (4, NOV_2023, 1, OTHER_C, "import", 3),
+        (5, Y2020 - 1, 1, OTHER_B, "neg", 0),
+        (6, Y2020, 1, OTHER_C, "req", 0),
+        (7, Y2040, 1, OTHER_C, "req", 0),
+        (8, u64::from(u32::MAX) + 5, 1, ASKED, "req", 0),
+        (9, DEC_2023, 1, OTHER_C, "req", 0),
+    ] {
+        sight(&db, n, created_at, kind, relay, method, src).await;
+    }
+    let of = |relay: u32, at: u64| (RelayId(relay), Partition::of(at));
+    let [nov, dec] = [NOV_2023, DEC_2023].map(Partition::of);
+    let given = async |months: &[Partition]| {
+        let mut rows = db.store().given_in(months).await.unwrap();
+        rows.sort_unstable();
+        rows
+    };
+    let mut want = [
+        of(ASKED, NOV_2023),
+        of(ASKED, Y2040),
+        of(OTHER_B, 0),
+        of(OTHER_B, NOV_2023),
+        of(OTHER_C, Y2040),
+    ];
+    want.sort_unstable();
+    let outside = [Partition::BEFORE_2020, Partition::FROM_2040, nov];
+    assert_eq!(given(&outside).await, want);
+    assert_eq!(given(&[dec]).await, [of(OTHER_C, DEC_2023)]);
+    let feb = Partition::of(Y2020 + 40 * 86_400);
+    assert_eq!(given(&[feb]).await, []);
 }
 
 /// The relay asked, the two other relays and an import pseudo relay of the held-elsewhere tests.
