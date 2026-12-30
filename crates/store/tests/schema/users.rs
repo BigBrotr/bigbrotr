@@ -1204,9 +1204,13 @@ async fn user_step_repairs_after_a_power_loss(
     }
 
     // The same user broken beside a `views.sql` that has to run: a loss in the middle of its run, or before an upgrade.
+    // Beside it the user of a person, whose file no run can read or repair: it stops none.
+    let of_a_person = "CREATE USER of_a_person IDENTIFIED WITH no_password";
+    admin(&url).query(of_a_person).execute().await.unwrap();
     lose_power(
         own,
-        "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\"",
+        "cd /var/lib/clickhouse && for user in reader of_a_person; do \
+         : > \"$(grep -l \"^ATTACH USER $user \" access/*.sql)\"; done",
     )
     .await;
     let url = own.url();
@@ -1216,6 +1220,8 @@ async fn user_step_repairs_after_a_power_loss(
     let damaged = login_at(&url, "reader", "reader-1").await;
     assert!(damaged.is_some_and(|e| e.contains("Code: 515.")));
     migrate_and_users(&url, db, dir).await;
+    let gone = admin(&url).query("DROP USER of_a_person").execute().await;
+    gone.unwrap();
     assert_eq!(access_state(&admin(&url)).await, before);
     assert_eq!(login_at(&url, "reader", "reader-1").await, None);
 }

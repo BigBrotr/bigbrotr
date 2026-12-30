@@ -125,10 +125,11 @@ async fn take_rights(ch: &Client, target: &Target) -> Result<(), Error> {
     if target.database == "bigbrotr" {
         databases.insert("system");
     }
+    // Not `system.grants`: a read of it fails as long as ClickHouse cannot read the file of any user, also of one that a
+    // person made.
     let users: Vec<String> = ch
-        .query("SELECT DISTINCT assumeNotNull(user_name) FROM system.grants WHERE user_name IN ? AND database IN ?")
+        .query("SELECT name FROM system.users WHERE name IN ?")
         .bind(USERS)
-        .bind(databases.iter().collect::<Vec<_>>())
         .fetch_all()
         .await
         .map_err(ch_error(at))?;
