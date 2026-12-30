@@ -149,8 +149,7 @@ impl JobLock {
     /// The lock when it is free; `None` while another session holds it.
     pub(crate) async fn try_take(store: &Store, key: Key) -> Result<Option<JobLock>, Error> {
         let lock = JobLock::open(&store.pg_config, key).await?;
-        let got: bool = lock.ask("pg_try_advisory_lock").await?.get(0);
-        Ok(got.then_some(lock))
+        Ok(lock.try_alone().await?.then_some(lock))
     }
 
     /// The lock, waited for with no bound.
@@ -165,10 +164,14 @@ impl JobLock {
         self.ask("pg_advisory_lock_shared").await.map(drop)
     }
 
+    /// Takes the lock with no wait; false while another session holds it.
+    pub(crate) async fn try_alone(&self) -> Result<bool, Error> {
+        Ok(self.ask("pg_try_advisory_lock").await?.get(0))
+    }
+
     /// `share` with no wait; false while a session holds the lock alone or waits for it so.
     pub(crate) async fn try_share(&self) -> Result<bool, Error> {
-        let got = self.ask("pg_try_advisory_lock_shared").await?;
-        Ok(got.get(0))
+        Ok(self.ask("pg_try_advisory_lock_shared").await?.get(0))
     }
 
     /// The answer of the lock function `f` for the key.

@@ -1829,7 +1829,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `backup-failed`, `restore-failed`, `export-failed` | 503 | 1 | a backup, a restore or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
 | `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
-| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and collect, or an import, did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names the writer and what still ran of it: its lock, or its inserts with the lock free. A prune of an import also exits at once, with no wait, while a process writes that import or another one of a folder ([data.md#prune-import](data.md#prune-import)) |
+| `collect-not-stopped` | 503 | 1 | a prune waited 300 s and collect, an import, or a statement that writes stored rows again ([data.md#no-row-comes-back](data.md#no-row-comes-back)) did not end; or a killed collect left epochs that its next start writes again ([collect.md#prune-pause](collect.md#prune-pause)). The text names what still ran, and what to do. A prune of an import also exits at once, with no wait, while a process writes that import or another one of a folder ([data.md#prune-import](data.md#prune-import)) |
 | `sql-failed` | 422 | 1 | ClickHouse refused the statement |
 | `sql-out-failed` | 507 | 1 | the file of `sql --out` could not be written |
 | `internal` | 500 | 1 | a fault of this process or its host; the fix is the logs |

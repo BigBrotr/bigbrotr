@@ -1352,8 +1352,9 @@ async fn release_beside(db: &Arc<TempDb>) -> Beside {
     let was_awaited = Arc::new(AtomicBool::new(false));
     let (db, awaited) = (Arc::clone(db), Arc::clone(&was_awaited));
     let release = tokio::spawn(async move {
+        // The last statement of the session of its door: the lock is not free, as the release holds it.
         let waits = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                     AND wait_event_type = 'Lock' AND application_name = 'bigbrotr:lock:copies'";
+                     AND application_name = 'bigbrotr:lock:copies' AND query LIKE 'SELECT pg_try_advisory_lock(%'";
         while pg_count(&db, waits).await == 0 {}
         awaited.store(true, Ordering::SeqCst);
         drop(hold);
@@ -1550,6 +1551,28 @@ async fn a_merge_between_the_steps_keeps_no_richer_row() {
     assert_eq!(ch_count(&db, richer).await, 0);
 }
 
+/// The copy of a `prune --to` whose process died: it has read its rows and lands them once the returned sender goes. The
+/// locks of that process are free.
+async fn copy_of_a_dead_prune(db: &Arc<TempDb>) -> tokio::sync::oneshot::Sender<()> {
+    let hold = hold_landing(db, "events", "kind").await;
+    let mut dead = tokio::spawn({
+        let db = Arc::clone(db);
+        async move { prune::apply_with(db.store(), to_lean(), Hooks::default()).await }
+    });
+    tokio::select! {
+        _ = waiting(db) => {}
+        ended = &mut dead => panic!("no copy waits: {:?}", ended.unwrap().map(|doc| doc.rows)),
+    }
+    dead.abort();
+    assert!(dead.await.unwrap_err().is_cancelled());
+    let pg = session(db).await;
+    for key in ["hashtext('prune')::bigint", COPIES] {
+        while !key_is_free(&pg, key).await {}
+    }
+    drop_hold(db).await;
+    hold
+}
+
 // Property (race): the copy of a `prune --to` whose process died goes on in ClickHouse, and the lock `prune` is free. The
 // next prune waits for it, so no event that it removes comes back. Source of truth: the copy that this test holds, and
 // `events` by SQL.
@@ -1557,26 +1580,34 @@ async fn a_merge_between_the_steps_keeps_no_richer_row() {
 async fn a_prune_waits_for_the_copy_of_a_dead_one() {
     let db = Arc::new(TempDb::without_fsync().await);
     cut_after_its_bodies(&db, &synthetic(4)).await;
-    let hold = hold_landing(&db, "events", "kind").await;
-    let mut dead = tokio::spawn({
-        let db = Arc::clone(&db);
-        async move { prune::apply_with(db.store(), to_lean(), Hooks::default()).await }
-    });
-    tokio::select! {
-        _ = waiting(&db) => {}
-        ended = &mut dead => panic!("no copy waits: {:?}", ended.unwrap().map(|doc| doc.rows)),
-    }
-    dead.abort();
-    assert!(dead.await.unwrap_err().is_cancelled());
-    let pg = session(&db).await;
-    while !key_is_free(&pg, "hashtext('prune')::bigint").await {}
-    drop_hold(&db).await;
+    let hold = copy_of_a_dead_prune(&db).await;
     let beside = prune::apply_with(db.store(), prune_all(false), Hooks::bounded(Duration::ZERO));
     let beside = beside.await.map(|doc| doc.rows).unwrap_err();
     assert_eq!(beside.to_string(), COPY_RUNS);
     drop(hold);
     let doc = prune::apply_with(db.store(), prune_all(false), Hooks::default());
     assert!(doc.await.unwrap().rows >= 4);
+    assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
+}
+
+// Property (race): a start of collect waits for a removal, never for the copy that the removal waits for: live stands still
+// meanwhile. The copy of a `prune --to` whose process died holds the next prune back, and a start ends beside the two.
+// Source of truth: the copy that this test holds, and the prune, which has not ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_waits_for_no_copy() {
+    let db = Arc::new(TempDb::without_fsync().await);
+    cut_after_its_bodies(&db, &synthetic(4)).await;
+    let hold = copy_of_a_dead_prune(&db).await;
+    let pg = session(&db).await;
+    let mut prune = tokio::spawn({
+        let db = Arc::clone(&db);
+        async move { prune::apply_with(db.store(), prune_all(false), Hooks::default()).await }
+    });
+    while key_is_free(&pg, COPIES).await {}
+    db.writer().await.complete_journal().await.unwrap();
+    assert!(!prune.is_finished(), "{:?}", (&mut prune).await);
+    drop(hold);
+    assert!(prune.await.unwrap().unwrap().rows >= 4);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
 }
 
