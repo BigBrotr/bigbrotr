@@ -1934,7 +1934,7 @@ fn words_of_what_is_missing() {
     let text = page(&doc, &TTY);
     for line in [
         "—  no rows\n",
-        "\nmissing    marked, targets: not kept per insert day\n",
+        "\nmissing    marked, targets: not kept by day\n",
         "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
     ] {
         assert!(text.contains(line), "{line}\n{text}");

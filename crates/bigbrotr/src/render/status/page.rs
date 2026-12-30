@@ -198,8 +198,10 @@ fn each_number_is_a_field() {
         let mut fields = vec!["0".to_owned()];
         numbers(&json, &mut fields);
         for role in json["roles"].as_object().unwrap().values() {
-            let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
-            fields.push(super::super::form::second(doc.as_of_ms - age_ms));
+            let age_s = role["heartbeat_age_s"].as_i64().unwrap();
+            fields.push(super::super::form::second(doc.as_of_ms - age_s * 1000));
+            // the age itself, in minutes, hours or days
+            fields.extend([60, 3_600, 86_400].map(|unit| ((age_s + unit / 2) / unit).to_string()));
         }
         // the line of the past says how many of all are done, and at the end how many are not asked
         let relays = &json["roles"]["collect"]["relays"];
@@ -414,7 +416,7 @@ fn the_ranking_says_its_run() {
     };
     let last = json!({ "run": 413, "as_of": "2026-12-10", "passes": 256, "converged": false });
     let ran = rank(json!({ "state": "ready", "in_force": 412, "last": last, "over": null }));
-    let line = "run 413 of 2026-12-10\u{a0}· not converged after 256 passes";
+    let line = "run 413 of 2026-12-10\u{a0}· the scores still changed after 256 passes";
     assert!(ran.contains(line), "{ran}");
     assert!(ran.contains("run 412 in force"), "{ran}");
     let over = json!({ "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
