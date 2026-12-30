@@ -14,15 +14,14 @@ use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_serve::settings::Surface;
-use bigbrotr_store::Store;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::disk::{self, PartitionSize, Volume};
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::ops::{large, text_index};
 use bigbrotr_store::pg::rows::relay_status::NoLive;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
+use bigbrotr_store::{Store, disk};
 
 use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
 use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
@@ -525,23 +524,18 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
     doc.waiting_bytes = plan.waiting;
     doc.newest_bytes = plan.newest_bytes;
     if let Limit::Size(size) = config.keep.limit {
+        let data: u64 = partitions.iter().map(|p| p.bytes).sum();
         let guard = steady.unwrap_or_else(|| {
             let min = config.disk_free_min.of_store().value(volume, &partitions);
             disk::thresholds(min).history
         });
-        doc.free_at_size_bytes = Some(free_at(size, volume, &partitions));
+        doc.free_at_size_bytes = Some(volume.free.saturating_add(data).saturating_sub(size));
         doc.history_guard_bytes = Some(guard);
     }
     for message in doc.warnings() {
         warn(checked, "collect.keep", "keep-size", message);
     }
     Some(doc)
-}
-
-/// The free space once the data that `keep` compares with `size` reaches it: the tables of a run stay beside that data.
-fn free_at(size: u64, volume: Volume, partitions: &[PartitionSize]) -> u64 {
-    let data = disk::table_bytes(partitions);
-    volume.free.saturating_add(data).saturating_sub(size)
 }
 
 impl KeepPlan {
@@ -807,31 +801,4 @@ fn warn(checked: &mut Checked, key: &str, rule: &str, message: String) {
         rule: rule.to_owned(),
         message,
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Property: the free space at a size leaves the tables of a run where they are, because `keep` does not count them: with
-    // 100 GB free and 60 GB of `events`, a size of 80 GB is reached 20 GB later, whatever `month_events` holds. Source of
-    // truth: the bytes of a disk, by hand.
-    #[test]
-    fn the_free_space_at_a_size_counts_what_stays() {
-        const GB: u64 = 1_000_000_000;
-        let part = |table: &str, bytes| PartitionSize {
-            table: table.into(),
-            partition: "202601".into(),
-            parts: 1,
-            rows: 1,
-            bytes,
-            record: table == "events",
-        };
-        let volume = Volume {
-            free: 100 * GB,
-            total: 200 * GB,
-        };
-        let parts = [part("events", 60 * GB), part("month_events", 30 * GB)];
-        assert_eq!(free_at(80 * GB, volume, &parts), 80 * GB);
-    }
 }

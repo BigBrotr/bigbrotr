@@ -283,9 +283,9 @@ fn partition(table: &str, bytes: u64, record: bool) -> PartitionSize {
     }
 }
 
-// Property: the size of the tables counts each table of the record and each derived one, and none that a run fills and
-// then drops or makes new at its next start: a run of 20 GB at the reading of a day is no growth. Source of truth:
-// docs/spec/flow.md#growth, the names of docs/spec/statistics.md (#in-place, #parts, #slice-cut, #moved, #working-new).
+// Property: the size of the tables counts each table of the record and each derived one, and none that a step of a run
+// fills and then drops: a run of 20 GB at the reading of a day is no growth. Source of truth: docs/spec/flow.md#growth, the
+// names of docs/spec/statistics.md (#in-place, #parts, #slice-cut, #moved).
 #[test]
 fn tables_of_a_step_are_no_growth() {
     let of = |table: &str| partition(table, 20 * GB, false);
@@ -298,9 +298,6 @@ fn tables_of_a_step_are_no_growth() {
         "relay_day_was",
         "relay_day_now",
         "relay_day_whole",
-        "day_pairs",
-        "month_events",
-        "rank_nodes",
     ];
     let step = step.map(of);
     assert_eq!(disk::table_bytes(&step), 0);

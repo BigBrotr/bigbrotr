@@ -3291,8 +3291,7 @@ async fn keep_rows(db: &TempDb) -> Vec<String> {
 
 // Property: a round of `keep` that starts seconds after 03:00 UTC announces the oldest month, and the first tick at
 // 03:00 of the next day removes it, though that tick is a little less than 24 h after the round before. It announces the
-// next one: one month goes a day, also with a collect that gives no go-ahead to start, once the statistics have the day that
-// ended before, which they get after midnight. The three newest months stay.
+// next one: one month goes a day, also with a collect that gives no go-ahead to start. The three newest months stay.
 // Source of truth: docs/spec/config.md#keep, the months planted here, `system.parts`.
 #[tokio::test]
 async fn keep_removes_a_month_a_day() {
@@ -3313,13 +3312,6 @@ async fn keep_removes_a_month_a_day() {
         (hour + 2 * DAY_MS + 3_000, &all[2..]),
         (hour + 3 * DAY_MS, &all[2..]),
     ] {
-        if now >= hour + DAY_MS {
-            let (night, _) = until_idle(&mut m, now - now.rem_euclid(DAY_MS) + HOUR_MS).await;
-            assert!(
-                night.contains(&"statistics") && !night.contains(&"keep"),
-                "{night:?}"
-            );
-        }
         let (started, _) = until_idle(&mut m, now).await;
         assert_eq!(started.iter().filter(|n| **n == "keep").count(), 1);
         assert_eq!(held().await, left, "{:?}", keep_rows(&db).await);
