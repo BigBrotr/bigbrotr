@@ -14,17 +14,19 @@ use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::{self, By, Form, Gone, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::stats::run::{InTurns, Job};
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::Hooks;
-use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, PruneDoc};
+use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer, PruneDoc};
 use bigbrotr_store::ops::rebuild::{self, Step};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
 
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, SPANS,
@@ -457,7 +459,7 @@ fn lines(folder: &Path, table: &str) -> Vec<(String, String)> {
 }
 
 // Property: a JSONL export writes each event at level full as its author signed it, in the folder of its month, and
-// says how many it left out at each other level; a line of the sightings has its seven keys and every value of the
+// says how many it left out at each other level; a line of the sightings has its nine keys and every value of the
 // copy, a copy of an event that was left out too. Source of truth: the event check of the crate `nostr` for the
 // signed events, `zstd` for the files, and the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -548,9 +550,12 @@ async fn jsonl_full_only() {
                 s.src.to_string()
             };
             seen.push(format!(
-                "{{\"id\":\"{}\",\"url\":\"{url}\",\"relay\":\"{relay}\",\"method\":\"{method}\",\"access\":\"{access}\",\
-                 \"import_id\":{import},\"first_seen_ms\":{}}}",
-                event.id(), s.at
+                "{{\"id\":\"{}\",\"created_at\":{},\"kind\":{},\"url\":\"{url}\",\"relay\":\"{relay}\",\
+                 \"method\":\"{method}\",\"access\":\"{access}\",\"import_id\":{import},\"first_seen_ms\":{}}}",
+                event.id(),
+                event.event.created_at,
+                event.event.kind.0,
+                s.at
             ));
         }
     }
@@ -1727,6 +1732,92 @@ async fn a_month_goes_after_the_last_line() {
     let done = export_beside(&db, lines(&during), "sightings", goes).await;
     let said = said.replace(before.to_str().unwrap(), during.to_str().unwrap());
     assert_eq!(done.unwrap(), (whole, said));
+}
+
+// Property: an event that leaves the level full (`prune --marked`) between the cut into files and the write of its file
+// ends no JSONL export: the file has the others, also when none is left, and the manifest counts the lines that are
+// there. Source of truth: `zstd` over the files, and the events of the test, the only ones before 2020 but one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_leaves_full_before_its_line() {
+    let old = [1_000, 2_000].map(|at| stored(6, at, 1, &[], "before 2020", CUT));
+    let first = fixture::events()
+        .into_iter()
+        .find(|e| e.event.created_at == 1);
+    let all = [&first.unwrap(), &old[0], &old[1]].map(|e| e.event.id);
+    for lowered in [&all[2..], &all[..]] {
+        let db = fixture::record().await;
+        put_events(&db, &old).await;
+        let dir = Dir::new(&db);
+        let out = dir.join("lines");
+        let (turns, of, postgres_url) = (Turns::default(), observatory(), db.postgres_url());
+        let job = Job {
+            store: db.store(),
+            postgres_url: &postgres_url,
+            disk_free_min: DiskFreeMin::Bytes(1),
+            turns: Some(InTurns {
+                of: &turns,
+                days: false,
+            }),
+        };
+        let lines_of = ExportCmd {
+            format: Form::Jsonl,
+            ..command(&out)
+        };
+        let (next, events) = oneshot::channel();
+        let mut next = Some(next);
+        let mut said = |line: Said<'_>| {
+            if matches!(line, Said::Table { name: "checks", .. })
+                && let Some(next) = next.take()
+            {
+                next.send(()).unwrap();
+            }
+        };
+        // Each statement of the export has a turn, and a turn goes to the one that waits longest: the test has the one
+        // after the cut into files, before the first file.
+        let lowers = async {
+            events.await.unwrap();
+            loop {
+                let _turn = turns.take().await;
+                let cut: Vec<String> = db
+                    .query_log(
+                        "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+                         AND query_id LIKE '%export.events.files%'",
+                        0,
+                    )
+                    .await;
+                if !cut.is_empty() {
+                    assert_eq!(cut.len(), 1);
+                    return db.lower_to(lowered, Poorer::Lean).await;
+                }
+            }
+        };
+        let export = Box::pin(lines_of.run(of.run(job, NOON), &mut said));
+        let (done, ()) = tokio::join!(export, lowers);
+        let manifest = fixture::manifest(done.unwrap()).unwrap();
+        sums_hold(&out);
+        let ids: Vec<String> = lines(&out, "events")
+            .into_iter()
+            .filter(|(month, _)| month == "events/month=1970-01")
+            .map(|(_, line)| {
+                let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+                event["id"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        let left = &all[..all.len() - lowered.len()];
+        let left: Vec<String> = left.iter().map(|id| hex::encode(id.0)).collect();
+        assert_eq!(sorted(ids), sorted(left.clone()));
+        let files = manifest.files.iter();
+        let file: Vec<_> = files
+            .filter(|f| f.path.starts_with("events/month=1970-01/"))
+            .map(|f| (f.rows, f.created_at))
+            .collect();
+        let created_at = (!left.is_empty()).then_some([1, 2_000]);
+        assert_eq!(file, [(Some(count(left.len())), created_at)]);
+        assert_eq!(
+            manifest.tables["events"].rows,
+            count(lines(&out, "events").len())
+        );
+    }
 }
 
 // Property: a prune that stopped in the middle, or whose row waits before its first change, holds back every export,

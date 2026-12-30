@@ -2,8 +2,7 @@
 //! provenance of its insert period, its sighting counts, its presence summary and the author's write relays at its
 //! `created_at`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
@@ -15,14 +14,13 @@ use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Kind, url};
-use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use bigbrotr_core::{Kind, PubKey, url};
 
+use super::current::{Version, Versions};
+use super::evidence::DAY_MS;
 use super::page::{self, Answer, FirstRelays};
 use super::{Body, FOUND, LookupError, Reads, lists};
 use crate::calendar;
-use crate::locator::Locator;
 use crate::locator::Look;
 use crate::{Error, ch_error};
 
@@ -136,38 +134,6 @@ struct WriteList {
     relays: Vec<(RelayUrl, String)>,
 }
 
-/// A version whose `created_at` is more than this after its arrival does not compete (docs/spec/data.md#current-state).
-const FUTURE_MS: i128 = 86_400_000;
-const DAY_MS: i64 = 86_400_000;
-
-/// The versions per read, and the arrivals per statement. The keys of the arrivals go in the query text, which the engine
-/// takes up to 262,144 bytes (`max_query_size`); a key takes at most 99 bytes, so 500 take at most 49,500.
-const VERSIONS_READ: usize = 500;
-
-/// The bytes of a `d` tag that a statement holds: the tag can be as long as an event, and a statement cannot.
-const D_BYTES: usize = 128;
-
-/// One stored version of a coordinate.
-#[derive(Clone, Debug, clickhouse::Row, Deserialize)]
-struct Version {
-    created_at: u64,
-    /// Lower-case hex.
-    id: String,
-    /// Days since 1970-01-01.
-    insert_day: u16,
-    /// The stored versions of the coordinate.
-    versions: u64,
-}
-
-/// The versions of (kind, pubkey), or of (kind, pubkey, d).
-struct Of<'c> {
-    kind: Kind,
-    /// Lower-case hex.
-    pubkey: &'c str,
-    /// Of an addressable kind.
-    d: Option<&'c str>,
-}
-
 /// The first `d` tag value, `''` if none.
 pub(super) fn d_tag(body: &Body) -> &str {
     body.tags
@@ -177,15 +143,15 @@ pub(super) fn d_tag(body: &Body) -> &str {
         .map_or("", String::as_str)
 }
 
-/// The condition that `column` is `d`: by its first bytes, which a key takes, and by its hash when it has more.
-fn is_d(column: &str, d: &str) -> String {
-    let start = d.as_bytes().get(..D_BYTES).unwrap_or(d.as_bytes());
-    let is = format!("unhex('{}')", hex::encode(start));
-    if d.len() < D_BYTES {
-        return format!("{column} = {is}");
-    }
-    let hash = hex::encode(Sha256::digest(d));
-    format!("startsWith({column}, {is}) AND SHA256({column}) = unhex('{hash}')")
+/// The coordinate of `kind` and `d` of the author of `event`.
+fn coordinate(event: &EventBody, kind: Kind, d: &str) -> Result<Coordinate, LookupError> {
+    let mut pubkey = PubKey([0; 32]);
+    hex::decode_to_slice(&event.pubkey, &mut pubkey.0).map_err(|e| LookupError::Row {
+        view: "events",
+        detail: format!("the pubkey is no key: {e}"),
+    })?;
+    let d = d.to_owned();
+    Ok(Coordinate { kind, pubkey, d })
 }
 
 impl Reads<'_> {
@@ -194,151 +160,67 @@ impl Reads<'_> {
         &self,
         c: &Coordinate,
     ) -> Result<(Body, Option<NonZeroU64>), LookupError> {
-        let of = Of {
-            kind: c.kind,
-            pubkey: &hex::encode(c.pubkey.0),
-            d: (c.kind.class() == Some(KindClass::Addressable)).then_some(&c.d),
-        };
-        let (count, winner) = self.winner(&of, None).await?;
-        let winner = winner.ok_or(LookupError::NotFound)?;
-        let body = self.version(&of, &winner).await?;
-        Ok((body, NonZeroU64::new(count)))
+        let versions = self.versions_of(c, None).await?;
+        let current = versions.current.ok_or(LookupError::NotFound)?;
+        let body = self.version(c, &current).await?;
+        Ok((body, NonZeroU64::new(versions.stored)))
     }
 
-    /// `versions` and `marks.replaced` of the event of `head`.
-    pub(super) async fn versions(
+    async fn versions_of(
+        &self,
+        c: &Coordinate,
+        until: Option<u64>,
+    ) -> Result<Versions, LookupError> {
+        let (versions, _) = self.versions(std::slice::from_ref(c), until).await?;
+        Ok(versions.into_iter().next().unwrap_or_default())
+    }
+
+    /// `versions` and `marks.replaced` of the event of `head`: `null` and false for a kind that is neither replaceable nor
+    /// addressable.
+    pub(super) async fn versions_and_mark(
         &self,
         head: &Head,
     ) -> Result<(Option<NonZeroU64>, bool), LookupError> {
         match head.versions {
-            Some(count) => Ok((Some(count), false)),
-            None => self.coordinate(&head.doc.event, &head.d).await,
+            Some(_) => Ok((head.versions, false)),
+            None => self.versions_of_event(&head.doc.event, &head.d).await,
         }
     }
 
-    /// The body of `version`.
-    async fn version(&self, of: &Of<'_>, version: &Version) -> Result<Body, LookupError> {
-        self.query(&format!(
-            "SELECT {FOUND} FROM bigbrotr.events AS e FINAL \
-             WHERE e.kind = {} AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
-            of.kind.0, of.pubkey, version.created_at, version.id
-        ))
-        .fetch_optional()
-        .await
-        .map_err(ch_error("read a version of a coordinate"))?
-        .ok_or(LookupError::NotFound)
-    }
-
-    /// The number of the stored versions of a coordinate, up to the `created_at` `until`, and the one that wins
-    /// (docs/spec/data.md#current-state). One author can have millions of `d` tags of one kind, as a key that signs an
-    /// assertion for each user: the locator `tags` finds the times of this one. It says nothing while it is not whole,
-    /// and a version with no `d` tag has no row there: then all of the kind is read, by the key of `events`.
-    async fn winner(
-        &self,
-        of: &Of<'_>,
-        until: Option<u64>,
-    ) -> Result<(u64, Option<Version>), LookupError> {
-        let (kind, pubkey) = (of.kind.0, of.pubkey);
-        let mut stored = format!("kind = {kind} AND pubkey = unhex('{pubkey}')");
-        if let Some(until) = until {
-            let _ = write!(stored, " AND created_at <= {until}");
-        }
-        let Some(d) = of.d else {
-            return self.first_competing(&stored).await;
-        };
-        let _ = write!(
-            stored,
-            " AND {}",
-            is_d("arrayFirst(t -> t[1] = 'd', tags)[2]", d)
-        );
-        if !d.is_empty() {
-            let before = self.door.store.look(Locator::Tags).await?;
-            if before.complete().is_ok() {
-                let times = format!(
-                    "{stored} AND created_at IN (SELECT created_at FROM bigbrotr.tags WHERE name = 'd' AND {} \
-                     AND kind = {kind} AND pk4 = substring(unhex('{pubkey}'), 1, 4))",
-                    is_d("value", d)
-                );
-                let found = self.first_competing(&times).await?;
-                let after = self.door.store.look(Locator::Tags).await?;
-                if before.proves_miss(&after).is_ok() {
-                    return Ok(found);
-                }
-            }
-        }
-        self.first_competing(&stored).await
-    }
-
-    /// The number of the versions that `stored`, a condition on `events`, names, and the first one that competes, from
-    /// the highest `created_at` on, at equal `created_at` from the lowest id: its `created_at` is at most a day after its
-    /// arrival, `min(first_seen)` over its sightings, or the end of its insert day when it has none
-    /// (docs/spec/data.md#current-state). `VERSIONS_READ` at a time, up to that one.
-    async fn first_competing(&self, stored: &str) -> Result<(u64, Option<Version>), LookupError> {
-        let mut read = 0;
-        let mut count = 0;
-        loop {
-            let chunk: Vec<Version> = self
-                .query(&format!(
-                    "SELECT v.created_at AS created_at, lower(hex(v.id)) AS id, v.day AS insert_day, \
-                            count() OVER () AS versions \
-                     FROM (SELECT created_at, id, any(ins) AS day FROM bigbrotr.events WHERE {stored} \
-                           GROUP BY created_at, id) AS v \
-                     ORDER BY v.created_at DESC, v.id LIMIT {VERSIONS_READ} OFFSET {read}"
-                ))
-                .fetch_all()
-                .await
-                .map_err(ch_error("read the versions of a coordinate"))?;
-            let Some(first) = chunk.first() else {
-                return Ok((count, None));
-            };
-            count = first.versions;
-            let keys: Vec<String> = chunk
-                .iter()
-                .map(|v| format!("({}, unhex('{}'))", v.created_at, v.id))
-                .collect();
-            let arrivals: HashMap<String, i64> = self
-                .query(&format!(
-                    "SELECT lower(hex(id)), toUnixTimestamp64Milli(min(first_seen)) FROM bigbrotr.sightings \
-                     WHERE (created_at, id) IN ({}) GROUP BY id",
-                    keys.join(", ")
-                ))
-                .fetch_all::<(String, i64)>()
-                .await
-                .map_err(ch_error("read the arrival of each version"))?
-                .into_iter()
-                .collect();
-            read += chunk.len();
-            let is_last = chunk.len() < VERSIONS_READ;
-            let winner = chunk.into_iter().find(|v| {
-                let arrival_ms = arrivals
-                    .get(&v.id)
-                    .copied()
-                    .unwrap_or((i64::from(v.insert_day) + 1) * DAY_MS);
-                i128::from(v.created_at) * 1000 <= i128::from(arrival_ms) + FUTURE_MS
-            });
-            if winner.is_some() || is_last {
-                return Ok((count, winner));
-            }
-        }
-    }
-
-    /// `versions` and `marks.replaced` of `event`, whose first `d` tag is `d`: `null` and false for a kind that is neither
-    /// replaceable nor addressable.
-    pub(super) async fn coordinate(
+    /// The same of `event`, whose first `d` tag is `d`.
+    pub(super) async fn versions_of_event(
         &self,
         event: &EventBody,
         d: &str,
     ) -> Result<(Option<NonZeroU64>, bool), LookupError> {
         let kind = Kind(event.kind);
-        let d = match kind.class() {
-            Some(KindClass::Replaceable) => None,
-            Some(KindClass::Addressable) => Some(d),
-            _ => return Ok((None, false)),
-        };
-        let pubkey = &event.pubkey;
-        let (count, winner) = self.winner(&Of { kind, pubkey, d }, None).await?;
-        let replaced = winner.is_some_and(|w| w.id != event.id);
-        Ok((NonZeroU64::new(count), replaced))
+        if !matches!(
+            kind.class(),
+            Some(KindClass::Replaceable | KindClass::Addressable)
+        ) {
+            return Ok((None, false));
+        }
+        let of = coordinate(event, kind, d)?;
+        let versions = self.versions_of(&of, None).await?;
+        let current = versions.current.map(|v| hex::encode(v.id.0));
+        let is_replaced = current.is_some_and(|id| id != event.id);
+        Ok((NonZeroU64::new(versions.stored), is_replaced))
+    }
+
+    /// The body of `version`.
+    async fn version(&self, of: &Coordinate, version: &Version) -> Result<Body, LookupError> {
+        self.query(&format!(
+            "SELECT {FOUND} FROM bigbrotr.events AS e FINAL \
+             WHERE e.kind = {} AND e.pubkey = unhex('{}') AND e.created_at = {} AND e.id = unhex('{}')",
+            of.kind.0,
+            hex::encode(of.pubkey.0),
+            version.created_at,
+            hex::encode(version.id.0)
+        ))
+        .fetch_optional()
+        .await
+        .map_err(ch_error("read a version of a coordinate"))?
+        .ok_or(LookupError::NotFound)
     }
 
     /// The provenance of the insert period of `body` (`config_log`, docs/spec/api.md#res-event): `off` when a period
@@ -472,12 +354,9 @@ impl Reads<'_> {
     /// or the `write` marker. `None` when no stored version held, or it is stored at `meta`. A tag value that the URL
     /// rules refuse names no relay and is not counted.
     async fn write_list(&self, event: &EventBody) -> Result<Option<WriteList>, LookupError> {
-        let of = Of {
-            kind: Kind(10_002),
-            pubkey: &event.pubkey,
-            d: None,
-        };
-        let (_, Some(list)) = self.winner(&of, Some(event.created_at)).await? else {
+        let of = coordinate(event, Kind(10_002), "")?;
+        let until = Some(event.created_at);
+        let Some(list) = self.versions_of(&of, until).await?.current else {
             return Ok(None);
         };
         let list = self.version(&of, &list).await?;

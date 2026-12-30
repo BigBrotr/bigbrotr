@@ -144,7 +144,7 @@ async fn events_of(db: &TempDb, ages: &[u64]) {
         }
     }
     let first = Checkpoint::new();
-    let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
+    let mut writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
     writer.block(block, |_| Checkpoint::new()).await.unwrap();
     writer.finish().await.unwrap();
 }

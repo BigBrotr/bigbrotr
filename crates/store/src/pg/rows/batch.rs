@@ -221,9 +221,8 @@ mod tests {
 
     // Property: W of a lane and of both, the last epoch of a lane and the last closed day cost the same however many
     // epochs the history holds: none of their reads scans `batch`, and all together take a few entries of its indexes,
-    // also beside an import that writes: its day ends below its open number. W is the highest one also when the newest
-    // epoch has none, as the first one after a restart. Source of truth: the counters of PostgreSQL for the table, and
-    // the 60,000 epochs written here.
+    // also beside an import that writes. W is the highest one also when the newest epoch has none, as the first one
+    // after a restart. Source of truth: the counters of PostgreSQL for the table, and the 60,000 epochs written here.
     #[tokio::test]
     async fn the_newest_of_a_lane_reads_no_history() {
         let db = TempDb::new().await;
@@ -234,7 +233,7 @@ mod tests {
                    to_timestamp(CASE WHEN n > 59998 THEN 0 ELSE n END), \
                    n / 6000 + CASE n % 6 WHEN 1 THEN 90 ELSE 100 END, 1, 1 \
                  FROM generate_series(1, 60000) AS n; \
-                 INSERT INTO batch SELECT 60000 + n, 'import:7', now(), 106 + n, 1, 1 FROM unnest(ARRAY[1, 3]) AS n; \
+                 INSERT INTO batch VALUES (60001, 'import:7', now(), 107, 1, 1); \
                  INSERT INTO open_epoch VALUES (60002, 'import:7'); \
                  UPDATE collect_stop SET clean = false; ANALYZE batch",
             )
@@ -266,7 +265,7 @@ mod tests {
         assert_eq!(last_closed(store, 200).await.unwrap(), 108);
         let run = "INSERT INTO job (name, state) VALUES ('import:7', 'running')";
         db.postgres().batch_execute(run).await.unwrap();
-        // the block of day 107 is below the open number, that of day 109 is not
+        // the last block of the import is of day 107
         assert_eq!(last_closed(store, 200).await.unwrap(), 106);
 
         let (scans_after, entries_after) = counters().await;

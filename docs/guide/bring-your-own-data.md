@@ -60,7 +60,7 @@ COPY (
 smallest folder that an import takes. After a change in `copies.jsonl`, run the same command again.
 
 **4. Import it,** from the install folder: `bigbrotr import ./mine`. The command says what it found before it writes
-anything: how many events, sightings and relays, what the levels of your configuration will drop, and the space on the
+anything: how many events, sightings and relays, which contents your configuration does not keep, and the space on the
 disk. Ctrl-C is safe at any time, and the same command goes on.
 
 ## What the columns say

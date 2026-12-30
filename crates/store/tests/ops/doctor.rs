@@ -168,7 +168,7 @@ async fn finds_seeded_faults() {
     let run = u16::try_from(placeholder.get::<_, i64>(1)).unwrap();
     let first = Checkpoint::new();
     let import = db.store().import(run.try_into().unwrap(), &first);
-    let import = import.await.unwrap();
+    let mut import = import.await.unwrap();
     let mut block = Block::default();
     block.push_sighting(ImportSighting {
         id: events[0].id,

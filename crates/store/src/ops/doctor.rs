@@ -189,6 +189,10 @@ pub struct Schemas {
     pub clickhouse: SchemaState,
     /// The migrations of PostgreSQL.
     pub postgres: SchemaState,
+    // docs/spec/data.md#statistics-file.
+    /// The statistics tables of ClickHouse are those of this binary. `false`: of another build, or `migrate` stopped in
+    /// them.
+    pub statistics: bool,
     // docs/spec/data.md#views-file.
     /// The views, the rights and the limits of ClickHouse are those of this binary. `false`: of another build, or
     /// `migrate` stopped in them.
@@ -1083,6 +1087,7 @@ impl Schemas {
         Schemas {
             clickhouse: schema_state(Engine::ClickHouse, pending),
             postgres: schema_state(Engine::Postgres, pending),
+            statistics: !pending.contains(&Step::Statistics),
             views: !pending.contains(&Step::Views),
         }
     }
@@ -1090,6 +1095,20 @@ impl Schemas {
     /// One problem per engine whose schema is behind this binary. `scrub` and `reconcile` give the same and run
     /// nothing (docs/spec/cli.md#short-commands).
     pub(crate) fn findings(&self) -> Vec<Finding> {
+        // A schema that is behind has no file of this binary beside it either: one problem says it.
+        let is_beside = self.clickhouse.applied == self.clickhouse.expected;
+        let files = [
+            (
+                "statistics",
+                self.statistics,
+                "the statistics tables of clickhouse",
+            ),
+            (
+                "views",
+                self.views,
+                "the views, the rights and the limits of clickhouse",
+            ),
+        ];
         [
             (Engine::ClickHouse, self.clickhouse),
             (Engine::Postgres, self.postgres),
@@ -1103,11 +1122,16 @@ impl Schemas {
             );
             (engine.to_string(), is)
         })
-        // A schema that is behind has no views of this binary either: one problem says it.
-        .chain((!self.views && self.clickhouse.applied == self.clickhouse.expected).then(|| {
-            let is = "the views, the rights and the limits of clickhouse are not those of this binary";
-            ("views".to_owned(), is.to_owned())
-        }))
+        .chain(
+            (files.into_iter())
+                .filter(|(_, stands, _)| is_beside && !stands)
+                .map(|(key, _, what)| {
+                    (
+                        key.to_owned(),
+                        format!("{what} are not those of this binary"),
+                    )
+                }),
+        )
         .map(|(key, is)| Finding {
             key: format!("schema.{key}"),
             severity: Severity::Problem,

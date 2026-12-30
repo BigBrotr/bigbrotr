@@ -223,7 +223,7 @@ fn changes_of_levels() {
                 "rows already stored stay lean. To make them full:",
                 "bigbrotr refetch --kinds 30023",
                 "it asks the relays that served each id; an id that no relay serves any more stays lean",
-                "then maintain rebuilds facet_month",
+                "then maintain rebuilds facet_day, facet_month",
             ]
         )]
     );

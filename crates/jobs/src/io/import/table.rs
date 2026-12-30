@@ -123,7 +123,47 @@ pub(super) const EVENTS: Table = Table {
     of_lines: None,
 };
 
-/// The place of an event in the record. A row that names none has `whole` 0.
+/// The place of an event in the record: `whole`, `key`, `created_at` and `kind`. A row that names none has `whole` 0.
+macro_rules! place {
+    (columns) => {
+        "whole Bool, key FixedString(32), created_at UInt64, kind UInt16"
+    };
+    ($id:literal, $created_at:literal, $kind:literal) => {
+        concat!(
+            "match(ifNull(",
+            $id,
+            ", ''), '^[0-9a-f]{64}$') \
+               AND ",
+            $created_at,
+            " IS NOT NULL AND ",
+            $kind,
+            " IS NOT NULL AS ok, \
+             toFixedString(unhex(if(ok, ifNull(",
+            $id,
+            ", ''), repeat('0', 64))), 32), \
+             ifNull(",
+            $created_at,
+            ", 0), ifNull(",
+            $kind,
+            ", 0)"
+        )
+    };
+    (parquet) => {
+        place!(
+            "toString(id)",
+            "accurateCastOrNull(created_at, 'UInt64')",
+            "accurateCastOrNull(kind, 'UInt16')"
+        )
+    };
+    (lines) => {
+        place!(
+            "JSONExtract(line, 'id', 'Nullable(String)')",
+            "JSONExtract(line, 'created_at', 'Nullable(UInt64)')",
+            "JSONExtract(line, 'kind', 'Nullable(UInt16)')"
+        )
+    };
+}
+
 pub(super) const PLACES: Table = Table {
     name: "events",
     parquet: &[
@@ -131,33 +171,11 @@ pub(super) const PLACES: Table = Table {
         must("created_at", Holds::Whole),
         must("kind", Holds::Whole),
     ],
-    columns: "whole Bool, key FixedString(32), created_at UInt64, kind UInt16",
-    of_parquet: "match(ifNull(toString(id), ''), '^[0-9a-f]{64}$') \
-                   AND accurateCastOrNull(created_at, 'UInt64') IS NOT NULL AND accurateCastOrNull(kind, 'UInt16') IS NOT NULL AS ok, \
-                 toFixedString(unhex(if(ok, ifNull(toString(id), ''), repeat('0', 64))), 32), \
-                 ifNull(accurateCastOrNull(created_at, 'UInt64'), 0), ifNull(accurateCastOrNull(kind, 'UInt16'), 0)",
-    of_lines: Some(
-        "match(JSONExtractString(line, 'id'), '^[0-9a-f]{64}$') AS ok, \
-         toFixedString(unhex(if(ok, JSONExtractString(line, 'id'), repeat('0', 64))), 32), \
-         JSONExtract(line, 'created_at', 'UInt64'), JSONExtract(line, 'kind', 'UInt16')",
-    ),
+    columns: place!(columns),
+    of_parquet: place!(parquet),
+    of_lines: Some(place!(lines)),
 };
 
-/// The content of each event, for the levels of this installation.
-pub(super) const CONTENTS: Table = Table {
-    name: "events",
-    parquet: &[
-        must("kind", Holds::Whole),
-        may("level", Holds::Text, "'full'"),
-        must("content", Holds::Text),
-    ],
-    columns: "kind Int64, bytes UInt64",
-    of_parquet: "ifNull(accurateCastOrNull(kind, 'UInt16'), -1), \
-                 if(ifNull(toString(level), '') = 'full', length(ifNull(toString(content), '')), 0)",
-    of_lines: None,
-};
-
-/// A line does not say the second and the kind of its event: the record does.
 pub(super) const SIGHTINGS: Table = Table {
     name: "sightings",
     parquet: &[
@@ -169,22 +187,22 @@ pub(super) const SIGHTINGS: Table = Table {
         must("access", Holds::Text),
         must("first_seen", Holds::Time),
     ],
-    columns: "whole Bool, key FixedString(32), created_at UInt64, kind UInt16, url String, method String, access String, \
-              first_seen_ms Int64",
-    of_parquet: "match(ifNull(toString(id), ''), '^[0-9a-f]{64}$') \
-                   AND accurateCastOrNull(created_at, 'UInt64') IS NOT NULL AND accurateCastOrNull(kind, 'UInt16') IS NOT NULL AS ok, \
-                 toFixedString(unhex(if(ok, ifNull(toString(id), ''), repeat('0', 64))), 32), \
-                 ifNull(accurateCastOrNull(created_at, 'UInt64'), 0), ifNull(accurateCastOrNull(kind, 'UInt16'), 0), \
-                 toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(method), '')), \
-                 toValidUTF8(ifNull(toString(access), '')), \
-                 ifNull(toUnixTimestamp64Milli(toDateTime64(first_seen, 3, 'UTC')), -1)",
-    of_lines: Some(
-        "match(JSONExtractString(line, 'id'), '^[0-9a-f]{64}$') AS ok, \
-         toFixedString(unhex(if(ok, JSONExtractString(line, 'id'), repeat('0', 64))), 32), 0, 0, \
-         toValidUTF8(JSONExtractString(line, 'url')), toValidUTF8(JSONExtractString(line, 'method')), \
-         toValidUTF8(JSONExtractString(line, 'access')), \
-         ifNull(JSONExtract(line, 'first_seen_ms', 'Nullable(Int64)'), -1)",
+    columns: concat!(
+        place!(columns),
+        ", url String, method String, access String, first_seen_ms Int64"
     ),
+    of_parquet: concat!(
+        place!(parquet),
+        ", toValidUTF8(ifNull(toString(url), '')), toValidUTF8(ifNull(toString(method), '')), \
+         toValidUTF8(ifNull(toString(access), '')), \
+         ifNull(toUnixTimestamp64Milli(toDateTime64(first_seen, 3, 'UTC')), -1)"
+    ),
+    of_lines: Some(concat!(
+        place!(lines),
+        ", toValidUTF8(JSONExtractString(line, 'url')), toValidUTF8(JSONExtractString(line, 'method')), \
+         toValidUTF8(JSONExtractString(line, 'access')), \
+         ifNull(JSONExtract(line, 'first_seen_ms', 'Nullable(Int64)'), -1)"
+    )),
 };
 
 /// The relay URLs of a folder with no table of relays.

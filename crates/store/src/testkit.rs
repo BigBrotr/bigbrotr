@@ -227,11 +227,11 @@ impl TempDb {
         let store = Store::unasked(clickhouse_client(&ch), &ch, &pg_db)
             .await
             .expect("connect to the test database");
-        let todo = Todo {
+        let mut todo = Todo {
             files: POSTGRES.iter().map(|m| (Engine::Postgres, m)).collect(),
-            views: None,
+            ..Todo::default()
         };
-        if let Err(e) = apply(&store, &todo).await {
+        if let Err(e) = apply(&store, &mut todo, &[]).await {
             panic!("the PostgreSQL files in {name}: {e}");
         }
         TempDb {

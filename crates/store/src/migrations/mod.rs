@@ -5,8 +5,9 @@
 //! which a schema change edits in place; from that tag a file is never edited after it merges
 //! (docs/spec/data.md#fold). The ledger keeps the fingerprint of each applied file (`fingerprint`), and a ledger that
 //! differs from the files of this binary, or that names a version above the last one it knows, is refused before
-//! anything is applied: so is a database that an earlier content of a file made. What keeps no row in ClickHouse is in a
-//! file of its own, which runs again whole when it changed (`views`).
+//! anything is applied: so is a database that an earlier content of a file made. Two files of ClickHouse are no part of that
+//! ledger: a table that can be counted again is made new when its statement changed (`statistics`), and what keeps no row
+//! runs again whole (`views`).
 //!
 //! Two versions never write at the same time (docs/spec/deploy.md#upgrade): with a migration pending, `migrate`
 //! checks the backup before it, writes the announcement, takes the schema lock in exclusive mode once every role has
@@ -25,6 +26,7 @@ pub mod reader;
 pub mod rewrite;
 pub mod schema;
 pub mod secret;
+mod statistics;
 pub mod users;
 mod views;
 
@@ -34,12 +36,15 @@ use bigbrotr_core::kinds::{LINES, Line, RESTRICTED};
 use serde::{Deserialize, Serialize};
 
 pub use self::cmd::{
-    Applied, BackupCheck, BackupResult, MigrateCmd, MigrateDoc, MigrateFormat, Planned, Rewrite,
-    SchemaAfter, ViewsState,
+    Applied, BackupCheck, BackupResult, FileState, MigrateCmd, MigrateDoc, MigrateFormat, Planned,
+    Rewrite, SchemaAfter,
 };
 pub use self::limits::{Machine, most_statements};
 pub(crate) use self::lock::SCHEMA;
 pub use self::lock::{SCHEMA_WAIT, SchemaLock, announcement};
+use self::statistics::Change;
+pub use self::statistics::{Reads, STATISTICS};
+pub(crate) use self::statistics::{columns_now as statistics_columns, kept_columns};
 pub use self::views::{VIEWS, view};
 use crate::chain::{Clock, Wall};
 use crate::client::Client;
@@ -84,7 +89,7 @@ impl Migration {
         format!("{}.sql", self.full_name())
     }
 
-    /// The fingerprint of the ledger: the SHA-256 of the tokens of the file, lower-case hex.
+    /// The fingerprint of the ledger.
     pub fn sha256(&self) -> String {
         fingerprint::of(self.sql)
     }
@@ -135,8 +140,9 @@ pub const POSTGRES: &[Migration] = &[Migration {
 pub struct Files<'a> {
     pub clickhouse: &'a [Migration],
     pub postgres: &'a [Migration],
-    /// What runs after the ClickHouse files, `VIEWS`. None: not all of them are here, as in a restore of an earlier
-    /// schema, whose next `migrate` runs it.
+    /// What runs after the ClickHouse files, `STATISTICS`, then `VIEWS`. None: not all of them are here, as in a restore
+    /// of an earlier schema, whose next `migrate` runs it.
+    pub statistics: Option<&'a str>,
     pub views: Option<&'a str>,
 }
 
@@ -144,6 +150,7 @@ impl<'a> Files<'a> {
     pub const BINARY: Files<'static> = Files {
         clickhouse: CLICKHOUSE,
         postgres: POSTGRES,
+        statistics: Some(STATISTICS),
         views: Some(VIEWS),
     };
 
@@ -163,6 +170,10 @@ pub fn list(engine: Engine) -> &'static [Migration] {
     Files::BINARY.of(engine)
 }
 
+/// What a role and a command say while a migration waits, or a table of the statistics is that of another build, which can
+/// be a later one too.
+pub const OTHER_SCHEMA: &str = "the schema is not the one of this binary";
+
 /// `Apply` applies what is pending with the `Options::new` of a run with no backup target (the test kit); `Check` only
 /// reads the ledgers, also after the connection of the store ended, so a role refuses a schema it does not know before
 /// it starts.
@@ -181,6 +192,8 @@ pub enum Step {
         version: u32,
         name: &'static str,
     },
+    /// The tables of `STATISTICS` that changed.
+    Statistics,
     /// The file of the views, `VIEWS`.
     Views,
 }
@@ -219,6 +232,8 @@ pub type TargetOf<'a> = dyn Fn() -> Result<BackupTarget, Error> + Sync + 'a;
 /// What one run of `migrate` does besides the engines.
 pub struct Options<'a> {
     pub files: Files<'a>,
+    /// The tables of the statistics that are counted again with those that they read; none: the database is new.
+    pub reads: Reads<'a>,
     /// The kind registry that the table `kinds` holds after the run.
     pub kinds: &'a [Line],
     /// `--dry-run`: read what is pending and print it; write nothing.
@@ -246,6 +261,7 @@ impl Options<'static> {
     pub fn new() -> Options<'static> {
         Options {
             files: Files::BINARY,
+            reads: &[],
             kinds: &LINES,
             dry_run: false,
             confirm: None,
@@ -273,7 +289,7 @@ struct Row {
 }
 
 /// Returns the steps that were pending, in the order of application: ClickHouse first, then PostgreSQL, each by
-/// version, then the views.
+/// version, then the statistics and the views.
 pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
     let files = Files::BINARY;
     match mode {
@@ -286,13 +302,17 @@ pub async fn migrate(store: &Store, mode: Mode) -> Result<Vec<Step>, Error> {
 #[derive(Debug, Default)]
 pub(crate) struct Todo<'a> {
     pub(crate) files: Vec<(Engine, &'a Migration)>,
+    /// The file of the statistics and what it changes; none when the database has it.
+    pub(crate) statistics: Option<(&'a str, Change)>,
+    /// The tables of the statistics that are counted again for that.
+    pub(crate) counted_again: Vec<String>,
     /// The file of the views; none when the database has it.
     pub(crate) views: Option<&'a str>,
 }
 
 impl Todo<'_> {
     fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.views.is_none()
+        self.files.is_empty() && self.statistics.is_none() && self.views.is_none()
     }
 
     fn steps(&self) -> Vec<Step> {
@@ -301,13 +321,27 @@ impl Todo<'_> {
             version: m.version,
             name: m.name,
         });
-        files.chain(self.views.map(|_| Step::Views)).collect()
+        files
+            .chain(self.statistics.iter().map(|_| Step::Statistics))
+            .chain(self.views.map(|_| Step::Views))
+            .collect()
+    }
+
+    /// Refuses what would lose a number that no count gives again (`statistics::check`), before anything is changed. A new
+    /// database has none, nor the tables that say it.
+    async fn check(&mut self, store: &Store, reads: Reads<'_>) -> Result<(), Error> {
+        let is_new = self.files.iter().any(|(_, m)| m.version == 1);
+        if let Some((file, change)) = self.statistics.as_ref().filter(|_| !is_new) {
+            self.counted_again = statistics::check(store, file, reads, change).await?;
+        }
+        Ok(())
     }
 
     /// The name of the last step, as the announcement says it.
     fn last(&self) -> String {
-        match (self.views, self.files.last()) {
-            (None, Some((_, m))) => m.full_name(),
+        match (self.views, &self.statistics, self.files.last()) {
+            (None, None, Some((_, m))) => m.full_name(),
+            (None, Some(_), _) => "statistics".to_owned(),
             _ => "views".to_owned(),
         }
     }
@@ -346,14 +380,15 @@ async fn run_locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Erro
 
 async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
     lock::clear(store.postgres()).await?;
-    let todo = pending(store, o.files, On::Lock(store.postgres()))
+    let mut todo = pending(store, o.files, On::Lock(store.postgres()))
         .await?
         .todo;
+    todo.check(store, o.reads).await?;
     let confirm = o
         .confirm
         .map(|name| cmd::confirmed(o.files, name))
         .transpose()?;
-    // The views hold no row, so they need no way back but the earlier build.
+    // The views hold no row and the statistics none that is the only one, so they need no way back but the earlier build.
     let backup = cmd::backup_check(store, o, &todo.files).await?;
     if !todo.is_empty() {
         let pg = store.postgres();
@@ -362,7 +397,7 @@ async fn locked<'a>(store: &Store, o: &Options<'a>) -> Result<Done<'a>, Error> {
         let applied = async {
             lock::exclusive(pg, o.wait, o.clock).await?;
             held = true;
-            apply(store, &todo).await
+            apply(store, &mut todo, o.reads).await
         }
         .await;
         let ended = lock::end(pg, announced, held).await;
@@ -441,6 +476,11 @@ async fn pending<'a>(store: &Store, files: Files<'a>, on: On<'_>) -> Result<Pend
             todo.files.push((*engine, m));
         }
     }
+    if let Some(file) = files.statistics
+        && let Some(change) = statistics::change(store.clickhouse(), file).await?
+    {
+        todo.statistics = Some((file, change));
+    }
     if let Some(file) = files.views
         && views::wait(store.clickhouse(), file).await?
     {
@@ -491,12 +531,15 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
             tokio::try_join!(
                 clickhouse_open(&ch),
                 clickhouse_ledger(&ch),
+                statistics::change(&ch, STATISTICS),
                 views::wait(&ch, VIEWS)
             )
         };
-        let ((open, tables), rows, waits) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
+        let ((open, tables), rows, change, waits) =
+            tokio::time::timeout(NOW, read).await.ok()?.ok()?;
         let behind = || {
-            let what = "the views and the rights of clickhouse are of another build, or migrate stopped in them";
+            let what = "the views, the rights or the tables of the statistics in clickhouse are of another build, or \
+                        migrate stopped in them";
             Error::Behind {
                 details: vec![what.to_owned()],
             }
@@ -504,7 +547,7 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
         checked(Engine::ClickHouse, &rows)
             .and_then(|()| check_half_built(files, &rows, &open, tables))
             .err()
-            .or_else(|| waits.then(behind))
+            .or_else(|| (waits || change.is_some()).then(behind))
     };
     let (clickhouse, postgres) = tokio::join!(clickhouse, postgres);
     clickhouse.or(postgres)
@@ -597,13 +640,17 @@ fn check_fingerprints(files: Files<'_>, engine: Engine, rows: &[Row]) -> Result<
 }
 
 /// Runs what `todo` has, and asks nothing of an engine that has nothing there.
-pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
+pub(crate) async fn apply(
+    store: &Store,
+    todo: &mut Todo<'_>,
+    reads: Reads<'_>,
+) -> Result<(), Error> {
     let of = |engine| todo.files.iter().any(|(e, _)| *e == engine);
     let mut target = Target {
         database: String::new(),
         reads_threads: 0,
     };
-    if of(Engine::ClickHouse) || todo.views.is_some() {
+    if of(Engine::ClickHouse) || todo.statistics.is_some() || todo.views.is_some() {
         let ch = store.clickhouse();
         ch.query_raw(LEDGER_CLICKHOUSE)
             .execute()
@@ -624,15 +671,20 @@ pub(crate) async fn apply(store: &Store, todo: &Todo<'_>) -> Result<(), Error> {
             Engine::Postgres => apply_postgres(store, m).await?,
         }
     }
+    if let Some((file, _)) = &todo.statistics {
+        todo.counted_again = statistics::apply(store, file, reads, &target).await?;
+    }
     match todo.views {
         Some(file) => views::apply(store, file, &target).await,
         None => Ok(()),
     }
 }
 
-/// The kinds of a row policy (docs/spec/security.md#public-mode).
-fn restricted_kinds() -> String {
-    RESTRICTED.map(|kind| kind.0.to_string()).join(", ")
+/// `sql` with what this build writes into it: the hidden kinds, `RESTRICTED`, because the engine takes no query parameter
+/// in a column or a row policy. Every fingerprint is of this text (docs/spec/data.md#fingerprint).
+fn filled(sql: &str) -> String {
+    let kinds = RESTRICTED.map(|kind| kind.0.to_string()).join(", ");
+    sql.replace("{restricted_kinds}", &kinds)
 }
 
 /// A quarter of the cores, at least 1, from the CPU slots of `reads`, which are half of them: the slots of the
@@ -672,14 +724,13 @@ impl Target {
     /// the file writes `bigbrotr.`, and a test database puts its own name in its place. The views of the database
     /// `bigbrotr` are in the database `bb`; a test database D has no `bb` of its own, so its views are in D with the
     /// prefix `bb_` (`bb.event` is `D.bb_event`, the database `bb` is D), and the drop of D removes them with their
-    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers, and `{restricted_kinds}` the
-    /// kinds of `RESTRICTED`: the engine takes no query parameter in `SETTINGS` nor in a row policy.
+    /// grants. `{reads_threads:UInt64}` and `{quarter_threads:UInt64}` become the numbers, because the engine takes no
+    /// query parameter in `SETTINGS`.
     pub fn statement(&self, statement: &str) -> String {
         let database = &self.database;
-        let text = statement
+        let text = filled(statement)
             .replace("bigbrotr.", &format!("{database}."))
             .replace("{reads_threads:UInt64}", &self.reads_threads.to_string())
-            .replace("{restricted_kinds}", &restricted_kinds())
             .replace(
                 "{quarter_threads:UInt64}",
                 &quarter_threads(self.reads_threads).to_string(),
@@ -1015,14 +1066,15 @@ mod tests {
     // takes it. Source of truth: the refusal of 26.8.73 on a pool of 3 (`DECISIONS.md`).
     #[test]
     fn no_table_has_a_projection() {
-        use crate::migrations::CLICKHOUSE;
+        use crate::migrations::{CLICKHOUSE, STATISTICS};
 
-        for file in CLICKHOUSE {
-            let code = file.sql.lines().map(|l| l.split("--").next().unwrap_or(""));
+        let files = CLICKHOUSE.iter().map(|file| (file.name, file.sql));
+        for (name, sql) in files.chain([("statistics.sql", STATISTICS)]) {
+            let code = sql.lines().map(|l| l.split("--").next().unwrap_or(""));
             let found: Vec<&str> = code
                 .filter(|l| l.to_uppercase().contains("PROJECTION"))
                 .collect();
-            assert!(found.is_empty(), "{}: {found:?}", file.name);
+            assert!(found.is_empty(), "{name}: {found:?}");
         }
     }
 

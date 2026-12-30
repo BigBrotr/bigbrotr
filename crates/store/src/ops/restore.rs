@@ -890,11 +890,12 @@ fn known(m: &Manifest) -> Files<'static> {
         &list[..list.partition_point(|x| x.version <= version)]
     };
     let clickhouse = upto(Engine::ClickHouse, m.schema.clickhouse);
-    // The views name the columns of the last schema.
+    // The views name the columns of the last schema, and the statistics are those that the views read.
     let whole = clickhouse.len() == migrations::list(Engine::ClickHouse).len();
     Files {
         clickhouse,
         postgres: upto(Engine::Postgres, m.schema.postgres),
+        statistics: Files::BINARY.statistics.filter(|_| whole),
         views: Files::BINARY.views.filter(|_| whole),
     }
 }

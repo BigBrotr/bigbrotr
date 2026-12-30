@@ -5,7 +5,6 @@ use std::fmt;
 
 use bigbrotr_core::doc::thousands;
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Kind, KindPolicy, Level};
 use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::writer::BlockAck;
 use schemars::JsonSchema;
@@ -49,8 +48,6 @@ pub struct Report {
     pub events: Events,
     /// The sightings that came with the import.
     pub sightings: Sightings,
-    /// What the levels of this configuration do to the events of the source, counted before the start.
-    pub levels: Levels,
     /// What a folder holds and no import takes; `null` for a file.
     pub not_read: Option<NotRead>,
     pub relays: Relays,
@@ -90,6 +87,8 @@ pub struct Events {
     /// The rows without their content that an export folder holds, `lean` and `meta`: their id cannot be computed again,
     /// so they are stored as the folder states them.
     pub not_verifiable: u64,
+    /// The admitted events that came with a content which `[collect.kinds]` or `content_max` here does not keep.
+    pub without_content: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -111,44 +110,6 @@ pub struct Sightings {
     /// The events of a folder with no sighting of this import or of collect: one each on the placeholder relay of the
     /// source.
     pub placeholder: u64,
-}
-
-/// What the levels of `[collect.kinds]` and `content_max` do to the events of a source that have their content.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Levels {
-    /// The events with a content that the record does not keep: their level here is `lean` or `meta`.
-    pub without_content: u64,
-    /// The events of a kind at `skip`, which the record does not store.
-    pub not_stored: u64,
-}
-
-impl Levels {
-    /// Adds `n` events of `kind` with a content of `bytes`.
-    pub(super) fn add(&mut self, policy: &KindPolicy, kind: u16, bytes: usize, n: u64) {
-        match policy.level_of(Kind(kind), bytes) {
-            Level::Skip => self.not_stored += n,
-            Level::Lean | Level::Meta if bytes > 0 => self.without_content += n,
-            Level::Full | Level::Lean | Level::Meta => {}
-        }
-    }
-
-    pub(super) fn join(&mut self, other: Levels) {
-        self.without_content += other.without_content;
-        self.not_stored += other.not_stored;
-    }
-
-    /// The line of the plan and of the result; `None`: every event keeps what it has.
-    pub(super) fn words(self) -> Option<String> {
-        let without = counted(self.without_content, "event");
-        let not_stored = counted(self.not_stored, "event");
-        let text = match (self.without_content, self.not_stored) {
-            (0, 0) => return None,
-            (_, 0) => format!("{without} without the content"),
-            (0, _) => format!("{not_stored} not stored"),
-            _ => format!("{without} without the content, {not_stored} not stored"),
-        };
-        Some(format!("{text}: the levels of [collect.kinds] here"))
-    }
 }
 
 // docs/spec/data.md#import.
@@ -244,6 +205,7 @@ pub(super) struct Tally {
     pub(super) skipped: u64,
     pub(super) too_large: u64,
     pub(super) not_verifiable: u64,
+    pub(super) without_content: u64,
     pub(super) rejected_by: BTreeMap<&'static str, u64>,
 }
 
@@ -275,6 +237,7 @@ impl Events {
             *self.rejected_by.entry((*reason).to_owned()).or_default() += n;
         }
         self.not_verifiable += t.not_verifiable;
+        self.without_content += t.without_content;
     }
 }
 
@@ -522,7 +485,10 @@ impl fmt::Display for Report {
                 thousands(e.not_verifiable)
             )?;
         }
-        if let Some(text) = self.levels.words() {
+        if e.without_content > 0 {
+            let events = counted(e.without_content, "event");
+            let text =
+                format!("{events} came with a content that [collect.kinds] here does not keep");
             f.write_str(&labelled("  levels", 12, &text))?;
         }
         if let Some(text) = self.not_read.as_ref().and_then(NotRead::words) {

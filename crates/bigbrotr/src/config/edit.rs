@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
+use bigbrotr_core::Level;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Kind, Level};
-use bigbrotr_jobs::stats::level_raise::rebuilt;
+use bigbrotr_jobs::stats::richer::counted_again;
 use bigbrotr_serve::settings::{Access, Settings, Surface};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -490,7 +490,6 @@ impl Group {
                 } else {
                     "full"
                 };
-                let tables = rebuilt(self.kinds.iter().map(|k| Kind(*k)), old, new);
                 vec![
                     say(format!(
                         "new and imported events of {named} are stored {with}"
@@ -502,7 +501,10 @@ impl Group {
                     say(format!(
                         "it asks the relays that served each id; an id that no relay serves any more stays {from}"
                     )),
-                    say(format!("then maintain rebuilds {}", tables.join(", "))),
+                    say(format!(
+                        "then maintain rebuilds {}",
+                        counted_again(&self.kinds).join(", ")
+                    )),
                 ]
             }
             _ => {
