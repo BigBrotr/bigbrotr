@@ -10,7 +10,8 @@ use std::task::{Context, Poll, ready};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::EventId;
-use bigbrotr_query::live::{Arrived, Lane, Lanes, Watch};
+use bigbrotr_net::neg::{Room, ServerSet};
+use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::{Filter, Lacks, Party, ServedCount};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -28,7 +29,7 @@ use super::frame::{
 };
 use super::history::History;
 use super::sync::{self, Answered, Ended, Rest, Sync};
-use super::tail::{Batch, Batches, LATE_S};
+use super::tail::{Batch, Batches, LATE_S, Walked};
 use super::{Reader, auth};
 use crate::http::{Open, Problem};
 
@@ -50,9 +51,11 @@ const AHEAD: usize = 64 * 1024;
 /// (start value).
 const TAIL_ROOM: usize = 1 << 20;
 const SLOW: &str = "error: slow consumer";
-/// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
-/// ids are kept until the walk of each lane is this long past the end of history (start value).
+/// An event that history gave can come with an epoch that was open then: the ids are kept until the walk of each lane is
+/// past the end of history, by so much as the clock of collect can differ from this one (start value).
 const SEAM_MS: u64 = 10_000;
+/// Each of the ids takes this many records of the memory of the NIP-77 sessions: a set has up to half of its places free.
+const GIVEN_ROOM: usize = 2;
 /// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value).
 const COUNTED: usize = 100_000;
 /// Each of them takes this many records of the memory of the NIP-77 sessions: the set, and the rows of the read that adds
@@ -341,12 +344,30 @@ struct Sub {
     /// The events of the lane `bulk` that it takes were created then or later: the lowest `since` of its filters, at most
     /// `LATE_S` before it began.
     since: Arc<u64>,
-    /// The events that history gave, while one of them can still arrive.
-    sent: HashSet<EventId>,
+    given: Given,
     /// The watches whose filter got a whole floor set, with the date of its newest event: a copy that comes back from the
     /// relays to which the set was pushed can arrive hours later, and has that date or an earlier one.
     whole: Vec<(usize, u64)>,
     phase: Phase,
+}
+
+/// The events that history gave, while one of them can still arrive, and their room in the memory of the NIP-77 sessions.
+#[derive(Default)]
+struct Given {
+    ids: HashSet<EventId>,
+    rooms: Vec<Room>,
+}
+
+impl Given {
+    /// Keeps `ids` where `syncs` has room for them. Without it one of them can come a second time.
+    fn keep(&mut self, ids: Vec<EventId>, syncs: &ServerSet) {
+        if !ids.is_empty()
+            && let Ok(room) = syncs.room(ids.len() * GIVEN_ROOM)
+        {
+            self.ids.extend(ids);
+            self.rooms.push(room);
+        }
+    }
 }
 
 enum Phase {
@@ -355,11 +376,8 @@ enum Phase {
         held: Vec<Weak<Arrived>>,
         bytes: usize,
     },
-    /// The walk of each lane is behind the seam until it has passed this epoch.
-    Live {
-        seam_ms: u64,
-        is_behind: Lanes<bool>,
-    },
+    /// What was stored up to this time can be among the events that history gave.
+    Live { seam_ms: u64 },
 }
 
 impl Sub {
@@ -377,15 +395,12 @@ impl Sub {
         }
     }
 
-    /// After the events of `batch`: lets the ids that history gave go once each lane is past the seam.
-    fn pass(&mut self, batch: &Batch) {
-        if let Phase::Live { seam_ms, is_behind } = &mut self.phase
-            && batch.at.epoch() > *seam_ms
+    /// The events of each lane up to `walked` have come: lets the ids that history gave go once both are past the seam.
+    fn pass(&mut self, walked: &Walked) {
+        if let Phase::Live { seam_ms } = self.phase
+            && walked.both().iter().all(|at| **at > Some(seam_ms))
         {
-            *is_behind.of_mut(batch.lane) = false;
-            if *is_behind == Lanes::default() {
-                self.sent = HashSet::new();
-            }
+            self.given = Given::default();
         }
     }
 
@@ -399,7 +414,7 @@ impl Sub {
                 *bytes += event.json.len();
                 held.push(Arc::downgrade(event));
             }
-            Phase::Live { .. } if self.sent.contains(&event.id()) => {}
+            Phase::Live { .. } if self.given.ids.contains(&event.id()) => {}
             Phase::Live { .. }
                 if self.whole.iter().any(|(i, newest)| {
                     event.created_at() <= *newest && self.watches[*i].takes(event)
@@ -419,10 +434,7 @@ impl Sub {
     fn go_live(&mut self, out: &mut Out) {
         let now_ms = u64::try_from(now_ms()).unwrap_or(0);
         let seam_ms = now_ms.saturating_add(SEAM_MS);
-        let live = Phase::Live {
-            seam_ms,
-            is_behind: Lanes::each(|_| true),
-        };
+        let live = Phase::Live { seam_ms };
         if let Phase::Stored { held, .. } = std::mem::replace(&mut self.phase, live) {
             for event in &held {
                 match event.upgrade() {
@@ -442,6 +454,7 @@ struct Session {
     subs: Vec<Sub>,
     /// What arrives, while a subscription is open.
     tail: Option<Batches>,
+    walked: watch::Receiver<Walked>,
     /// The batch that goes out, and how many of its events the subscriptions have.
     batch: Option<(Weak<Batch>, usize)>,
     /// The sessions of NIP-77.
@@ -476,6 +489,7 @@ where
     let goodbye = loop {
         session.start_next();
         session.hand_out();
+        session.pass();
         if session.out.has_lost {
             session.end_subs(SLOW);
         }
@@ -499,6 +513,8 @@ where
                 }
                 continue;
             }
+            // the sender lives as long as the app
+            Ok(()) = session.walked.changed(), if !session.subs.is_empty() => continue,
             () = until(session.page_by), if session.page_by.is_some() => {
                 session.end_floor_set();
                 continue;
@@ -619,6 +635,7 @@ impl Session {
         out.push(0, frame::auth(&challenge));
         Session {
             most_subs: reader.app.relay().limits.subscriptions,
+            walked: reader.app.relay().tail.walked(),
             reader,
             out,
             subs: Vec::new(),
@@ -665,7 +682,7 @@ impl Session {
             self.leave_tail();
         }
         if let Some(sub) = self.subs.iter_mut().find(|sub| sub.of == job.of) {
-            sub.sent.extend(said.ids);
+            sub.given.keep(said.ids, &self.reader.app.relay().syncs);
             if !said.goes_on {
                 if let Ask::Req(history) = &job.ask {
                     sub.whole = history.whole();
@@ -727,10 +744,18 @@ impl Session {
                     sub.arrive(batch.lane, event, &mut self.out);
                 }
             } else {
-                for sub in &mut self.subs {
-                    sub.pass(&batch);
-                }
                 self.batch = None;
+            }
+        }
+    }
+
+    /// Tells the subscriptions how far the tail is, when they have every batch of it.
+    fn pass(&mut self) {
+        // before the look at the batches: those up to here are sent already
+        let walked = *self.walked.borrow_and_update();
+        if self.batch.is_none() && self.tail.as_ref().is_some_and(Batches::is_empty) {
+            for sub in &mut self.subs {
+                sub.pass(&walked);
             }
         }
     }
@@ -787,7 +812,7 @@ impl Session {
                         of,
                         watches,
                         since: tail.take_from(since.unwrap_or(0).max(late)),
-                        sent: HashSet::new(),
+                        given: Given::default(),
                         whole: Vec::new(),
                         phase: Phase::Stored {
                             held: Vec::new(),

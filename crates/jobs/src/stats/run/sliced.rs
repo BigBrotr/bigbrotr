@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::place::{self, Target};
 use super::slices::next_slice;
-use super::{Cell, Job, Params, Session, Slice, count, open, rows, send, slices};
+use super::{Cell, Counted, Job, Params, Session, Slice, count, open, rows, send, slices};
 use crate::Error;
 use crate::stats::sql;
 
@@ -35,7 +35,7 @@ pub struct Sliced<'a> {
     /// The other parameters.
     pub params: Params<'a>,
     /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
-    pub tables: &'a [&'a str],
+    pub tables: &'a [Counted<'a>],
     pub days: (u16, u16),
 }
 
@@ -213,7 +213,7 @@ pub(in crate::stats) async fn pieces(
     range: RangeInclusive<u64>,
     k: u64,
 ) -> Result<Vec<Piece>, Error> {
-    let counts = count(job, &[events], days, range.clone(), u64::MAX).await?;
+    let counts = count(job, &[(events, 1)], days, range.clone(), u64::MAX).await?;
     let mut pieces = packed(&counts.hours, (k / PIECES_OF_A_SLICE).max(LEAST_PIECE));
     for Piece { slice, .. } in &mut pieces {
         slice.a = slice.a.max(*range.start());
@@ -381,7 +381,7 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     }
     const FILE: &str = "id_ends";
     let mut found = Vec::new();
-    for &table in fill.tables {
+    for &(table, _) in fill.tables {
         let params = [
             ("tbl", table.into()),
             ("a", slice.a.into()),
@@ -463,9 +463,12 @@ impl Keys {
 
     /// The part in two halves of its range; none: it is one key.
     pub(crate) fn halves(self) -> Vec<Keys> {
-        between(self.p, self.q).map_or_else(Vec::new, |(q, p)| {
-            vec![Keys { q, ..self }, Keys { p, ..self }]
-        })
+        between(self.p, self.q).map_or_else(Vec::new, |at| self.cut(at).into())
+    }
+
+    /// The part in two, at what `halves` found: the last key of the one and the first of the other.
+    pub(in crate::stats) fn cut(self, (q, p): ([u8; 32], [u8; 32])) -> [Keys; 2] {
+        [Keys { q, ..self }, Keys { p, ..self }]
     }
 }
 
