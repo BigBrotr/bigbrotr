@@ -45,12 +45,6 @@ pub fn date(days: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// `date` of each insert day.
-pub fn dates(days: &[i32]) -> Vec<String> {
-    let date = |day: &i32| date(u64::try_from(*day).unwrap_or(0));
-    days.iter().map(date).collect()
-}
-
 /// `2026-12-09 10:42 UTC`: a time in milliseconds in a text for people.
 pub(crate) fn utc(ms: i64) -> String {
     let minutes = u64::try_from(ms).unwrap_or(0) / 60_000;

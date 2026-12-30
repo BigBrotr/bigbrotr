@@ -1,20 +1,25 @@
 //! One kind of `prune --kinds <list> [--before M]`, `--author <pubkey>` and `--id <ref>` (docs/spec/data.md#prune, "By
 //! kind, by author, by id"): step 1 writes the keys of the events that the selection finds into
-//! `prune_keys`; step 2 deletes their sightings and transitions, step 3 the events, each with a lightweight delete that
-//! names the rows by the keys; the end deletes the sightings and transitions of the keys again and then the run's keys.
+//! `prune_keys`; step 2 deletes their sightings, transitions and samples, step 3 the events, each with a lightweight
+//! delete that names the rows by the keys; the end deletes those of step 2 again and then the run's keys.
 //! Space returns when maintain compacts each marked partition.
 
 use bigbrotr_core::{EventId, PubKey};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
+    Form, Lock, Month, POINTERS, Plan, Run, SAMPLES, Stop, delete_marked, freed, npub, parts, room,
+    window,
 };
+use crate::locator::Locator;
 use crate::locator::{Incomplete, Look};
+use crate::migrations::Target;
 use crate::ops::bulk;
-use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
 use crate::{Error, Store, ch_error};
+
+/// The most keys of a run in one set of a read of `samples`.
+const SET: u64 = 1_000_000;
 
 /// Which events a form by key removes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,7 +121,8 @@ impl Select {
     }
 }
 
-/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and `POINTERS`.
+/// The keys of the run `id` with a `created_at` of the partition `p`, as a filter of `events` and of what points to
+/// them.
 pub(super) fn keys(id: u64, p: u32) -> String {
     format!(
         "(created_at, id) IN (SELECT created_at, id FROM prune_keys WHERE run = {id} AND {})",
@@ -124,7 +130,7 @@ pub(super) fn keys(id: u64, p: u32) -> String {
     )
 }
 
-/// What the selection removes: its events and the rows of `POINTERS` that point to them per partition, each key once,
+/// What the selection removes: its events and the rows that point to them per partition, each key once,
 /// and an estimate of the space that the compaction of those partitions frees. `Err(PruneIndexIncomplete)` when `--id`
 /// finds no event while `id_index` is incomplete: it can be stored where the index does not reach it yet
 /// (docs/spec/data.md#locators).
@@ -148,13 +154,20 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         None
     };
     if events.is_empty() {
-        if let Some(lacks) = is_hidden(store, before).await? {
+        if let Some(lacks) = is_hidden(store, select, before).await? {
+            let (why, fix) = match lacks.progress {
+                Some(_) => (
+                    "id_index finds no stored event with this id, but it is incomplete now, so the event can be stored",
+                    "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune",
+                ),
+                None => (
+                    "an event with this id is being stored now",
+                    "the same prune in a minute",
+                ),
+            };
             return Err(Error::PruneIndexIncomplete {
-                detail: "id_index finds no stored event with this id, but it is incomplete now, so the event can be \
-                         stored; nothing was changed"
-                    .to_owned(),
-                fix: "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune".to_owned(),
-                days: lacks.days,
+                detail: format!("{why}; nothing was changed"),
+                fix: fix.to_owned(),
                 progress: lacks.progress,
             });
         }
@@ -168,7 +181,7 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
     let n: u64 = events.iter().map(|(_, n)| n).sum();
     let mut rows = n;
     let mut bytes = freed(store, "events", &[], &events).await?;
-    for (table, key) in POINTERS {
+    for (table, key) in POINTERS.into_iter().chain([SAMPLES]) {
         let table = table.as_str();
         let pointers: Vec<(u32, u64)> = ch
             .query(&format!(
@@ -212,14 +225,29 @@ async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
     }
 }
 
-/// What the index lacks when a selection that found no event since the look `before` can have missed one
-/// (`Look::proves_miss`), as for a lookup by id.
-async fn is_hidden(store: &Store, before: Option<Look>) -> Result<Option<Incomplete>, Error> {
-    let Some(before) = before else {
+/// What the index lacks when `select`, which found no event since the look `before`, can have missed one, as for a lookup
+/// by id.
+async fn is_hidden(
+    store: &Store,
+    select: Select,
+    before: Option<Look>,
+) -> Result<Option<Incomplete>, Error> {
+    let (Some(before), Select::Id(id)) = (before, select) else {
         return Ok(None);
     };
-    let now = store.look(before.locator).await?;
-    Ok(before.proves_miss(&now).err())
+    let of = format!("id8 = unhex('{}')", hex::encode(&id.0[..8]));
+    let target = Target {
+        database: store.database().await?.to_owned(),
+        reads_threads: 1,
+    };
+    let found: bool = store
+        .clickhouse()
+        .query(&target.statement(&before.unfinished(&of)))
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the epochs that are not done"))?;
+    let later = store.look_again(before.locator).await?;
+    Ok(before.proves_absence(&later, found).err())
 }
 
 /// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.
@@ -231,7 +259,8 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
         return Ok(false);
     }
     let before = look(store, select).await?;
-    Ok(!any(store, "events", &select.find()).await? && is_hidden(store, before).await?.is_some())
+    Ok(!any(store, "events", &select.find()).await?
+        && is_hidden(store, select, before).await?.is_some())
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
@@ -253,7 +282,7 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -
         .map_err(ch_error("write the keys of the prune"))?;
     if before.is_some()
         && months(store, id).await?.is_empty()
-        && let Some(lacks) = is_hidden(store, before).await?
+        && let Some(lacks) = is_hidden(store, select, before).await?
     {
         return Err(Stop::IndexIncomplete(lacks));
     }
@@ -290,10 +319,10 @@ impl Rows {
         let all = self.partitions.iter().map(|(p, _)| *p).collect();
         let mut left = Vec::new();
         for next in room::smallest_first(store, table, all).await? {
-            if let Some((p, filter)) = self.partitions.iter().find(|(p, _)| *p == next)
-                && any(store, table, filter).await?
-            {
-                left.push((*p, filter.as_str()));
+            for (p, filter) in self.partitions.iter().filter(|(p, _)| *p == next) {
+                if any(store, table, filter).await? {
+                    left.push((*p, filter.as_str()));
+                }
             }
         }
         Ok(left)
@@ -327,12 +356,20 @@ impl Rows {
     }
 }
 
-/// The first partition that the deletes `steps`, in their order, still have a row in, with its table.
+/// The first partition that the deletes after `step` still have a row in, with its table: `pointers` (step 2), `events`
+/// (step 3), `pointers` again (the end).
 pub(super) async fn first_left(
     store: &Store,
-    steps: &[Rows],
+    step: u8,
+    pointers: [Rows; 3],
+    events: Rows,
 ) -> Result<Option<(&'static str, u32)>, Error> {
-    for rows in steps {
+    let (before, after) = match step {
+        1 => (None, Some(events)),
+        2 => (Some(events), None),
+        _ => (None, None),
+    };
+    for rows in before.iter().chain(&pointers).chain(&after) {
         if let Some((p, _)) = rows.left(store).await?.first() {
             return Ok(Some((rows.table.as_str(), *p)));
         }
@@ -340,9 +377,46 @@ pub(super) async fn first_left(
     Ok(None)
 }
 
-/// The rows of `POINTERS` of the keys.
-fn pointer_rows(id: u64, months: &[u32]) -> [Rows; 2] {
-    POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)))
+/// The rows of `samples` that `filters` find, which point to an event. An event has its checks in any partition of the
+/// table, and maintain writes each one again on its own, so every delete needs the room of the largest.
+pub(super) async fn samples(store: &Store, filters: Vec<String>) -> Result<Rows, Error> {
+    let (table, key) = SAMPLES;
+    let asked = parts(store, &[table.as_str()]).await?;
+    let largest = asked.iter().max_by_key(|p| p.bytes).map(|p| p.value);
+    let of = |filter| largest.map(|largest| (largest, filter));
+    Ok(Rows {
+        table,
+        key,
+        partitions: filters.into_iter().filter_map(of).collect(),
+    })
+}
+
+/// The keys of the run `id` as filters of `samples`, in sets of `SET` at most, however many one month, author or kind has:
+/// each filter is a read of the whole table. `FINAL`, as a run that goes on writes its keys again: a merge of the two
+/// copies between two sets would move the keys of the second one.
+async fn sets(store: &Store, id: u64) -> Result<Vec<String>, Error> {
+    let keys: u64 = bulk::limited(store.clickhouse())
+        .query("SELECT count() FROM prune_keys FINAL WHERE run = ?")
+        .bind(id)
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the keys of the prune"))?;
+    let filter = |set: u64| {
+        format!(
+            "(created_at, id) IN (SELECT created_at, id FROM prune_keys FINAL WHERE run = {id} \
+             ORDER BY created_at, id LIMIT {SET} OFFSET {})",
+            set * SET
+        )
+    };
+    Ok((0..keys.div_ceil(SET)).map(filter).collect())
+}
+
+/// The rows of the keys that point to an event.
+async fn pointer_rows(store: &Store, id: u64, months: &[u32]) -> Result<[Rows; 3], Error> {
+    let [sightings, transitions] =
+        POINTERS.map(|(table, key)| Rows::new(table, key, months, |p| keys(id, p)));
+    let samples = samples(store, sets(store, id).await?).await?;
+    Ok([sightings, transitions, samples])
 }
 
 /// The events of the keys, by the key of `events`, so the engine reads only their granules.
@@ -356,10 +430,10 @@ fn event_rows(id: u64, months: &[u32]) -> Rows {
     })
 }
 
-/// Step 2, and again at the end: the rows of `POINTERS` of the keys. Returns the rows removed.
+/// Step 2, and again at the end: the rows of the keys that point to an event. Returns the rows removed.
 pub(super) async fn pointers(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let mut removed = 0;
-    for rows in pointer_rows(id, &months(store, id).await?) {
+    for rows in pointer_rows(store, id, &months(store, id).await?).await? {
         removed += rows.delete(store, lock).await?;
     }
     Ok(removed)
@@ -371,10 +445,10 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
     event_rows(id, &months).delete(store, lock).await
 }
 
-/// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the
-/// `POINTERS` (step 2), the events (step 3), `POINTERS` again (the end). Before step 1 no key is written, so it is the
-/// smallest partition of the events that the selection finds, which holds more than the sightings and the transitions
-/// of its month.
+/// The next partition that the steps after `step` delete from, with its table, in the order of the steps: the rows that
+/// point to an event (step 2), the events (step 3), the first ones again (the end). Before step 1 no key is written, so
+/// it is the smallest partition of the events that the selection finds, which holds more than the sightings and the
+/// transitions of its month.
 pub(super) async fn next(
     store: &Store,
     id: u64,
@@ -394,14 +468,8 @@ pub(super) async fn next(
         return Ok(first.first().map(|&p| ("events", p)));
     }
     let months = months(store, id).await?;
-    let [sightings, transitions] = pointer_rows(id, &months);
-    let events = event_rows(id, &months);
-    let steps = match step {
-        1 => vec![sightings, transitions, events],
-        2 => vec![events, sightings, transitions],
-        _ => vec![sightings, transitions],
-    };
-    first_left(store, &steps).await
+    let pointers = pointer_rows(store, id, &months).await?;
+    first_left(store, step, pointers, event_rows(id, &months)).await
 }
 
 /// Whether `table` holds a row that `filter` finds; it stops at the first.
@@ -445,8 +513,46 @@ pub(super) async fn forget(store: &Store, lock: &Lock, id: u64) -> Result<(), Er
 
 #[cfg(test)]
 mod tests {
-    use super::Select;
+    use super::{SET, Select, sets};
     use crate::calendar::Month;
+    use crate::testkit::TempDb;
+
+    // Property: the keys of a run are cut by their number and by nothing that a stranger chooses: 2.4 M events of one
+    // second, written twice as by a run that goes on, make sets of 1 M, 1 M and 0.4 M keys, each key in one set and none
+    // of another run. Source of truth: the keys written here.
+    #[tokio::test]
+    async fn no_set_is_as_large_as_a_month() {
+        let db = TempDb::new().await;
+        for (run, keys) in [(1, 2_400_000), (1, 2_400_000), (2, 10)] {
+            let sql = format!(
+                "INSERT INTO prune_keys (run, created_at, id) \
+                 SELECT {run}, 1733011200, SHA256(toString(number)) FROM numbers({keys})"
+            );
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let filters = sets(db.store(), 1).await.unwrap();
+        // Each filter is `(created_at, id) IN (<the keys of the set>)`.
+        let of_sets: Vec<&str> = filters
+            .iter()
+            .map(|filter| filter.split_once(" IN ").unwrap().1)
+            .collect();
+        let mut found = Vec::new();
+        for set in &of_sets {
+            let sql = format!("SELECT count() FROM {set}");
+            found.push(
+                db.clickhouse()
+                    .query(&sql)
+                    .fetch_one::<u64>()
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(found, [SET, SET, 400_000]);
+        let all = of_sets.join(" UNION ALL ");
+        let sql = format!("SELECT uniqExact(id) FROM ({all})");
+        let keys: u64 = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+        assert_eq!(keys, 2_400_000);
+    }
 
     // Property: the selection of a kind N of `--kinds` with `--before M` keeps the rows of N whose created_at is before
     // the first second of M. Source of truth: docs/spec/config.md#prune (the kind form with --before);

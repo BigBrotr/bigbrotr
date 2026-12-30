@@ -6,7 +6,9 @@ use bigbrotr_core::doc::{EventDoc, WriteRelayCounts};
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::Store;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
+use bigbrotr_store::testkit;
 
 use super::fixture::{self, DAY, Ev, HOUR, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant, n64};
 use super::{C0, id, key, r_tag};
@@ -115,7 +117,7 @@ async fn author_with_3000_versions() {
 
 // Property: an addressable event of an author with 300,000 other addresses of its kind, as a key that signs an assertion
 // for each user, costs no read of them, by its id and by its address; its versions are those of its whole `d` tag: one
-// of 201 bytes, not the one that differs in the last byte. While an insert day of `tags` is marked, and for the empty
+// of 201 bytes, not the one that differs in the last byte. While `tags` waits for its whole rebuild, and for the empty
 // `d`, which can have no tag, all of the kind is read and the answer is the same. Source of truth: the rows below, and
 // `read_rows` of ClickHouse's own `system.query_log`.
 #[tokio::test]
@@ -198,13 +200,7 @@ async fn other_addresses_cost_nothing() {
     ask(6, &Input::Event(id(&events[6].id)), 2, true).await;
     ask(7, &Input::Event(id(&events[7].id)), 2, false).await;
     ask(7, &address(30_382, &author, ""), 2, false).await;
-    db.postgres()
-        .execute(
-            "INSERT INTO marked_day (tbl, ins, since) VALUES ('tags', 20000, now())",
-            &[],
-        )
-        .await
-        .unwrap();
+    testkit::is_whole(db.postgres(), Locator::Tags, false).await;
     db.clickhouse()
         .query("TRUNCATE TABLE tags")
         .execute()

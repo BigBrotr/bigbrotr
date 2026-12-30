@@ -17,10 +17,10 @@ use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
 use bigbrotr_jobs::stats::run::{InTurns, Job};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::Turns;
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::prune::{self, Action, History, KindList, Month, Poorer, PruneDoc};
 use bigbrotr_store::ops::rebuild::{self, Step};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, SPANS,
     Seen, Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of,
-    files, has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
+    files, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
 use crate::import;
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
@@ -206,9 +206,6 @@ async fn byte_identical() {
         sums_hold(&b);
         valid(&b);
     }
-    if !has_duckdb() {
-        return;
-    }
     let a = dir.join("a");
     let fixture = fixture::events();
     let old: Vec<&Stored> = fixture.iter().filter(|e| e.ins <= CUT).collect();
@@ -368,9 +365,6 @@ async fn after_is_a_delta() {
     export(&db, after("relay-delta", "relay-base", Some(SECRET)))
         .await
         .unwrap();
-    if !has_duckdb() {
-        return;
-    }
     let both = |table: &str, a: &str, b: &str, line: &str| {
         rows(
             &dir.join("base"),
@@ -791,14 +785,10 @@ async fn manifest_last() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_room() {
     let namespace = Command::new("unshare").args(["-Urm", "true"]).status();
-    if !namespace.is_ok_and(|s| s.success()) {
-        assert!(
-            std::env::var_os("CI").is_some(),
-            "unshare makes no mount namespace"
-        );
-        eprintln!("hosted CI gives no user namespace: the full disk is not tested here");
-        return;
-    }
+    assert!(
+        namespace.is_ok_and(|s| s.success()),
+        "unshare makes no mount namespace"
+    );
     let db = fixture::record().await;
     let dir = Dir::new(&db);
     let small = dir.join("small");
@@ -1045,9 +1035,6 @@ async fn filters() {
             "secret" => assert_eq!(manifest.filter.relay.as_deref(), Some(SECRET)),
             _ => {}
         }
-        if !has_duckdb() {
-            continue;
-        }
         assert_eq!(
             ids(&folder),
             sorted(held.iter().map(|(_, e)| e.id()).collect()),
@@ -1226,10 +1213,8 @@ async fn sessions_of_a_month() {
             ..command(&out)
         };
         let manifest = export(&db, cmd).await.unwrap().0.unwrap();
-        if has_duckdb() {
-            let ids = "SELECT string_agg(id, ' ' ORDER BY id) FROM bb.session";
-            assert_eq!(duckdb(&out, ids), [holds.replace(',', " ")], "{name}");
-        }
+        let ids = "SELECT string_agg(id, ' ' ORDER BY id) FROM bb.session";
+        assert_eq!(duckdb(&out, ids), [holds.replace(',', " ")], "{name}");
         assert_eq!(
             manifest.tables["sessions"].rows,
             count(holds.split(',').count()),
@@ -1336,12 +1321,10 @@ async fn month_is_both_ends() {
         .iter()
         .find(|f| f.path.starts_with("events/"));
     assert_eq!(file.unwrap().created_at, Some([first, last]));
-    if has_duckdb() {
-        assert_eq!(
-            ids(&dir.join("may")),
-            sorted(events[1..3].iter().map(Stored::id).collect())
-        );
-    }
+    assert_eq!(
+        ids(&dir.join("may")),
+        sorted(events[1..3].iter().map(Stored::id).collect())
+    );
 
     let (manifest, said) = export(&db, of("2028-02", "none")).await.unwrap();
     let line = "created_at 2028-02-01 → 2028-02-29 (UTC), both days included\n";
@@ -1542,9 +1525,6 @@ async fn the_largest_event() {
         .unwrap();
         assert_eq!(manifest.tables["events"].rows, 1);
         assert_eq!(manifest.tables["sightings"].rows, 0);
-        if !has_duckdb() {
-            continue;
-        }
         let same = match format {
             Form::Parquet => format!("SELECT {EVENT_LINE} FROM bb.event"),
             // the lines hold the signed event alone
@@ -1590,12 +1570,10 @@ async fn meta_keeps_two_tags() {
     let out = dir.join("out");
     let manifest = export(&db, command(&out)).await.unwrap().0.unwrap();
     assert_eq!(manifest.tables["events"].rows, 3);
-    if has_duckdb() {
-        assert_eq!(
-            rows(&out, &format!("SELECT {EVENT_LINE} FROM bb.event")),
-            sorted(events.iter().map(Stored::line).collect())
-        );
-    }
+    assert_eq!(
+        rows(&out, &format!("SELECT {EVENT_LINE} FROM bb.event")),
+        sorted(events.iter().map(Stored::line).collect())
+    );
 }
 
 // Property: while collect needs the machine the export waits, says so, and starts when the go-ahead is there. Source
@@ -1683,14 +1661,12 @@ fn holds_from(out: &Path, manifest: &Manifest, kept: u64) {
     }
     sums_hold(out);
     valid(out);
-    if has_duckdb() {
-        assert_eq!(
-            sorted(ids(out)),
-            sorted(events.iter().map(|(_, e)| e.id()).collect())
-        );
-        let read = format!("SELECT {SEEN_LINE} FROM read_parquet('sightings/**/*.parquet')");
-        assert_eq!(rows(out, &read), sorted(seen));
-    }
+    assert_eq!(
+        sorted(ids(out)),
+        sorted(events.iter().map(|(_, e)| e.id()).collect())
+    );
+    let read = format!("SELECT {SEEN_LINE} FROM read_parquet('sightings/**/*.parquet')");
+    assert_eq!(rows(out, &read), sorted(seen));
 }
 
 // Property: a month that `prune` removes while an export runs is never in the folder in part. It goes before
@@ -2054,16 +2030,14 @@ async fn a_month_outside_the_filter() {
     let last = export(&db, november(&after)).await.unwrap().0.unwrap();
     assert_eq!(last.tables["events"].rows, first.tables["events"].rows);
     assert_ne!(last.files, first.files);
-    if has_duckdb() {
-        let mark = format!(
-            "SELECT deletion_requested FROM bb.event WHERE id = '{}'",
-            named.id()
-        );
-        assert_eq!(
-            [duckdb(&before, &mark), duckdb(&after, &mark)],
-            [["true"], ["false"]]
-        );
-    }
+    let mark = format!(
+        "SELECT deletion_requested FROM bb.event WHERE id = '{}'",
+        named.id()
+    );
+    assert_eq!(
+        [duckdb(&before, &mark), duckdb(&after, &mark)],
+        [["true"], ["false"]]
+    );
 }
 
 /// Runs the statements that `README.md` shows, after `views.sql`: the three queries, and for a delta of `base` the list
@@ -2076,9 +2050,6 @@ fn readme_runs(folder: &Path, base: Option<&Path>) {
         .map(|rest| rest.split("```").next().unwrap())
         .collect();
     assert_eq!(queries.len(), 3 + usize::from(base.is_some()), "{text}");
-    if !has_duckdb() {
-        return;
-    }
     for query in &queries[..3] {
         assert!(!duckdb(folder, query).is_empty(), "{query}");
     }
@@ -2172,9 +2143,6 @@ async fn manifest_is_a_dataset() {
         )
     );
 
-    if !has_duckdb() {
-        return;
-    }
     for file in files(&out).iter().filter(|f| f.ends_with(".parquet")) {
         let read = duckdb(
             &out,
@@ -2552,9 +2520,7 @@ async fn stats_files_equal_views() {
         let want = STATS.map(|(view, ..)| format!("{view}/part-0000.parquet"));
         assert_eq!(there, BTreeSet::from(want), "{out}");
         valid(&dir.join(out));
-        if has_duckdb() {
-            assert_eq!(statistics_of(&dir.join(out), &["."]), at_cut, "{out}");
-        }
+        assert_eq!(statistics_of(&dir.join(out), &["."]), at_cut, "{out}");
     }
 }
 
@@ -2734,9 +2700,6 @@ async fn delta_reads_as_one() {
     let later = events.iter_mut().find(|l| l.starts_with(&id(87))).unwrap();
     *later = later.replace(" true", " false");
     let counts = statistics(&rig).await;
-    if !has_duckdb() {
-        return;
-    }
 
     let three = ["../base", "../one", "../two"];
     let twice = ["../two", "../one/", "../base", "../two", "../one"];
@@ -2867,9 +2830,6 @@ async fn delta_limits_are_said() {
             "{text}"
         );
     }
-    if !has_duckdb() {
-        return;
-    }
     for (name, marked) in [("all", true), ("marks", true), ("notes", false)] {
         let base = format!("../{name}-base");
         let sql = "SELECT id, level, content, deletion_requested FROM bb.event WHERE kind = 1";
@@ -2889,9 +2849,6 @@ async fn delta_limits_are_said() {
 // truth: the files changed here.
 #[test]
 fn a_broken_manifest_is_no_folder() {
-    if !has_duckdb() {
-        return;
-    }
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/io/golden/parquet");
     let text = std::fs::read_to_string(golden.join("MANIFEST.json")).unwrap();
     let dir =
@@ -3216,13 +3173,11 @@ async fn public_leaves_out() {
             path.contains(part) || bytes.windows(part.len()).any(|w| w == part.as_bytes())
         });
         let mut named: BTreeSet<String> = raw.collect();
-        if has_duckdb() {
-            let read = texts(&folder).into_iter();
-            named.extend(
-                read.filter(|(_, text)| text.to_lowercase().contains(part))
-                    .map(|(path, _)| path),
-            );
-        }
+        let read = texts(&folder).into_iter();
+        named.extend(
+            read.filter(|(_, text)| text.to_lowercase().contains(part))
+                .map(|(path, _)| path),
+        );
         assert_eq!(named, BTreeSet::new(), "{out}");
     }
     let whole = ExportCmd {
@@ -3230,9 +3185,6 @@ async fn public_leaves_out() {
         ..of("whole", None, Form::Parquet)
     };
     export(&db, whole).await.unwrap();
-    if !has_duckdb() {
-        return;
-    }
     let [whole, all] = ["whole", "all"].map(|out| dir.join(out));
     let named: BTreeSet<String> = texts(&whole)
         .into_iter()
@@ -3426,9 +3378,6 @@ async fn public_keeps_the_record() {
     assert_eq!(sums_whole.keys().filter(of_events).count(), 6);
     for path in sums_whole.keys().filter(of_events) {
         assert_eq!(sums_whole[path], sums_public[path], "{path}");
-    }
-    if !has_duckdb() {
-        return;
     }
     let of = |sql: &str| duckdb(&public, sql);
     let deleted =
@@ -3674,14 +3623,11 @@ async fn requests_of_its_marks() {
     put_sightings(&db, &seen).await;
     close_day(&db, CUT).await;
     let ids = |of: &[&Stored]| sorted(of.iter().map(|e| e.id()).collect());
-    let read = has_duckdb();
     let holds = |folder: &Path, table: &str, of: &[&Stored]| {
         let sql = format!(
             "SELECT id FROM read_parquet('{table}/**/*.parquet', hive_partitioning = false)"
         );
-        if read {
-            assert_eq!(sorted(rows(folder, &sql)), ids(of), "{table}");
-        }
+        assert_eq!(sorted(rows(folder, &sql)), ids(of), "{table}");
     };
     let export_to = async |name: &str, relay: Option<&str>, format: Form| {
         let out = dir.join(name);
@@ -3764,10 +3710,8 @@ async fn requests_of_its_marks() {
     let both = "SELECT concat(id, ' ', deletion_requested, ' ', vanish_requested) FROM bb.event";
     let mut expected: Vec<String> = events.map(marks).to_vec();
     expected.push(marks(&late));
-    if read {
-        let found = over(&dir.join("delta"), &["../base", "."], both);
-        assert_eq!(sorted(found), sorted(expected));
-    }
+    let found = over(&dir.join("delta"), &["../base", "."], both);
+    assert_eq!(sorted(found), sorted(expected));
 }
 
 // Property: the manifest, the plan and `README.md` say what the installation removed on purpose from the rows of the
@@ -4164,9 +4108,6 @@ async fn edge_tables() {
         .0
         .unwrap();
     assert_eq!(graph_of(&none), four[..2]);
-    if !has_duckdb() {
-        return;
-    }
     let [spans, follows] = lines_of_spans();
     let [key_1, key_2, key_3] = ["01", "02", "03"].map(|n| n.repeat(32));
     for folder in [dir.join("all"), dir.join("few")] {
@@ -4312,9 +4253,6 @@ async fn follow_span_split() {
         .collect();
     assert_eq!(files, expected);
     sums_hold(&dir.join("a"));
-    if !has_duckdb() {
-        return;
-    }
     let ends = duckdb(
         &dir.join("a"),
         "SELECT min(followed || follower), max(followed || follower), count(DISTINCT follower) \
@@ -4356,9 +4294,6 @@ async fn after_rewrites_edge_tables() {
         ("rank_runs", 2, 1),
     ];
     assert_eq!(graph_of(&manifest), four);
-    if !has_duckdb() {
-        return;
-    }
     let delta = dir.join("delta");
     let [_, follows] = lines_of_spans();
     assert_eq!(all_columns(&delta, "follows"), follows);

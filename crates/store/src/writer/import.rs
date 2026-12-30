@@ -3,7 +3,7 @@
 //! number, its `by_arrival` rows, its bodies, then its sightings and the rows of the other locators, and one PostgreSQL
 //! transaction. Every sighting has `src` = the run, so a run is counted apart and removed again.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU16;
 use std::pin::pin;
 use std::sync::Arc;
@@ -15,12 +15,13 @@ use bigbrotr_core::{Access, Event, EventId, Kind, Level, Method, RelayId};
 use serde_json::{Map, Value};
 use tokio_postgres::{Client, GenericClient};
 
+use super::doubt::Blocks;
 use super::{
     COMMIT_CEILING, Epoch, EventRow, Found, ImportIds, SightingRow, by_arrival_rows,
-    by_author_rows, by_time_rows, content_len, copied_ids, doubt, id_index_rows, insert_client,
+    by_author_rows, by_time_rows, content_len, copied_ids, id_index_rows, insert_client,
     level_value, registry_rows, row_bytes, send, sighting_method, tag_rows,
 };
-use crate::calendar::day;
+use crate::calendar::partition;
 use crate::chain::{Clock, RETRY_FIRST, Wall, again};
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::disk_sync::{DiskSync, Since};
@@ -165,10 +166,12 @@ impl Store {
         }
         let since = self.disk.since();
         let writer = BodyWriter::Import(run);
-        let door = self.copy_door().await?;
-        let written = doubt::blocks(&door, writer).await?;
-        drop(door);
-        if !written.is_empty() {
+        let mut blocks = Blocks::of(&lock.pg, run).await?;
+        while !blocks.is_done() {
+            // A removal goes between two slices.
+            blocks.next(&self.copy_door().await?).await?;
+        }
+        if !blocks.numbers().is_empty() {
             self.disk.sync(since).await?;
         }
         let freed = open_epoch::release(&lock.pg, writer).await?;
@@ -253,14 +256,11 @@ impl Epoch {
         count(self.bodies.iter().filter(new).count())
     }
 
-    /// The insert days that the bodies have once the epoch is sealed at `sealed_ms`: a richer body keeps the stored one.
-    fn body_days(&self, sealed_ms: i64) -> Vec<i32> {
-        let sealed = day(sealed_ms);
-        let days = self.bodies.iter().map(|b| b.stored.unwrap_or(sealed));
-        days.map(i32::from)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+    /// The keys of the bodies, by month: a release of the cut block reads each month for itself.
+    fn keys(&self) -> Vec<Key> {
+        let mut keys: Vec<Key> = self.bodies.iter().map(|b| b.row.key()).collect();
+        keys.sort_unstable_by_key(|key| (partition(key.created_at), *key));
+        keys
     }
 }
 
@@ -459,9 +459,9 @@ impl ImportWriter {
 
         let start = Instant::now();
         let writer = BodyWriter::Import(self.run);
+        let bodies = epoch.keys();
         let sealed = self.clock.now_ms();
-        let days = epoch.body_days(sealed);
-        let number = open_epoch::take(&lock.pg, writer, sealed, &days);
+        let number = open_epoch::take_block(&mut lock.pg, self.run, sealed, &bodies);
         let number = self.answer("take an epoch number", number).await?;
         epoch.number = number;
         epoch.seal(sealed, sealed);
@@ -643,7 +643,7 @@ impl ImportWriter {
             return Ok(());
         }
         self.prove(lock).await?;
-        send(&self.ch, table, rows, Some(self.ids.next()))
+        send(&self.ch, table, rows, self.ids.next())
             .await
             .map_err(|e| {
                 self.ids

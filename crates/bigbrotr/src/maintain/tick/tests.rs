@@ -30,7 +30,7 @@ use crate::status::Engines;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
 #[path = "../../../tests/maintain/held.rs"]
-mod held;
+pub(in crate::maintain) mod held;
 #[path = "../../../tests/common/schema.rs"]
 mod schema;
 
@@ -77,6 +77,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         sync: None,
+        release: None,
         ends: None,
         since: at(NOW - 60_000),
         config: String::new(),
@@ -1062,13 +1063,11 @@ async fn record_part_broken() {
 
 // alerts::derived_lag. Property: a read index that is not whole for more than 24 h fires `DerivedLag`, severity `warn`,
 // after its 60 minutes and not before; the time counts from the first failure, also over a try in between, so a table
-// that failed two hours ago is not named. A marked day of a read index that waits longer than 24 h is named beside it.
-// Both ways end it: the rebuild that writes `ok` and the mark that goes. Source of truth: docs/spec/flow.md#alerts
+// that failed two hours ago is not named. The rebuild that writes `ok` ends it. Source of truth: docs/spec/flow.md#alerts
 // (`DerivedLag`), the rows and times written here.
 #[tokio::test]
 async fn derived_lag() {
     let db = TempDb::new().await;
-    let pg = db.postgres();
     let put = async |tbl: &str, state: checkpoint::State, ms: i64| {
         let row = checkpoint::Derived {
             tbl: tbl.to_owned(),
@@ -1087,8 +1086,6 @@ async fn derived_lag() {
     put("tags", checkpoint::State::Failed, NOW - 25 * HOUR).await;
     put("tags", checkpoint::State::Rebuilding, NOW - 60_000).await;
     put("id_index", checkpoint::State::Failed, NOW - 2 * HOUR).await;
-    let mark = "INSERT INTO marked_day (tbl, ins, since) VALUES ('by_time', 20000, $1)";
-    pg.execute(mark, &[&at(NOW - 72 * HOUR)]).await.unwrap();
 
     let url = db.postgres_url();
     let mut m = maintain(&db, &url, courier(None, None)).await;
@@ -1106,21 +1103,11 @@ async fn derived_lag() {
     assert_eq!(tick(from + HOUR).await, ["DerivedLag"]);
     let r = stored_row(&db, "DerivedLag").await;
     assert_eq!(r.severity, alert_state::Severity::Warn);
-    assert_eq!(
-        r.value.as_deref(),
-        Some("tags not whole for 26 h, marked days of a read index wait for 3 d 1 h")
-    );
+    assert_eq!(r.value.as_deref(), Some("tags not whole for 26 h"));
 
     put("tags", checkpoint::State::Ok, from + HOUR).await;
-    assert_eq!(tick(from + HOUR + 10_000).await, ["DerivedLag"]);
-    assert_eq!(
-        tick(from + HOUR + 20_000).await,
-        ["DerivedLag"],
-        "the marked day waits"
-    );
-    pg.execute("DELETE FROM marked_day", &[]).await.unwrap();
-    tick(from + HOUR + 30_000).await;
-    assert_eq!(tick(from + HOUR + 40_000).await, none);
+    tick(from + HOUR + 10_000).await;
+    assert_eq!(tick(from + HOUR + 20_000).await, none);
     unlock(m).await;
 }
 
@@ -1777,8 +1764,7 @@ async fn migrate_under(replaced: bool) {
         let sql = "SELECT 'alert_state ' || t::text FROM alert_state t \
                    UNION ALL SELECT 'status_hour ' || t::text FROM status_hour t \
                    UNION ALL SELECT 'job ' || t::text FROM job t \
-                   UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t \
-                   UNION ALL SELECT 'marked_day ' || t::text FROM marked_day t ORDER BY 1";
+                   UNION ALL SELECT 'open_epoch ' || t::text FROM open_epoch t ORDER BY 1";
         let rows = pg.query(sql, &[]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect()
     };
@@ -2448,9 +2434,9 @@ async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
 }
 
 // maintain::tick_frees_stopped_imports. Property: with open rows of two stopped imports (one twice, one whose job is
-// done) and of one that runs, one tick deletes the rows of the stopped ones, logs one line for each of them, and leaves
-// the row of the running one; the next tick logs none. Source of truth: the rows planted here, `open_epoch` by SQL, the
-// lines of the log.
+// done) and of one that runs, the release of one tick deletes the rows of the stopped ones and leaves the row of the
+// running one; the next tick logs one line for each of them, and the one after it none. Source of truth: the rows planted
+// here, `open_epoch` by SQL, the lines of the log.
 #[tokio::test]
 async fn tick_frees_stopped_imports() {
     let db = TempDb::new().await;
@@ -2472,16 +2458,69 @@ async fn tick_frees_stopped_imports() {
     };
     released();
     m.tick(at(NOW)).await;
+    release_ends(&m).await;
     let (open, _) = open_and_token(&db).await;
     assert_eq!(open, [(12, "import:3".to_owned())]);
+    m.tick(at(NOW + 10_000)).await;
     let lines = released();
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].ends_with("writer=import:1 numbers=2"), "{lines:?}");
     assert!(lines[1].ends_with("writer=import:2 numbers=1"), "{lines:?}");
-    m.tick(at(NOW + 10_000)).await;
+    release_ends(&m).await;
+    m.tick(at(NOW + 20_000)).await;
     assert_eq!(released(), Vec::<String>::new());
     assert_eq!(open_and_token(&db).await.0, open);
+    release_ends(&m).await;
     running.finish().await.unwrap();
+    unlock(m).await;
+}
+
+/// Waits, without a clock, for the release that the last tick of `m` started.
+async fn release_ends(m: &Maintain<'_>) {
+    while m.release.as_ref().is_some_and(|r| !r.is_finished()) {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Property: a release that takes long, here one whose delete waits for a lock of this test, holds no tick: two
+// ticks end and evaluate the rules, and the numbers go once the lock is free. Source of truth: the lock of this test,
+// `open_epoch` by SQL.
+#[tokio::test]
+async fn a_release_that_waits_holds_no_tick() {
+    let db = TempDb::new().await;
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO open_epoch VALUES (11, 'import:1'); INSERT INTO job (name, state) VALUES ('import:1', 'running')",
+        )
+        .await
+        .unwrap();
+    // The lock of this session holds the delete of the release, which is on another connection.
+    db.postgres()
+        .batch_execute(
+            "SELECT pg_advisory_lock(4711); \
+             CREATE FUNCTION held() RETURNS trigger LANGUAGE plpgsql AS \
+               $$ BEGIN PERFORM pg_advisory_xact_lock(4711); RETURN OLD; END $$; \
+             CREATE TRIGGER held BEFORE DELETE ON open_epoch FOR EACH ROW EXECUTE FUNCTION held()",
+        )
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    for n in [0, 10_000] {
+        ticks(&db, NOW + n, 0, 0).await;
+        // A tick that waits for the release has no end here: the lock goes only after both.
+        tokio::time::timeout(Duration::from_secs(60), m.tick(at(NOW + n)))
+            .await
+            .expect("a tick waits for the release");
+        assert_eq!(m.evaluated_ms, Some(NOW + n));
+    }
+    assert!(m.releases());
+    assert_eq!(open_and_token(&db).await.0.len(), 1);
+    db.postgres()
+        .batch_execute("SELECT pg_advisory_unlock(4711)")
+        .await
+        .unwrap();
+    release_ends(&m).await;
+    assert_eq!(open_and_token(&db).await.0, []);
     unlock(m).await;
 }
 
@@ -2525,6 +2564,7 @@ async fn tick_frees_a_dead_collect() {
             .await
             .unwrap();
         m.tick(at(now)).await;
+        release_ends(&m).await;
         open_and_token(&db).await
     };
     assert_eq!(tick(11 * MINUTE).await, held);
@@ -2559,6 +2599,7 @@ async fn tick_frees_a_dead_collect() {
         .await
         .unwrap();
     m.tick(at(now + 10_000)).await;
+    release_ends(&m).await;
     let (none, last) = open_and_token(&db).await;
     assert_eq!(none, []);
     assert_ne!(last, token);

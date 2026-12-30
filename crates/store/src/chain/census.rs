@@ -1,7 +1,7 @@
 //! The census chain: takes the rows of the census into an open epoch, seals it every 10 s, commits it with retries
 //! and passes each acknowledgement back. One census chain is in flight; the next epoch fills meanwhile. When it is
 //! due before the chain is done, no row is taken: the census round waits, and no measurement is re-dated
-//! (docs/spec/flow.md#path, step 12).
+//! (docs/spec/flow.md#path, step 11).
 
 use std::future::Future;
 use std::pin::Pin;

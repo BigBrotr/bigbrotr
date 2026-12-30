@@ -34,9 +34,9 @@ use bigbrotr_query::stats::{
     SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
+use bigbrotr_store::locator::Locator;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
-use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use bigbrotr_store::testkit::{self, TempDb};
 use futures_util::future::join_all;

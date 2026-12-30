@@ -79,7 +79,6 @@ pub struct Rows {
     pub governor: Option<Governor>,
     /// The newest batch rows of collect, the highest epoch first.
     pub epochs: Vec<Batch>,
-    pub marked_days: usize,
     /// What the PostgreSQL ledger says; nothing when the user may not read it.
     pub ledger: Ledger,
     /// The `role_status` row of each role but collect that ever ran.
@@ -124,7 +123,6 @@ pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> 
     Ok(Rows {
         governor: s.governor,
         epochs: s.epochs,
-        marked_days: s.marked_days.len(),
         ledger,
         roles: s.roles,
         sessions: s.sessions,
@@ -627,7 +625,6 @@ pub struct View {
     pub governor: Option<GovernorRow>,
     /// The newest epoch of collect: its number is the millisecond of its seal (docs/spec/flow.md#epoch-number).
     pub epoch: Option<i64>,
-    pub marked_days: u64,
     pub limits: Limits,
     /// The transfer of the month as of the reading; `None` when the row holds no count.
     pub transfer: Option<MonthCount>,
@@ -1322,7 +1319,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         doc,
         collect,
         epoch: rows.epochs.first().map(|b| b.epoch),
-        marked_days: u64::try_from(rows.marked_days).unwrap_or(u64::MAX),
         governor,
         limits: limits.clone(),
         transfer,

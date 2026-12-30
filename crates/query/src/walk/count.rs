@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 use bigbrotr_core::kinds::RESTRICTED;
-use bigbrotr_store::pg::rows::marked_day::Locator;
+use bigbrotr_store::locator::Locator;
 
 use super::estimate::sum;
 use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now, one_of};

@@ -4,6 +4,11 @@
 -- (docs/spec/statistics.md#coverage).
 INSERT INTO coverage_span_slice
 WITH
+  -- windows that overlap or touch as one, from their starts and their ends, each in order: one ends and the next begins where
+  -- start n + 1 is after end n. No window stands beside another one, and no order of equal windows counts
+  (starts, ends) -> arrayZip(
+    arrayPushFront(arrayFilter((a, b) -> a > b, arrayPopFront(starts), arrayPopBack(ends)), starts[1]),
+    arrayPushBack(arrayFilter((b, a) -> a > b, arrayPopBack(ends), arrayPopFront(starts)), ends[-1])) AS made_one,
   toDateTime64(toDate({d1:UInt16}), 3, 'UTC') AS day_from,
   toDateTime64(toDate({d2:UInt16}) + 1, 3, 'UTC') AS cut,
   read AS (
@@ -44,72 +49,74 @@ WITH
          FROM prune_log FINAL WHERE what IN ('months', 'provenance', 'keep'))) AS removed,
   arrayFilter(k -> k.1 < k.2, arrayZip(arrayPushFront(removed.2, toUInt64(0)),
                                        arrayPushBack(removed.1, 18446744073709551615))) AS kept_time,
-  -- the covered windows
-  won AS (
-    SELECT r, access, method, skipped, w.1 AS a, w.2 AS b
+  -- each set of skipped kinds with its covered windows. A set can be 2,000 runs, so it stands once for a relay and not with
+  -- each session
+  sets AS (
+    SELECT r, access, method, skipped, sipHash128(skipped) AS id,
+           made_one(arraySort(groupArray(t_from)), arraySort(groupArray(t_to))) AS windows
     FROM (
       SELECT r, access, method, skipped, t_from, t_to FROM read WHERE t_from < t_to
       UNION ALL
       SELECT r, access, method, s.3, s.1, s.2 FROM stands ARRAY JOIN spans AS s)
-    ARRAY JOIN arrayFilter(w -> w.1 < w.2, arrayMap(k -> (greatest(t_from, k.1), least(t_to, k.2)), kept_time)) AS w),
-  -- the sets of skipped kinds of the windows that hold each second from x to the next x. The windows are counted at
-  -- their ends, not compared with each other, so the memory grows with their number and not with its square
-  ends AS (
-    SELECT r, access, method, x, any(active) AS sets
-    FROM (
-      SELECT r, access, method, end.1 AS x,
-             sumMap([skipped], [toInt32(end.2)]) OVER (PARTITION BY r, access, method ORDER BY x).1 AS active
-      FROM won ARRAY JOIN [(a, 1), (b, -1)] AS end)
-    GROUP BY r, access, method, x),
-  -- a kind is skipped in a stretch when each window that holds it skipped the kind
+    GROUP BY r, access, method, skipped),
+  -- the sets that cover each stretch of time, by their ids: they are counted at the ends of their windows, in the order of
+  -- time, so one list goes along and no set stands beside another one
   stretches AS (
-    SELECT r, access, method, x, y,
-           arraySort(arrayDistinct(arrayConcat(arrayFlatten(sets).1, arrayMap(k -> k + 1, arrayFlatten(sets).2)))) AS ends,
-           arrayFilter(k -> arrayAll(one -> arrayExists(run -> run.1 <= k.1 AND k.2 <= run.2, one), sets),
-                       arrayMap((x, y) -> (x, y - 1), arrayPopBack(ends), arrayPopFront(ends))) AS parts,
-           arrayMap(g -> (g[1].1, g[-1].2),
-                    arraySplit((k, before) -> k.1 != before.2 + 1, parts,
-                               arrayPopBack(arrayPushFront(parts, parts[1])))) AS skipped
-    FROM (SELECT *, leadInFrame(x) OVER (PARTITION BY r, access, method ORDER BY x
-                                         ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS y FROM ends)
-    WHERE notEmpty(sets)),
-  -- a stretch that begins where the one before it ends, with the same kinds, is the same span
-  joined AS (
-    SELECT r, access, method, min(x) AS a, max(y) AS b, any(skipped) AS skipped
+    SELECT r, access, method, active, groupArray((x, y)) AS windows
     FROM (
-      SELECT *, sum(is_new) OVER (PARTITION BY r, access, method ORDER BY x ROWS UNBOUNDED PRECEDING) AS span
+      SELECT r, access, method, x, sumMap([id], [step]) OVER (PARTITION BY r, access, method ORDER BY x).1 AS active,
+             leadInFrame(x) OVER (PARTITION BY r, access, method ORDER BY x ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS y
       FROM (
-        SELECT *, (lagInFrame(y) OVER before, lagInFrame(skipped) OVER before) != (x, skipped) AS is_new
-        FROM stretches
-        WINDOW before AS (PARTITION BY r, access, method ORDER BY x ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)))
-    GROUP BY r, access, method, span),
+        SELECT r, access, method, id, greatest(w.1, k.1) AS a, least(w.2, k.2) AS b
+        FROM sets ARRAY JOIN windows AS w ARRAY JOIN kept_time AS k
+        WHERE a < b)
+      ARRAY JOIN [a, b] AS x, [1, -1] AS step)
+    WHERE x < y AND notEmpty(active)
+    GROUP BY r, access, method, active),
+  -- a kind is skipped in a stretch when each set that covers it skips the kind: it is in a gap between all the kinds that
+  -- they ask. The first asked run of a set begins at 0 and the last one ends at 65536, empty where the set skips these ends.
+  -- Then the stretches with the same skipped kinds are the spans
+  covered AS (
+    SELECT r, access, method, skipped,
+           made_one(arraySort(groupArrayArray(windows.1)), arraySort(groupArrayArray(windows.2))) AS windows
+    FROM (
+      SELECT r, access, method, groupArrayArray(s.once) AS windows,
+             arraySort(groupArrayArray(arrayPushFront(arrayMap(k -> k.2 + 1, k.skipped), 0))) AS starts,
+             arraySort(groupArrayArray(arrayPushBack(arrayMap(k -> toUInt32(k.1), k.skipped), 65536))) AS ends,
+             CAST(arrayMap(k -> (k.1, k.2 - 1),
+                           arrayFilter(k -> k.1 < k.2, arrayZip(arrayPopBack(ends), arrayPopFront(starts)))),
+                  'Array(Tuple(UInt16, UInt16))') AS skipped
+      -- the windows go with the first id alone, not with each
+      FROM (SELECT r, access, method, active, id, once
+            FROM stretches ARRAY JOIN active AS id, arrayResize([windows], length(active)) AS once) AS s
+      INNER JOIN (SELECT r, access, method, id, skipped FROM sets) AS k USING (r, access, method, id)
+      GROUP BY r, access, method, active)
+    GROUP BY r, access, method, skipped),
   -- the asked window of each session that covered less, with its status; those of one status that overlap or touch are one
   failed AS (
-    SELECT r, access, method, st, min(a) AS a, max(b) AS b
+    SELECT r, access, method, st, made_one(arraySort(groupArray(a)), arraySort(groupArray(b))) AS windows
     FROM (
-      SELECT *, sum(a > reach) OVER (PARTITION BY r, access, method, st ORDER BY a, b ROWS UNBOUNDED PRECEDING) AS window
-      FROM (
-        SELECT *, max(b) OVER (PARTITION BY r, access, method, st ORDER BY a, b
-                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS reach
-        FROM (
-          SELECT r, access, method, st, since AS a, until AS b FROM read WHERE since < t_from OR t_to < until
-          UNION ALL
-          SELECT r, access, method, toString(f.3), f.1, f.2 FROM stands ARRAY JOIN failed AS f)))
-    GROUP BY r, access, method, st, window)
+      SELECT r, access, method, st, since AS a, until AS b FROM read WHERE since < t_from OR t_to < until
+      UNION ALL
+      SELECT r, access, method, toString(f.3), f.1, f.2 FROM stands ARRAY JOIN failed AS f)
+    GROUP BY r, access, method, st)
 SELECT r, access, method, arraySort(groupArrayArray(spans)),
-       -- a saturated second is in a covered window, so in a span but for a removed month
-       arraySort(arrayFilter(x -> arrayExists(k -> k.1 <= x AND x < k.2, kept_time), groupUniqArrayArray(full))),
+       arraySort(groupUniqArrayArray(full)),
        arraySort(groupArrayArray(failed)), {d2:UInt16}
 FROM (
-  SELECT r, access, method, [(a, b, skipped)] AS spans, CAST([], 'Array(UInt64)') AS full,
+  -- a row for each window and each second: a lambda over them would copy the array that it uses for all of them at once
+  SELECT r, access, method, [(w.1, w.2, skipped)] AS spans, CAST([], 'Array(UInt64)') AS full,
          CAST([], 'Array(Tuple(UInt64, UInt64, String))') AS failed
-  FROM joined
+  FROM covered ARRAY JOIN windows AS w
   UNION ALL
-  SELECT r, access, method, [], full, [] FROM read
+  -- a saturated second is in a covered window, so in a span but for a removed month. i is 0 for a session with none, which
+  -- gives the relay its row
+  SELECT r, access, method, [], if(i > 0 AND arrayExists(k -> k.1 <= x AND x < k.2, kept_time), [x], []), []
+  FROM (SELECT r, access, method, full FROM read UNION ALL SELECT r, access, method, holes FROM stands)
+  LEFT ARRAY JOIN full AS x, arrayEnumerate(full) AS i
   UNION ALL
-  SELECT r, access, method, [], holes, [] FROM stands
-  UNION ALL
-  SELECT r, access, method, [], [], [(a, b, st)] FROM failed)
+  SELECT r, access, method, [], [], [(w.1, w.2, st)] FROM failed ARRAY JOIN windows AS w)
 GROUP BY r, access, method
 -- a state of these arrays costs more to write out and read than to count again: a part that does not fit is cut by relay
-SETTINGS max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0
+SETTINGS max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
+         max_block_size = 256, max_joined_block_size_rows = 256  -- a set of kinds in each row
