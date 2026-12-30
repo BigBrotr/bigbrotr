@@ -24,7 +24,7 @@ use super::delay::under;
 use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State};
+use super::periods::{Periods, State, is_low};
 use super::{Counted, behind, no_document, not_yet, unfinished, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
@@ -563,7 +563,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
                 // its coverage is that of the kind
                 let of = doc.coverage.iter().find(|of| of.month == month);
                 let state = events_by_month(&read.events)
-                    .state(&start, of.is_none_or(|of| of.low_coverage));
+                    .state(&start, is_low(of.map(|of| of.low_coverage)));
                 Tile {
                     lines: vec![line],
                     ..tile(words, state, fmt::number(n.relays_p50), "replication")

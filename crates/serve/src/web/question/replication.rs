@@ -16,7 +16,7 @@ use super::newest::{Newest, Room, newest};
 use super::one_month::{both_if_counted, of_list};
 use super::over_time::{Earlier, Line, MOST_DAYS, OverTime};
 use super::own::Own;
-use super::periods::{Periods, State, ended_by};
+use super::periods::{Periods, State, ended_by, is_low};
 use super::table::{Cell, Head, Table};
 use super::{Answered, Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -321,8 +321,8 @@ impl OnRelays {
             };
             let value = |item: &Replication| {
                 let share = item.numbers.one_relay_share * 100.0;
-                let is_low =
-                    coverage_of(&doc.coverage, &item.month, kind).is_none_or(|c| c.low_coverage);
+                let of = coverage_of(&doc.coverage, &item.month, kind);
+                let is_low = is_low(of.map(|of| of.low_coverage));
                 periods.state(&item.month, is_low).drawn(share)
             };
             let mut values: Vec<(i64, Value)> = own()
@@ -382,7 +382,7 @@ impl OnRelays {
         (of.is_some() || self.item(total).is_some()).then(|| Denominator {
             month,
             relays: of.map(|of| (of.relays_covered, of.relays_collected)),
-            is_low: of.is_none_or(|of| of.low_coverage),
+            is_low: is_low(of.map(|of| of.low_coverage)),
             kind: Some(kind),
         })
     }
@@ -392,12 +392,12 @@ impl OnRelays {
         let month = month_said(&of.month);
         let total = match &of.total {
             Ok(total) => total,
-            Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e)),
+            Err(e) => return Some(failed(&format!("The relays of the events of {month}"), e).into()),
         };
         let item = self.item(total)?;
-        let events = format!("of the {}", self.kinds.things(2).into());
-        let is_low =
-            coverage_of(&total.coverage, &of.month, item.kind).is_none_or(|c| c.low_coverage);
+        let events = format!("of the {}", self.kinds.things(2));
+        let of_month = coverage_of(&total.coverage, &of.month, item.kind);
+        let is_low = is_low(of_month.map(|of| of.low_coverage));
         let periods = self.periods(total, &total.citation.cut.as_of);
         let state = periods.state(&item.month, is_low);
         let then = item.against.as_ref().and_then(|against| {

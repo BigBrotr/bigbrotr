@@ -21,7 +21,8 @@ pub(super) fn reading(
     (then, now): (&str, &str),
     has_changed: bool,
 ) -> Reading {
-    let [then, now] = [then, now].map(|month| is_low(coverage, month));
+    let of_month = |month| coverage_of(coverage, month).map(|of| of.low_coverage);
+    let [then, now] = [then, now].map(|month| is_low(of_month(month)));
     Reading::of((then, now), has_changed)
 }
 
@@ -157,7 +158,7 @@ impl<'a> Denominator<'a> {
         (has_number || of.is_some()).then(|| Denominator {
             month,
             relays: of.map(|of| (of.relays_covered, of.relays_collected)),
-            is_low: is_low(coverage, month),
+            is_low: is_low(of.map(|of| of.low_coverage)),
             kind: None,
         })
     }

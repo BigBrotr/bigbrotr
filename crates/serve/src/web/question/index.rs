@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Since, So
 use bigbrotr_query::{KindsAsk, RankAsk, ReadError, RelayFilter};
 
 use super::count::{kind_said, signed};
-use super::{INDEX, named, said, words};
+use super::{INDEX, is_low, named, said, words};
 use crate::http::{App, Problem};
 use crate::web::about::rank_said;
 use crate::web::blocks::{Source, Title};
@@ -587,14 +587,8 @@ fn answer(item: &IndexItem, now: &Now) -> Html {
         value: number(now.unit, now.value.0),
         label,
         month: fmt::said(&month_said(now.start.get(..7).unwrap_or(&now.start))),
-        is_low: is_low(item, now),
+        is_low: is_low(now.low_coverage),
     })
-}
-
-/// Whether few of the relays gave the month of the number. A question whose months have a coverage says nothing of one
-/// that history asked no relay for.
-fn is_low(item: &IndexItem, now: &Now) -> bool {
-    now.low_coverage.unwrap_or(item.denominator.is_some())
 }
 
 /// A value of the log in the form of its unit.
@@ -666,7 +660,7 @@ fn page(
     let series: Vec<Series<'_>> = with_line
         .iter()
         .zip(&names)
-        .map(|((item, now, at), name)| {
+        .map(|((_, now, at), name)| {
             let after = months_to(*at);
             let before = n.saturating_sub(now.series.len() + after);
             let own = now.series.iter().enumerate().map(|(k, value)| {
@@ -675,7 +669,7 @@ fn page(
                 let value = value.map(|v| if share { v.0 * 100.0 } else { v.0 });
                 match value {
                     None => Value::None("not shown"),
-                    Some(v) if is_last && is_low(item, now) => Value::Low(v),
+                    Some(v) if is_last && is_low(now.low_coverage) => Value::Low(v),
                     Some(v) => Value::Whole(v),
                 }
             });
