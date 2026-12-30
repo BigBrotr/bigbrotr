@@ -41,12 +41,8 @@ A number that this installation cannot make is not given, and the reason is: a d
 <a id="untagged"></a>**A filter by a tag** finds an event by the tags that the record holds of it. So a list and a count look at each kind of the filter, those of its coordinates too, or at every kind when it names none: a kind is **untagged** for the filter when a stored event of it can be without a tag that the filter asks for. That is by the second row of the table: the kind is at `meta` now, or a period, an import or a prune left it there and no refetch brought the tags back since. The `d` of an addressable kind and an `expiration` stay at `meta` ([data.md#levels](data.md#levels)). `since` and `until` leave no period out: an author can write any date, so an old event can come later and one that is dated in the future came before. Of a walk by arrival only the periods of its window count.
 
 The rule looks at the levels and reads no event. When some kind is untagged, what is found stands, and each surface names the kinds and says that it is the least: "at least 12". When nothing is found, the number and the list are not known (`not_measured`), and never 0. A kind at `skip` in the filter has the word of the first row, and a restricted kind that the caller does not get is not named.
-
-Tests: `periods::known_by_level`, `periods::known_on_a_day`, `periods::known_by_requests_of_a_day`, `periods::bare_in_a_time`, `not_known::no_zero_with_kind_7_at_meta`, `a_tag_that_a_kind_can_have_lost`.
 13. **Rows go in place whole.** A step writes into `<table>_next`, and one statement puts the rows in place ([#in-place](#in-place)): a reader sees the table before or after it, never between.
 14. **The jobs take nothing from the writer or the readers, and freshness gives way first** ([product.md#principles](product.md#principles), P13). Every job statement has a thread and a memory limit and starts on the governor's go-ahead ([#limits](#limits)); past the history guard only the daily job goes on ([flow.md#days](flow.md#days)). A table that a step of the job fills from the working tables is one day behind, or more while history fills old months; a table that needs a whole month, or the whole record of each author, is computed once a month ([#monthly](#monthly)); every answer is exact for the `as_of` it names.
-
-Release: v0.4
 
 <a id="day-job"></a>
 ## The job per insert day
@@ -331,8 +327,6 @@ A failure before that statement leaves the table as it was, and the step runs ag
 
 Measured, median of 14 normal days, without slices: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The working tables hold 68 MB (measured on the first design; in this definition `day_new` alone held 1.07 GiB for one test corpus day, 301 MiB of it ids, and 1.24 GiB with `facets`: measured, own engine). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The test corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the test corpus months reads 2.4 times the rows (estimate). The pass in slices is not measured at size. One statement for a whole day does not fit a job: the fill of `day_new` for one test corpus day failed with code 241 at a limit of 1.83 GB after 3.6 M rows, and ran in 33.7 to 54.7 s with the limit lifted (measured, own engine, 7 threads).
 
-Release: v0.3 (day closure, for the invariant checks); v0.4 (the statistics steps)
-
 <a id="new"></a>
 ## What "new" means
 
@@ -353,16 +347,12 @@ Consequences:
 
 Measured late-row test (r3): 300,000 sightings on insert day 20637 for events of month 2023-03 (200,000 on a new relay, 100,000 on relay 7, 50,000 of them already stored). `relay_day` grew by exactly 300,000; the repeated sightings were not counted; `relay_day`, `relay_kind_month`, `replication` and `delay_first` equal the direct query with 0 differences. The pass read one month in 0.67 s.
 
-Release: v0.4
-
 <a id="no-sighting"></a>
 ## Events without sightings
 
 Invariant: every stored event has at least one sighting when provenance is `all` ([data.md#write-chain](data.md#write-chain)). It can break: a crash between the `events` and `sightings` steps, a provenance `off` period, a pruned provenance month, and in the test corpus 840,232 events (0.5%) that its crawler stored without a relay (measured). The first version of the job found new events only through `sightings` and missed all of them: `kind_day` differed in 38,655 rows and `author_kind` in 134,619 rows from a rebuild (measured).
 
 So the job finds new events in `events` by `ins` and checks them on the `events` key (the `day_new` query above), never through `sightings`. An event without sightings counts in every event statistic and in no relay statistic. Its arrival for the future rule is the end of its insert day. An import gives such events one sighting on the pseudo relay of the source ([data.md#import](data.md#import)); the day pass leaves pseudo relays out, so they stay events without sightings here.
-
-Release: v0.4
 
 <a id="replay"></a>
 ## Replay safety
@@ -402,8 +392,6 @@ Replay tests of the harden phase (not run yet), each against a rebuild:
 
 A plain `count()` on the record after r2 was wrong: 1,723,310,453 sightings and 177,893,010 events instead of 1,621,771,175 and 167,425,709 (measured). Only the job and the exact forms gave the right numbers.
 
-Release: v0.4
-
 <a id="checkpoint"></a>
 ## Checkpoint
 
@@ -425,8 +413,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 ```
 
 The delay of a derived table (q-63) is today minus `done_ins`. Each surface shows it; a stopped table is stale, never empty.
-
-Release: v0.3 (locators), v0.4 (statistics)
 
 <a id="rebuild"></a>
 ## Rebuilds
@@ -497,12 +483,10 @@ Measured with one alias of a small relay on 6 M events, 18 M sightings and the l
 
 `delay_first` counts by address, so no map moves it ([#delay-first](#delay-first)). Tests: `moved::equals_a_rebuild`, `moved::drawn_days`, `moved::a_list_that_came_later`, `moved::months_without_a_sighting`, `moved::a_parted_alias_after_a_removal`, `moved::a_removal_beside_the_repair`, `moved::an_undone_import_before_the_map`, `rebuild::kept_rows_name_their_relay_map`, `month::another_map_runs_its_months`, `relay_map_undo`.
 
-Release: v0.3 (locators), v0.4 (statistics tables)
-
 <a id="roll-up"></a>
 ## Roll-up
 
-A table keyed by `(…, ins)` grows with the insert days times the cells each day touches, not with events: `replication` had 1.68 M rows after 16 wide days (measured), about 190 M after 1,800 insert days (estimate), and every read sums them all.
+Not built yet: #3082. A table keyed by `(…, ins)` grows with the insert days times the cells each day touches, not with events: `replication` had 1.68 M rows after 16 wide days (measured), about 190 M after 1,800 insert days (estimate), and every read sums them all.
 
 Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days: the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month, and `rolled` in the table's `derived` row is the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES` (drop settings of [data.md#drop-limits](data.md#drop-limits)), and holds the job lock of the table's day step and `rebuild:<table>` from the build to the swap, so no day is attached to the old table between the two.
 
@@ -511,8 +495,6 @@ Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first
 What it keeps: a value "as of insert day T" stays exact for any T after `rolled`, so for any T in the last 90 days, and for the last day of every month up to `rolled` ([#reads](#reads)); a cut in the middle of a month would break this. A rebuild writes the same rolled rows ([#rebuild](#rebuild)).
 
 No table has a row to roll before an installation is about 120 days old (90 days and a whole insert month). Until the roll-up runs, `rolled` is 0 and every insert day is exact. The 90-day cut is a start value.
-
-Release: v1.0 (the harden phase)
 
 <a id="level-raise"></a>
 ## A level raise
@@ -547,8 +529,6 @@ The rule:
 6. While a mark is `waiting` or `rebuilding`, each surface that reads the table says "level raise of kind K: rebuild pending since T" next to the answer, as for a stale table.
 
 `config check` names, for each raise, the tables that will be rebuilt ([config.md#config-check](config.md#config-check)), and no time: none is measured.
-
-Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`, `cited_day`), v0.10 (`author_counts`, the zap tables)
 
 <a id="monthly"></a>
 ## Monthly jobs
@@ -612,16 +592,12 @@ The v0.8 tables `deletion_compliance`, `no_holder_left`, `selective_absence` and
 
 Open: the re-run values (30 days, 1%) are start values; the first live month sets them. The time of a whole month of `seen_only_here` and `replication_month` and of a month step of the v0.8 tables is not measured. One slice of 2.0 M events with 10.0 M sightings on 1,000 relays peaked at 487 MiB for `overlap`, 650 MiB for `seen_only_here` and 168 MiB for `replication_month`, each in under 3 s (measured on synthetic rows, ClickHouse 26.8.59.11, 4 threads, a limit of 763 MiB, a loaded host).
 
-Release: v0.4; the v0.8 tables v0.8
-
 <a id="limits"></a>
 ## The limits of the jobs
 
 Every statement of the day job, the monthly job, a rebuild and the roll-up runs with the limits of the bulk door, which the store sets ([flow.md#jobs-limits](flow.md#jobs-limits)): one statement at a time, after the governor's go-ahead ([flow.md#governor](flow.md#governor); these reads do not wait for it: the removed months of `prune_log`, and in a rebuild the months of the record in `system.parts`, the written relay map in `relay_canon`, the removed months that a table still counts, which are the plan of `--drop-removed` too, and the last count of its rows), in the workload `jobs` under the writers and the reads, with at most a quarter of the cores and a third of the ClickHouse share as its memory (the jobs memory: 2.32 GB at `memory = "11GB"`, 0.48 GB at `"3GB"`, start values); a `GROUP BY` or a sort above half of it, a sixth of the share, goes to disk; `day_pairs` names an earlier limit for its sort ([#streams](#streams)), and three files that read few rows name none for their `GROUP BY`. K, the size of a slice ([#slices](#slices)), is the jobs memory ÷ 400 B. A slice over the limit is cut in two ([#slice-cut](#slice-cut)); any other statement over it fails alone, and its step runs again at the next check. Measured (4 threads, a month of 29.6 M sightings): a hash `GROUP BY` of 29.6 M keys that passed a limit of 1.86 GiB ran in 614 MiB with a spill limit of 500 MB.
 
 A read never waits for a job and never computes what a job did not finish: every statistics answer is a read of a ready table by its key ([#reads](#reads)), exact for the `as_of` it names. When the jobs are behind, the tables are older.
-
-Release: v0.4
 
 <a id="v03"></a>
 ## The tables and their sets
@@ -638,8 +614,6 @@ Four sets, by release. Every table reads only the record, so a set follows what 
 Why `relay_reach` is in the second set: it needs only the census, and the reachable time is the first thing that a person who chooses a relay asks. Why `list_span`, `write_relay_span`, `author_relay` and `relay_declared` are in the first set: the v0.4 author document and its outbox check read them ([api.md#res-author](api.md#res-author)), and they cost little: `author_relay` 2.97 s per day (measured), the two tables of lists what the authors of the day cost ([#changed-authors](#changed-authors)). `delay_first` and `relay_lag` stay in the second set, so `stats delay` and the lag part of `stats relay` are v0.5.
 
 The sections below give each table in the order of the job. Every statistics table but `relay_reach` names one codec for all its columns, `ZSTD(3)`, in the setting `default_compression_codec` ([data.md#codec-rule](data.md#codec-rule)); the sizes below were measured on DDL that named none.
-
-Release: per row
 
 <a id="kind-day"></a>
 ### kind_day
@@ -664,8 +638,6 @@ FROM bigbrotr.day_new GROUP BY day, kind, fi;
 
 Questions: q-12, q-73, q-78, q-79, q-107. The NIP-01 class is computed from `kind` at read time. Needs: any level, any provenance. Measured: 7.4 MB, 1.15 M rows; 0.05 s per day; rebuild 13.6 s; 90 days by class 20 ms (direct 542 ms); content bytes per kind and month 13 ms (direct 7.45 s).
 
-Release: v0.4
-
 <a id="relay-day"></a>
 ### relay_day
 
@@ -686,8 +658,6 @@ FROM bigbrotr.day_pairs WHERE mi BETWEEN {d1} AND {d2} GROUP BY relay, day, mi;
 
 Questions: q-37, q-41, q-78, part of q-49 (relays with events per day, not relays online). Needs: provenance `all`. Measured: 151 MB, 47.5 M rows; 0.43 s per day; rebuild 389 s, 34.0 GB; one relay over 90 days 1–3 ms (direct 78–137 ms); relay page p50 6.1 ms (224 ms with the day first in the key).
 
-Release: v0.4
-
 <a id="relay-kind-month"></a>
 ### relay_kind_month
 
@@ -704,8 +674,6 @@ FROM bigbrotr.day_pairs WHERE mi BETWEEN {d1} AND {d2} AND readded = 0 GROUP BY 
 ```
 
 Questions: q-39, q-41. Needs: provenance `all`. Measured: 68 MB, 19.8 M rows; 0.55 s per day; all relays and kinds of one month 15 ms (direct 1.90 s). Rebuild about 390 s (estimate, same input as `relay_day`).
-
-Release: v0.4
 
 <a id="relay-span"></a>
 ### relay_span
@@ -727,8 +695,6 @@ FROM bigbrotr.day_pairs WHERE readded = 0 GROUP BY relay;   -- every pair of the
 ```
 
 `first_seen` and `last_seen` are times of this installation (`fo`: `src = 0`, any method), never of an import ([#rules](#rules)); a relay known only from imported rows has `NULL` there. Questions: q-41. Needs: provenance `all`. Measured: 0.18 MB, 7,260 rows; 0.13 s per day; relay summary with `relay_day` and `relay_kind_month` 2–5 ms (direct 0.63–0.81 s). Rebuild about 400 s (estimate).
-
-Release: v0.4
 
 <a id="replication"></a>
 ### replication
@@ -754,8 +720,6 @@ HAVING sum(b.2) != 0;
 `k` counts canonical relays, from every source ([#rules](#rules)), that were seen holding the event at any time: a relay that served or announced it once counts, also after it removed it. So the statistic is named "relays seen holding at any time". Two counts sit beside it in `replication_month` ([#replication-month](#replication-month)): "held at last audit" (k less the relays with a removal of the event in force, [data.md#presence](data.md#presence)) and the same k counted over distinct content groups ([#overlap](#overlap)), because one operator often runs many relay addresses on one database and an aggregator holds what other relays hold. The view `bb.replication` gives k as `relays` and the sum of `delta` over `ins` as `events` (events seen on exactly that number of relays at any time). Every read names its denominator: `bb.replication` adds, per (month, kind), `relays_collected(M)`, `relays_covered(M, K)` and `weighted_share(M, K)` as [#coverage](#coverage) defines them, and `low_coverage`, true below `low_coverage_ratio`. A histogram compared across months without these numbers would mix network change with collector change.
 
 Questions: q-64. Needs: provenance `all`. Measured: 6.0 MB, 1.68 M rows; 0.07 s per day; rebuild 45.8 s; all months 19 ms (direct 35.0 s). Equal to the direct query after the 16 days, after r2 and after r3. On the test corpus it describes the crawler that collected it, not when clients sent the events.
-
-Release: v0.4
 
 <a id="author-kind"></a>
 ### author_kind
@@ -801,8 +765,6 @@ FROM (SELECT pubkey FROM bigbrotr.author_kind GROUP BY pubkey HAVING countIf(kin
 "New authors in month M" is on the `created_at` axis, the axis of `author_day`, so a retention cohort enters and is active on one axis. It is shown with the kind-less coverage denominator of M ([#coverage](#coverage)): a month that few relays covered has fewer new authors. `first_ins` is the day this installation first stored an event of the key: on a new installation every history walk makes old authors new to it, so it is published only as "new to this installation", never as "new authors". Authors measured on the test corpus: 24,681,122 keys, of which 8,575,041 (34.7%) signed only gift wraps, so 16,106,081 authors (measured with DuckDB on the test corpus).
 
 Questions: q-5 (the kinds of an author), q-7, q-75 (new authors by the first `created_at`), q-80 (by kind), q-102, q-103, q-105. Needs: any level, any provenance. Measured: 1.24 GB, 30.3 M rows; 0.67 s per day; rebuild 17.8 s; author summary 2 ms (direct 13 ms); new authors per month by `first_ins` 0.68 s (direct 2.03 s; the read by `first_ca` not measured); events per pubkey 0.82 s (direct 0.98 s).
-
-Release: v0.4
 
 <a id="coverage"></a>
 ### coverage_span and coverage_month
@@ -961,14 +923,10 @@ The query was run on ClickHouse 26.8.59.11 on the DDL of this specification, wit
 
 Questions: q-58, q-59, q-60. Needs: any level, any provenance. Measured on a synthetic record, because the test corpus has no session (ClickHouse 26.8.59.11, 4 threads, a host at a load of 60): 5,000 relays with 400 closed sessions each over 84 months, 2 M `checks` rows of collect in one year, 12.5 M `relay_day` rows. The step of one day 1.7 s (`coverage_span`) and 1.0 s (`coverage_month`), 268 MiB at most; a build from all sessions 2.8 s and 2.4 s, 372 MiB; 10,500 rows in 2.8 MiB and 818,903 rows in 3.6 MiB. The coverage line of one event, over every relay: 24 ms. `relays_collected(M)` of a month one year back: 29 ms. The denominators of a month: 0.5 s in both forms with every day of `relay_day` read, most of it that read, and the same values. At the current cut, for the last complete month (26.8.73, 2,000 relays, 45.1 M `relay_day` rows of 44 months): 6.8 M rows, 0.2 to 0.7 s on a loaded host; 7.2 M rows with 20 of the relays not in `relay_span`.
 
-Release: v0.4 (first set)
-
 <a id="v04"></a>
 ## The tables that read authors, the current state and time
 
 `author_day`, `active_authors`, `current`, `deletion`, `list_span`, `write_relay_span`, `author_relay`, `relay_declared` and the monthly tables `overlap`, `seen_only_here` and `replication_month` belong to the first set (v0.4); `delay_first`, `relay_lag` and `relay_removal_month` to the second set (v0.5) ([The tables and their sets](#v03)). The tables from `seen_day` to `relay_census_day` follow them, each with its release. [Removal causes](#removal-causes) is the rule that every count of copies that are gone follows.
-
-Release: v0.4 (first set), v0.5 (second set)
 
 <a id="author-day"></a>
 ### author_day and active_authors
@@ -1009,8 +967,6 @@ A day can touch every period, so a statement that held all of them would grow wi
 
 Questions: q-74, q-75 (retention cohorts: entry by the first `created_at` of the author from `author_kind`, activity from `author_day`, one axis). Needs: any level, any provenance. Measured `author_day`: 274 MB, 8 B per row, with the kind 1059 rows (measured on the earlier definition); without them 25,751,235 rows of (day, key) in place of 34,327,850 (measured with DuckDB on the test corpus), about 206 MB (estimate at 8 B per row); 0.47 s per day; DAU of a month 5 ms (direct 88 ms); MAU over all months 0.60 s (direct 1.07 s) (times measured on the earlier definition). `pk8` collisions at 16.1 M authors: about 7.0 × 10⁻⁶ pairs (estimate). `active_authors` exists because MAU computed with `uniqExact` at read time slowed the writer at 32 clients (measured); a read of `active_authors` is one row. Neither table keeps `ins`, so active authors at an earlier cut cannot be computed again (a late event adds an author to an old day for ever): a request with `as_of` gets `422 cut-not-kept`, and a SQL recipe gives the number at a cut from the record ([api.md#cut](api.md#cut)).
 
-Release: v0.4
-
 <a id="current"></a>
 ### current
 
@@ -1036,8 +992,6 @@ GROUP BY kind, pubkey, d;
 ```
 
 The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). A version of a removed month can win, as the newest profile, contact list and relay list of an author outlive their month ([data.md#present-state](data.md#present-state)); `versions` counts it as `readded` does, not a second time. Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
-
-Release: v0.4
 
 <a id="deletion"></a>
 ### deletion
@@ -1082,8 +1036,6 @@ The table holds what a request names, whoever its author is: NIP-09 makes a requ
 
 Questions: q-29. Needs: `lean` or `full` for kind 5 and kind 62. Measured: 10.1 M rows, 0.49 GB; 0.55 s per day; 84,732 winners deleted by id, 742,580 by coordinate, 12,534 expired before the test corpus end. Rebuild about 20 s (estimate). The `v` rows are not measured.
 
-Release: v0.4
-
 <a id="deletion-log"></a>
 ### deletion_log
 
@@ -1106,8 +1058,6 @@ What the requests ask for, after each closed insert day: how many distinct targe
 Measured on the whole test corpus (167.4 M events, 9.5 M rows of `deletion`, 21.0 M of `current`; 4 threads, 256 MiB for one statement), a day of 36,284 requests and 509,266 events: the look 11 s of CPU, `deletion_targets` 17 s, `deletion_marked` 46 s in 7 parts. The first look, which takes all 7.1 M event ids: 427 s of CPU in 16 parts, 4 min 13 s. The look after a removal: 512 s of CPU in 8 parts, 12 min 35 s.
 
 Questions: q-29. Needs: as `deletion` and `current`.
-
-Release: v0.4
 
 <a id="lists"></a><a id="list-span"></a><a id="follows"></a><a id="follow-span"></a><a id="mutes"></a>
 ### list_span: follows, follow_span and mutes
@@ -1181,8 +1131,6 @@ Fixture (`graph::follow_span_equals_direct`): author A with three versions (B an
 
 Questions: q-22, q-27, q-81, q-82, q-86 (with `author_relay`), q-97. Needs: `lean` or `full` for kinds 3 and 10000. Measured on the test corpus: 50,676,158 current follows; followers per key p50 1, p90 48, p99 431, max 2,259,849. On a sample of it (a quarter of the events of three months) the table has 2.24 M rows and 92 MB, and the edges of the rank at a past cut are read in 0.4 s of CPU; the size of the whole corpus is not measured.
 
-Release: v0.4 (first set)
-
 <a id="write-relay-span"></a><a id="relay-list"></a>
 ### write_relay_span and relay_list
 
@@ -1231,8 +1179,6 @@ WHERE marker IN ('', 'write') AND pubkey = {P} AND t_from <= {T} AND {T} < t_to
 
 The answer is `yes`, `no` or `unknown` with one reason: `no_list` or `list_not_kept`. The read maps `url` through `relays` and the relay map, so a URL that is an alias counts for its canonical relay. **Limit, stated wherever the table is used: only the kind 10002 versions that this installation stored count.** A version that no relay of the installation served is not known, and the version before it then holds longer than it did. Questions: q-36 (the event page), q-42, q-66, q-86, q-38. Needs: `lean` or `full` for kind 10002; a version at `meta` makes its span `unknown`. Measured on the test corpus: 4,977,293 relays in the current lists; 3,963,703 stored kind 10002 versions of 1,881,571 authors, with 8,065,427 write relays (DuckDB). Size, build time and read time of this form not measured.
 
-Release: v0.4 (first set)
-
 <a id="author-relay"></a>
 ### author_relay
 
@@ -1254,8 +1200,6 @@ GROUP BY pk8, relay, mi, of_party;
 ```
 
 The pairs of the restricted kinds have rows of their own in a partition of their own, so that the row policy of a reader without a token leaves them out and its read costs the same whatever the author has ([data.md#restricted-partition](data.md#restricted-partition)); every other read sums both. The author comes first in the key because the main read is "relays of an author"; "authors of a relay" was measured fast enough on this key. Pairs of events of one-time keys are left out, so every `pk8` is an author ([README.md#vocabulary](README.md#vocabulary)). `bb.author_relay` gives beside the events of each (author, relay) its `first_insert_day`, the smallest `ins` of the key, at no cost: a first sighting time in milliseconds per (author, relay) would more than double the table, from 3.4 B to about 8 B a row (+1.6 to 2.3 GB on the 390.3 M rows of the test corpus, estimate from the measured bytes of `first_seen`), and is not kept. Questions: q-40, q-42, q-80 (by relay), q-86. Needs: provenance `all`. Measured (on the earlier definition, with the kind 1059 pairs): 390.3 M rows, 1.34 GB; 2.97 s per day; rebuild 704.7 s, 40.0 GB; relays of an author 4–5 ms (direct 68 ms); distinct authors of a large relay 0.14 s (direct 130.5 s). The author of each pair comes from `events` in the day pass, one slice at a time (188 M rows read on the replay day, measured on the first design, where this step read them).
-
-Release: v0.4 (first set)
 
 <a id="relay-declared"></a>
 ### relay_declared
@@ -1283,8 +1227,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 Measured on drawn rows (90.6 M pairs of 1.5 M authors, 18 M rows of lists; ClickHouse 26.8.73, 4 threads, a limit of 763 MiB, a loaded host): a day with 15,000 authors takes 7.2 CPU s and 134 MiB, one with 270,000 authors 19 CPU s and 560 MiB, and a part of the whole count with 5.7 M pairs 2.0 CPU s and 318 MiB. Test `writes::relay_declared_by_the_authors_of_a_day`.
 
 `declared / events` is the declared share of a relay. `authors_seen` is the authors with an event seen on the relay, and `declared_authors` those of them whose current list names it; the authors that declare a relay, seen there or not, are in `relay_list_stats` ([#relay-list-stats](#relay-list-stats)). Questions: q-42, q-113. Needs: provenance `all`, `lean` or `full` for kind 10002. `pk8` collisions are as in `author_relay`.
-
-Release: v0.4 (first set)
 
 <a id="delay-first"></a>
 ### delay_first
@@ -1391,8 +1333,6 @@ From `day_new` joined with `day_events`: the first live arrival minus `created_a
 
 `b = -1` is a first live arrival before `created_at`: the event is dated in the future of its arrival. Questions: q-32, q-67 (late first live arrival by class: large b; future: b = -1). Needs: provenance `all`. Measured (on the earlier definition, without `late`): 0.65 MB; 0.03 s per day; all months 10 ms (direct 20.6 s). Rebuild about 46 s (estimate), and the classes of each insert day with an arrival: about 20 minutes for 365 days at the 2,000,000 sessions below (estimate). Measured on synthetic rows (ClickHouse 26.8.73.10, 4 threads, a host at a load of 60): a slice of 400,000 new events in 0.4 to 1.0 s, 85 MiB; the classes of a day with 100,000 late arrivals against 2,000,000 closed sessions of 5,000 relays in 3.1 to 3.6 s, 406 MiB, and equal to the plain join on three random sets of 70 sessions and 6,000 arrivals.
 
-Release: v0.5
-
 <a id="relay-lag"></a>
 ### relay_lag
 
@@ -1456,8 +1396,6 @@ The statistic is named "arrival delay of copies on R, measured from this host". 
 
 The measurements of `delay_first` and `relay_lag` were taken on the test corpus over all sightings, before the live-only rule; they are an upper bound of the cost. With the rule both tables are empty on the test corpus: its `first_seen` values are crawl times, not arrivals, and a row with method `import` is never an arrival ([data.md#import](data.md#import)). The `fo` and `fl` columns add two nullable timestamps per row to the working tables (cost not measured).
 
-Release: v0.5
-
 <a id="removal-causes"></a>
 ### Removal causes
 
@@ -1490,8 +1428,6 @@ What counts as replaced or deleted follows [data.md#current-state](data.md#curre
 - A version that `current` does not hold is not superseded by that alone: `current` also lacks one that no day pass has read yet. A version that never wins is found by its own dates: its arrival is its first sighting, but not one on the pseudo relay of an import, and at the latest the end of its insert day. The older version that it replaced on a relay stays the current one here, so a copy of that one that is gone counts as `unexplained`.
 
 Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, versions dated more than a day after their arrival, beside an older one, alone, and with no sighting (`superseded`), one dated a day after it (`unexplained`), an event that a kind 5 of another author names (`unexplained`), a note of an author whose request names the coordinate `1:<pubkey>:` (`unexplained`), a kind 5 that a kind 5 names (`unexplained`), a kind 62 for another relay (`deleted`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, one deleted by `a` and one expired that are stored at `meta`, an event deleted by `e` whose id ends with a zero byte, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
-
-Release: v0.5
 
 <a id="relay-removal-month"></a>
 ### relay_removal_month
@@ -1529,8 +1465,6 @@ INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GR
 ```
 
 "Unexplained removals" of a relay in a month is `unexplained`, always shown with `audited` as its denominator, and `unexplained_share` is the only share; the surfaces sort on it. A relay with `audited = 0` (a paged relay: its `gone` rows come from the sampled spot checks of its walks, at most 20 ids per check and month, [collect.md#audit](collect.md#audit); or a relay that the audit never reached) reads "not audited", never a share: its counts by cause are shown as counts. `retention` is shown beside the NIP-11 `retention` that the relay declares, which the census extracts ([census.md#checks](census.md#checks)). Events of a kind in the `restricted` set never count, in any session ([data.md#transitions](data.md#transitions)). Questions: which relays stop serving events they had, by cause (product question; no catalogue number). Needs: provenance `all` and the audit. Not measured. Open: its size per event and the time of its day step are measured in the audit round of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 15, the first live audit data.
-
-Release: v0.5
 
 <a id="overlap"></a>
 ### overlap
@@ -1603,8 +1537,6 @@ Why this method. The query keeps the whole state in one row: an array with one l
 
 Measured on synthetic months of 1,000 relays at the start values (the same server, 2 slots, best of 3): one chain, with ids in order or scrambled, 0.04 s; 500 groups of two 0.04 s; two groups of 500 where each relay is paired with every other 0.19 s; one such group of all (999,000 rows) 0.26 s; at most 72 MB. Twelve such months, 4 at once as the read asks them: 0.3 s for groups of two, 1.8 s for one group of all. Real months have few qualifying pairs; their time is not measured.
 
-Release: v0.4 (first set)
-
 <a id="seen-only-here"></a>
 ### seen_only_here
 
@@ -1636,8 +1568,6 @@ The statistic is named "seen only here": events of the month seen on this relay 
 - An event that every other relay refused (spam, for example) is seen only here too.
 
 So the count is split by `declared`: whether the author declares this relay as a write relay at `created_at` (`yes`), does not (`no`), or no stored list version tells (`unknown`, [#write-relay-span](#write-relay-span)). It is always shown with its denominator: the view `bb.seen_on_no_other` adds `relays_covered`, `relays_collected` and `weighted_share` for the month in their kind-less form ([#coverage](#coverage)) ("on no other relay among 1,301 relays that covered 2026-11"), and below `low_coverage_ratio` its `low_coverage` is true and the surfaces mark it "low coverage". It is never hidden. A list version stored after the run of a month changes `declared` at the next run of that month. Questions: q-38. Needs: provenance `all`. Not measured (the daily form of the earlier definition: all months 6 ms, direct 35.6 s, measured).
-
-Release: v0.4 (first set)
 
 <a id="replication-month"></a>
 ### replication_month
@@ -1676,8 +1606,6 @@ The two counts are of one pass, so they are of the same events: `held_at_last_au
 
 `bb.replication_month` carries the same denominators as `bb.replication`. An event on 30 relays that each hold the other's events (one operator's copies of one relay) counts 1 content group; an event on a small relay and on an aggregator that contains it counts 2, because one-way containment joins no group. Questions: q-64. Needs: provenance `all`; the audit for `held_at_last_audit`. Not measured.
 
-Release: v0.4 (`content_groups`); v0.5 (`held_at_last_audit`)
-
 <a id="seen-day"></a>
 ### seen_day
 
@@ -1708,8 +1636,6 @@ The month is in the key so that the table keeps what was seen (rule 10): a rebui
 
 Questions: q-108 (the totals), q-139 (what each insert day brought). Needs: any level; provenance `all` for `events_on_relays`. Measured: the `day_new` half for one test corpus day in 0.43 s, 6 MiB (own engine).
 
-Release: v0.4
-
 <a id="headline-log"></a>
 ### headline_log
 
@@ -1737,8 +1663,6 @@ Two rows of one (`name`, `start`) at two cuts give the revision of a past period
 
 Questions: q-108 (the change, the revision). Needs: the tables it reads. Not measured.
 
-Release: v0.4; `relays_answered` v0.5
-
 <a id="sighting-count"></a>
 **The one count of sightings.** Each surface that says how many sightings there are prints one number: each event once for each relay that gave or announced it, an alias counted as its relay ([data.md#canonical](data.md#canonical)). With it go the relays that they are on, the first and the last arrival, and the time between them. All of it is of one cut, which the surface prints: "up to 2027-05-17" for the last closed insert day, "so far, at 10:14 UTC" before the first one. One function reads it, `sightings` of `crates/query/src/sightings.rs`; `status`, `GET /v1/status` and its page, the home and `doctor` call it, and none counts anything of its own. A visitor of a `public` installation gets the number of the operator ([api.md#without-a-token](api.md#without-a-token)).
 
@@ -1753,8 +1677,6 @@ It has 3 s for all of it, and the read of each pair 1 s of them (start values); 
 | `not_recorded` | there are events and not one sighting: provenance was always off |
 | `not_read` | ClickHouse did not give it in the time: it is down or slow, or it refused the read |
 | `no_login` | `status` runs where no password of a ClickHouse user is, so nobody asked |
-
-Tests: `one_count::sightings_are_one_count`, `one_count::first_day_so_far`, `web::a_visitor_misses_no_number`, `cli::reads_at_once` (each container).
 
 <a id="facet-month"></a>
 ### facet_month
@@ -1795,8 +1717,6 @@ One table for every count of events by a property of the event itself. The table
 `size` counts content bytes as the author signed them (`content_len`, kept at every level), not the bytes of the event: a follow list has its bytes in the tags. `hour` is on the clock of `created_at`, which the author sets. `level` is the base of every facet that needs tags or content: the events of a kind and month stored at `lean` or `full` are the denominator of a tag facet, and those at `full` of a content facet. It is also the share of `lean` and `meta` rows per kind (q-62) as a table. A raise of the level of a kind marks the table for a rebuild ([#level-raise](#level-raise)).
 
 Questions: q-128 (`size`), q-129 (`hour`), q-62 (`level`). Needs: any level. Measured on one test corpus day (10,466,541 events of 247 months; own engine, 7 threads): `size` 23,776 rows in 0.13 to 0.52 s, `hour` 234,640 rows in 0.14 to 0.20 s, each as a statement of its own. The statement of the three on 5 M synthetic rows (ClickHouse 26.8.59.11, 4 threads, a loaded host): 56,916 rows in 0.53 to 0.75 s, at most 94 MiB.
-
-Release: v0.4 (`size`, `hour`, `level`); v0.8 (the tag and content facets)
 
 <a id="author-volume-month"></a>
 ### author_volume_month
@@ -1863,8 +1783,6 @@ The view gives `top10`, `top100` and `top1000` as the sums of the first 10, 100 
 
 Questions: q-110, q-80 (by kind, with a time dimension), q-105 (at the level of kinds, families and NIPs), q-103 (per month). Needs: any level, any provenance. Measured, month 2026-03 of the whole test corpus (12,554,003 events, 9,165,212 of them not kind 1059, by 906,874 authors; own engine, 4 threads, a memory limit of 0.80 GB): step 1 in 3.21 s with a peak of 433 MiB, 1,158,348 working rows (33 MiB); 4,728 rows, 107 KiB. Step 2 on synthetic authors in 40 parts, under the same limit (26.8.59.11, 2 threads, a loaded host): 194 MiB for 4 M authors with 8 M working rows, 180 MiB for 8 M with 16 M, in 36 and 90 s; a first form that grouped the authors a second time failed with code 241 at 2 M. Step 1 reads the id column of the month: about 14 GB at full density (estimate, 433 M events).
 
-Release: v0.4
-
 <a id="author-cohort"></a>
 ### author_cohort
 
@@ -1913,8 +1831,6 @@ What the authors of a month did before and after it. The table reads the active 
 A whole table, in chunks: every month is computed in one pass over `author_day`, because the classes of a month need the months before it. A chunk is the authors with `cityHash64(pk8) % C = c`; C is the rows of `author_day` divided by 4 × K, rounded up, and at least 1 ([#slices](#slices)); the rows before the merge count too, so C is never too low. Each chunk reads `author_day` once. The chunks write into `author_cohort_next`, the view sums them, and one exchange puts the table in place ([#monthly-whole](#monthly-whole)). It keeps only its latest state. It counts the days that `author_day` holds, so a month that `prune` or `keep` removed stays in it. `bigbrotr rebuild author_cohort --drop-removed` leaves the removed months out, until the next month end counts `author_day` again: rebuild `author_day` with `--drop-removed` first.
 
 Questions: q-111, q-75 (the cohorts). Needs: any level, any provenance. Measured on `author_day` of the whole test corpus (16,106,081 authors, 43.2 M rows before the merge, 322 MiB; own engine, 4 threads): one chunk in 11.5 s with a peak of 1.10 GiB, under a limit of 1.83 GB; 3,903 rows, 20 KiB. The largest chunk with 0.80 GB, 8.0 M rows of as many synthetic authors (26.8.59.11, 4 threads, limit 763 MiB): 524 MiB.
-
-Release: v0.4
 
 <a id="author-dist"></a>
 ### author_dist
@@ -2000,8 +1916,6 @@ The ranking reads the same lists and has no use for this table: each of its part
 
 Questions: q-113, q-108 (the total of authors with its row of one event), q-102 and q-103 (the SQL on `author_kind` stays for another cut), q-136 (v0.10). Needs: any level for the metrics of `author_kind` and for `list_age`; provenance `all` for `seen_on_relays`; `lean` or `full` for the kinds 3, 10000 and 1984 (the other graph metrics). Measured: one pass over `author_kind` of the whole test corpus in the order of its key (32.9 M rows before the merge, 1.32 GiB) in 7.1 s (own engine, 4 threads). `list_age` on 1.60 M lists of the test corpus, from seven parts, 128 MB, `reports_recd` on 4.8 M made rows 118 MB, each under 1 s. The metrics of the lists: [#lists-once](#lists-once). Not measured: the statements of `author_kind` at size, the `seen_on_relays` pass (`author_relay`: 390.3 M rows, 1.34 GB).
 
-Release: v0.4 (the metrics of `author_kind` and `author_relay`); v0.10 (the graph metrics)
-
 <a id="holder-month"></a>
 ### holder_month
 
@@ -2045,8 +1959,6 @@ Built by the monthly job ([#monthly](#monthly)), for the months 2020-01 to 2039-
 
 Questions: q-112 (`cover`), q-114 (`no_other_*`), q-104, q-115 (the share of the largest relays, from the `rank` rows). Needs: provenance `all`; the census of v0.5 for its dims. Measured, month 2026-03 of the whole test corpus (210,230,949 address sightings; own engine, 4 threads, a memory limit of 0.80 GB, one slice, address rows with no relay map, the arrays sent with the statement): 26.3 s, a peak of 584 MiB, 9.40 GiB read; 1,510 rows, 35 KiB. Run with the arrays read by the statement, on a fixture of 3,009 events and 40 relays (ClickHouse 26.8.59.11): the rows of a direct query, in one slice and in two; 56 MiB with 30,037 relays with a rank row. Not measured: this form on a whole month.
 
-Release: v0.4 (`rank`, `cover`, `no_other_host`, `no_other_network`); v0.5 (the census dims)
-
 <a id="relay-list-stats"></a>
 ### relay_list_stats
 
@@ -2080,8 +1992,6 @@ The state and health of class `known` are those of the latest `relay_state_log` 
 
 Questions: q-116. Needs: `lean` or `full` for kind 10002. Measured on synthetic rows (6.0 M rows of `relay_list` from 1.5 M lists, 10,000 relays; 26.8.59.11, 4 threads, limit 763 MiB, a loaded host): the five statements in 14 s together, the largest with a peak of 492 MiB.
 
-Release: v0.4
-
 <a id="relay-first"></a>
 ### relay_first
 
@@ -2101,8 +2011,6 @@ The statistic is named "first live arrival at this host came from R". Of the eve
 
 The step is the job file `crates/jobs/sql/relay_first.sql`, slice by slice ([#parts](#parts)): the events with no pair before the insert day (`k_before = 0`) and a live arrival, each joined with the version of its author's list that held at `created_at`, one row for each relay of `lr`. It reads `day_events` and `write_relay_span` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The kinds that one-time keys sign (`one_time_kinds`, [#author-kind](#author-kind)) are left out: such a key declares no relay, and its events would fill `unknown`. The two counts of an event are fixed on the day it is first seen; `declared` rests on the versions stored up to that day, as in `relay_lag` ([#lists-by-day](#lists-by-day)). A version that `prune --marked --to meta` lowered ([data.md#marked-level](data.md#marked-level)) has no tags, so a rebuild after it says `unknown` too. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#seen-only-here](#seen-only-here)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
 
-Release: v0.5
-
 <a id="restricted-served"></a>
 ### restricted_served
 
@@ -2120,16 +2028,12 @@ The step is the job file `crates/jobs/sql/restricted_served.sql`: a count of the
 
 "Restricted kinds served with no AUTH": the events of the restricted kinds ([collect.md#restricted](collect.md#restricted)) that a relay returned to this installation on a `live` or `req` request with no NIP-42 AUTH. The installation is never a party of such an event, so a relay that follows NIP-17 and NIP-42 returns none. `la` of `day_pairs` is the insert day of the first such row of the pair (`src = 0`, method `live` or `req`); a `neg` row announces an id and gives no event, and a `live_auth` or `req_auth` row was served after AUTH, so neither counts. It is read beside the events of the kind on the relay (`relay_kind_month`), and it says nothing about a relay that this installation does not read by `live` or `req`. Questions: q-144. Needs: provenance `all`; the kind stored at any level. Not measured.
 
-Release: v0.5
-
 <a id="gone-month"></a>
 ### gone_month
 
 A view, with no table and no step: `bb.gone_month` sums `relay_removal_month` over the relays, per audit month and month of the event. It answers "what did the audited relays stop returning, by cause, and how old were the events". It reads the whole table, because the relay is first in its key: a row per relay, audit day and window month. On rows made up, with 2 threads: 2 M rows, about one audit month of 5,000 relays, took 0.15 s, and 24 M took 1.9 s; no live audit data yet.
 
 `audited` keeps the rule of that table: per relay the ids of one pass, the largest of the days of the month, then the sum. The one share is `unexplained_audited / audited`: a relay with `audited` = 0 (a paged relay, whose `gone` rows come from spot checks) has no denominator, so its `unexplained` rows are in `unexplained` and not in the numerator of the share. The other causes are removals that the NIPs allow. `relays` is per audit month and month of the event: a relay audited in several windows is in several rows, so its sum over the rows of an audit month is not "relays audited"; that number is the relays with `audited` above 0 in `bb.relay_removal_month` for the month. Both months are calendar months (`toYYYYMM`), never an overflow value of `mon`. Questions: q-118. Needs: provenance `all` and the audit.
-
-Release: v0.5
 
 <a id="relay-census-day"></a>
 ### relay_census_day
@@ -2173,8 +2077,6 @@ Every row carries its denominator, `counted`: the rows of a dim do not add up to
 
 Questions: q-120, q-49 (relays answered, new and `dormant` per day, as counts), q-46 and q-47 (over time), q-115 (the share of the largest software, AS and country). Needs: the census (v0.3 for `all`, `state`, `health`, `network`, `source`, `ipv6`; v0.5 for the rest). Not measured: about 2,000 to 3,000 rows a day (estimate).
 
-Release: v0.5
-
 <a id="claim-tests"></a>
 ### Tests of the claims
 
@@ -2203,8 +2105,6 @@ Each statistic that rule 11 names has one test. The test builds a fixture that h
 
 The SQL of this file for `write_relay_span` (input and read), `day_events`, `author_kind` (reads), `author_day`, `active_authors`, `author_relay`, `relay_declared`, `seen_only_here`, the removal causes and `bb.relay_removal_month` was run on ClickHouse 26.8.59 on one fixture with the cases above (alias, import pseudo relay, list versions with a tie and a future version, a `meta` version, one-time keys, a sync burst, a covered and a saturated second, a skipped kind, each removal cause, two audit passes): each result equalled a direct computation of the definition from the raw rows (measured). It shows what the steps compute, not their cost at size. The coverage denominators ([#coverage](#coverage)) were run the same way on their own fixture. The SQL of `overlap`, the content groups and `replication_month` (`content_groups`) was run the same way on a fixture with the cases of `overlap_groups_two_way` and `replication_month_equals_direct`, a chain of three relays where the two ends do not pair, a pair under the shared-events threshold, a relay outside the stored set, an alias address, an import pseudo relay and a sighting after `as_of`, in two slices and in one: each result equalled the hand values and a direct computation of the definition (measured). The outbox check is in [api.md#res-author](api.md#res-author), run the same way on the fixture of `outbox_share_direct`.
 
-Release: v0.4 (first set); v0.5 (the audit and the second set)
-
 <a id="v08"></a>
 ## The tables of v0.8
 
@@ -2215,8 +2115,6 @@ Each step below ran on a small fixture in the design pass (ClickHouse 26.8.59.11
 Names: the test `stats_words_v08` checks that no v0.8 document, CLI text or page prints "propagation", "censorship", "evidence", "lost from Nostr" or "availability" for a number of these tables ([../EXIT.md#v0.8](../EXIT.md#v0.8) row 5). It reads what the product prints (documents, CLI text, pages), never the sentences of this specification, which name the words to say what is not printed.
 
 Start values of this section: k = 3 other relays, the horizon H = 7 days, the margin of 1 h, the list-honour rate 0.8, 20 expected events on 5 distinct days, the selective shares 0.9 and 0.1, the grace of 1 h after a deletion request.
-
-Release: v0.8
 
 <a id="arrival-spread"></a>
 ### arrival_spread
@@ -2259,8 +2157,6 @@ GROUP BY month, kind, kb, b;
 
 Rules: only local live arrivals (`src = 0`, `live` or `live_auth`) count, as in `delay_first`; a `req`, `neg` or `import` time is never an arrival ([#rules](#rules)). An event is in the table once, on the step 8 days after its first live arrival, so the first rows are those of the insert day 8 days after the first start of collect, and until then the answer names that day (`first_day`); a live arrival after the horizon does not change it. A live row is written within seconds of its arrival, so its `ins` is the day of `first_seen` or the day after (an epoch sealed after midnight); the step reads both. A rebuild reads one month of `created_at` at a time, cut where a statement does not fit ([#slice-cut](#slice-cut)), and gives each event the insert day of its step, 8 days after its first live arrival, up to the last closed day, so it writes the rows of the day job. An event of a removed month that came again has no row: its earlier arrivals are gone, so its first one is not known. The read gives, per (month, kind, band of k), the bucket of the nearest-rank p50 and p95 and the largest bucket, always with `n` and the band: the spread grows with k, so two bands are never pooled. The view `bb.arrival_spread` gives the buckets, each with its two bounds, its band and its events, and the read finds these three among them. Questions: q-65. Needs: provenance `all`, live collection. Not measured on real data: the test corpus has no live arrival times, so the table is empty there ([#delay-first](#delay-first)). Test: `arrival_spread_equals_direct` (a fixture with a live arrival after the horizon, a `req` sighting, an alias address, an import pseudo relay and a step run twice).
 
-Release: v0.8
-
 <a id="id-checks"></a>
 ### id_checks
 
@@ -2299,8 +2195,6 @@ The step reads only the partitions of `samples` with a row of its insert days. B
 
 A rebuild reads `samples` per `asked_at` month, the partition of that table, in place of the `created_at` month of step 4 ([#rebuild](#rebuild)). `samples` months that `prune --before` or `keep` removed keep their rows here (step 5). A prune that removes only samples writes no row of `prune_log` ([data.md#prune](data.md#prune)), so the copies of the rows in `prune_stats` say which months these are: `samples` holds no row of an insert day that the copy counts ([data.md#prune-stats](data.md#prune-stats)). Samples of such a month that come later are of later insert days, and add to it. The view `bb.id_checks` adds the two rates and their counts. Questions: q-68. Needs: history collection (spot checks run in every history session). Measured: on the fixture only. Test: `id_checks_equals_direct`, `id_checks_rates_never_pooled` (a paged relay with only `known` samples has no "announced" rate, not a rate of 0).
 
-Release: v0.8
-
 <a id="deletion-compliance"></a>
 ### deletion_compliance
 
@@ -2332,8 +2226,6 @@ The month step is the job file `crates/jobs/sql/deletion_compliance.sql`. The ru
 
 The read publishes, per relay and month, `still_served`, `still_announced` and `removed` with `told` as the denominator and unknown beside them. On a NIP-77 relay without an id check the answer is "still announced", never "still serves". Questions: q-30. Needs: `lean` or `full` for kinds 5 and 62, provenance `all`, the audit for `still_announced`. Test: `deletion_compliance_equals_direct` (a fixture with a relay that never had the request, a relay that served the target to the id check, a relay with a `gone` row, one with a `gone` row and one with a horizon over the target, each followed by an `ok` audit with no row (`removed`), a relay with a `gone` row and then a sighting by another method (not `removed`), an audit that skipped the kind (unknown), an audit after a served check (served), a target gone before the request (not told), and gift wraps for an author who vanished (not told)).
 
-Release: v0.8
-
 <a id="no-holder-left"></a>
 ### no_holder_left
 
@@ -2356,8 +2248,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 The month step is the job file `crates/jobs/sql/no_holder_left.sql`, one statement over the copies of `month_events` ([#month-events](#month-events)): whether an audit of the relay asked for the event (`audited`; an anonymous one says nothing of a copy that only authenticated sessions got, [data.md#silence](data.md#silence)), and the cause of a removal in force (`removed`). A removal of a horizon has the cause `retention`.
 
 Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event that one holder gave again by another method after its `gone` with no `back`, an event with an unaudited holder, an event below a horizon, one below a horizon whose audit did not ask its kind, one that only an authenticated session got, and a superseded version).
-
-Release: v0.8
 
 <a id="selective-absence"></a>
 ### selective_absence and selective_absence_author
@@ -2438,8 +2328,6 @@ HAVING expected >= 20 AND days >= 5;
 ```
 
 The SQL that fills `absence_pairs` is the job file `crates/jobs/sql/selective_absence.sql`; the fixture test compares it and the view with a direct computation written apart. Every surface prints the word "evidence" for no number of this table: it prints "expected", "missing" and the denominator, and the list of other explanations above. Questions: q-70. Needs: provenance `all`, the audit for `removed` (v0.5), `lean` or `full` for kind 10002 (`write_relay_span`), the census NIP-11 check for condition 5 (v0.5); a period without provenance reads "not recorded". Test: `selective_absence_equals_direct` with its confounding cases ([code.md#confounding-cases](code.md#confounding-cases)): an author whose client writes to one declared relay only (out by condition 1), 20 events on 4 days (no author row), a superseded version and a deleted event (out), a session that ended before the event was first seen (not covered), a relay that states `payment_required` (reported apart), a horizon (out) and a `gone` row on an audited relay (`removed`).
-
-Release: v0.8
 
 <a id="day-tags"></a>
 ### The facets of an event and day_tags
@@ -2542,8 +2430,6 @@ The denominators. A tag facet counts among the events of the kind and month stor
 
 Questions: q-123 (`tag`), q-124 (`client`, `bridge`), q-126 (`note`, `reaction`), q-131 (`media_host`), q-132 (`report_type`), q-134 (`nsec`); q-18 and q-77. Needs: `lean` or `full` for the tag facets, `full` for `reaction` and `nsec`. Measured on one test corpus day as one insert day (10,466,541 events; own engine, 7 threads, host under load, with the gift wraps not yet left out): the facets add 8.2 s, 6.6 s and 23.0 s to the fill of `day_new` in three pairs of runs, as one statement for the day with the memory limit lifted; `facets` holds 32,529,406 values, 3.11 per event, in 146 MiB. `day_tags`: 13,039,528 rows, about 110 MiB, filled in 8.4 s with a peak of 999 MiB at a limit of 1.83 GB. The step: 1.09 s with a peak of 648 MiB, and 1.74 s with 387 MiB at the limit of 0.80 GB; 51,631 rows for a day that spreads over 247 months. Not measured: the fill in slices.
 
-Release: v0.8 (the facets, `day_tags`, the tag and content facets of `facet_month`, `cited`); v0.10 (`reacted`, `reported`)
-
 <a id="facet-day"></a>
 ### facet_day
 
@@ -2573,8 +2459,6 @@ GROUP BY facet, day, v, fi;
 The facets that are read by key and by day: which hashtags the notes of a day carry, how many keys used each client and each bridge on a day, how many keys wrote notes, replies and quotes. `events` adds up over `ins`. `keys` is a distinct count inside one insert day: the keys among the events of the day that were first stored on that insert day. It does not add up, over insert days or over values. So the row `''` has no `keys` (0 in the table, NULL in the view), and `bb.facet_day` gives two bounds per (facet, day, value): `keys_min`, the largest `keys` of one insert day, and `keys_max`, their sum over the insert days, with `insert_days` beside them. On a live day the events of a day arrive on that day and the two are equal; in a history walk they move apart, and the keys of the day lie between them. The exact set per day would be a table of (day, value, key), as `author_day` is for the authors ([#later](#later)). A list of hashtags orders by `keys_min`.
 
 Questions: q-125 (the hashtags of a day), q-124 (keys per client and bridge), q-126 (keys that wrote notes, replies and quotes); q-15 stays a read of `tags`. Needs: `lean` or `full`. Measured on the same day: 0.74 s with a peak of 702 MiB, and 0.99 s with 392 MiB at the limit of 0.80 GB, for a day that spreads over 4,171 created days; 9.8 bytes a row.
-
-Release: v0.8
 
 <a id="cited-day"></a>
 ### cited_day
@@ -2623,18 +2507,12 @@ The table keeps for each insert day the 1,000 events with the most authors of ea
 
 How: the facet `cited` holds the references of each new event, so the step reads no table for them ([#day-tags](#day-tags)). `cited_day.sql` writes one row for a target and an author into `cited_day_part`, with the kinds of reference as bits, slice by slice; `cited_day_sum.sql` counts them for each insert day ([#parts](#parts)). The key of the part gives the targets one after the other, so the statement holds the authors of a few at a time and no table of all of them. An own reference takes one author from a count at most. So only the events whose count is at most one below that of the last place can have a place, and only their authors are looked up: the result is exact. Where the last place of a kind of reference has one or two authors, that is every event with such a reference. The keys of the ranking are one set for the statement, 1% of the graph, and the author of each reference is looked up in it: 80,000 of them add 0.7 CPU s and 15 MiB to a day with 1.6 million events of the six kinds (measured). A day whose count does not fit goes in ranges of the target, each with places of its own; the places of the day are among them, and the other rows are deleted from `cited_day_next` before it goes in place (`cited_day_places.sql`, test `run::cited_day_in_parts`). 20 million made-up references to 4.8 million events, a day of a walk through the history, take 160 MiB and 70 CPU s without the ranking, which adds about a tenth to both (measured; 26.8.73, 4 threads, the limits of the jobs at `memory = "6GB"`).
 
-Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one, the keys of the newest converged run; the day job in slices and a rebuild), `cited::one_key_cannot_lead`, `cited::one_place_for_an_event`, `cited::an_event_quotes_a_hundred`, `cited::a_day_names_its_run`.
-
 Question: q-127. Needs: `lean` or `full` for the six kinds. Measured on the test corpus, one insert day of 637,797 events in a record of 3.9 million (own engine, 26.8.73, 4 threads, one round before and one after, a loaded host): the whole day job reads 408.5 million rows with the table and the two kinds of one-time keys, 404.9 million before them. `cited_day.sql` reads 0.6 million rows in 0.2 CPU s, `cited_day_sum.sql` 3.9 million in 0.5 CPU s and 107 MiB, nearly all of them `id_index`, which so small a record gives whole. A day has at most 6,000 rows, 167 KiB.
-
-Release: v0.8; v0.10 (`ranked`, `run`)
 
 <a id="v010"></a>
 ## The tables of v0.10
 
 The follow history, the counts per key, the ranking and the zap receipt amounts, in that order of need: facts first, then the rank, which is an opinion of the seeds. The section of `relay_reach` stays here; its table is built with the second set (v0.5, [The tables and their sets](#v03)). None is a score of a relay or of a person: each is a measurement of this installation, named for what it measured ([#rules](#rules)).
-
-Release: v0.10
 
 <a id="relay-reach"></a>
 ### relay_reach
@@ -2714,8 +2592,6 @@ A day has one row per address that has a state at its end or an open or read che
 
 The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11, on an earlier form of the step, without the cut to the round slices; the test below checks this one). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the reachable share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. A read of the trailing window over every relay (the distribution of the share over the relays of one network, and the place of one relay among them, q-121) reads the days of the window alone: the day is first in the key, as the table grows by one row per relay and day (7.3 M rows a year at 20,000 relays, estimate). The relay map is asked once for each address and not for each row, and the times are read for the relays of the page alone: at 20,000 relays, 30 days and 46 checks a day the shares of every relay take 0.6 s and 24 MiB, the medians of a page of 100 relays 0.7 s and 22 MiB (measured with one thread, as `reader_public`, at a host load of 40; with the map asked for each row and the medians of every relay it was 10 s and 500 MiB). Questions: q-85, q-52, q-121. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see); `relay_reach::day_after_its_round`; `relay_reach::a_clock_set_back_counts_each_second_once`.
 
-Release: v0.5 (the table and its view); v0.10 (the documents of [api.md#res-stats](api.md#res-stats))
-
 <a id="author-counts"></a>
 ### author_counts
 
@@ -2749,8 +2625,6 @@ SELECT toFixedString(k, 32), fi, min(f), sum(po), sum(re), sum(rr), sum(pr), sum
 ```
 
 Rules: a reply is a kind 1 with an `e` tag whose NIP-10 marker is not `mention`: a marked reply (`root`, `reply`) or a positional one (no marker); a kind 1 that only mentions events, or quotes one with a `q` tag, is no reply and counts in `posts`. A reaction counts for the key of its last `p` tag (NIP-25), whatever its content (`+`, `-`, an emoji); self-reactions and self-reports do not count. The step reads the `facets` of `day_new` (`note`, `reacted`, `reported`, [#day-tags](#day-tags)), which the pass computed from the tags it read once: no statement reads `events` again. A key with no stored event has no `first_ca`. An event of a restricted kind ([collect.md#restricted](collect.md#restricted)) gives none and makes no row: a reader without a token and everybody who reads the assertions get this number, and it would be the time of a private message. A kind stored at `meta` does not keep the tags that these counts read, so its events count only in `first_ca`; `config check` says so for kinds 1, 7 and 1984. Questions: q-7, q-21, q-22. Needs: `lean` or `full` for kinds 1, 7 and 1984. Size and step time not measured. Test: `author_counts_equals_direct` (a fixture with a marked reply, a positional reply, a note whose only `e` tag is a `mention` (no reply), a quote, a reaction with two `p` tags, a self-reaction, two reports of one author against one key, an older event of each restricted kind, a key with a kind 4 alone, an event re-added in a removed month, a key that ends with a zero byte).
-
-Release: v0.10
 
 <a id="rank"></a>
 ### rank and rank_runs
@@ -2932,8 +2806,6 @@ The document says "estimate by 1,000,000 walks". Error against the exact computa
 
 Questions: q-83, q-97. Needs: `lean` or `full` for kind 3. Tests: `rank_equals_reference` (the job equals a dense reference written apart, on fixture graphs with a dangling node, a cycle, a node with no list and two seeds, to 10⁻¹² per score), `rank_at_past_cut` (a run at an earlier `as_of` after more days were stored gives the same scores as the run made on that day), `rank_no_output_without_convergence` (a run whose stop has fewer passes than its graph needs), `rank_over_bound_does_not_run`, `the_two_newest_runs_are_kept`, `a_run_is_no_lost_part` (a run after a daily snapshot leaves `doctor` with no uncovered part and no slice among the record tables), `seeds_with_no_list`, `no_run_on_a_held_table`, `a_key_with_very_many_follows`, `rank_daily_after_follow_span` (the schedule), `rank::stops_between_two_passes`, `rank::threads_same_bytes` (1, 2 and 8 threads give equal score bytes), `rank::walk_vectors` (the SplitMix64 and seed vectors of [code.md#unit](code.md#unit)), `rank::walks_threads_same_counts`.
 
-Release: v0.10
-
 <a id="zap-month"></a>
 ### zap_month
 
@@ -3060,8 +2932,6 @@ The view `bb.zap_month` gives beside each sum the median of the concatenated `am
 
 Every row is measured with the amount rule and the class rule in ClickHouse 26.8.59.11 (the class of a valid amount assumes a request that matches and a sender other than the receiver).
 
-Release: v0.10
-
 <a id="reads"></a>
 ## Reads
 
@@ -3119,8 +2989,6 @@ A relay statistic for a period with provenance `off` reads "not recorded"; a rem
 
 **Change is a read.** A change compares two ended periods of one grain, with the value and the coverage of both; a month that still runs has no change. For the tables with `ins` in the key, the same period at two cuts is the revision by late rows; for the others `headline_log` keeps what was shown ([#headline-log](#headline-log)).
 
-Release: v0.4
-
 <a id="rejected"></a>
 ## Mechanisms rejected
 
@@ -3147,8 +3015,6 @@ Release: v0.4
 | The relays of a month of `holder_month` as query parameters | The engine refuses a parameter value above 128 KiB (`http_max_field_value_size`), about 18,000 relay ids: the arrays of 30,037 relays were refused ("Field value too long"); the statement that reads its arrays ran on them (measured, ClickHouse 26.8.59.11) |
 | A pass over `content` for one statistic | The content of one test corpus day is 2.75 GiB against 0.74 GiB of tags (measured, own engine); the pass reads the content of six kinds once, for two facets ([#day-tags](#day-tags)) |
 | Merging alias sightings into the target relay at write or import time | A wrong alias decision could never be undone, and a late decision never reached the statistics; the relay map at read time costs nothing measurable ([data.md#canonical](data.md#canonical)) |
-
-Release: v0.4
 
 <a id="later"></a>
 ## Later
@@ -3179,8 +3045,6 @@ Each row has its trigger; nothing here is built before it. The rows that change 
 | The latest retention horizon per relay as a table | `bb.retention_horizon` reads `retention` whole | that read is measured above the budget of a request |
 | The mutual edges of the follow graph by one pass of the ranking job | the job holds the graph only when seeds are set | the `mutual` statement of `author_dist` is measured too slow |
 | NIP-85 tags for facts only this archive has (for example first seen by an archive, relays that hold a key's events) | the NIP defines no such tag; a proposal is a later owner step, #1187 ([ROADMAP.md](../../ROADMAP.md)) | the proposal is merged upstream |
-
-Release: later
 
 <a id="question-map"></a>
 ## Question map
@@ -3333,8 +3197,6 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 
 The catalogue has no q-96 and no q-98 to q-101. **SQL only** marks an answer that is a scan above the budget of a resource read ([api.md#budget](api.md#budget)): it is a recipe for `bigbrotr sql`, never a document.
 
-Release: v0.1 to v0.10
-
 <a id="not-verified"></a>
 ## Not verified
 
@@ -3355,5 +3217,3 @@ Release: v0.1 to v0.10
 - That `fsync_part_directory` keeps a statistics part across a real power loss, that an attach keeps its rows across one, and the rebuild of a `sum` table at full size.
 - The day pass on a day that touches every month at full density (an audit day).
 - The tables of q-108 to q-145: every number marked "own engine" is one run on a loaded host, on address rows with no relay map; the pass with the facets in slices; `relay_first`, `restricted_served`, `relay_census_day`, the `seen_on_relays` rows of `author_dist`, the reads of q-143 and of `bb.retention_horizon`; `author_volume_month` and `holder_month` on a full-density month; the rebuild of the facet tables.
-
-Release: —

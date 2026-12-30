@@ -71,12 +71,12 @@ Then fresh readers read everything again, and what they prove is written again.
 
 ## Studies
 
-#955 is an issue of v1.0, and the codecs are a box of #2114; a result that changes a decision is a plan PR.
+#955 is an issue of v1.0, and the codecs are a box of #3082; a result that changes a decision is a plan PR.
 
 | Study | Question | Informs |
 |---|---|---|
 | #955 | how many bytes of `sessions` a day the soak writes (estimate 15 B per event) | codecs, the size budget |
-| #2114 | which codec of `first_seen` is smallest at every relay | codecs |
+| #3082 | which codec of `first_seen` is smallest at every relay | codecs |
 
 ## Lanes
 
