@@ -880,7 +880,7 @@ async fn final_rows_wait_for_w() {
 
 /// The read of a need list in a stage with no engine: no body of it is stored.
 fn none_listed() -> Listed {
-    Arc::new(|_| Box::pin(async { Vec::new() }))
+    Arc::new(|_, _| Box::pin(async { Vec::new() }))
 }
 
 /// The admission of a stage with no engine: every known read finds nothing.

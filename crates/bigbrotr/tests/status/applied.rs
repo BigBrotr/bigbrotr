@@ -240,6 +240,101 @@ async fn one_status_by_the_file_of_each_role() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Property: with `bandwidth = "20MB/s"` in the file of the installation, no command shows the default of the key in the
+/// container of a role. Where the role reads it, `status history` has the value; where it does not, the command ends with
+/// exit 2, names the key and the command of the install folder, and prints no document; the first screen answers, takes
+/// nothing from the default and names the keys on stderr. With no variable (an installation whose Compose file is older
+/// than it), and with the whole file of `-c`, every command answers as ever. Source of truth: the file and the variable
+/// that `config env` wrote, and docs/spec/config.md#in-a-role.
+#[tokio::test]
+async fn a_role_names_the_setting_that_it_has_not() {
+    let f = Folder::new(TempDb::postgres_only().await).await;
+    f.write("bigbrotr.toml", &format!("{TOML}bandwidth = \"20MB/s\"\n"));
+    f.config_env();
+    f.runs(&f.load(NOTHING)).await;
+    // history receives more than nine tenths of the default, and a tenth of what the file allows
+    let bytes = "UPDATE governor SET stages = jsonb_set(stages, '{collect,stages,sockets,history_bytes_60s}', '290000000')";
+    f.db.postgres().execute(bytes, &[]).await.unwrap();
+    let url = f.db.postgres_url();
+    let compose = fs::read_to_string(f.dir.join("deploy/compose.yaml")).unwrap();
+    let run = |role: &str, file: &str, in_container: bool, args: &[&str]| {
+        let name = format!("deploy/roles/{role}.{}.toml", &f.hash(role, NOTHING)[..16]);
+        let own = f.dir.join(name).display().to_string();
+        let mounted = format!("{role}:/etc/bigbrotr/bigbrotr.toml");
+        assert!(
+            compose.contains(&format!("BIGBROTR_FILE_OF_ROLE: \"{mounted}\"")),
+            "{compose}"
+        );
+        let here = format!("{role}:{own}");
+        let mut env = vec![("BIGBROTR_POSTGRES_URL", &*url)];
+        if in_container {
+            env.push(("BIGBROTR_FILE_OF_ROLE", &here));
+        }
+        let file = if file.is_empty() { &own } else { file };
+        let out = with_file(file, args, &env);
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (
+            out.status.code(),
+            doc,
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let history = ["status", "history", "--json"];
+    let bandwidth = |doc: &Value| doc["bandwidth_bytes_per_s"].clone();
+
+    let (code, doc, _) = run("collect", "", true, &history);
+    assert_eq!(
+        (code, bandwidth(&doc)),
+        (Some(0), json!(20_000_000)),
+        "{doc}"
+    );
+    for role in ["census", "serve", "maintain"] {
+        let (code, doc, _) = run(role, "", true, &history);
+        assert_eq!(code, Some(2), "{role}: {doc}");
+        let says = "this container has not the settings bandwidth, transfer_per_month";
+        assert_eq!(doc["title"], says, "{role}: {doc}");
+        assert_eq!(doc["type"], "/docs/problems#config", "{role}: {doc}");
+        let fix = doc["fix"][0].as_str().unwrap();
+        assert!(
+            fix.starts_with("./bigbrotr ") && fix.ends_with(" status history --json"),
+            "{fix}"
+        );
+
+        let (code, doc, said) = run(role, "", true, &["status", "--json"]);
+        assert_eq!(code, Some(0), "{role}: {doc}");
+        assert_ne!(
+            doc["roles"]["collect"]["history"]["held_by"], "bandwidth",
+            "{role}: {doc}"
+        );
+        assert!(
+            said.contains(says) && said.contains(": ./bigbrotr "),
+            "{role}: {said}"
+        );
+    }
+    let (code, doc, _) = run("maintain", "", true, &["config", "check", "--json"]);
+    assert_eq!(
+        (code, &doc["type"]),
+        (Some(2), &json!("/docs/problems#config")),
+        "{doc}"
+    );
+
+    let whole = f.dir.join("bigbrotr.toml").display().to_string();
+    for in_container in [true, false] {
+        let (code, doc, said) = run("maintain", &whole, in_container, &history);
+        assert_eq!(
+            (code, bandwidth(&doc)),
+            (Some(0), json!(20_000_000)),
+            "{doc}"
+        );
+        assert!(!said.contains("has not the setting"), "{said}");
+    }
+    for args in [&history[..], &["status", "--json"]] {
+        let (code, _, said) = run("maintain", "", false, args);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(!said.contains("has not the setting"), "{said}");
+    }
+}
+
 /// Property: each state that an edit and the two commands reach has the words and the fix of the case table, with the
 /// roles running the files of the last `docker compose up -d`; a role that is stopped or stale is not compared, and with
 /// none to compare, or outside an install folder, nothing is said (`null`). Sources of truth: the table of

@@ -42,9 +42,9 @@
 #   a train of N is N pushes in some seconds: job "changed" ends the run of a commit that is no longer the tip of dev.
 #   A cancelled run is no green run and does not count (--status success).
 # - Nightly: the same jobs only when the head of dev has no push run that is green or still runs (job "changed"), and
-#   always the known advisories (job "long"), which change with no push, and the fuzz targets, one job per target, at
-#   most 5 at a time: GitHub can start a schedule hours late, and on 2026-12-28 the run of 03:17 came at 11:25 UTC and
-#   its 17 targets kept a train from its runners.
+#   always the known advisories (job "long"), which change with no push. The fuzz targets on Sunday alone, one job per
+#   target, at most 5 at a time: GitHub starts a schedule hours late (03:17 came at 10 to 11 UTC on each day from
+#   2026-12-26 to 2026-12-30), and 18 targets take 5 of the 20 runners for two hours of the working day.
 # - By hand, on one branch that is not train/*: gh workflow run ci.yml --ref BRANCH (every job, and the fuzz targets)
 # tools/promote moves main to a commit whose push run is green; the artefact of that run is
 # the release artefact. A green push run publishes the site from its artefact (pages.yml). Each failed job opens one
@@ -61,8 +61,7 @@
 # (three trains of 2026-12-23 ran out of tight limits with no red test). One test that hangs ends after 240 s (tools/gate). A step that needs the network is
 # retried once.
 # Action tags: checkout and upload-artifact from the playbook template (checked there on
-# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09); cache v6 (checked on GitHub
-# on 2026-12-14).
+# 2026-12-05); rust-cache v2 and install-action v2 (checked on GitHub on 2026-12-09).
 name: ci
 
 on:
@@ -668,6 +667,9 @@ jobs:
       - id: list
         name: Every fuzz target under crates/*/fuzz/fuzz_targets, as crate and target
         run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%u)" != 7 ]; then
+            echo "targets=[]" >> "$GITHUB_OUTPUT"; exit 0
+          fi
           targets=$(for f in crates/*/fuzz/fuzz_targets/*.rs; do
             [ -f "$f" ] || continue
             crate=${f#crates/}; crate=${crate%%/*}; target=$(basename "$f" .rs)
@@ -688,24 +690,34 @@ jobs:
     name: fuzz ${{ matrix.crate }}/${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7
-      # The corpus that earlier runs grew, on top of the committed seeds (docs/spec/code.md#fuzz). A cache entry
-      # cannot be overwritten, so each run saves under its own key and the next restores the newest by prefix.
-      - uses: actions/cache/restore@v6
-        with:
-          path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
-          restore-keys: fuzz-${{ matrix.crate }}-${{ matrix.target }}-
+      # The corpus that earlier runs grew, on top of the committed seeds (docs/spec/code.md#fuzz). An artifact and not a
+      # cache: GitHub removes a cache that nothing read for 7 days, and the oldest ones over 10 GB. None: only the seeds.
+      - name: The corpus of the newest run on dev
+        id: corpus
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: fuzz-${{ matrix.crate }}-${{ matrix.target }}
+          CORPUS: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$NAME&per_page=100" \
+            --jq '[.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "dev" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at).id // empty')
+          if [ -n "$id" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/corpus.zip"
+            mkdir -p "$CORPUS"
+            unzip -qo "$RUNNER_TEMP/corpus.zip" -d "$CORPUS"
+          fi
       - name: One parser fuzz target, 25 minutes
         run: |
           rustup toolchain install nightly --profile minimal
           cargo install --locked cargo-fuzz
           cd crates/${{ matrix.crate }} && cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1500
       # Also after a crash: the corpus that led to it is worth keeping.
-      - uses: actions/cache/save@v6
-        if: always()
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.corpus.outcome == 'success'  # else the seeds alone would be the newest
         with:
+          name: fuzz-${{ matrix.crate }}-${{ matrix.target }}
           path: crates/${{ matrix.crate }}/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.crate }}-${{ matrix.target }}-${{ github.run_id }}
+          retention-days: 30
 
   # A failed job: only on dev, never for a branch train/* (the merge train reads that run itself). No failed job: the
   # job does not run and takes no runner.
