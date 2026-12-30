@@ -27,12 +27,9 @@ const SIGN: (&str, &str) = ("crates/query/src/complete.rs", "retention");
 /// The aggregates that count a repeated row again.
 const PLAIN: [&str; 6] = ["count", "countif", "sum", "sumif", "uniq", "uniqif"];
 
-/// The two modules whose `count()` is of the rows that a read takes, held against a budget: no answer gives it as a
-/// number of events. The one of the query core, and the one of discovery, for the store does not depend on that crate.
-const ESTIMATES: [&str; 2] = [
-    "crates/query/src/walk/estimate.rs",
-    "crates/store/src/discover/estimate.rs",
-];
+/// The module whose `count()` is of the rows that a read takes, held against a budget: no answer gives it as a number
+/// of events.
+const ESTIMATE: &str = "crates/query/src/walk/estimate.rs";
 
 /// Every source file under `<root>/crates/*/src`: `.rs` and `.sql`. Job SQL is under `crates/jobs/sql`, outside it.
 fn sources(root: &Path) -> Vec<PathBuf> {
@@ -212,7 +209,7 @@ fn findings(root: &Path) -> Vec<String> {
             '"'
         };
         let name = path.strip_prefix(root).unwrap();
-        for (at, what) in plain_counts(&code, end, ESTIMATES.iter().any(|m| name == Path::new(m))) {
+        for (at, what) in plain_counts(&code, end, name == Path::new(ESTIMATE)) {
             if name == Path::new(SIGN.0) && what.ends_with(SIGN.1) {
                 continue;
             }
@@ -230,8 +227,8 @@ fn workspace() -> PathBuf {
 // Property: no product code counts a record table with a plain count(), sum() or uniq(); the exact forms (FINAL,
 // GROUP BY the whole key, uniqExact), the test items and the job SQL pass, and a planted plain count in a file under
 // crates/store/src is found by its file and line, also after an early test item; a file or a folder that only a
-// `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. The two
-// modules of the estimates may count rows with count(), and with no other aggregate; a file beside one, one with its name
+// `#[cfg(test)] mod` loads is test code whatever its name, and a file `tests.rs` that the product loads is not. The
+// module of the estimates may count rows with count(), and with no other aggregate; a file beside it, one with its name
 // elsewhere and one of a published document may not. The sign of `complete.rs` is a count of `retention` alone. Source of
 // truth: the rule and the exact forms of docs/spec/data.md#exact-counts, and the files planted here, whose findings are
 // known by construction.
@@ -286,9 +283,7 @@ fn plain_counts_are_refused() {
     file("crates/net/src/lib.rs", "mod limit;\nmod tests;\n");
     file("crates/net/src/tests.rs", &count("P"));
     let sum = "const R: &str = \"SELECT sum(1) FROM events\";\n";
-    for module in ESTIMATES {
-        file(module, &format!("{}{sum}", count("Q")));
-    }
+    file(ESTIMATE, &format!("{}{sum}", count("Q")));
     let horizons = "const W: &str = \"SELECT count(), sum(n) FROM retention\";\n";
     file(SIGN.0, &format!("{horizons}{}", count("X")));
     file("crates/query/src/horizons.rs", horizons);
@@ -316,7 +311,6 @@ fn plain_counts_are_refused() {
             "crates/query/src/walk/estimate/more.rs:1: a plain count of events",
             "crates/query/src/walk/estimate.rs:2: a plain count of events",
             "crates/query/src/walk/ranked.rs:1: a plain count of events",
-            "crates/store/src/discover/estimate.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:2: a plain count of events",
             "crates/store/src/grouped.rs:4: a plain count of sightings",
             "crates/store/src/planted.rs:1: a plain count of events",

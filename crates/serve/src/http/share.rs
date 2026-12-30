@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -219,6 +220,26 @@ struct Slot {
     _slot: OwnedSemaphorePermit,
 }
 
+/// Whether a request holds its second slot now.
+#[derive(Default)]
+pub(super) struct SecondSlot(AtomicBool);
+
+impl SecondSlot {
+    /// `None` while it is held. It is free again when the guard drops, also with a request that goes away.
+    fn take(&self) -> Option<HeldSecond<'_>> {
+        let was_held = self.0.swap(true, Ordering::AcqRel);
+        (!was_held).then_some(HeldSecond(&self.0))
+    }
+}
+
+struct HeldSecond<'a>(&'a AtomicBool);
+
+impl Drop for HeldSecond<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// What all requests of one serve share.
 pub(super) struct Shares {
     limits: Limits,
@@ -285,11 +306,13 @@ impl Shares {
     }
 
     /// The results of two reads of one request, which has a slot: side by side when the queue of its class gives a second
-    /// one now (`Queue::second`), else one after the other. So a request never has more than two reads at once, and the
-    /// reads of all requests are never more than the slots of their ClickHouse user.
+    /// one now (`Queue::second`), else one after the other. `second_slot`: whether the request has its second slot, so a read
+    /// that is itself two takes no third one. So a request never has more than two reads at once, and the reads of all
+    /// requests are never more than the slots of their ClickHouse user.
     pub(super) async fn both<A, B>(
         &self,
         has_token: bool,
+        second_slot: &SecondSlot,
         first: impl Future<Output = A>,
         second: impl Future<Output = B>,
     ) -> (A, B) {
@@ -298,9 +321,14 @@ impl Shares {
         } else {
             &self.anonymous
         };
-        match queue.second() {
+        let held = second_slot.take();
+        match held.as_ref().and_then(|_| queue.second()) {
             Some(_second) => tokio::join!(first, in_a_slot(second)),
-            None => (first.await, second.await),
+            None => {
+                // it is free for what these reads ask
+                drop(held);
+                (first.await, second.await)
+            }
         }
     }
 
@@ -538,7 +566,9 @@ mod tests {
                     met.add_permits(1);
                     shares.anonymous.slots.available_permits()
                 };
-                let ((), left) = shares.both(false, first, second).await;
+                let ((), left) = shares
+                    .both(false, &SecondSlot::default(), first, second)
+                    .await;
                 (said.into_inner().unwrap(), left)
             }
         };
@@ -553,9 +583,38 @@ mod tests {
         assert_eq!(said, ["first starts", "first ends", "second starts"]);
         assert_eq!(left, 2);
         // the slots of the operator are others
-        let ((), ()) = shares.both(true, async {}, async {}).await;
+        let ((), ()) = shares
+            .both(true, &SecondSlot::default(), async {}, async {})
+            .await;
         drop((one, two));
         assert_eq!(shares.anonymous.slots.available_permits(), 4);
+    }
+
+    // Property: a request has two slots at most, also when one of its two reads is itself two; when they end or go away, its
+    // next two reads stand side by side again. Source of truth: the free ones of 8 slots.
+    #[tokio::test]
+    async fn a_read_of_two_takes_no_third_slot() {
+        let shares = Arc::new(Shares::new(Limits::START));
+        let free = || shares.anonymous.slots.available_permits();
+        let _pass = shares.enter(None, address(1), RowCount::new(1)).await;
+        let slot = SecondSlot::default();
+        let count = async || free();
+        for _ in 0..2 {
+            let two = shares.both(false, &slot, count(), count());
+            let (inner, outer) = shares.both(false, &slot, two, count()).await;
+            assert_eq!((inner, outer), ((6, 6), 6));
+            assert_eq!(free(), 7);
+            // the same with the two as the second read, by a reader who goes away
+            let endless = || std::future::pending::<()>();
+            let two = shares.both(false, &slot, endless(), endless());
+            let mut reads = Box::pin(shares.both(false, &slot, endless(), two));
+            tokio::select! {
+                biased;
+                _ = &mut reads => unreachable!("a read with no end"),
+                () = std::future::ready(()) => assert_eq!(free(), 6),
+            }
+        }
+        assert_eq!(free(), 7);
     }
 
     // Property: one address with all its requests at once open, each with two reads, leaves slots to another address; the
@@ -565,11 +624,12 @@ mod tests {
     async fn one_address_leaves_slots() {
         let shares = Arc::new(Shares::new(Limits::START));
         let free = || shares.anonymous.slots.available_permits();
+        let slots: [SecondSlot; 4] = Default::default();
         let mut open = Vec::new();
-        for _ in 0..4 {
+        for slot in &slots {
             let pass = shares.enter(None, address(1), RowCount::new(1)).await;
             let endless = || std::future::pending::<()>();
-            let mut reads = Box::pin(shares.both(false, endless(), endless()));
+            let mut reads = Box::pin(shares.both(false, slot, endless(), endless()));
             tokio::select! {
                 biased;
                 _ = &mut reads => unreachable!("a read with no end"),

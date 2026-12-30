@@ -5,10 +5,10 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{FailedTable, FailedWhy};
+use bigbrotr_core::doc::{DISCOVERY, FailedTable, FailedWhy};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::coordination::Coordination;
-use serde::{Deserialize, Serialize};
+use bigbrotr_store::pg::rows::job::{FAILED, Failure};
 use serde_json::Value;
 
 use crate::Error;
@@ -35,6 +35,8 @@ pub(crate) enum Piece {
     Run,
     /// The relays that a coverage table lacks days of, while the others have them (`day::coverage`).
     Relays,
+    /// A pass of the discovery of relays, which is a job of the census.
+    Pass,
 }
 
 impl Piece {
@@ -47,6 +49,7 @@ impl Piece {
             Piece::Map => "map".to_owned(),
             Piece::Run => "run".to_owned(),
             Piece::Relays => "relays".to_owned(),
+            Piece::Pass => "pass".to_owned(),
         }
     }
 
@@ -58,40 +61,27 @@ impl Piece {
             "map" => Some(Piece::Map),
             "run" => Some(Piece::Run),
             "relays" => Some(Piece::Relays),
+            "pass" => Some(Piece::Pass),
             month => month.parse().ok().map(Piece::Month),
         }
     }
 
-    /// The job of maintain that tries it again (docs/spec/code.md#maintain-jobs).
+    /// The job that tries it again, of maintain (docs/spec/code.md#maintain-jobs) but for `Pass`.
     fn job(self) -> &'static str {
         match self {
             Piece::Day | Piece::Relays => "statistics",
             Piece::Month(_) | Piece::MonthEnd => "monthly",
             Piece::Rebuild | Piece::Map => "rebuilds",
             Piece::Run => "rank",
+            Piece::Pass => DISCOVERY,
         }
     }
 }
 
-/// A failure as its position has it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Noted {
-    since_ms: i64,
-    tries: u32,
-    tried_ms: i64,
-    why: FailedWhy,
-    reason: String,
-    /// The table that this one reads and that was not made.
-    waits_for: Option<String>,
-}
-
-type Pieces = BTreeMap<String, Noted>;
-
-/// The name of the job of a table, before the name of the table.
-const PREFIX: &str = "failed:";
+type Pieces = BTreeMap<String, Failure>;
 
 fn name_of(table: &str) -> String {
-    format!("{PREFIX}{table}")
+    format!("{FAILED}{table}")
 }
 
 async fn pieces(session: &Session, table: &str) -> Result<Pieces, Error> {
@@ -120,24 +110,17 @@ pub(crate) async fn note(session: &Session, table: &str, piece: Piece, error: &E
     let _ = async {
         let mut pieces = pieces(session, table).await?;
         let last = pieces.get(&piece.key());
-        let tries = last.map_or(0, |last| last.tries).saturating_add(1);
-        let since_ms = match piece {
-            // It makes every other piece again.
-            Piece::Rebuild => pieces.values().map(|noted| noted.since_ms).min(),
-            _ => last.map(|last| last.since_ms),
+        let mut failure = Failure {
+            waits_for,
+            ..Failure::after(last, now_ms, (why, reason))
         };
         if piece == Piece::Rebuild {
+            // It makes every other piece again.
+            let since_ms = pieces.values().map(|failure| failure.since_ms).min();
+            failure.since_ms = since_ms.unwrap_or(now_ms);
             pieces.clear();
         }
-        let noted = Noted {
-            since_ms: since_ms.unwrap_or(now_ms),
-            tries,
-            tried_ms: now_ms,
-            why,
-            reason,
-            waits_for,
-        };
-        pieces.insert(piece.key(), noted);
+        pieces.insert(piece.key(), failure);
         put(session, table, &pieces).await
     }
     .await;
@@ -181,11 +164,11 @@ pub(super) async fn months(session: &Session, table: &str) -> Result<Vec<u32>, E
     Ok(pieces.keys().filter_map(month).collect())
 }
 
-/// A failed table with the job of maintain that tries it again.
+/// A failed table with the job that tries it again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Standing {
     pub job: &'static str,
-    /// Its `next_ms` is null: maintain knows when the job is due.
+    /// Its `next_ms` is null for a job of maintain, which knows when it is due.
     pub table: FailedTable,
 }
 
@@ -195,7 +178,7 @@ pub async fn standing(
     coordination: &Coordination,
     now: SystemTime,
 ) -> Result<Vec<Standing>, Error> {
-    let rows = coordination.positions(PREFIX).await?;
+    let rows = coordination.positions(FAILED).await?;
     if rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -205,6 +188,7 @@ pub async fn standing(
         deletion_log::TABLE,
         headline::TABLE,
         graph::RANK,
+        DISCOVERY,
     ]);
     let mut failed = Vec::new();
     for (table, pieces) in rows {
@@ -263,7 +247,7 @@ fn of_pieces(table: String, pieces: &Pieces) -> Option<Standing> {
             since_ms: pieces.values().map(|noted| noted.since_ms).min()?,
             tries: pieces.values().map(|noted| noted.tries).max()?,
             tried_ms: last.tried_ms,
-            next_ms: None,
+            next_ms: last.next_ms,
         },
     })
 }
@@ -368,18 +352,19 @@ mod tests {
 
     use super::*;
 
-    fn noted(since_ms: i64, tried_ms: i64, waits_for: Option<&str>) -> Noted {
-        Noted {
+    fn noted(since_ms: i64, tried_ms: i64, waits_for: Option<&str>) -> Failure {
+        Failure {
             since_ms,
             tries: 2,
             tried_ms,
             why: FailedWhy::Memory,
             reason: format!("reason of {tried_ms}"),
             waits_for: waits_for.map(str::to_owned),
+            next_ms: None,
         }
     }
 
-    fn of(table: &str, pieces: &[(Piece, Noted)]) -> Standing {
+    fn of(table: &str, pieces: &[(Piece, Failure)]) -> Standing {
         let pieces = pieces
             .iter()
             .map(|(piece, noted)| (piece.key(), noted.clone()));
@@ -449,6 +434,7 @@ mod tests {
             Piece::Map,
             Piece::Run,
             Piece::Relays,
+            Piece::Pass,
         ] {
             assert_eq!(Piece::of_key(&piece.key()), Some(piece));
         }

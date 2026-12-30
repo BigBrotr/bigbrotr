@@ -233,6 +233,16 @@ impl Error {
         matches!(self, Error::ClickHouse { source, .. } if client::is_refused(source))
     }
 
+    /// ClickHouse answered the statement with an error, so one of other rows can pass. Not so when it had no place for
+    /// it, or cancelled it for a `migrate`.
+    pub fn is_of_statement(&self) -> bool {
+        matches!(
+            self,
+            Error::ClickHouse { source: source @ clickhouse::error::Error::BadResponse(_), .. }
+                if !client::is_refused(source) && !ops::bulk::cancelled(source)
+        )
+    }
+
     /// The engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`, or `CANNOT_WRITE_AFTER_BUFFER_CANCELED`,
     /// with which the same refusal answers when another thread of the statement was writing at that moment
     /// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is

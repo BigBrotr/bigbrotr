@@ -30,11 +30,11 @@ use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::refused::{self, Answer};
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::discover::{
-    Arrived, EVENT_URLS, Events, Mention, Position, Queue, READ_BYTES, READ_EVENTS, READ_URLS,
-    UpTo, candidate,
+    Arrived, Cut, EVENT_URLS, Events, Mention, Mentions, Place, Position, Queue, READ_BYTES,
+    READ_EVENTS, READ_URLS, UpTo, candidate,
 };
 use bigbrotr_store::ops::doctor::{Day, last_closed};
-use bigbrotr_store::{Store, chain};
+use bigbrotr_store::{Store, calendar, chain};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -56,6 +56,12 @@ pub const EVERY_MS: i64 = 3_600_000;
 pub const FIRST_MS: i64 = 600_000;
 /// The URL texts of one transaction.
 const PART: usize = 1_000;
+/// A read that does not fit in its memory is cut in parts of this share of its size, and these again, down to one event
+/// (start value, docs/spec/census.md#read-cut).
+const SMALLER: u64 = 4;
+/// After so many refused reads of a source with none between them that passed, the pass leaves the rest of what it was
+/// reading of it, for then the cause is most often not in the rows (start value).
+const IN_VAIN: u32 = 3;
 const DAY_MS: i64 = 86_400_000;
 
 /// The largest answer of a directory: about 100,000 URLs (start value).
@@ -154,30 +160,23 @@ impl Report {
         });
         &mut self.read[at]
     }
+
+    /// The pass reads the insert days `from` to `to`.
+    fn took(&mut self, (from, to): (Day, Day)) {
+        self.days = Some(match self.days {
+            Some((first, last)) => (first.min(from), last.max(to)),
+            None => (from, to),
+        });
+    }
 }
 
-/// The sources that share a position: the job row, what it reads, and whether a pass reads what arrived since the last
-/// one. One position for the three kinds of the first, so that one read counts what arrived for all of them. Links are
-/// read by closed insert day: they are in every kind, so a read costs the tags of each event that arrived, and one read
-/// of a day costs less than one an hour.
-struct Stream {
-    job: &'static str,
-    events: &'static [Events],
-    by_arrival: bool,
-}
-
-const STREAMS: [Stream; 2] = [
-    Stream {
-        job: "discover:event",
-        events: &[Events::RelayLists, Events::Contacts, Events::Monitors],
-        by_arrival: true,
-    },
-    Stream {
-        job: "discover:links",
-        events: &[Events::Links],
-        by_arrival: false,
-    },
-];
+/// The sources that a pass reads by arrival, with one position for the three kinds, so that one read tells what arrived
+/// for all of them.
+const LISTS: [Events; 3] = [Events::RelayLists, Events::Contacts, Events::Monitors];
+const LISTS_JOB: &str = "discover:event";
+/// Links are read by closed insert day: they are in every kind, so a read costs the tags of each event that arrived,
+/// and one read of a day costs less than one an hour.
+const LINKS_JOB: &str = "discover:links";
 
 /// One pass over the stored events at `at_ms` (docs/spec/census.md#sources). With `since` it reads every source from
 /// that insert day to today and moves no position. `own`: `Options::own`. With no `queue` it writes nothing, and its report says what it
@@ -189,27 +188,50 @@ pub async fn pass(
     since: Option<Day>,
     at_ms: i64,
 ) -> Result<Report, Error> {
-    let mut sorter = Sorter::new(store, queue, own, at_ms).await?;
-    stored(&mut sorter, since, at_ms).await?;
-    Ok(sorter.report)
+    pass_in_reads(store, queue, own, since, at_ms, READ_EVENTS).await
 }
 
-/// The stored events of a pass, each step with its position written after it: a pass that stops goes on there.
+/// `pass` in reads of about `size` events: a test makes a read small in place of the record large.
+#[doc(hidden)]
+pub async fn pass_in_reads(
+    store: &Store,
+    queue: Option<&mut Queue>,
+    own: Option<&RelayUrl>,
+    since: Option<Day>,
+    at_ms: i64,
+    size: u64,
+) -> Result<Report, Error> {
+    let mut sorter = Sorter::new(store, queue, own, at_ms).await?;
+    sorter.size = size;
+    let read = stored(&mut sorter, since, at_ms).await;
+    if since.is_none() {
+        let said = sorter.outcome(&read, at_ms, EVERY_MS).await;
+        read.and(said)?;
+    } else {
+        read?;
+    }
+    match sorter.refused {
+        // What the engine gave is written, and what it refused stands in the position.
+        Some(refused) => Err(Error::Store(refused)),
+        None => Ok(sorter.report),
+    }
+}
+
+/// The stored events of a pass, each step with its position written after it: a pass that stops goes on there. A read
+/// that the engine refuses ends no pass (`Sorter::read`).
 async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Result<(), Error> {
     let today = day(at_ms);
-    for stream in &STREAMS {
-        for source in stream.events {
-            sorter.report.row(*source);
-        }
-        if let Some(from) = since {
-            // A day at a time: `READ_URLS` and the limits of the login are those of one read.
-            for day in from..=today {
-                sorter.read(stream, whole(day)).await?;
-            }
-        } else if stream.by_arrival {
-            by_arrival(sorter, stream).await?;
-        } else {
-            by_closed_day(sorter, stream, today).await?;
+    for source in LISTS.iter().chain([&Events::Links]) {
+        sorter.report.row(*source);
+    }
+    let Some(from) = since else {
+        by_arrival(sorter).await?;
+        return by_closed_day(sorter, today).await;
+    };
+    for sources in [LISTS.as_slice(), &[Events::Links]] {
+        // A day at a time: `READ_URLS` and the limits of the login are those of one read.
+        for day in from..=today {
+            sorter.arrived(sources, whole(day)).await?;
         }
     }
     Ok(())
@@ -223,46 +245,59 @@ fn whole(day: Day) -> Arrived {
     }
 }
 
-async fn by_arrival(sorter: &mut Sorter<'_>, stream: &Stream) -> Result<(), Error> {
-    let read = match sorter.position(stream.job).await? {
-        Some(UpTo::Epoch(epoch)) => Some(epoch),
-        Some(UpTo::Ins(_)) | None => None,
+async fn by_arrival(sorter: &mut Sorter<'_>) -> Result<(), Error> {
+    let read = match sorter.start(LISTS_JOB).await? {
+        Some((UpTo::Epoch(epoch), _)) => Some(epoch),
+        Some((UpTo::Ins(_), _)) | None => None,
     };
     let store = sorter.store;
     let arrivals = store
-        .arrived_after(sorter.queue.as_deref(), stream.events, read)
+        .arrived_after(sorter.queue.as_deref(), &LISTS, read)
         .await
         .map_err(Error::Store)?;
     for step in &arrivals.steps {
-        sorter.read(stream, step.arrived).await?;
+        sorter.arrived(&LISTS, step.arrived).await?;
         let took_all = store.took_all(sorter.queue.as_deref(), &arrivals).await;
         if !took_all.map_err(Error::Store)? {
             // the next pass reads from the same position again
             return Ok(());
         }
-        sorter.done(stream.job, UpTo::Epoch(step.epoch)).await?;
+        let read = UpTo::Epoch(step.epoch);
+        sorter.done(LISTS_JOB, read, None, &sorter.left).await?;
     }
     Ok(())
 }
 
-async fn by_closed_day(sorter: &mut Sorter<'_>, stream: &Stream, today: Day) -> Result<(), Error> {
+async fn by_closed_day(sorter: &mut Sorter<'_>, today: Day) -> Result<(), Error> {
     let store = sorter.store;
     let closed = last_closed(store, today).await.map_err(Error::Store)?;
-    let mut next = match sorter.position(stream.job).await? {
-        Some(UpTo::Ins(day)) => day.saturating_add(1),
-        Some(UpTo::Epoch(_)) | None => {
-            match store.first_day(stream.events).await.map_err(Error::Store)? {
-                Some(first) => first,
+    let (mut next, mut after) = match sorter.start(LINKS_JOB).await? {
+        Some((UpTo::Ins(day), place)) => (day.saturating_add(1), place),
+        Some((UpTo::Epoch(_), _)) | None => {
+            let first = store.first_day(&[Events::Links]).await;
+            match first.map_err(Error::Store)? {
+                Some(first) => (first, None),
                 None => return Ok(()),
             }
         }
     };
     while next <= closed {
-        sorter.read(stream, whole(next)).await?;
-        sorter.done(stream.job, UpTo::Ins(next)).await?;
+        sorter.report.took((next, next));
+        let rest = Cut {
+            after: after.take(),
+            ..Cut::all(Events::Links, whole(next))
+        };
+        sorter.read(&[rest], Some(next)).await?;
+        let read = UpTo::Ins(next);
+        sorter.done(LINKS_JOB, read, None, &sorter.left).await?;
         next += 1;
     }
     Ok(())
+}
+
+/// `day` as `YYYY-MM-DD`.
+fn date(day: Day) -> String {
+    calendar::date(u64::try_from(day).unwrap_or(0))
 }
 
 /// The insert day of `at_ms`.
@@ -290,6 +325,13 @@ struct Sorter<'a> {
     over: Vec<u64>,
     /// The expired candidates that wait again.
     again: u64,
+    /// The events of one read, about at most.
+    size: u64,
+    /// What the stream has not read, since the engine refused each read of it: `Position::left`.
+    left: Vec<Cut>,
+    /// The first refusal of the pass, and the first and the last insert day of what it leaves.
+    refused: Option<bigbrotr_store::Error>,
+    missing: Option<(Day, Day)>,
     report: Report,
 }
 
@@ -319,43 +361,205 @@ impl<'a> Sorter<'a> {
             seen: own.map(|url| mark(url.as_str())).into_iter().collect(),
             over: Vec::new(),
             again: 0,
+            size: READ_EVENTS,
+            left: Vec::new(),
+            refused: None,
+            missing: None,
             report: Report::default(),
         })
     }
 
-    /// What the passes of the job `name` have read; `None` before its first one.
-    async fn position(&self, name: &str) -> Result<Option<UpTo>, Error> {
-        let store = self.store;
-        let position = store.discovery_position(self.queue.as_deref(), name).await;
-        Ok(position.map_err(Error::Store)?.map(|p| p.read))
+    /// Where the passes of the job `name` stand, `None` before its first one, after another try of what the engine
+    /// refused them.
+    async fn start(&mut self, name: &str) -> Result<Option<(UpTo, Option<Place>)>, Error> {
+        let position = self
+            .store
+            .discovery_position(self.queue.as_deref(), name)
+            .await
+            .map_err(Error::Store)?;
+        self.left.clear();
+        let Some(Position {
+            read, place, left, ..
+        }) = position
+        else {
+            return Ok(None);
+        };
+        self.left = left;
+        for _ in 0..self.left.len() {
+            let cut = self.left.remove(0);
+            let now = self.store.left_now(self.queue.as_deref(), cut).await;
+            let (now, arrivals) = now.map_err(Error::Store)?;
+            let others = self.left.clone();
+            self.read(&[now], None).await?;
+            let took_all = self.store.took_all(self.queue.as_deref(), &arrivals).await;
+            if !took_all.map_err(Error::Store)? {
+                self.left = others;
+                self.read(&[cut.of_every_day()], None).await?;
+            }
+            self.done(name, read, place, &self.left).await?;
+        }
+        Ok(Some((read, place)))
     }
 
-    /// Reads the sources of `stream` in what `arrived`.
-    async fn read(&mut self, stream: &Stream, arrived: Arrived) -> Result<(), Error> {
-        let store = self.store;
-        let cuts = store.arrived_of(stream.events, arrived, READ_EVENTS).await;
-        for cut in cuts.map_err(Error::Store)? {
-            let mentions = store.mentions(arrived, &cut).await.map_err(Error::Store)?;
-            let row = self.report.row(cut.source);
-            row.events += mentions.events;
-            row.urls += mentions.urls;
-            row.distinct += number(mentions.texts.len());
-            self.report.capped.extend(mentions.capped);
-            let mut texts = mentions.texts.into_iter();
-            loop {
-                let part: Vec<Mention> = texts.by_ref().take(PART).collect();
-                if part.is_empty() {
-                    break;
+    /// Reads what `arrived` for `sources`.
+    async fn arrived(&mut self, sources: &[Events], arrived: Arrived) -> Result<(), Error> {
+        self.report.took(arrived.days);
+        let all: Vec<Cut> = sources.iter().map(|&s| Cut::all(s, arrived)).collect();
+        self.read(&all, None).await
+    }
+
+    /// Reads `all`, each of any size and of another source of one `Arrived` (`Store::in_parts`). A read that does not
+    /// fit in its memory is cut again, down to one event; what the engine refuses still, or for another cause, goes to
+    /// `left`, and the reads after it go on. With `closed`, the insert day of `all`, the position of the links is
+    /// written after each read, so a pass that stops goes on there.
+    async fn read(&mut self, all: &[Cut], closed: Option<Day>) -> Result<(), Error> {
+        let cuts = match self.store.in_parts(all, self.size).await {
+            Ok(cuts) => cuts,
+            Err(e) => {
+                self.refused(e)?;
+                all.iter().for_each(|cut| self.leave(*cut));
+                return Ok(());
+            }
+        };
+        // The next read stands last.
+        let sized = |cuts: Vec<Cut>, size| cuts.into_iter().rev().map(move |cut| (cut, size));
+        let mut cuts: Vec<(Cut, u64)> = sized(cuts, self.size).collect();
+        let mut in_vain = 0;
+        while let Some((cut, size)) = cuts.pop() {
+            match self.store.mentions(&cut).await {
+                Ok(mentions) => {
+                    self.mentioned(cut.source, mentions).await?;
+                    in_vain = 0;
                 }
-                self.take(cut.source.word(), part).await?;
+                Err(e) => {
+                    if e.is_over_memory()
+                        && let Some((parts, size)) = self.smaller(cut, size).await?
+                    {
+                        cuts.extend(sized(parts, size));
+                        continue;
+                    }
+                    self.refused(e)?;
+                    self.leave(cut);
+                    in_vain += 1;
+                }
+            }
+            if in_vain == IN_VAIN {
+                // The next pass tries the rest on its own, so it reads what comes after them if anything can be read.
+                let is_rest = |(next, _): &(Cut, u64)| next.source == cut.source;
+                let rest = cuts.iter().rev().take_while(|next| is_rest(next)).count();
+                if let Some((last, _)) = cuts.drain(cuts.len() - rest..).next() {
+                    self.waits(cut.arrived);
+                    self.left.push(Cut {
+                        after: cut.to,
+                        to: last.to,
+                        events: None,
+                        ..cut
+                    });
+                }
+                in_vain = 0;
+            } else if let (Some(day), Some(place)) = (closed, cut.to) {
+                let before = UpTo::Ins(day - 1);
+                self.done(LINKS_JOB, before, Some(place), &self.left)
+                    .await?;
             }
         }
-        let (from, to) = arrived.days;
-        self.report.days = Some(match self.report.days {
-            Some((first, last)) => (first.min(from), last.max(to)),
-            None => (from, to),
-        });
         Ok(())
+    }
+
+    /// `cut`, a read of about `size` events, in smaller ones, with their size; `None`: it is one event, or the engine
+    /// refuses this too.
+    async fn smaller(&mut self, cut: Cut, mut size: u64) -> Result<Option<(Vec<Cut>, u64)>, Error> {
+        while size > 1 {
+            size = (size / SMALLER).max(1);
+            match self.store.in_parts(&[cut], size).await {
+                Ok(parts) if parts.len() > 1 => return Ok(Some((parts, size))),
+                Ok(_) => {}
+                Err(e) => return self.refused(e).map(|()| None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// The engine refused a statement of the pass, which goes on; any other error ends it.
+    fn refused(&mut self, e: bigbrotr_store::Error) -> Result<(), Error> {
+        if !e.is_of_statement() {
+            return Err(Error::Store(e));
+        }
+        self.refused.get_or_insert(e);
+        Ok(())
+    }
+
+    /// Something of what `arrived` waits for the next pass.
+    fn waits(&mut self, arrived: Arrived) {
+        let day = arrived.days.1;
+        let (first, last) = self.missing.unwrap_or((day, day));
+        self.missing = Some((first.min(day), last.max(day)));
+    }
+
+    /// `cut`, which the engine refused, waits for the next pass, as one range with the one before it.
+    fn leave(&mut self, cut: Cut) {
+        self.waits(cut.arrived);
+        if let Some(last) = self.left.last_mut()
+            && (last.source, last.arrived) == (cut.source, cut.arrived)
+            && last.to.is_some()
+            && last.to == cut.after
+        {
+            (last.to, last.events) = (cut.to, None);
+        } else {
+            self.left.push(cut);
+        }
+    }
+
+    /// Writes how the pass went that ended at `now_ms` with `read`, for the status: what it could not read, or that it
+    /// left nothing. The next one is `wait_ms` later.
+    async fn outcome(
+        &self,
+        read: &Result<(), Error>,
+        now_ms: i64,
+        wait_ms: i64,
+    ) -> Result<(), Error> {
+        let Some(queue) = self.queue.as_deref() else {
+            return Ok(());
+        };
+        let error = match read {
+            Err(Error::Store(e)) => Some(e),
+            _ => self.refused.as_ref(),
+        };
+        let failed = error.map(|e| {
+            let (why, reason) = e.why_failed();
+            let missing = match self.missing.filter(|_| read.is_ok()) {
+                Some((first, last)) if first == last => {
+                    format!("events that arrived on {}", date(first))
+                }
+                Some((first, last)) => {
+                    format!("events that arrived from {} to {}", date(first), date(last))
+                }
+                None => "new events".to_owned(),
+            };
+            (
+                why,
+                format!("{reason}; relays named in {missing} can be missing"),
+            )
+        });
+        let written = queue.outcome(failed, now_ms, now_ms + wait_ms).await;
+        written.map_err(Error::Store)
+    }
+
+    /// The answer of one read of `source`.
+    async fn mentioned(&mut self, source: Events, mentions: Mentions) -> Result<(), Error> {
+        let row = self.report.row(source);
+        row.events += mentions.events;
+        row.urls += mentions.urls;
+        row.distinct += number(mentions.texts.len());
+        self.report.capped.extend(mentions.capped);
+        let mut texts = mentions.texts.into_iter();
+        loop {
+            let part: Vec<Mention> = texts.by_ref().take(PART).collect();
+            if part.is_empty() {
+                return Ok(());
+            }
+            self.take(source.word(), part).await?;
+        }
     }
 
     /// One part of the URL texts of `source`, in the order in which the cap of a host takes them.
@@ -413,19 +617,26 @@ impl<'a> Sorter<'a> {
         Ok(())
     }
 
-    /// The position of the job `name`: everything up to `read` is read for the last time.
-    async fn done(&mut self, name: &str, read: UpTo) -> Result<(), Error> {
+    /// The position of the job `name`: everything up to `read`, and to `place` of the day after it, is read for the
+    /// last time, but `left`.
+    async fn done(
+        &self,
+        name: &str,
+        read: UpTo,
+        place: Option<Place>,
+        left: &[Cut],
+    ) -> Result<(), Error> {
+        let Some(queue) = self.queue.as_deref() else {
+            return Ok(());
+        };
         let position = Position {
             read,
+            place,
+            left: left.to_vec(),
             at_ms: self.at_ms,
         };
-        match self.queue.as_mut() {
-            Some(queue) => queue
-                .set_position(name, position, self.at)
-                .await
-                .map_err(Error::Store),
-            None => Ok(()),
-        }
+        let written = queue.set_position(name, position, self.at).await;
+        written.map_err(Error::Store)
     }
 }
 
@@ -582,7 +793,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
             let mut ticks = ticks.clone();
             let mut wait = FIRST_MS;
             loop {
-                if let Err(e) = self.pass(&heard, &mut counted).await {
+                if let Err(e) = self.pass(&heard, &mut counted, wait).await {
                     tracing::warn!(error = %e, "a discovery pass ended early: the next one goes on from its position");
                 }
                 self.wait(&mut ticks, wait).await;
@@ -607,7 +818,13 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 
     /// One pass of the run: the stored events, what the subscription heard, then the directories that are due.
-    async fn pass(&self, heard: &Mutex<Heard>, counted: &mut Counted) -> Result<(), Error> {
+    /// The next one is `wait_ms` later.
+    async fn pass(
+        &self,
+        heard: &Mutex<Heard>,
+        counted: &mut Counted,
+        wait_ms: i64,
+    ) -> Result<(), Error> {
         let Some(mut queue) = self.store.discovery().await.map_err(Error::Store)? else {
             tracing::info!("another discovery pass runs: this one waits for the next time");
             return Ok(());
@@ -624,7 +841,16 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         // What a cut pass counted holds: its parts are written.
         let report = &sorter.report;
         counted.count(self.metrics, day(at_ms), &report.capped, &sorter.over);
-        let left = read?;
+        let (read, left) = match read {
+            Ok(left) => (Ok(()), left),
+            Err(e) => (Err(e), LeftOut::default()),
+        };
+        let ended = self.clock.now_ms();
+        let said = sorter.outcome(&read, ended, wait_ms).await;
+        read.and(said)?;
+        if let Some(error) = &sorter.refused {
+            tracing::warn!(error = %error, "ClickHouse refused reads of a discovery pass: the next one tries them again");
+        }
         tracing::info!(
             accepted = report.accepted,
             rejected = report.rejected.values().sum::<u64>(),
@@ -712,7 +938,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
                 tracing::warn!(directory = %directory.name, why, "a directory gave no list")
             }
         }
-        sorter.done(&job, UpTo::Ins(day(at_ms))).await
+        sorter.done(&job, UpTo::Ins(day(at_ms)), None, &[]).await
     }
 
     /// The body of a `GET` of `url` and of the redirects that it follows, each connection through the dial guard, in the

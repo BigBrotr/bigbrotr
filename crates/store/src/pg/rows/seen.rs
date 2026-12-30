@@ -123,20 +123,36 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
 pub struct Acknowledged {
     /// The highest acknowledged epoch of any writer; 0 before the first one.
     pub last: u64,
-    /// The epochs that a writer holds open. One can be lower than `last`.
+    /// The epochs that a lane of collect holds open. One can be lower than `last`. The open block of an import is not here:
+    /// the import can have stopped inside it, and then its bodies are stored and nobody acknowledges them.
     pub open: Vec<u64>,
     /// An import wrote in the last hour of the day (start value). Collect asks the record for each id that it does not know,
     /// and one that this import had not yet written then has come again after midnight, as a new one.
-    pub is_import_near: bool,
+    is_import_near: bool,
+    /// An import runs, or was cut or failed and has not ended since. It can have stopped inside a block: the bodies are
+    /// stored then, and no epoch says so.
+    is_import_open: bool,
+    /// A lane of collect has acknowledged an epoch, whatever `lanes` say.
+    has_collected: bool,
     /// The row of each lane: its newest insert day, and the new events of that day and of the day before it.
     lanes: Vec<(i32, i64, i64)>,
 }
 
 impl Acknowledged {
-    /// The new events of collect of the insert days after `day`; `None` when a lane has come further than its row tells, and
-    /// before the first epoch of any: then nobody has counted.
+    /// The new events of the insert days after `day`, as collect has counted them; `None` when a lane has come further than
+    /// its row tells, when an import wrote near the end of the day, and when nobody has counted them. A record that only
+    /// imports have written has none while each of them has ended and none of their epochs is after the day.
     pub fn new_after(&self, day: u16) -> Option<u64> {
+        // the number of an epoch is the millisecond of its seal
+        let end = (u64::from(day) + 1) * 86_400_000;
+        if self.is_import_open && self.last < end {
+            return None;
+        }
         if self.lanes.is_empty() {
+            let is_whole = !self.has_collected && (1..end).contains(&self.last);
+            return is_whole.then_some(0);
+        }
+        if self.is_import_near {
             return None;
         }
         let after = |of: i32| of > i32::from(day);
@@ -160,10 +176,13 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
     let end = (i64::from(day) + 1) * 86_400_000;
     let row = c
         .query_one(
-            "SELECT coalesce((SELECT max(epoch) FROM batch), 0), ARRAY(SELECT epoch FROM open_epoch ORDER BY epoch), \
+            "SELECT coalesce((SELECT max(epoch) FROM batch), 0), \
+               ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk') ORDER BY epoch), \
                ARRAY(SELECT ins FROM seen ORDER BY lane), ARRAY(SELECT events_ins FROM seen ORDER BY lane), \
                ARRAY(SELECT events_before FROM seen ORDER BY lane), \
-               EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:'))",
+               EXISTS (SELECT 1 FROM batch WHERE epoch BETWEEN $1 AND $2 AND starts_with(writer, 'import:')), \
+               EXISTS (SELECT 1 FROM batch WHERE writer IN ('live', 'bulk')), \
+               EXISTS (SELECT 1 FROM job WHERE starts_with(name, 'import:') AND state IN ('running', 'failed'))",
             &[&(end - 3_600_000), &end],
         )
         .await
@@ -177,6 +196,8 @@ pub async fn acknowledged(c: &impl GenericClient, day: u16) -> Result<Acknowledg
         last: number(get(&row, 0, at)?),
         open: open.into_iter().map(number).collect(),
         is_import_near: get(&row, 5, at)?,
+        has_collected: get(&row, 6, at)?,
+        is_import_open: get(&row, 7, at)?,
         lanes: lanes.map(|((ins, of), before)| (ins, of, before)).collect(),
     })
 }

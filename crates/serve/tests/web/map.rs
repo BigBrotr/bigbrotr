@@ -86,6 +86,14 @@ async fn map_cdn_apart() {
     let stats = tags(asked(addr, "/stats", OPS).await.text());
     let answer = answer_of(&stats, "Where do the relays answer from?");
     assert_eq!(answer, said, "{counts}");
+
+    // the registry still has the places when the configuration names no geo database: the map shows none, and so does the
+    // catalogue
+    let app = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(app, http::api(), web::pages()).await;
+    let stats = tags(asked(addr, "/stats", OPS).await.text());
+    let answer = answer_of(&stats, "Where do the relays answer from?");
+    assert!(answer.starts_with("clearnet has the most: "), "{answer}");
 }
 
 // Property: the relays that answered per day are those of the question of the census by network, whatever part of the

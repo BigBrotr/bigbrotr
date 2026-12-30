@@ -1544,7 +1544,7 @@ async fn a_failed_statistic_wakes_nobody() {
 }
 
 // Property: the next try of a failed table is the time from which its own job is due, and there is none while that job
-// runs, when it is no next job. Source of truth: docs/spec/statistics.md#failed.
+// runs, when it is no next job; a job of another role says its own. Source of truth: docs/spec/statistics.md#failed.
 #[test]
 fn the_next_try_is_that_of_the_job() {
     let failed = || {
@@ -1564,6 +1564,9 @@ fn the_next_try_is_that_of_the_job() {
     let jobs = [next("statistics", NOW), next("monthly", NOW + HOUR)];
     assert_eq!(tried_at(failed(), &jobs).next_ms, Some(NOW + HOUR));
     assert_eq!(tried_at(failed(), &jobs[..1]).next_ms, None);
+    let mut of_census = failed();
+    (of_census.job, of_census.table.next_ms) = ("discovery", Some(NOW + 5));
+    assert_eq!(tried_at(of_census, &jobs).next_ms, Some(NOW + 5));
 }
 
 // Property: with no run that has its keys, a run of the ranking that failed is the state of the ranking, with the time from
