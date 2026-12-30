@@ -714,7 +714,7 @@ GROUP BY created_at, id
 SETTINGS local_filesystem_read_method = 'pread'
 ```
 
-An id with a sighting is a known copy; it gets a full signature check (the map had no fingerprint for it) and enters the map. An id with none is a new body, but in a loose month (below), where `events` is asked too. Why `sightings`: its key starts with `created_at`, and the pages of a session are stretches of time, so their ids lie in a few marks in a row. The key of `events` starts with kind and author, so each id is at another place of the disk. Why the pair and not the seconds and the ids as two filters: with the pair a key costs a granule in each part of its month at most, whatever the others are. With two filters, one key in a crowded second makes every id of the read be looked for in it: 583 granules for 5, with 893 keys, three of them in a second with 2 M rows. Test: `dedupe::a_crowded_second_costs_the_others_nothing`.
+An id with a sighting is a known copy; it gets a full signature check (the map had no fingerprint for it) and enters the map. An id with none is a new body, but in a loose month (below), where `events` is asked too. Why `sightings`: its key starts with `created_at`, and the pages of a session are stretches of time, so their ids lie in a few marks in a row. The key of `events` starts with kind and author, so each id is at another place of the disk. Why the pair and not the seconds and the ids as two filters: with the pair a key costs one or two granules in each part of its month at most, whatever the others are. With two filters, one key in a crowded second makes every id of the read be looked for in it: 583 granules for 5, with 893 keys, three of them in a second with 2 M rows. Test: `dedupe::a_crowded_second_costs_the_others_nothing`.
 
 <a id="loose-months"></a>**Loose months.** The read rests on one rule: no body is stored without its sighting. The chain writes the body first and its sighting next, and a start completes an epoch that was cut between the two before it reads anything ([#start-stop-crash](#start-stop-crash), step 3). Only an operator can take the sighting away or do without it, and each such act is in the record:
 
@@ -771,7 +771,7 @@ How the batches go, in both reads. The bytes of the keys go in hex as string par
 | 1,000 new bodies of 1,000 months | 36,612 | 504 | 679 ms | 105 ms |
 | 1,000 stored bodies of all months | 30,260 | 29,307 | 589 ms | 857 ms |
 
-The last row is the worst case, as it needs both reads. Each of them takes one granule for each key and part at most, so together they take at most twice the granules of `events` alone. Why no estimate that picks the cheaper way before the read: it could save a part of that one case, and costs every epoch one more look at the index, which is most of the CPU of a small read.
+The last row is the worst case, as it needs both reads. Each of them takes about one granule for each key and part at most, so together they never take much more than twice the granules of `events` alone. Why no estimate that picks the cheaper way before the read: it could save a part of that one case, and costs every epoch one more look at the index, which is most of the CPU of a small read.
 
 Rows that the writer knows to repeat a stored key (every row of an epoch replayed after a crash) are counted per record partition in the PostgreSQL table `repeats` in the epoch transaction; compaction reads that count ([data.md#compaction](data.md#compaction)).
 

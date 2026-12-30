@@ -151,8 +151,8 @@ impl Sighted {
 }
 
 /// The ids of `keys`, each with its second, that have a sighting. An id is the hash of its event, `created_at` in it, so
-/// a row with the id has the second of the key. The filter is the pair, so a key costs a granule in each part of its
-/// month at most, whatever the others are: with the seconds and the ids as two filters, one key in a second with a
+/// a row with the id has the second of the key. The filter is the pair, so a key costs one or two granules in each
+/// part of its month at most, whatever the others are: with the seconds and the ids as two filters, one key in a second with a
 /// million rows makes every id of the read be looked for there, and who publishes chooses the second.
 async fn sighted(ch: &Client, keys: &[(u64, EventId)]) -> Result<Vec<Sighted>, Error> {
     if keys.is_empty() {
