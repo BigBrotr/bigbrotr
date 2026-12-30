@@ -108,11 +108,12 @@ pub async fn stored(
     Ok(known.chain(found.into_iter().map(|f| f.key.id)).collect())
 }
 
-/// The rows of a stretch of `sightings` that cost as much as one row of `id_index` (start value). A stretch is read in a
-/// row, and an id is at another place of each part of the locator: 0.017 us of CPU for a row against 0.068 us.
+/// The rows of `sightings` that cost as much as one row of `id_index` (start value): 0.017 us of CPU against 0.068 us, as
+/// each id is at another place of each part of the locator, and its blocks are small.
 const ROWS_A_ROW: u64 = 4;
-/// The rows of a granule of `id_index`: what an id costs in a part.
+/// The rows of a granule of `id_index` and of `sightings`: what an id costs in a part.
 const GRANULE: u64 = 256;
+const SIGHTINGS_GRANULE: u64 = 2_048;
 
 /// Those of `ids`, which a relay listed for the piece `window`, whose body the record says is stored. A list has no
 /// `created_at`, but the ids of a piece are of its seconds: `sightings` there tells almost all of them in one read of
@@ -147,8 +148,9 @@ pub async fn known_ids(
     Ok(known)
 }
 
-/// Whether the read of `sightings` in `window` costs less than that of `ids` ids in `id_index`. Both are known before the
-/// read: the rows of the granules of the window, and a granule for each id and part.
+/// Whether the read of `sightings` in `window` costs less than that of `ids` ids by the locator. Both are known before the
+/// read: the rows of the granules of the window; and for each id a granule in each part of `id_index`, then one in each
+/// part of `sightings` that the window has.
 async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Error> {
     if window.is_empty() {
         return Ok(false);
@@ -162,22 +164,26 @@ async fn is_short(store: &Store, window: Window, ids: usize) -> Result<bool, Err
         .fetch_all()
         .await
         .map_err(ch_error("estimate of the seconds of a piece"))?;
-    let rows = tables.iter().map(|t| t.3).fold(0, u64::saturating_add);
-    let of_ids = count(ids).saturating_mul(GRANULE);
+    let (parts, rows) = tables.iter().fold((0_u64, 0_u64), |(parts, rows), t| {
+        (parts.saturating_add(t.2), rows.saturating_add(t.3))
+    });
+    let ids = count(ids);
+    let second = ids.saturating_mul(parts).saturating_mul(SIGHTINGS_GRANULE);
+    let of_part = ids.saturating_mul(GRANULE);
     // The locator has a part at least: most pieces need no look at how many.
-    if rows <= of_ids.saturating_mul(ROWS_A_ROW) {
+    if rows <= second.saturating_add(of_part.saturating_mul(ROWS_A_ROW)) {
         return Ok(true);
     }
     let sql = "SELECT sum(least(rows, ?)) FROM system.parts \
                WHERE database = currentDatabase() AND table = 'id_index' AND active";
-    let index: u64 = store
+    let first: u64 = store
         .clickhouse()
         .query(sql)
-        .bind(of_ids)
+        .bind(of_part)
         .fetch_one()
         .await
         .map_err(ch_error("read the parts of id_index"))?;
-    Ok(rows <= index.saturating_mul(ROWS_A_ROW))
+    Ok(rows <= second.saturating_add(first.saturating_mul(ROWS_A_ROW)))
 }
 
 /// The ids of `ids` that have a sighting in `window`.

@@ -877,11 +877,11 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     const SPAN: u64 = 61 * 86_400;
     let db = TempDb::new().await;
     let ch = db.clickhouse();
-    // 3,000 events in 3 parts, each seen on up to three relays; every seventh was pruned, every fifth is of a kind that the
-    // locator has in a partition of its own.
+    // 100,000 events in 3 parts, each seen on up to three relays; every seventh was pruned, every fifth is of a kind that
+    // the locator has in a partition of its own. The lists name the first 3,000.
     let events = format!(
         "SELECT number, SHA256(toString(number)) AS id, {FROM} + cityHash64(number) % {SPAN} AS at, \
-         if(number % 5 = 0, 4, 1) AS kind FROM numbers(3000)"
+         if(number % 5 = 0, 4, 1) AS kind FROM numbers(100000)"
     );
     for part in 0..3 {
         for sql in [
@@ -899,7 +899,7 @@ async fn a_need_list_has_one_answer_for_every_piece() {
     }
     let rows: Vec<(u64, String, u64, u16)> = ch
         .query(&format!(
-            "SELECT number, hex(id), at, toUInt16(kind) FROM ({events}) ORDER BY number"
+            "SELECT number, hex(id), at, toUInt16(kind) FROM ({events}) WHERE number < 3000 ORDER BY number"
         ))
         .fetch_all()
         .await
