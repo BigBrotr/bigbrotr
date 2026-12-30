@@ -3391,6 +3391,47 @@ async fn deletion_targets_many() {
     assert_eq!(cut, whole[..20]);
 }
 
+// Property: an author with many events and many requests to vanish takes neither the memory of the engine nor the place of
+// another author: beside 40 of his requests over 30,000 events, more than one read draws, of which the relay held 3,000,
+// the statement stays under 64 MiB, a sample is full, and every target of the other author is found. Source of truth:
+// `system.query_log`, and the events by hand.
+#[tokio::test]
+async fn deletion_targets_of_a_large_author() {
+    let db = TempDb::without_fsync().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let all = || vec![tag("relay", "ALL_RELAYS")];
+    for n in 1..=30_000 {
+        if n % 10 == 0 {
+            r.held(n, BOB, 1, WROTE + u64::from(n), vec![]);
+        } else {
+            r.event(n, BOB, 1, WROTE + u64::from(n), vec![]);
+        }
+    }
+    for n in 0..40 {
+        r.request(100_000 + n, BOB, 62, TO - i64::from(n), all());
+    }
+    for n in 40_001..=40_020 {
+        r.held(n, ANN, 1, WROTE, vec![]);
+    }
+    r.request(100_100, ANN, 62, TO, all());
+    r.write(&db).await;
+
+    let store = db.store_as("collect").await;
+    let found = read_targets(&store, ASKED, (FROM, TO), 100_000, 5).await;
+    let of_ann = |t: &&Target| (40_001..=40_020).any(|n| t.0 == event_id(n));
+    assert_eq!(found.iter().filter(of_ann).count(), 20);
+    assert!(found.len() > 500, "{}", found.len());
+    assert_eq!(
+        read_targets(&store, ASKED, (FROM, TO), 20, 5).await,
+        found[..20]
+    );
+    let peak = "SELECT max(memory_usage) FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+                AND query LIKE '%groupArray((author, until%'";
+    let peak: Vec<u64> = db.query_log(peak, 1).await;
+    assert!(peak[0] < 64 << 20, "{} MiB", peak[0] >> 20);
+}
+
 // Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of
 // the relay, and no other window is: a session after the probe covers it again, also when ids lack once more. A session
 // that lacks nothing covers its part whatever the probes. Restricted: read as the ClickHouse user `collect`. Source of
