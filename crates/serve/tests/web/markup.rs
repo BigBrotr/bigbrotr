@@ -128,13 +128,3 @@ pub(crate) fn within<'a>(tags: &'a [Tag], id: &str) -> &'a [Tag] {
 pub(crate) fn said(tags: &[Tag]) -> String {
     tags.iter().map(|t| t.text.as_str()).collect()
 }
-
-/// The text of the element that begins at `at`, with that of the pieces in it: the number of an answer is one in the line
-/// that cites it.
-pub(crate) fn whole(tags: &[Tag], at: usize) -> String {
-    let name = &tags[at].name;
-    let end = tags[at..]
-        .iter()
-        .position(|tag| tag.name.strip_prefix('/') == Some(name));
-    said(&tags[at..at + end.unwrap()])
-}

@@ -301,7 +301,7 @@ async fn receipts_that_are_not_read_have_no_amount() {
         let page = page(addr, "/stats/zaps").await;
         let text = words(&page);
         assert!(
-            text.contains(&format!("The amounts of the receipts: {word}")),
+            text.contains(&format!("The amounts of the receipts are {word}")),
             "{text}"
         );
         assert!(text.contains("it proves no payment"), "{text}");

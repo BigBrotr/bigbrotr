@@ -141,7 +141,7 @@ async fn open_session_is_counted() {
     };
     let shown = || {
         let shown = pages::printed(&["relay", "show", "18"], &env);
-        shown.contains("not counted yet")
+        shown.contains("session is open, not counted yet")
     };
     assert_eq!((received(), shown()), ([10, 10, 1], true));
     let status = "INSERT INTO relay_status (relay, at, socket, attempts, open_found) \

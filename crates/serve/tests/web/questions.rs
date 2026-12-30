@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::analytics::{fill, more_relays};
 use crate::common::{OPS, app, asked, keeping, private, query_storing, start, tick};
-use crate::markup::{Tag, said, tags, whole, within};
+use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, D, world_with};
 use crate::status::ROLES;
 use crate::world::{self, R, ch};
@@ -195,6 +195,16 @@ pub(crate) fn documents(page: &[Tag]) -> Vec<String> {
 pub(crate) async fn document(addr: SocketAddr, page: &[Tag], which: usize) -> Value {
     let documents = documents(page);
     asked(addr, &documents[which], OPS).await.ok()
+}
+
+/// The text of the element that begins at `at`, with that of the pieces in it: the number of an answer is one in the line
+/// that cites it.
+pub(crate) fn whole(tags: &[Tag], at: usize) -> String {
+    let name = &tags[at].name;
+    let end = tags[at..]
+        .iter()
+        .position(|tag| tag.name.strip_prefix('/') == Some(name));
+    said(&tags[at..at + end.unwrap()])
 }
 
 /// Whether one line of `page` is `cite`, byte for byte: that of the answer has the number and its words before it.

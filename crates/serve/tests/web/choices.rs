@@ -3,13 +3,13 @@
 
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::analytics::filled;
 use crate::cited::cited;
 use crate::common::{OPS, asked};
-use crate::markup::{Tag, tags, whole, within};
-use crate::questions::{AT_ONCE, open_keeping, words};
+use crate::markup::{Tag, tags, within};
+use crate::questions::{AT_ONCE, open_keeping, whole, words};
 use crate::recorded::AUTHOR;
 use crate::zaps::receipts;
 
@@ -91,6 +91,40 @@ fn sources(page: &[Tag]) -> (Vec<String>, Vec<Source>) {
     (before, sources)
 }
 
+/// The lists of `item`: the buckets of a histogram, the events that the receipts of a month name.
+fn lists(item: &Value) -> Vec<&Vec<Value>> {
+    let of = item.as_object().unwrap().values();
+    of.filter_map(Value::as_array)
+        .filter(|list| list.iter().all(Value::is_object))
+        .collect()
+}
+
+/// `item` with the numbers of its groups by the names that the views have: `announced: {served}` is `announced_served`.
+fn flat(item: &Value) -> Map<String, Value> {
+    let every = item.as_object().unwrap().iter();
+    let every = every.flat_map(|(name, value)| match value {
+        Value::Object(group) => {
+            let of_group = |(of, value): (&String, &Value)| (format!("{name}_{of}"), value.clone());
+            group.iter().map(of_group).collect()
+        }
+        value => vec![(name.clone(), value.clone())],
+    });
+    every.collect()
+}
+
+/// `item`, and each row of its lists with what the item says of them all: a statement has the one or the other.
+fn with_its_rows(item: &Value) -> Vec<Value> {
+    let row_of = |row: &Value| {
+        let mut every = flat(item);
+        every.extend(flat(row));
+        Value::Object(every)
+    };
+    let rows = lists(item).into_iter().flatten().map(row_of);
+    std::iter::once(Value::Object(flat(item)))
+        .chain(rows)
+        .collect()
+}
+
 /// `sql` of a page, over the views of `db`: its rows by the names of their columns.
 async fn rows(db: &TempDb, sql: &str) -> Vec<Value> {
     let sql = sql.replace("bb.", &format!("{}.bb_", db.name()));
@@ -102,20 +136,20 @@ async fn rows(db: &TempDb, sql: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Whether `row` of a statement says what `item` of the document says, by each name that both have; a month of the view is
-/// its first day. The measures that both have, too: a row that shares a name of a relay alone proves nothing.
-fn is_of(row: &Value, item: &Value) -> Option<bool> {
-    let (row, item) = (row.as_object().unwrap(), item.as_object().unwrap());
-    let mut has_measure = false;
-    for (name, of_view) in row {
-        let Some(of_document) = item.get(name) else {
+/// The measures that `row` of a statement and `item` of the document both have; `None` where one of them, or a name that both
+/// have, is another. A month of the view is its first day.
+fn agree(row: &Value, item: &Value) -> Option<usize> {
+    let mut measures = 0;
+    for (name, of_view) in row.as_object().unwrap() {
+        // a share of too few answers has no number in the document, and the view gives it beside their number
+        let Some(of_document) = item.get(name).filter(|value| !value.is_null()) else {
             continue;
         };
         // a view gives a count over 53 bits as text
         let number = |v: &Value| v.as_f64().or_else(|| v.as_str()?.parse().ok());
         let is_same = match (number(of_view), number(of_document)) {
             (Some(a), Some(b)) => {
-                has_measure |= name != "kind";
+                measures += usize::from(name != "kind");
                 (a - b).abs() <= 1e-9 * a.abs().max(1.0)
             }
             _ => match (of_view.as_str(), of_document.as_str()) {
@@ -124,10 +158,10 @@ fn is_of(row: &Value, item: &Value) -> Option<bool> {
             },
         };
         if !is_same {
-            return Some(false);
+            return None;
         }
     }
-    has_measure.then_some(true)
+    Some(measures)
 }
 
 /// Every choice of the questions that `is_here` names, on their pages over `db`: the program lists them in `/v1/stats`.
@@ -150,8 +184,14 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
     let check = |(question, params, choice): (String, Vec<Value>, String)| async move {
         let target = format!("/stats/{question}?{choice}");
         let answer = asked(addr, &target, OPS).await;
-        assert_eq!(answer.status, 200, "{target}: {}", answer.text());
         let page = tags(answer.text());
+        // a chart has the order of the time: its page has no `sort`, and says so
+        if answer.status == 400 && choice.starts_with("sort=") {
+            let says = "sort: there is no such parameter here";
+            assert!(words(&page).contains(says), "{target}: {}", words(&page));
+            return;
+        }
+        assert_eq!(answer.status, 200, "{target}: {}", words(&page));
         let (first, sources) = sources(&page);
         assert!(!sources.is_empty(), "{target}: {}", words(&page));
 
@@ -174,21 +214,46 @@ async fn cites_what_it_shows(db: &TempDb, is_here: impl Fn(&Value) -> bool) {
                 continue;
             };
             let read = rows(db, sql).await;
-            assert!(!read.is_empty(), "{target}: no row: {sql}");
-            let items = doc["items"].as_array().unwrap();
-            for row in &read {
-                let found = items.iter().filter_map(|item| is_of(row, item));
-                let found: Vec<bool> = found.collect();
+            let items = doc["items"].as_array().map_or(&[][..], Vec::as_slice);
+            let every: Vec<Value> = items.iter().flat_map(with_its_rows).collect();
+            if read.is_empty() {
+                // a value that nothing in the record has: the document has no item of it, or one with no event, with an
+                // empty list, or with a word in the place of its numbers
+                let is_other = |item: &Value| {
+                    let mut pairs = choice.split('&').filter_map(|part| part.split_once('='));
+                    pairs.any(|(name, value)| item[name].as_str().is_some_and(|of| of != value))
+                };
+                let has_word = |item: &Value| {
+                    let missing = item["missing"].as_object();
+                    missing.is_some_and(|words| !words.is_empty())
+                };
+                let has_none = |item: &Value| {
+                    let is_empty = with_its_rows(item).len() == 1 && !lists(item).is_empty();
+                    is_empty || item["events"] == 0 || has_word(item) || is_other(item)
+                };
                 assert!(
-                    !found.is_empty(),
-                    "{target}: no measure of the document: {sql}: {row}"
-                );
-                assert!(
-                    found.contains(&true),
-                    "{target}: {sql}: {row}: {}",
+                    !choice.is_empty() && items.iter().all(has_none),
+                    "{target}: no row: {sql}: {}",
                     source.json
                 );
             }
+            let mut measures = 0;
+            for row in &read {
+                let found = every.iter().filter_map(|item| agree(row, item)).max();
+                // a row past the page of the document is of the next one
+                assert!(
+                    found.is_some() || doc["next"].is_string(),
+                    "{target}: {sql}: {row}: {}",
+                    source.json
+                );
+                measures += found.unwrap_or_default();
+            }
+            // a name alone, as that of a relay, proves nothing
+            assert!(
+                measures > 0 || read.is_empty(),
+                "{target}: no measure of the document: {sql}: {}",
+                source.json
+            );
         }
         // no choice of the page is lost
         for part in choice.split('&').filter(|part| !part.is_empty()) {

@@ -1144,7 +1144,7 @@ async fn months_not_recorded_are_no_answer() {
     // a relay that collect does not read has no number of any month, and its months keep their word
     let one = page(addr, "/stats/deletion-compliance?relay=wss://r1.example").await;
     let text = words(within(&one, "main"));
-    assert!(text.contains(": not collected"), "{text}");
+    assert!(text.contains("are not collected."), "{text}");
     // the word that every month has stands once above the table
     assert!(text.contains("Told: not recorded"), "{text}");
     let seen = rows(&one, "months");
