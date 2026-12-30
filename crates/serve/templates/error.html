@@ -15,12 +15,17 @@
 {% if page.context.leads("/about") %}{% call b::line() %}<a href="/about">About</a> still answers{% if page.context.reader.is_ops() && page.context.leads("/status") %}, and so do <a href="/status">Status</a> and <a href="/config">Config</a>{% endif %}.{% endcall %}{% endif %}
 {% if page.context.reader.is_ops() %}{% call b::line() %}On the host, <code>bigbrotr doctor</code> says why.{% endcall %}{% endif %}
 </ul>{% endcall %}
-{% else if kind == "not-found" && !page.places().is_empty() %}
+{% else if kind == "not-found" && page.context.leads("/docs/methods") %}
 {% call b::block("places", "Pages that exist") %}<ul class="marks">
 {% if page.context.leads("/relays") %}{% call b::line() %}<a href="/relays">Relays</a>: every relay, with filters; a relay page is <code>/relays/wss/</code> and its host.{% endcall %}{% endif %}
 {% if page.context.leads("/events") %}{% call b::line() %}<a href="/events">Events</a>: events by filter; one event is <code>/events/</code> and any id form.{% endcall %}{% endif %}
 {% if page.context.leads("/stats") %}{% call b::line() %}<a href="/stats">Statistics</a>: one page per question, by theme.{% endcall %}{% endif %}
 {% if page.context.leads("/about") %}{% call b::line() %}<a href="/about">About</a>: who runs this installation, and how a number is counted.{% endcall %}{% endif %}
+{% if page.places().is_empty() %}
+{% if page.context.leads("/docs") %}{% call b::line() %}<a href="/docs">API reference</a>: this installation answers programs, and has no pages of its record.{% endcall %}{% endif %}
+{% call b::line() %}<a href="/docs/methods">Methods</a>: how each number is counted.{% endcall %}
+{% call b::line() %}<a href="/docs/problems">Problems</a>: what each error means.{% endcall %}
+{% endif %}
 {% if page.context.leads("/go") %}{% call b::line() %}The box at the top opens an event, an author, a relay or a kind by its identifier.{% endcall %}{% endif %}
 </ul>{% endcall %}
 {% else if refused.is_none() && !doc.fix.is_empty() %}

@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get, keeping, start};
 use crate::first_day::{collecting, first_hour};
-use crate::markup::{Tag, tags};
+use crate::markup::{Tag, tags, within};
 use crate::story::story;
 use crate::watched::words;
 
@@ -420,4 +420,27 @@ async fn a_visitor_gets_no_command() {
     let command = "bigbrotr relay add";
     assert!(operator.contains(command), "{operator}");
     assert!(!visitor.contains(command), "{visitor}");
+}
+
+// Property: the page of an address that is not there leads to the pages that this installation has, also where it has the
+// API alone. Source of truth: the answers of these links, with the surfaces of `serve` by hand.
+#[tokio::test]
+async fn an_address_that_is_not_there_leads_on() {
+    let db = small().await;
+    for (pages, wanted) in [
+        (web::with_api(web::pages()), "/relays"),
+        (web::with_api(web::base()), "/docs"),
+        (web::base(), "/docs/methods"),
+    ] {
+        let addr = start(crate::common::app(&db).await, http::api(), pages).await;
+        let answer = asked(addr, "/nowhere", OPS).await;
+        assert_eq!(answer.status, 404);
+        let page = tags(answer.text());
+        let ways = within(&page, "places").iter().filter_map(|t| t.get("href"));
+        let ways: Vec<&str> = ways.collect();
+        assert!(ways.contains(&wanted), "{wanted}: {ways:?}");
+        for way in ways {
+            assert_eq!(asked(addr, way, OPS).await.status, 200, "{wanted}: {way}");
+        }
+    }
 }
