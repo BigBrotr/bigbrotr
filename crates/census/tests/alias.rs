@@ -1036,6 +1036,42 @@ async fn looks_hours_apart_compare_one_window() {
     assert_eq!(c.state(&other).await, Some(("active".into(), None)));
 }
 
+// Property: a relay whose first events are newer than the kept answers is no alias of an empty one. The made-up paths and
+// `/a` reach an empty relay, `/new` one with the same document, which gets its events 30 min after the made-up path was
+// asked and is named 70 min later. Source of truth: the events that the test publishes to one of the two relays alone; the
+// state read with SQL.
+#[tokio::test]
+async fn a_relay_with_new_events_is_no_alias_of_an_empty_one() {
+    let c = Census::new().await;
+    let paths = vec![
+        (At::Exact("/".into()), 0),
+        (At::Default, 1),
+        (At::Exact("/new".into()), 2),
+    ];
+    let net = on_paths(0, paths).await;
+    for relay in [1, 2] {
+        net.set_nip11(relay, Some(serde_json::json!({"name": "the default"})));
+    }
+    let publish = |relay: usize, n: usize, from_ms: i64| {
+        for event in fixtures::synthetic_at(n, u64::try_from(from_ms / 1_000).unwrap()) {
+            net.publish(relay, event);
+        }
+    };
+    publish(0, 60, T0 - 2 * HOUR);
+    let root = format!("ws://young.test:{}", net.addr(0).port());
+    let dialer = c.net(&["young.test"]).await;
+    let tester = Tester::new(&dialer);
+    c.put(active(&root)).await;
+    let [a, new] = ["/a", "/new"].map(|p| format!("{root}{p}"));
+    c.candidates(&[&a]).await;
+    c.validate(&tester, T0).await;
+    assert_eq!(c.state(&a).await, Some(("active".into(), None)));
+    publish(2, 30, T0 + 30 * MIN);
+    c.candidates(&[&new]).await;
+    c.validate(&tester, T0 + 100 * MIN).await;
+    assert_eq!(c.state(&new).await, Some(("active".into(), None)));
+}
+
 // Property: an address that no test decides is a relay, so its events are collected; it is tested again a day later and
 // then once a week, and is an alias as soon as a test says so. Source of truth: "Undecided" of
 // docs/spec/census.md#alias-test; `state` and `recheck_at` read with SQL.

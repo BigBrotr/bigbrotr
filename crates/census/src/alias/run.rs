@@ -23,7 +23,9 @@ use futures_util::StreamExt;
 
 use super::kept::{KEPT_MS, Kept, Said};
 use super::plan::{self, Ladder, Memory, Task, View};
-use super::{Answer, Asks, Comparison, Document, Held, Path, Side, UNTIL_S, by_document, compare};
+use super::{
+    Answer, Asks, Comparison, Document, EVENTS, Held, Path, Side, UNTIL_S, by_document, compare,
+};
 use crate::Error;
 use crate::catch_all::{NO_RESULT_MS, RETEST_MS, is_due, random_path};
 use crate::checks::{PARALLEL, system_time};
@@ -800,7 +802,7 @@ impl<'a, A: Asks> Tester<'a, A> {
     }
 
     /// One look at a URL and another. Both sides are asked up to one moment, `until`, which is now for `Asked::Both`, so
-    /// what the relay got since the other side was asked is in neither answer. The documents are asked for only where they
+    /// what the relay got since the other side was asked is in neither answer; beside few kept events up to now. The documents are asked for only where they
     /// decide (docs/spec/census.md#document-rule). What the look learned is kept: a test that is held goes on there.
     /// `None`: a side gave no valid answer.
     async fn look(
@@ -819,13 +821,18 @@ impl<'a, A: Asks> Tester<'a, A> {
             *until = at;
             answers
         } else {
+            // Few kept events can be all that the relay had then: what came since tells it from a quiet one.
+            let up_to = |kept: &Answer| match kept.ids.len() < EVENTS {
+                true => until_of(at_ms),
+                false => *until,
+            };
             let answers = match asked {
                 Asked::Url => {
-                    let answer = self.asks.answer(url.side(), *until).await?;
+                    let answer = self.asks.answer(url.side(), up_to(&other.answer)).await?;
                     answer.map(|a| [a, other.answer.clone()])
                 }
                 Asked::Other => {
-                    let answer = self.asks.answer(other.side(), *until).await?;
+                    let answer = self.asks.answer(other.side(), up_to(&url.answer)).await?;
                     answer.map(|a| [url.answer.clone(), a])
                 }
                 Asked::Both => {
