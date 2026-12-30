@@ -30,8 +30,6 @@ The tables form three families:
 
 ClickHouse has no foreign keys. In their place: the order of the write chain ([#write-chain](#write-chain)) and the invariant checks of `bigbrotr doctor` ([cli.md#doctor](cli.md#doctor)).
 
-Release: v0.1
-
 <a id="conventions"></a>
 ## Conventions
 
@@ -51,8 +49,6 @@ Release: v0.1
 | Times of arrival | `DateTime64(3)`, UTC, milliseconds. |
 | Codecs | Every column of a record table names its codec: a measured one, or `CODEC(LZ4)` (the default) with its reason ([#codec-rule](#codec-rule)). A statistics table names one codec for all its columns, `relay_reach` one per column; another derived table may use the default. |
 | Storage policies | `record` (the redundant pool in production) and `derived` (rebuilt tables). The `CREATE TABLE` of the record tables of an epoch and of `by_arrival` says that each insert is synced; `migrate` turns that off where one call covers the epoch ([flow.md#one-sync](flow.md#one-sync)). On a one-disk install both policies point to the same disk; the development `compose.yaml` defines them so ([code.md#isolation](code.md#isolation)). |
-
-Release: v0.1
 
 <a id="tables"></a>
 ## The tables at a glance
@@ -106,8 +102,6 @@ Release: v0.1
 | `governor`, `relay_status` | PostgreSQL | coordination | the flow state of collect; the socket, flow, connection and refusal state of one relay, with its day counters (the connection and refusal counters written from v0.3) | 1 row; 1 per relay | — | v0.2 |
 | `statement_wait` | PostgreSQL | coordination | since when ClickHouse refuses the statements of one role ([deploy.md#places](deploy.md#places)) | 1 per role | — | v1.0 |
 | `alert_state`, `status_hour` | PostgreSQL | coordination | the state of each alert rule and the last delivery to `notify_url` and `heartbeat_url` ([flow.md#alerts](flow.md#alerts)); what the installation received and used in one UTC hour ([flow.md#hours](flow.md#hours)) | 1 per rule; 1 per hour, 9,601 at most | — | v0.3 |
-
-Release: v0.1
 
 <a id="events"></a>
 ## events: the signed events
@@ -206,8 +200,6 @@ An insert costs 5 to 8 µs of CPU more for each event, and in the newest page of
 
 **Replaceable and addressable events.** Every version is kept. The current version is chosen at read time ([#current-state](#current-state)).
 
-Release: v0.1 (table). The columns, types, key, `level` values and the version rule, and the partition granularity, codecs and fsync settings, are settled at the tag `0.1.0`; all frozen at v1.0 ([#freeze](#freeze)).
-
 <a id="levels"></a>
 ## Storage levels on disk
 
@@ -237,8 +229,6 @@ What a level change does to stored rows:
 - A raised level applies to new events and to imports. Stored rows become richer only through `bigbrotr refetch` (v0.5) or an import of full events ([#events](#events)), with the stored `ins`; nothing is deleted. Before v0.5, `config check` says exactly this and prints no count of rows that will become richer ([config.md#config-check](config.md#config-check)). A raise marks for a rebuild, in `level_raise`, the derived tables that read what it changes: from `meta` the tables that read tags, and from any level `facet_month`, which counts the events of each kind per level ([statistics.md#level-raise](statistics.md#level-raise)).
 - A lowered level changes only new rows. Old rows stay until `bigbrotr prune --kinds <list> --to lean|meta` rewrites them ([#prune](#prune)).
 - `prune --marked --to lean|meta` (v0.5) lowers the stored rows of marked events: [#marked-level](#marked-level).
-
-Release: v0.1 (levels); v0.3 (`encrypted` group and its default); v0.5 (`refetch`)
 
 <a id="kind-groups"></a>
 ## Bytes per kind group
@@ -274,8 +264,6 @@ Provenance `off` removes the 67 B of sightings: 10% of the first total, 14% at t
 
 A slow volume for old data needs no kind list: whole months move by age with `TTL ... TO VOLUME` or `MOVE PARTITION` (a later row; trigger: a user with a second disk class asks).
 
-Release: v0.3 (the table of bytes per kind in the seed list header; exit check in the 7-day run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, are each inside the range that `init` prints, or within 30% of its middle, that of the two printed numbers; so a group with one number has ±30% of it)
-
 <a id="kind-registry"></a>
 ## The kind registry
 
@@ -307,8 +295,6 @@ SETTINGS min_rows_to_fsync_after_merge = 1, storage_policy = 'derived';
 ```
 
 `migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. ClickHouse syncs no rename of a table, so a change of a setting to the value that it has follows: ClickHouse writes the definition again and syncs that, and the journals of ext4 and XFS take the exchange along ([code.md#power-cut](code.md#power-cut), form `exchange`). Without it a power cut in the seconds after `migrate` brings the old list back, and nothing writes the new one before the next `migrate`. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
-
-Release: v0.4
 
 <a id="sightings"></a>
 ## sightings: who had what, and since when
@@ -390,8 +376,6 @@ An insert of 24,455 rows takes 17.9, 18.4 and 19.9 ms of CPU. A key that starts 
 
 Bytes per row (measured): 3.00 B per address row on the whole test corpus (23.08 rows per event, 69.3 B per event); 5.38 B per row when the rows of one canonical relay are merged (9.69 rows per event, 52.1 B per event: the id repeats less). The `id` column costs 3.4 B of the 5.38. Live collection never connects an address already known as an alias, so live rows are close to one per canonical relay; an import keeps the address rows of its source ([#import](#import)). The `first_seen` of the test corpus is a crawl time in whole seconds; live times in milliseconds cost 1.53 B more per row (measured on the live staging record, 19 relays, [#codecs](#codecs); the full-density month measured 2.57 B for `first_seen` in milliseconds against 1.26 B in seconds). On that month (synthetic, 23.08 address rows per event, merged into one part) a row took 5.23 B, not the 4.53 B of 3.00 + 1.53: `relay` 0.90 B against 0.48, and `method` 0.22 B because the generator draws it at random (measured; without `method` about 5.0 B, estimate).
 
-Release: v0.1. The columns, types, key, `method` values and `src` meaning, and the partition granularity, codecs and fsync settings, are settled at the tag `0.1.0`; all frozen at v1.0 ([#freeze](#freeze)).
-
 <a id="sessions"></a>
 ## sessions: the proof of coverage
 
@@ -471,10 +455,6 @@ In no session:
 
 So `bytes / messages` is the mean size of a message, and `bytes / found` is not the size of a copy: `found` holds the new and the known copies, not the skipped events and the rejects, whose bytes count. For a live session the difference is large, because live asks for every kind ([collect.md#live](collect.md#live)) and a relay can send far more ephemeral events than events to keep: in 5 live sessions of one busy relay, 87% of 298,833 messages were skipped events, so the same rows give 3.3 KB per message and 25.6 KB per copy found (measured on staging, 2026-12-23).
 
-Tests: `session::each_byte_in_one_session`, `session::counts_before_the_start`, `session::ended_before_the_start`, `session::counts_a_message_without_a_permit`, `neg::remote_ids` (the source of truth is the log of a tap in front of the relay).
-
-Release: v0.1; `remote_ids` v0.2; the meaning of the columns and status values (`inconsistent` and `remote_ids` included) and the codecs are settled at the tag `0.1.0`; all frozen at v1.0; `compared` is an additive column of v0.5; `missing_known` an additive column of v0.3: the count of missing known ids of a `req` session ([collect.md#spot-checks](collect.md#spot-checks)), of which each spot check samples at most 20 for each month, so a loss on a paged relay can later be estimated from the whole count ([statistics.md#later](statistics.md#later)). Open: sessions bytes per day, measured in the 72 h run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); the soak on staging reports it earlier ([code.md#staging](code.md#staging)).
-
 <a id="transitions"></a>
 ## transitions and retention: what a relay stopped serving
 
@@ -550,8 +530,6 @@ Rules:
 
 Both tables are settled at the tag `0.1.0` and frozen at v1.0 ([#freeze](#freeze)). The study "transitions per sighting on 20 live relays for 14 days", runs in the harden phase and gates nothing; a result that changes either table arrives before the freeze as a plan pull request. The audit writes the size of the local set it compared in `sessions.compared`, the denominator of the removal statistics ([statistics.md#relay-removal-month](statistics.md#relay-removal-month)).
 
-Release: v0.5
-
 <a id="samples"></a>
 ## samples: what each spot check asked and got
 
@@ -597,10 +575,6 @@ Rules:
 - `samples` is local evidence only: it is never imported, as `sessions` and `transitions` are not.
 
 Size: 40.3 B per row on disk, 32 B of it the id (measured: 2 M synthetic rows with random ids in this DDL, ClickHouse 26.8.59.11; real rows not measured). A `neg` session writes at most 20 rows of need ids and, for each month of its window, 20 of have ids and 20 of ids held elsewhere, and at most 5,000 more when a need id of its sample was not served ([collect.md#nip77](collect.md#nip77)); each check of a REQ walk at most 40 for each month of its stretch. At 24 visits a day per NIP-77 relay and one walk a day per paged relay ([collect.md#limits](collect.md#limits)), about 1,000 rows per NIP-77 relay per day: at 1,000 relays about 1 M rows and 40 MB per day (estimate), about 4 B per event at 10 M events a day ([#projection](#projection)).
-
-Tests: `samples::one_row_per_asked_id` (a replay relay serves 5 of 20 have ids, hides 1 need id, answers 2 ids held elsewhere with `CLOSED auth-required:`: the rows hold exactly those outcomes with their claims), `samples::written_with_final_row` (the rows and the final session row are in one epoch; a crash before the final row is acknowledged leaves neither; a crash between the final row and its rows leaves the final row, and the next start writes its rows), `samples::no_row_without_request` (a host pause before the check: no row), `samples::restricted_never_written`.
-
-Release: v0.3 (the claims `known`, `announced`, `elsewhere`); v0.8 (rows of the claim `deleted_target`, whose value is in the v0.3 DDL); part of the physical layout, settled at the tag `0.1.0`; frozen at v1.0.
 
 <a id="presence"></a>
 ## The presence rule
@@ -651,8 +625,6 @@ A sighting of E on R written after the prune wins over the marker: the answer is
 
 **Known limit.** An event that a paged relay served and later deleted stays `served` there until a walk of its time samples it: a session proves the absence of an id that the relay gave before only by a `gone` row or a horizon ([#transitions](#transitions)), and a walk samples at most 20 of the known ids that it missed.
 
-Release: v0.3 (`served`, `announced`, `absent` from sessions, `removed`); v0.5 (`absent` from transitions and retention, the lines of the version)
-
 <a id="relays"></a>
 ## relays and hosts: identity copies
 
@@ -697,8 +669,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 A `relay_state_log` row that no census round wrote (`round` 0) has one of these reasons, and no other: `validated` (validation passed), `alias-test` and `alias-retest` (the census's alias decisions), `relay-block` and `relay-unblock` (the CLI), `operator` (`relay alias`), `listed` (a URL of a `[collect] relays` list, [census.md#scope](census.md#scope)), `import:<id>` (the starting state of an imported address, [#import](#import)). Why closed: the life-cycle check of the census ([EXIT v0.3](../EXIT.md#v0.3) row 11) computes the state again from the `checks` rows and cannot compute these rows, so it takes only them as given; a census rule must not hide behind round 0.
 
 A relay is a canonical URL with its path, so two addresses on one host can be two relays. An alias is a `relay` row with `state = 'alias'`: an address proved to be a copy of another relay on the same endpoint (scheme, host and port), or a `ws` address proved to be a copy of a `wss` relay of the same host on the default ports ([census.md#scheme-pair](census.md#scheme-pair)). It keeps its registry row and its own sightings (imported ones, and those written before the alias decision), but it is never connected and never measured after the decision; reads count its rows under its canonical relay ([#canonical](#canonical)). A candidate is not a relay: it lives in the PostgreSQL table `candidate` and has no relay id ([#postgresql](#postgresql)). The URL rules, the alias test and the life cycle are in [census.md](census.md). `relay_state_log` keeps every change with its date, so an analysis can split at the moment an address became an alias or a relay again. It also keeps every change of the round outcome (`answered`, `limited`, `failed`, `refused`, `unknown`, [census.md#health-evidence](census.md#health-evidence)) with the reason `round`; such a row repeats the current state and health (`from_state` = `to_state`). The outcome of a row holds until the next row of the relay, so the intervals give reachable, `limited`, unreachable, refused and unknown time; a reader cuts them by the `rounds` slices, because time outside every slice is not judged. The census writes the PostgreSQL row in the transaction of the change; the census alone copies each PostgreSQL row, also of the CLI and of an import, to ClickHouse once, at a round end, from the rows not `copied` ([#postgresql](#postgresql), "Log copies"). A `relay` row lost in PostgreSQL is rebuilt from `relays` (identity and discovery columns) and the latest `relay_state_log` row (state, health, `alias_of`, `state_at`). Why the discovery columns are in the copy: they are census facts that no job can compute again, and only ClickHouse is the record.
-
-Release: `relays` v0.1; `hosts` v0.3; `relay_state_log` v0.3 (states and health, from the minimal census loop). Relay identity (URL rules v1, ids never reused, one row per address) is settled at the tag `0.1.0`; frozen at v1.0 ([census.md#url-rules](census.md#url-rules)).
 
 <a id="canonical"></a>
 ## The canonical relay: the relay map
@@ -755,8 +725,6 @@ A reload writes the changed rows with version V + 1 and runs `SYSTEM RELOAD DICT
 **Cost.** The map is a few thousand rows (19,286 addresses of the test corpus: 196 KiB loaded, measured). Applying it costs nothing measurable: the pair count of the densest test corpus month, 2026-03, from the address rows through the map gave 147,701,071 pairs in 4.2 to 4.7 s, the same count as the merged rows in 3.6 to 4.8 s (measured, audit probe, 28 threads, two runs each).
 
 **Undo test (`relay_map_undo`, v0.4, a confirmation row of the v0.4 exit, [../EXIT.md#v0.4](../EXIT.md#v0.4) row 5).** Import an export folder whose relays file makes address A an alias of B; build every statistics table. Then undo the decision through the product path: `bigbrotr relay alias A --none` writes the registry row of A (state `active`, `alias_of` NULL) as a user transition with reason `operator`, and `bigbrotr rebuild relay_day` asks for the reload (trigger 3). Pass: every statistics table equals a build from a map in which A was never an alias, `bb.presence` and `bb.sighting` answer for A and B as in that build, `relay_canon` keeps the old version next to the new one, and `sightings` is unchanged (same rows, same checksums). The reverse case (`bigbrotr relay alias A --of B`) passes the same way. The store-level gate of the logical model is smaller: on a fixture, the pair count from the address rows through `dictGetOrDefault` equals the count from the merged rows ([#freeze](#freeze)).
-
-Release: v0.3 (`relay_canon`, the dictionary, `canon_loader` and the views; the map is the identity until aliases exist); v0.4 (the statistics tables follow a reload, `bigbrotr relay alias`, the alert `RelayMapCycle`); v0.5 (map changes from the live alias test)
 
 <a id="small-record"></a>
 ## Small record tables
@@ -888,8 +856,6 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, min_rows_to_fsync_aft
 **`headline_log` and `deletion_log`** are the record of what was shown, not statistics: a table that keeps only its last state cannot give its value of last month again, and a rebuild computes the present. `maintain` writes the rows of an insert day once ([statistics.md#headline-log](statistics.md#headline-log) and [#deletion-log](statistics.md#deletion-log) say when); no rebuild, roll-up, `prune` or `keep` touches them, and the backup copies them. `deletion_log` has one row of 66 bytes a day. `LZ4` is the default codec of a small table ([#codec-rule](#codec-rule)).
 
 **`kind_lists`.** With the default levels a live subscription lists the known kinds, up to 2,000 ([collect.md#live-filter](collect.md#live-filter)), too many for the `filter` of each session row. So the row names the list and this table holds its kinds. The name comes from the kinds, so one set of kinds has one name, and a list written again is the same row; readers use `FINAL`. collect writes its two lists (`known` and `public`) as the user `collect` at each start and at each daily read of the kinds of the record, before a subscription names them. A session row whose name has no row here says only that its kinds are not known.
-
-Release: `config_log` v0.1; `kind_lists` v0.3; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports`, `prune_kept`, `prune_stats`, `headline_log` and `deletion_log` v0.4
 
 <a id="census-tables"></a>
 ## Census record tables
@@ -1070,8 +1036,6 @@ Rules that the columns carry:
 
 Size: per round, 5 rows per relay (open, read, write, nip11, http) plus 2 per host (dns, ssl); `net` and `geo` rows point to `ip_info`. With the probe on, 2 more rows per probed relay. collect adds one or two rows per new connection, and one `live` row per collected relay and 5-min bucket (at most 288 a day). Not measured in this DDL.
 
-Release: v0.3 (`rounds`, and `checks` of types `open`, `read` and `live` for the minimal census loop and for collect, with every column of this DDL but `conformance` and `rule_version`; `rounds.vantage`, `rounds.vantage_asn` and `cdn` in `ip_info` are filled from v0.5, when the databases exist); v0.5 (the other check types, the `checks` columns `conformance` and `rule_version`, `docs`, `certs`, `ip_info`, `alias_tests`). The census tables are settled at the tag `0.1.0`; frozen at v1.0.
-
 <a id="locators"></a>
 ## Locators: id_index, tags, by_time, by_author
 
@@ -1177,8 +1141,6 @@ SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory 
 
 The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost".
 
-Release: `id_index`, `tags` v0.1; `by_time`, `by_author` v0.3; `by_arrival` v0.4. Locators are not frozen: a change is a drop and a rebuild.
-
 <a id="census-derived"></a>
 ## Census derived tables
 
@@ -1232,8 +1194,6 @@ The census writes `relay_latest` after each round, from its own rows (`method` b
 - **The outcomes.** The step reads the rounds and checks again from 7 days and one round before D, from the state that each relay had then in `relay_state_log`, as the census does when it starts; a change of state that no round made (an operator, a validation) begins its evidence again. A round counts on the day of the check that gave it, also when its slice runs across midnight.
 - **When a day is written.** D has ended and a round that ended after it is stored, so no row with an `at` in D is still to come ([statistics.md#reach-cut](statistics.md#reach-cut)); without such a round, as when the census has stopped, a day after its end (start value). The statistics job of maintain writes it before the insert days ([code.md#maintain-jobs](code.md#maintain-jobs)), so `relay_census_day` has its day in the same run, the oldest day first, from the day of the first round on. A `job` row `rebuild:relay_health_day`, which a broken part, the load of a backup or the removal of an import run queues, makes it write every day again; the rows are the same.
 
-Release: `relay_latest` v0.3; `relay_health_day` v0.5
-
 <a id="collect-span"></a>
 ## collect_span: when collect read each address
 
@@ -1266,8 +1226,6 @@ WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY relay;
 - **When a view fails,** the insert is refused as a whole to its writer, but the engine can have stored the rows of `sessions` or `checks` already (measured on 26.8.73). The chain sends the step again, as after a lost answer ([#writer-stopped](#writer-stopped)), and the address is here then; a row of `checks` can be there twice ([#equal-rows](#equal-rows)).
 - **Computed again.** A stop can come between a row and what the views write of it, in the epoch that it cuts. After each start of ClickHouse or of the host `maintain` sends the `SELECT` of both views over all rows, at its first tick ([#unclean-stop](#unclean-stop)). Until then only an address that collect read in that epoch, and at no other time of the question, is missing from an answer. Cost, measured on 26.8.73 with 3 cores: 2.4 M sessions and the 41.9 M `open` and `read` rows of a year take 0.4 s, and 1.6 s with nothing in the page cache, in 5 MB of memory; the `live` rows, the most of `checks`, are not read, because the key starts with `type`. `restore` does the same before it ends, because a backup does not hold the table and the parts that it brings back pass no view.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias of a relay leave `sessions` and `checks` as they are ([#prune](#prune)), so the two times are always those of stored rows, and "read since then" stays true when the events of that time are gone. An import brings no session and no check, so the relays of a folder have no row until collect asks them.
-
-Release: v0.6
 
 <a id="session-span"></a>
 ## session_span: what the sessions of a day covered
@@ -1304,8 +1262,6 @@ GROUP BY day, relay, access, method;
 - **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the sessions of one month: 34 months with 6.6 million sessions take 8 s and 38 MB of memory at most (measured), where one statement for all of them takes 851 MB and fails at a limit of 500 MB; the rows are there twice, 10 MB more, until a merge. A count does not wait for it and is right meanwhile: the table is never emptied, and windows that are there already add nothing. Only after an unclean stop the sessions of the epoch that it cut are missing until then. A restore that lost a month first takes the month out of the windows of `sessions` ([#lost-month](#lost-month)), so none is here.
 - **What a removal changes: nothing.** `prune`, `keep` and an alias leave `sessions` as it is, and a horizon that a removal at the relay made is in `retention`, which the count reads beside this table.
 - **What a reader learns.** When a session of a relay ended, the time and the kinds that it asked, and whether it found an event: no number, no id and no kind of an event. A relay that gave only events of the restricted kinds has the same rows as any other.
-
-Release: v0.6
 
 <a id="check-day"></a>
 ## check_day: what the checks of a day say of a relay
@@ -1360,8 +1316,6 @@ GROUP BY day, relay;
 - **What it costs.** Measured on 26.8.77 with 5,000 relays, 30 days of `open` and `read` rows (14.4 M), 1.05 M rows of the other checks and 20,000 documents: the statement of the relay list reads 0.34 M rows, and 0.99 M before a merge, 90 MB, in 0.6 s with 2 threads; from `checks` it read 15.5 M rows, 1.69 GB, in 2.1 s. A visitor has 20 M rows a statement ([api.md#sql-limits](api.md#sql-limits)), so this statement ends at about 100,000 relays in place of 6,500. One relay takes 28,000 to 63,000 rows. An insert of 200 checks takes 19 to 23 ms in place of 11 to 17.
 - **It has a window.** `maintain` drops, once a day, each month that ended 40 days ago or earlier ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`): no reader looks back further than 30 days. So it does not grow with the record. `checks` keeps every row.
 - **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends, from the checks of the last 40 days: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the checks of one day: 40 days of 1,800 relays, 3.0 M `open` and `read` rows as staging has them, take 39 MB of memory at most, and of 5,000 relays 164 MB (measured), where one statement for all the days fails at the 477 MB of a job on the smallest machine.
-
-Release: v0.10
 
 <a id="postgresql"></a>
 ## PostgreSQL: registry, cursors, epochs, jobs
@@ -1833,9 +1787,7 @@ COMMIT;
 
 If the commit fails, the epoch is not acknowledged: a live cursor stays behind, a session of history covers nothing, and the next round fetches the same window again. The rows already in ClickHouse are not duplicated, because each row has a content key.
 
-Release: v0.1 (`host` with its identity columns `id`, `name`, `network`; `relay`, `cursor`, `batch`, `job`, `session_id`); v0.2 (`governor`, `relay_status`, `marked_day`, `epoch_journal`, `chain_token`); v0.3 (`endpoint`, `candidate`, `relay_state_log` with its column `copied`, `derived`, `level_raise`, `invariant_day`, `repeats`, `alert_state`, `status_hour`, `role_status`, `migration_announce`, `part_snapshot`, `backup_proof`, `collect_fence`, `collect_stop`, `seen`, the columns `m` and `samples` of `epoch_journal`); v0.4 (`import_id`, `open_epoch`, the alias columns of `relay`: an import and `relay alias` write them); v0.5 (`alias_journal`, `candidate_day`, `own_events`, `own_event_send`, `refetch`); v0.6 (`path_pace`); v1.0 (`statement_wait`, `live_journal`)
-
-`host` holds only its identity columns, and its key (`id`) and `name` are settled at the tag `0.1.0` and frozen at v1.0. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
+`host` holds only its identity columns. What the checks find about a host goes into `endpoint` (v0.3) and the census tables (v0.3 and v0.5), never into new columns of `host`.
 
 <a id="write-chain"></a>
 ## The write chain and the invariants
@@ -1925,8 +1877,6 @@ WHERE ins >= {cut}
 
 A body with `ins` at or after the cut has all its sightings at or after it, because a sighting is never written before its body. The backup took `sessions` first ([#engines](#engines)), so no restored session covers those events and `collect` fetches them again, with their real arrival time. Then `events_without_sighting` is 0 and `doctor` exits 0 after a restore ([deploy.md#restore](deploy.md#restore)).
 
-Release: v0.1 (the invariants); v0.3 (`invariant_day`, `doctor` from stored results, `--full`, the detached-parts check, the cleanup after a restore)
-
 <a id="unclean-stop"></a>
 ## After an unclean stop
 
@@ -1956,8 +1906,6 @@ The statistics tables sync their files and the rename of each part ([#engines](#
 - at v0.2: no acknowledged event is lost, and every locator gap is inside a day that `marked_day` holds (nothing rebuilds the marks before v0.3);
 - from v0.3: also, after `maintain` has run the steps above, `id_index` covers every acknowledged event;
 - from v0.4: also, every statistics table equals its rebuild, and `by_arrival` has a row for every acknowledged body row.
-
-Release: v0.2 (the marks and the drill without repair); v0.3 (steps 2 and 3); v0.6 (step 1)
 
 <a id="partitions"></a>
 ## Partitions
@@ -2010,8 +1958,6 @@ The engine merges in the background only up to `max_bytes_to_merge_at_max_space_
 
 Several parts cost little up to 30 parts. On the full-density month, warm p50 at 1, 10, 30 and 100 parts: relays of one event 3.1, 3.9, 4.7, 6.8 ms; event by id 8.5, 10.1, 11.6, 14.5 ms; latest kind 0 of a pubkey 3.7, 4.5, 6.2, 11.9 ms; `tags` only 2.2, 2.3, 2.3, 28.2 ms; `REPLACE PARTITION` of the month 18, 45, 119, 361 ms (measured). `FINAL` is cheap only on one part: one day of sightings with `FINAL` took 85 ms on 1 part and 2.5 to 2.6 s at 10 to 100 parts (measured). maintain's harm rule (`OPTIMIZE` above 30 parts, [#compaction](#compaction)) keeps a month out of the costly range. So the partition is the month, and it stays the month: half a month would still be 160.6 GiB in the heavy case, and a week crosses the month border that `prune --before`, `keep` and a move by age use. A higher merge limit is not used: it buys about 0.2 ms per lookup (3.1 ms on 1 part, 3.3 ms on 4 parts) and makes every late part of a quiet month cost a rewrite of the whole month, 33 min of disk at full density.
 
-Release: v0.1; the partition expression is settled at the tag `0.1.0`; frozen at v1.0 ([#freeze](#freeze))
-
 <a id="codecs"></a>
 ## Codecs and bytes per column
 
@@ -2056,8 +2002,6 @@ A derived table may leave a column without a codec (the default): it is rebuilt 
 
 Measured on ClickHouse 26.8.59.11, one part per table, on every author of bucket 00 whose key starts with a byte below 26 (967,407 events, 21,763,714 pairs, insert days given by a hash of the id): the twelve large tables `author_day`, `author_kind`, `author_relay`, `current`, `deletion`, `follows`, `kind_day`, `relay_day`, `relay_kind_month`, `relay_list`, `replication` and `write_relay_span` took 55.9 MB with `ZSTD(3)`, 61.8 MB with `ZSTD(1)` and 90.8 MB with the default `LZ4`; `author_relay`, the largest, 1.23 B a row against 2.37 B. `Delta` or `T64` before `ZSTD(3)` on every number took 58.4 and 56.5 MB. One column would gain by a codec of its own: `Delta` on `author_relay.relay` saves 2.3 MB of the 55.9 (that table: 0.97 B a row); the best codec saves less than 0.3 MB on every other column that the engine gives a size for. One codec for all is kept.
 
-Release: v0.1; the codecs of `events` and `sightings` are settled at the tag `0.1.0`; frozen at v1.0
-
 <a id="compaction"></a>
 ## Duplicates and compaction
 
@@ -2089,8 +2033,6 @@ Measured cost (development disk): 79 partitions of bucket 00 sightings with 3 co
 
 Derived tables are compacted by the statistics job after a rebuild ([statistics.md#rebuild](statistics.md#rebuild)).
 
-Release: v0.3
-
 <a id="exact-counts"></a>
 ## Exact counts
 
@@ -2104,8 +2046,6 @@ Every count that is published is exact and goes through a `bb.*` view ([#views](
 | An exact count over a whole record table runs per partition and sums the results, never as one query. The scan views set `do_not_merge_across_partitions_select_final = 1` inside their definition, so a `FINAL` through them merges inside each partition only. | One `uniqExact` over 241 M keys used 28.8 GB of memory (measured); `FINAL` over the whole table with every column 17.3 GB. Per month: 1.06 to 1.22 s for 20 M rows (measured, 3 copies). `SELECT kind, count() ... GROUP BY kind` over the whole test corpus with `FINAL`, under the 4 GB reader cap: `events` (177.9 M rows) 8.8 s and 514 MiB without the setting, 1.1 s and 621 MiB with it, and 1.1 s and 634 MiB through a view that sets it; `sightings` (1.72 G rows) 11.6 s and 680 MiB without, 9.7 s and 718 MiB with (measured, audit probe). |
 | Statistics are exact as of an insert day: each value says `as_of = d`. Later insert days add to it; only another relay map ([statistics.md#moved](statistics.md#moved)) and a rebuild (a level raise, a request, `prune --import`) change it otherwise, and the `canon` or the `epoch` of the table says so. A removal of whole months (`prune --before`, `--provenance`, `keep`) never removes what the statistics counted; the partial forms of `prune` leave the counts at the next rebuild ([#prune](#prune)). | Late rows are normal (history sync); a month is never "closed". |
 | A period with provenance `off`, a removed window and a kind at `skip` read as "not recorded" or `removed`, never as zero. | Unknown is not zero. |
-
-Release: v0.1 (rules); v0.3 (the gate check)
 
 <a id="views"></a>
 ## Public views: bb.*
@@ -2266,8 +2206,6 @@ COMMENT 'The current kind 0 of each author. ...';
 
 `bb.sighting` groups the rows of `sightings` by numbers, the canonical relay among them, and takes the address of the relay after that. ClickHouse holds the groups of the range that is asked in memory, and at half of the reader's cap it writes them to the disk: a longer range takes more time, never more memory. (`optimize_aggregation_in_order` inside a view does nothing: the engine takes it from the question alone, [api.md#sql-streams](api.md#sql-streams).) The `bb.current_*` views take the winner of each coordinate from `current` and its row from `events`; `deletion_requested` is the mark of [#current-state](#current-state) from `deletion` (an `e` row of the same author, or an `a` row of the coordinate at or after the version), NULL until the job of `deletion` has ended one day.
 
-Release: v0.3 (the base views, `bb.presence_of`, `bb.spot_check`, `bb.help`, the relay map in every view); v0.4 (`bb.current_*`, the statistics views, the marks of `bb.event`, `bb.coverage` from `coverage_span`); v0.5 (`bb.transition`, `bb.retention`, `bb.relay_health_day`, `bb.presence` with losses); v0.8 and v0.10 (the views of their statistics tables, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs`). The views are settled at the tag `0.1.0`: from then a change keeps every existing column; frozen at v1.0.
-
 <a id="current-state"></a>
 ## Current state: replaceable and addressable events
 
@@ -2296,8 +2234,6 @@ Two paths:
 
 The test corpus has no future-dated event, so the future rule was not exercised on real data (0 versions skipped). A test vector covers it ([code.md#tests](code.md#tests)).
 
-Release: v0.1 direct; v0.4 `current`
-
 <a id="prune"></a>
 ## Freeing space: prune and keep
 
@@ -2323,8 +2259,6 @@ Every form with a lightweight delete, and `--marked`, sets `repeats.pruned_at` f
 - *The statistics* keep the month from its copy ([#prune-stats](#prune-stats)). A rebuild of `current` finds the newest versions in the record. With `--drop-removed` the rows that stayed count in `readded`, as those that came again.
 - *To take them out too:* the level `skip` for the kinds, then `prune --kinds 0,3,10002 --before <month>`.
 
-Tests: `prune::present::the_present_state_stays`, `prune::present::a_replaced_version_goes_with_the_next_prune`, `prune::present::the_requests_of_what_stays`, `prune::present::what_went_leaves_the_target`, `keep::a_profile_stays`, `keep::a_month_of_the_present_state_is_no_removal`, `rebuild::removed_months`.
-
 <a id="prune-import"></a>**One import run.** While a process writes import N, `prune --import N` changes nothing and exits 1, also a dry run ([cli.md#prune](cli.md#prune)). The plan reads whether a session holds the job lock `import:<N>`. The action takes that lock after the question and the check of the room, and holds it to its end, so no process goes on with the run.
 
 <a id="prune-import-events"></a>**Which events go with import N.** Those that only N brought. A sighting names its source, so an event with a sighting of another source stays, whichever came first. The table has each way in which the record can hold an event beside N, and what tells it from "only N". An event that the record cannot tell apart stays, and the plan counts it.
@@ -2349,8 +2283,6 @@ The insert day of an event is that of its first body: a richer body keeps it. Be
 - <a id="prune-import-others"></a>*Another import of a folder.* It wrote no body for an event that import N had brought before it, and its sighting of that event comes only with the second part of its folder. So the prune can take an event that such an import counts on. While a process writes one, the prune changes nothing and exits 1, also a dry run. One that did not end is set back: inside the pause, before the first step and before the next step of a prune that stopped, its job row becomes `failed`. The same command then reads its source from the start with the same number and writes again what is missing, and a process that waited for the pause ends ([collect.md#prune-pause](collect.md#prune-pause)). A run with no checkpoint yet counts as one of a folder. An import of a file of events writes the sightings of a block with its bodies, so it keeps its checkpoint.
 - *What else goes.* The job row of the run, before step 1 and inside the pause: from there the same source is a new import with a new number. Its `imports` row at the end, once the `prune_log` row names the kinds that are left at `meta` ([#import-meta-kinds](#import-meta-kinds)): no later cut lists N ([api.md#cut](api.md#cut)). The number is not given again: the `prune_log` row keeps it. The registry rows of the relays that the import added stay, as do `imports/<N>.json` and `rejects/<N>.jsonl` of the install folder.
 - *The statistics.* The end queues `rebuild:<table>` for every table of the trigger ([statistics.md#rebuild](statistics.md#rebuild)). A month that `prune --before` or `keep` removed before keeps its counts, those of import N too: its rows are gone, so no rebuild can compute it again.
-
-Tests: `prune::import_removes_one_run`, `prune::import_confirm`, `prune::import_that_did_not_end`, `prune::import_cut_in_a_block`, `prune::import_sets_a_stopped_folder_back`, `prune::import_counts_the_events_that_stay`, `prune::import_keeps_local_bodies`, `prune::import_keeps_what_collect_can_have_seen`, `prune::import_keeps_the_events_of_a_month_with_no_provenance`, `prune::a_lost_sighting_after_an_import_went`, `prune::import_with_no_event`, `prune::import_goes_on_after_a_stop`, `prune::import_goes_on_after_provenance_went_off`, `prune::import_takes_what_a_cut_epoch_left`, `prune::an_import_keeps_what_another_one_holds`, `prune::import_rebuilds_statistics`, `prune::import_again_after_its_prune`, `prune::a_folder_beside_a_prune_leaves_no_sighting_alone`, `prune::a_folder_brings_back_what_a_prune_took`.
 
 <a id="drop-limits"></a>**The engine's drop limits.** ClickHouse refuses to remove a partition or a table above 50 GB (`max_partition_size_to_drop`, `max_table_size_to_drop`, the 26.8 defaults; error `TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT`). A full-density month is 196 GB, and the refusal covers `DROP PARTITION`, `REPLACE PARTITION` over a stored partition, `TRUNCATE` and `DROP TABLE` (measured on that month, #523). A base-case month passes the limit too (85 GB for 300 M events, about 114 GiB at full density, estimates). `DROP DATABASE` is refused the same way (measured at small size with a 1-byte limit). So every such statement that bigbrotr runs (prune and `keep` by month, the provenance prune, the rebuilds and the month replace of [statistics.md#rebuild](statistics.md#rebuild), the roll-up swap, the `follows` swap, the drop of an old working table ([statistics.md#working-new](statistics.md#working-new)), the drop of old `rank` partitions, the clean-up of `backup verify` in [deploy.md#backup-verify](deploy.md#backup-verify)) ends with `SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0`. The server keeps its defaults, so the limit still protects a person at the SQL prompt. Test `prune::drops_pass_engine_limits`: with both limits set to 1 byte in the profile of the test user, `prune --before`, a locator rebuild, a month replace and a `backup verify` succeed.
 
@@ -2389,8 +2321,6 @@ Test `prune::restart_after_crash` (the gate, from v0.3; [code.md#release-tests](
 - A copy names what its table names: authors in `author_day` (the first 8 bytes of the key) and in `selective_absence_author`, with the relays that they listed in `write_relay_span`, the keys and events that zap receipts name in `zap_month` and their signers in `zap_signer_month`, and in `facet_month` and `facet_day` the words of the tags, also one that a single key used. A deletion or a vanish request of an author takes none of it out, from the table or from the copy, because the events of the month are gone. A later `prune --author` takes the author out of the table, and the copy keeps the rows on the disk: no answer reads a copy, and a rebuild takes no row of an author from one that is older than the removal ([#stays-removed](#stays-removed)).
 - `bigbrotr rebuild <table> --drop-removed` deletes the copies of the months that the person confirmed, and so no rebuild and no later backup brings them back.
 
-Tests: `prune::statistics::a_month_goes_into_the_record`, `prune::statistics::the_newest_copy_counts`, `prune::statistics::a_prune_waits_for_the_day_job`, `prune::statistics::a_day_that_ends_before_the_drop_is_in_the_copy`, `prune::statistics::a_backup_beside_a_removal_holds_the_copy`, `rebuild::a_removed_month_through_a_backup_and_a_restore`.
-
 **Re-added rows of a removed month.** A month removed as a whole stays removed for the statistics. A body or a pair whose `created_at` month was removed (`prune_log`), and that arrives again later (a client sends an old kind 0 again, a history sync of a new relay), counts only in the `readded` column of `kind_day` and `relay_day`, never a second time on top of the kept count ([statistics.md#day-job](statistics.md#day-job)). The presence rule answers `served` from such a sighting ([#presence](#presence)).
 
 <a id="stays-removed"></a>**What a person removed by name stays away.** The `prune_log` rows `author` and `id` hold for good, from the start of the action: collect stores no copy of an event that one of them names, whichever way it comes (live, a recovery, history, an audit, a body asked by id), and no import brings one back. The events are those of the marker ([#presence](#presence), "Removed data"): of an `author` row those dated up to its `at`, so what the author dates later is collected as before, and of an `id` row the ids of its list. Such a copy is counted as one of a kind at `skip` ([collect.md#levels](collect.md#levels)): no body, no sighting, and the need split of a NIP-77 session takes its id as present. So a relay that still lists the event is not asked for it while the dedupe map holds the id, and the event is never counted as lost there: with no sighting it is in no local set.
@@ -2404,15 +2334,11 @@ Tests: `prune::statistics::a_month_goes_into_the_record`, `prune::statistics::th
 - **Until the action ends, an answer can name the author:** the author's own document and events, `bb.author_kind` and the other views of the tables above, the follows and the ranking. `selective-absence`, the one answer under `/v1/stats` that lists authors, leaves the author out from the start of the action, in every month and whatever the author dates later; so do the names beside the keys of the ranking ([api.md#declared-name](api.md#declared-name)), unless a later profile gives one. The command prints its result after that end: the wait for collect, 300 s at most, then the steps. When it stopped in the middle, as with a closed terminal, `maintain` ends the action: at its next tick of 10 s, or after the light job that runs then ([code.md#maintain-jobs](code.md#maintain-jobs)); after a try that failed, an hour later; and with no room for the rewrite, once the disk has it. Where no `maintain` runs, its next start or the next `bigbrotr prune` of any form ends the action. Until then `status` has it in the line `prune`.
 - The other forms remove a period or a kind, and hold by the file: `since`, `keep` and `[collect.kinds]` say what collect asks and stores. An audit asks no month from which one of them took events ([collect.md#audit-schedule](collect.md#audit-schedule)).
 
-Tests: `policy::what_a_person_removed_is_skip`, `coverage::removed_by_name`, `audit::a_pruned_author_stays_removed`, `collect::a_removed_author_stays_away`, `import::what_a_person_removed_stays_away`, `http::a_removed_event_is_gone`, `stats::an_author_whose_months_went_is_removed`, `schema::statistics_views`, `prune::a_removed_author_leaves_the_statistics`, `prune::a_removed_author_is_left_out_of_a_copy`, `prune::a_removal_beside_a_job`, `prune::a_killed_removal_ends_later`, `maintain::a_stopped_prune_ends_at_a_tick`.
-
 **`keep` by a size** counts all ClickHouse data of the installation on disk: record, locators and statistics, the size that the user sees on the disk ([config.md#keep](config.md#keep)). maintain reads it from `system.parts` (`bytes_on_disk` of the active parts of the `bigbrotr` database) and removes the oldest month that is not small while the sum is above the size. The rows of removed months that `id_index`, `tags`, `by_time` and `by_author` still hold do not count for a removal, because the rebuild of these locators frees them; under a disk guard, which keeps rebuilds stopped ([flow.md#disk](flow.md#disk)), they count. No prune starts a rebuild of `by_arrival`, so its rows always count.
 
 **The `removed` marker.** Every action writes a `prune_log` row. It is an input of the presence rule and of `bb.coverage`: a question about a removed window answers `unknown` with the reason `removed`, never `absent`, covered or zero ([#presence](#presence)). Sessions and census checks are never pruned. A `samples` month goes with the record months it describes and needs no marker, because no answer reads a sample as absence; a rebuild of `id_checks` finds the removed months by their copies ([statistics.md#id-checks](statistics.md#id-checks)). After a prune `maintain` rebuilds the locators of the touched months.
 
 Test (v0.5): right after `prune --before`, `prune --provenance` and one `keep` round, every statistics table equals its value before; after a rebuild the rows of the removed months still do in every table that copies them, a table made from other tables equals a build from them, and every other row equals a build from the record as it is ([statistics.md#rebuild](statistics.md#rebuild), step 5); after `prune --kinds` and `prune --kinds --to lean`, every statistics table equals its value before until a rebuild, and a build from the record after it; no row is lost in a crash between the two steps of `--to` ([restart after a crash](#prune-restart)); an old event of a removed month that arrives again adds to `readded` only; and the presence rule answers `unknown` with the reason `removed` for each pruned window. Test (v0.4): after `prune --import N`, every statistics table equals a build from a record that never had import N.
-
-Release: v0.3 (`--before`), v0.4 (`keep`, `--import`), v0.5 (the other forms)
 
 <a id="marked-level"></a>
 ## The level of marked events
@@ -2461,10 +2387,6 @@ Why no delete in `events`: a lightweight delete took a median of 3.8 s per parti
 | backups | until the days of `[resources] backups`, 35 by default, after that compaction: the next backup of a compacted partition starts a new base, so no backup made after it needs the old pieces ([deploy.md#backup](deploy.md#backup)). The two backups with a tag that expiry keeps at any age hold it until a newer one takes their place. So does a last proven backup while the proof of a newer piece, of this partition or of another one, is late: `bigbrotr backup verify` makes that proof now, and the next backup removes the old one |
 | a restore | each event comes back as the backup holds it ([deploy.md#restore](deploy.md#restore)) |
 | export folders made before | do not change |
-
-Tests: `writer::lowered_row_wins`, `writer::lowered_poorest_wins`, `prune::level_keeps_lowered`, `prune::marked::marked_form` (the events lowered are those whose reason the test writes beside each, and no other row of the record changes), `prune::marked::marked_dry_run`, `prune::marked::lower_by_keys`, `prune::marked::marked_twice_writes_nothing`, `prune::marked::lower_finishes_running_row`, `prune::marked::lower_waits_for_room`, `presence::level_removes_nothing`, `whole::a_lowered_list_rebuilds_the_lists`.
-
-Release: v0.5
 
 <a id="import"></a>
 ## Import
@@ -2516,10 +2438,6 @@ An import waits for the disk twice in each block, after its bodies and at its en
 - *After `prune --import N`.* An event that another source has too stays, at `meta` as well ([#prune-import-events](#prune-import-events)), and the `imports` row goes. So at its end the prune looks for events at `meta` of the kinds that run N and the last prune of an import name, and its `prune_log` row names those that have one (`meta`), before the `imports` row goes. The last such row counts: with no name left the values are known again. The marks wait for one thing more: `deletion` lacks the tags that another import gave to a stored request of kind 5 or 62, as the row keeps its insert day. So the `prune_log` row names under `unread` those of the two kinds that `meta` names no more. While the newest rebuild of `deletion`, the one that the prune queues or a later one, waits, runs or has failed, a mark by these kinds is known only where a request is found, and then it is `true`. The document of one event looks in the record itself ([api.md#res-event](api.md#res-event)), so it finds such a request before that rebuild; an item of a list does not.
 - *A prune to `meta`.* `prune --kinds 7 --to meta` takes the tags in the same way, whatever `config_log` says: its `prune_log` row names the kind. The row of the marked events stands for no kind: what their tags said is gone with them, as when a prune removes an event, and each value is of the events whose tags are stored.
 - *Known again.* A refetch of the kind that started after the end of each of these, of the import run by its `job` row, and that left no event at `meta` but the lowered ones ([collect.md#refetch](collect.md#refetch)). While an import that names the kind runs or stands stopped, or a prune to `meta` has not ended, no refetch counts.
-
-Tests: `import::meta_kinds_before_rows`, `presence::import_at_meta`, `presence::import_at_meta_removed_month`, `presence::import_at_meta_pruned`, `presence::a_raised_request_after_the_prune`, `presence::a_kind_pruned_to_meta`, `presence::an_answer_beside_an_import`, `kinds_with_no_tags`, `known_again_after_a_refetch`.
-
-Release: v0.4 (export folders, JSONL dumps, removal of one import run with `prune --import <N>`)
 
 <a id="export"></a>
 ## Export format
@@ -2599,8 +2517,6 @@ Rules:
 - **Equal bytes.** Two exports of the same filter and cut have equal data files, byte for byte, when the rows are the same and one version of BigBrotr and one of ClickHouse wrote both; `software` names the two. The parts of the tables, the threads, the block size, the memory and a sort on disk change nothing, because the engine joins the blocks of a row group before it encodes a column (measured on amd64). Another ClickHouse version writes other bytes, a patch release too: each Parquet file names the version that wrote it. A row that changed since (a richer body, a prune) changes its file and can move the cuts after it in its month. Export then import gives the same rows, `sig` included (exit test).
 - <a id="graph-files"></a>**Graph tables (v0.10).** `follows` (`followed`, `follower`: one row per current follow) and `follow_span` (every column of `bb.follow_span`: one row per edge and unbroken span of lists that name it, plus one row per list with `followed` NULL) are written in full with every export that has no filter and that the installation can fill, keys as 64 lowercase hex, so graph tools read them with no join ([statistics.md#list-span](statistics.md#list-span)). With `[rank] seeds` and a converged run up to the cut whose keys are kept (`rank` holds those of the two newest runs), the folder also has `rank` (the columns of `bb.rank` up to its `run`: the keys of the newest such run, by position) and `rank_runs` (the columns of `bb.rank_runs`: every run up to the cut, whose row says whose opinion the rank is). All four are of the whole installation in both formats, so a folder with a filter (`--kinds`, `--since`, `--until`, `--month`, `--relay`) has none of them, unless `--graph` asks for them: they were 3.4 of the 4.2 GB of one week of notes of an installation (measured). Its plan says so, with their size and the flag (`without_graph_bytes`). A folder has none that its installation cannot fill: no `follows` where no kind 3 with its tags is stored, no `rank` with no seeds. A late list changes the spans of the days before it, so `list_span` has the edges of its last insert day alone: when that day is not the cut, because the statistics of the next day run or failed, or while the table is rebuilt, the folder has the record and no edges, and the plan says which it is; when the table changes while its files are written, the export stops, as for a rebuild of a table of `stats/`. `follow_span` has about 53 M rows for the test corpus (estimate). `--after` exports the whole tables again. `import` reads none of them, so a folder without them gives the same record: derived tables are computed again by the importing installation ([api.md#export](api.md#export)). It names each table with a row that it did not take, in `not_read` and on its screen ([cli.md#import](cli.md#import)).
 
-Release: v0.4; the graph tables v0.10
-
 <a id="migrations"></a>
 ## Migrations
 
@@ -2637,8 +2553,6 @@ CREATE TABLE schema_migrations (            -- one row per applied file of migra
 ```
 
 Both were loaded on ClickHouse 26.8.59.11 and PostgreSQL 18. A held-out script compares the ledger with the files by its own SQL: one row per file, `version` and `name` from the file name, `sha256` by the rule of [#fingerprint](#fingerprint), and no other row ([../EXIT.md#upgrades](../EXIT.md#upgrades)). `views.sql` is not in this ledger.
-
-Release: v0.1; one file of tables per engine and `views.sql` v0.2
 
 <a id="fingerprint"></a>
 ### The fingerprint of a file of tables
@@ -2700,15 +2614,13 @@ A run on a database that has another `views.sql`, after the files of both engine
 
 Step 2 also runs with no row before: the rights can be those of a build that had no such ledger. A user whose file ClickHouse cannot read after a power loss is dropped there, and step 3 makes it again ([deploy.md#power-loss](deploy.md#power-loss)). The hash is of the bytes, so also another comment in `views.sql` runs it again: a run takes about 1 s, and one rule fewer can be wrong. A role compares the hash at its start, as it does the ledger: with another one, older or newer, it waits for `migrate`; `status` says `SchemaBehind` and `doctor` has the finding `schema.views`, both with the fix `bigbrotr migrate`. No backup is asked for before such a run, and a manifest names the files of the tables only, so a backup of a build with another `views.sql` is restored.
 
-Tests: `views_file::another_file_keeps_every_row` (every row stays, a view, a right and a row policy go, the view and the row policy of a person stay, and the build before goes back the same way), `views_file::a_stop_in_the_middle_says_migrate`, `views_file::a_first_run_takes_what_was_there`, `views_file::a_clock_set_back_ends_the_wait`, `views_file::a_stop_leaves_the_password_of_reader`, `views_file::a_role_holds_the_views_off`, `status::views_of_another_build_say_migrate`, and `migrate::stopped_file_finishes`, which stops this file too.
-
 <a id="fold"></a>
 ### One file of tables per engine
 
 No installation has data to keep before the release `1.0.0`, so only the current schema counts ([README.md#no-trail](README.md#no-trail)). Until that tag, also between two `0.x` releases, the repository holds the tables of an engine as one file, and a schema change edits that file (the owner, 2026-12-21 and 2026-12-23).
 
 - **The file.** `0001_record.sql` holds the `CREATE` statements of all tables of its engine in dependency order, with the materialized views that fill them and the rows that `migrate` writes. What keeps no row in ClickHouse is in `views.sql` ([#views-file](#views-file)). It is `online`. It has no statement for an earlier state of the schema: no `ALTER TABLE`, no `DROP`, no `RENAME`, no statement that moves rows. A column, an index, a setting or a codec is inside its `CREATE`. The ledger of an installation has one row per engine.
-- **A change.** One pull request in the lane `store-schema` edits the file and every consumer: the DDL of this specification, which `schema::tables_match_data_md` compares; `views.sql` and `migrations/clickhouse/SCHEMA.md` when a view changes; the code and the tests. A new column goes where that DDL has it. The diff of the file is the diff of the schema: the repository holds no second copy of it, so no dump and no fixture of the catalog is committed.
+- **A change.** One pull request in the lane `store-schema` edits the file and every consumer: `views.sql` and `migrations/clickhouse/SCHEMA.md` when a view changes; the code and the tests. The diff of the file is the diff of the schema: the repository holds no second copy of it, so no dump and no fixture of the catalog is committed.
 - **From the tag `1.0.0`** the file is never edited, with no exception. A change of the tables is then a new file that keeps the data ([#migrations](#migrations)), in the list of `schema::no_trail`.
 
 <a id="global-objects"></a>**Objects of the whole server.** A ClickHouse user, settings profile, resource and workload, and a grant on a `system` table, belong to the server, not to a database. The shared development engines keep them from one test database to the next ([code.md#isolation](code.md#isolation)), so a statement that only creates a missing object would leave there the definition of an earlier content of the file. So each such statement of `views.sql` gives its object the definition of the file on a server that has another one, and takes nothing from another database:
@@ -2746,15 +2658,12 @@ docker compose exec -T postgres psql -U bigbrotr -d postgres -c "DROP DATABASE I
 
 **The tests of the files**, all in the gate:
 
-- `schema::tables_match_data_md` ([#freeze](#freeze)): each table, dictionary, PostgreSQL relation and sequence that the file builds equals its DDL in this specification, which is the independent source of truth.
 - `schema_md_is_fresh`: `SCHEMA.md` equals the views that the file builds.
 - `users::earlier_objects_take_the_file` (above), beside the tests of the users, the grants and the reader limits ([api.md#sql-limits](api.md#sql-limits)).
 - `schema::no_trail` ([README.md#no-trail](README.md#no-trail)): one file of tables per engine and `views.sql`, with no statement for an earlier state.
 - `list_equals_directory`, `every_column_names_a_codec`, `rewriting_alter_is_declared_heavy` and `migrate::stopped_file_finishes`.
 
 Each of them compares with the present. No test holds a hash of the schema before the tag `1.0.0` ([#freeze](#freeze)).
-
-Release: v0.2 (one file of tables per engine, `views.sql`, `schema::no_trail` and `users::earlier_objects_take_the_file`); the tag `1.0.0` (from it a change of the tables is a new file)
 
 <a id="freeze"></a>
 ## What freezes
@@ -2776,10 +2685,10 @@ Each item has a fast check: the gate, a load test on replay, the crash drill, th
 | Relay identity: canonical URL with path, URL rules v1, ids never reused, one id per address in every sighting; the canonical relay applied at read time | URL rules on the 19,286 URLs of the test corpus with 0 collisions; `schema::canon_map_equals_merged` on a fixture: the pair count from address rows through `dictGetOrDefault` equals the count from the merged rows. The undo test of [#canonical](#canonical) confirms it at v0.4 | — | relay ids are in the key of every sighting |
 | Partition granularity of `events` and `sightings` (month, with no half-month form) | the gate test pins the partition expression | the full-density run (one month at 10 G sightings: write, read, an `OPTIMIZE FINAL` of one partition with time and peak free space, lookups at 1, 10, 30 and 100 parts); the multi-month test (6 months at full density, then a history sync into all 6 at once: compaction backlog, peak free disk, `bb.*` read times during it); the owner's run on a disk of the target class | a change of partition rewrites the table; a heavy month stays in a few parts below the engine merge limit ([#partitions](#partitions)) |
 | Fsync policy (`syncfs` for the rows of an epoch where the role sees the disk of ClickHouse, else a sync of each insert into the record and `by_arrival`; the statistics and `derived_state` always synced) | the crash drill ([#unclean-stop](#unclean-stop)) | chain p95 at 1 s with this policy on the target disk class | the chain time and what a power loss can lose |
-| `samples`: columns, key, partition, codecs ([#samples](#samples)) | `schema::tables_match_data_md`; the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
+| `samples`: columns, key, partition, codecs ([#samples](#samples)) | the `samples::*` tests | the 72 h and 7-day runs | the input of the id checks and of deletion compliance; rows lost cannot be asked again |
 | Codecs and index granularity of `events`, `sightings`, `sessions` | the codec table on the test corpus (measured, [#codecs](#codecs)) | sessions bytes per day in the 72 h run | a codec change rewrites the parts |
 
-**The DDL in code.** The test `schema::tables_match_data_md` (crate `bigbrotr-store`) builds the tables with the migrations and compares every column, type, key, enum value, codec, setting and partition expression with the DDL of this file. A failure names the table and the column. The test also plants changes in a copy of this file and checks that each one is found. It is in the gate ([../EXIT.md#v0.10](../EXIT.md#v0.10) row 10). No test compares the DDL with an earlier state: before `1.0.0` there is none to protect. The pull request of the freeze pins the frozen items (#922).
+Before `1.0.0` no test compares the tables with an earlier state: there is none to protect. The pull request of the freeze pins the frozen items (#922).
 
 Frozen at the tag `1.0.0` too:
 
@@ -2788,8 +2697,6 @@ Frozen at the tag `1.0.0` too:
 - The `bb.*` views: after the freeze a change keeps every existing column.
 
 Never frozen: every derived table (rebuilt from the record) and the codecs of small tables.
-
-Release: v0.2 (the logical model), v0.3 (the physical layout); `1.0.0` (both frozen)
 
 <a id="sizes"></a>
 ## Sizes
@@ -2813,8 +2720,6 @@ Measured on the test corpus in this DDL, after `OPTIMIZE FINAL`, on the developm
 
 The same test corpus is 111 GB as Parquet with URL strings (663 B per event). 9.69 sightings per event count canonical relays; 23.08 count addresses. The `src` column adds about 0.0007 B per row (measured on bucket 00). The test corpus content is short (539 B raw per event); newer data may have more, which changes the `events` bytes, not the `sightings` bytes. At the default levels (`encrypted = "lean"`) the test corpus `events` would take about 282 B per event (estimate, [#kind-groups](#kind-groups)). The full-density rows (#523) confirm `events` within 1% (450.9 against 447.1 B); before the merge the same month took 475.1 B per event in 54 parts.
 
-Release: v0.1
-
 <a id="projection"></a>
 ## Projection to 10 G events
 
@@ -2833,8 +2738,6 @@ Arithmetic from the measured bytes per event; every result is an estimate. Three
 Check on the full-density month (#523): `events` 450.9 B at `full` (measured, merged; 447.1 above), so about 284 B at the default levels (450.9 − 279.8 × 0.595, estimate); `sightings` 5.23 B per address row with millisecond times (measured) against the 4.53 B of 3.00 + 1.53, about 5.0 B without the generator's random `method` (estimate), so about 7.8 B per canonical row and 75.8 B per event; locators 76.7 B (measured). The base total with these is about 493 B (estimate), 2.5% above 481 and inside the estimate check for the range 436 to 481 B, which passes from 321 to 596 B ([#kind-groups](#kind-groups)). The planning numbers stay at 481 B until the next refresh of the seed header, which carries the measured bytes per kind.
 
 At 10 M events per day the base case grows by 4.8 GB per day. The statistics row is linear in events only because the roll-up keeps the per-insert-day rows of each table bounded ([statistics.md#roll-up](statistics.md#roll-up)). The largest partition, which sets the free space for compaction and the disk guard, is a month: about 85 GB of `events` and 20 GB of `sightings` for a month of 300 M events in the base case, 345 GB and 48 GB in the heavy case (estimates); 196 GB and 52 GB for the full-density month of 433 M events with every kind `full` (measured, merged, [#partitions](#partitions)).
-
-Release: v0.1
 
 <a id="queries"></a>
 ## Typical queries
@@ -2860,8 +2763,6 @@ Warm unless marked cold. "Load" = with the writer at 300,000 sightings and 20,00
 | Events per kind, whole table | `bb.event` (`FINAL` per partition), `GROUP BY kind` | 1.1 s, 634 MiB (8.8 s merging across partitions) | test corpus with replay rows |
 | Pair count of a month through the relay map | address rows, `dictGetOrDefault`, `GROUP BY` | 4.2–4.7 s for 147.7 M pairs (merged rows: 3.6–4.8 s) | densest month |
 
-Release: v0.3
-
 <a id="not-verified"></a>
 ## Not verified
 
@@ -2874,5 +2775,3 @@ Release: v0.3
 - Many months at full density: compaction backlog, peak free disk and `bb.*` read times while a history sync writes into every month. Open: the multi-month test (6 months at full density), a row of [../EXIT.md#v1.0](../EXIT.md#v1.0).
 - The chain time that the synced `by_arrival` adds (measured before v0.4).
 - The bytes of `retention` and the rows of `transitions` per sighting (no live audit data yet).
-
-Release: —
