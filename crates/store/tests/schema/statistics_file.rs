@@ -226,7 +226,7 @@ async fn a_stop_in_the_middle_ends_in_a_count() {
     let back = migrations::migrate(db.store(), Mode::Apply).await.unwrap();
     assert_eq!(back, [Step::Statistics]);
     assert_eq!(key(&db).await, "day, kind, ins");
-    held.retain(|(name, _)| name != "relay_day");
+    // `relay_day` was not reached, and is that of this build.
     assert_eq!(rows(&db).await, held);
     assert_eq!(states(&db).await, (after, jobs));
     assert!(migrations::refused(&c, Some(&url)).await.is_none());
