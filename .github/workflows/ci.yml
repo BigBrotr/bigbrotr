@@ -7,7 +7,7 @@
 #   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
 #   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
 #   the service of the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train. It
-#   merges nothing by itself; the train of that one PR takes it as its gate when it has the same tree.
+#   merges nothing by itself; the train takes it as its gate when it has the same tree.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
