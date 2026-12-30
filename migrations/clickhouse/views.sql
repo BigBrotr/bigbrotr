@@ -119,6 +119,13 @@ GRANT SELECT(query_id) ON system.processes TO collect;
 
 GRANT SELECT ON system.detached_parts TO collect;
 
+-- Whether the relay map is loaded, and the error of its load: doctor in the collect service names a map that failed
+-- (docs/spec/data.md#map-load). These columns only. system.dictionaries shows a dictionary only to a user with a right on
+-- it, and the smallest one gives no value of the map and no reload.
+
+GRANT SELECT(database, name, status, last_exception) ON system.dictionaries TO collect;
+GRANT SHOW DICTIONARIES ON bigbrotr.canon TO collect;
+
 -- What the server started with, which maintain compares with the files of the installation (docs/spec/config.md#reload):
 -- one macro of the release. system.macros holds no other value of it, and no row of any database.
 

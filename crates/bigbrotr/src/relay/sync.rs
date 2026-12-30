@@ -524,13 +524,14 @@ impl Compare<'_> {
         while let Some(report) = alone.reports.recv().await {
             match report {
                 Report::Need {
+                    window,
                     remote_ids,
                     local,
                     ids,
                     reply,
                     ..
                 } => {
-                    let known = known_ids(self.store, provenance, &ids).await?;
+                    let known = known_ids(self.store, provenance, window, &ids).await?;
                     let known: BTreeSet<_> = known.iter().map(|k| k.id()).collect();
                     sizes = (remote_ids, local, of(known.len()));
                     // No body is asked, so the piece is done with its lists.
@@ -538,6 +539,7 @@ impl Compare<'_> {
                         taken: true,
                         wanted: 0,
                         room: u64::MAX,
+                        full: false,
                     });
                 }
                 Report::Piece {
