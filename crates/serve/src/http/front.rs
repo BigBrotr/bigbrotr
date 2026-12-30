@@ -143,6 +143,7 @@ pub(super) async fn front(
     let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
     let head = Head {
         method: request.method().clone(),
+        uri: request.uri().clone(),
         api,
         headers: conditional(request.headers()),
         context: Context::of(&app, mounted, reader, client, request.headers()),
@@ -225,6 +226,7 @@ pub(super) async fn front(
 /// What the answer needs of the head of its request, which the router takes.
 struct Head {
     method: Method,
+    uri: Uri,
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
@@ -363,7 +365,7 @@ impl Head {
             ("application/problem+json", body)
         } else {
             let context = self.context.clone().with_verdict(app).await;
-            let page = web::error::page(&doc, context);
+            let page = web::error::page(&doc, &self.uri, context);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts

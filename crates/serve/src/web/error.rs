@@ -2,13 +2,16 @@
 //! same answer as JSON.
 
 use askama::Template;
+use axum::http::Uri;
 use bigbrotr_core::doc::{ProblemDoc, Sought};
 
-use super::blocks::Title;
+use super::address::Address;
+use super::blocks::{Title, refused};
 use super::fmt;
 use super::head::Context;
 use super::html::Html;
 use super::page::Page;
+use crate::http::params;
 
 #[derive(Template)]
 #[template(path = "error.html")]
@@ -18,6 +21,8 @@ struct ErrorPage<'a> {
     /// The name of the type, `not-found`.
     kind: &'a str,
     doc: &'a ProblemDoc,
+    /// The values of the address that cannot be read; `None` for another problem.
+    refused: Option<Html>,
     json: String,
 }
 
@@ -30,13 +35,16 @@ impl ErrorPage<'_> {
     }
 }
 
-/// The page of `doc` in `context`. Input that the problem echoes is text here as in the JSON.
-pub(crate) fn page(doc: &ProblemDoc, context: Context) -> Html {
+/// The page of `doc` for the address `uri`, in `context`. Input that the problem echoes is text here as in the JSON.
+pub(crate) fn page(doc: &ProblemDoc, uri: &Uri, context: Context) -> Html {
     let kind = doc
         .kind
         .rsplit_once('#')
         .map_or(doc.kind.as_str(), |(_, name)| name);
     let facts = vec![code("HTTP", &doc.status.to_string()), code("type", kind)];
+    let given = params::pairs(uri.query().unwrap_or_default()).unwrap_or_default();
+    let refused =
+        (!doc.errors.is_empty()).then(|| refused(uri.path(), &Address::of(&given), &doc.errors));
     let json = serde_json::to_string_pretty(doc).unwrap_or_default();
     Html::of(&ErrorPage {
         page: Page {
@@ -52,6 +60,7 @@ pub(crate) fn page(doc: &ProblemDoc, context: Context) -> Html {
         .into(),
         kind,
         doc,
+        refused,
         json: fmt::visible_json(&json),
     })
 }

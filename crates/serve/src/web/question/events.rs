@@ -663,7 +663,7 @@ mod tests {
             state: State::Whole,
         };
         let answer = asked.answer(&[day], Some(&of)).unwrap();
-        let answer = answer.as_str();
+        let answer = answer.shown.as_str();
         assert!(
             answer.contains("The events of November 2026: not read this time"),
             "{answer}"

@@ -1754,7 +1754,7 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 }
 ```
 
-The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why and which form is right. For an unknown name with one slip it is the name that was meant (`an unknown field; did you mean kinds?`, `core::near`). It begins with the value, as a JSON string, when the value has at most 40 characters and can hold no secret: no `nsec`, no 16 hex digits in a row, no address with a user or a path.
+The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why and which form is right. For an unknown name with one slip it is the name that was meant (`there is no such field; did you mean kinds?`, `core::near`). It begins with the value, as a JSON string, when the value has at most 40 characters and can hold no secret: no `nsec`, no 16 hex digits in a row, no address with a user or a path.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
@@ -1768,14 +1768,14 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
     { "field": "kinds", "reason": "70000 is not a kind: a number from 0 to 65535" },
     { "field": "limit", "reason": "501 is not a number from 0 to 500" }
   ],
-  "fix": ["fix the fields shown"],
+  "fix": ["correct kinds, limit"],
   "request_id": "01JEZ7B1Q0D5F8T2W6H4Y9M3KD"
 }
 ```
 
 | type | status | When | What to do |
 |---|---|---|---|
-| `invalid-filter` | 400 | an unknown parameter, an invalid id, too many values, a `limit` above the maximum, a time that is no time value, a parameter that the question does not take; `errors[]` lists each field | fix the fields shown |
+| `invalid-filter` | 400 | an unknown parameter, an invalid id, too many values, a `limit` above the maximum, a time that is no time value, a parameter that the question does not take; `errors[]` lists each field | correct each field that `errors` names, or leave it out |
 | `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the block of `/docs/methods` that says how it is counted) | another day; the recipe |
 | `arrival-not-kept` | 422 | `sort=arrived_ms` with a cursor or an `arrived_since` before the window of the walk ([Following new data](#arrival)) | `bigbrotr export`, then `arrived_since` = the day after `as_of` in its `MANIFEST.json`, with no cursor |
 | `search-unavailable` | 422 | `search` while search is `disabled`, a `search` that gives no token, or one that asks only for kinds that the index does not hold ([Text search](#search)), v0.9 | — |

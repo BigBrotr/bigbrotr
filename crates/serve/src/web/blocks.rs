@@ -2,9 +2,10 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
-use bigbrotr_core::doc::{Citation, MissingWord};
+use bigbrotr_core::doc::{Citation, MissingWord, ProblemField};
 use bigbrotr_query::ReadError;
 
+use super::address::Address;
 use super::fmt::{self, To};
 use super::html::Html;
 use crate::http::Problem;
@@ -202,6 +203,50 @@ pub struct Notice {
     pub is_unread: bool,
 }
 
+/// Over a page whose address has a value that nobody can read: a sentence for each, and the page `path` without them.
+pub(super) fn refused(path: &str, given: &Address, errors: &[ProblemField]) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = r#"{% if !field.is_empty() %}<code>{{ fmt::visible(field) }}</code>: {% endif %}{{ fmt::visible(reason) }}{% if !reason.ends_with(['.', '?']) %}.{% endif %}"#,
+        ext = "html"
+    )]
+    struct Line<'a> {
+        field: &'a str,
+        reason: &'a str,
+    }
+    #[derive(Template)]
+    #[template(
+        source = r#"<a href="{{ href }}">The same page without {% for name in names %}{% if !loop.first %}{% if loop.last %} and {% else %}, {% endif %}{% endif %}<code>{{ fmt::visible(name) }}</code>{% endfor %}</a>."#,
+        ext = "html"
+    )]
+    struct Without<'a> {
+        href: String,
+        names: Vec<&'a str>,
+    }
+    let line = |error: &ProblemField| {
+        Html::of(&Line {
+            field: &error.field,
+            reason: &error.reason,
+        })
+    };
+    let mut names: Vec<&str> = errors.iter().map(|error| error.field.as_str()).collect();
+    names.retain(|name| given.has(name));
+    names.dedup();
+    let without = (!names.is_empty()).then(|| {
+        Html::of(&Without {
+            href: given.to(path, &names, &[]),
+            names,
+        })
+    });
+    Notice {
+        tone: Tone::Error,
+        lead: "The address has a value that cannot be read".to_owned(),
+        lines: errors.iter().map(line).chain(without).collect(),
+        ..Notice::default()
+    }
+    .into()
+}
+
 /// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
 /// that a request for the document of the block would get.
 pub(super) fn failed(of: &str, e: &ReadError) -> Html {
@@ -250,7 +295,7 @@ pub(super) fn or_unread<T>(
     source = r#"<div class="src">{% if !of.is_empty() %}<b>{{ of }}</b>{% endif %}{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a>{% if let Some((rows, next)) = rest %}, the first {{ rows }} rows; {% if let Some(next) = next %}<a href="{{ next }}">the next page</a>{% else %}the next page has the others{% endif %}{% endif %}</span>{% endif %}
 {%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
 </div>
-{%- if let Some(cite) = cite %}<p class="cite-s"><code>{{ cite }}</code></p>{% if let Some(command) = command_of(cite) %}<p class="twin">in a terminal: <code>{{ command }}</code></p>{% endif %}{% endif %}"#,
+{%- if let Some(cite) = cite %}<p class="cite-s"><code>{{ cite }}</code></p>{% if let Some(command) = self::command_of(cite) %}<p class="twin">in a terminal: <code>{{ command }}</code></p>{% endif %}{% endif %}"#,
     ext = "html"
 )]
 pub struct Source {

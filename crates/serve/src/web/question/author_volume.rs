@@ -85,7 +85,7 @@ impl Asks for Volume {
         if !ask.groups.families.is_empty() && ask.groups.by != By::Kind {
             p.refuse(
                 "family",
-                "only with by=kind: the keys of a family have one count",
+                "it needs by=kind: the keys of a family have one count",
             );
         }
         Volume { own, ask, kinds }

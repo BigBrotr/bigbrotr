@@ -1194,12 +1194,13 @@ fn sentence(address: &Address, error: &ProblemField) -> Html {
         let value = at.parse().ok().and_then(|at: usize| values.get(at));
         Some((value.copied(), format!("is not {what}")))
     };
-    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(|| {
-        let of_value = error.reason.starts_with("not ");
-        let verb = if of_value { "is " } else { "" };
-        let value = values.first().copied().filter(|_| of_value);
-        (value, format!("{verb}{}", error.reason))
-    });
+    let of_field = || match error.reason.strip_prefix("it ") {
+        Some(rest) if rest.starts_with("is not ") && !values.is_empty() => {
+            (Some(values[0]), rest.to_owned())
+        }
+        _ => (None, error.reason.clone()),
+    };
+    let (value, reason) = of_shown.or_else(of_place).unwrap_or_else(of_field);
     let unknown = !field.is_empty() && !is_field(field);
     Html::of(&Sentence {
         href: is_there.then(|| format!("#f-{}", escape(field))),

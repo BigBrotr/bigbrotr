@@ -387,7 +387,7 @@ impl Cited {
         let first = doc.items.as_ref()?.first()?;
         if self.own.page.after().is_some() {
             // the first one of a later page is no answer, and the page is there all the same
-            return Some(Html::default());
+            return Some(Html::default().into());
         }
         let who = match self.ask.reference {
             Reference::Zap => fmt::things(first.authors, "service"),

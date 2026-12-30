@@ -25,14 +25,14 @@ pub fn kinds(ask: &KindsAsk, policy: &KindPolicy, now_ms: i64) -> Result<KindsDo
         Err(invalid(vec![field]))
     };
     if !ask.kinds.is_empty() && !ask.families.is_empty() {
-        let reason = "not with kinds: each names the kinds alone".to_owned();
+        let reason = "it cannot stand beside kinds: each of the two names the kinds".to_owned();
         return refused("family", reason);
     }
     let mut kinds = ask.kinds.clone();
     kinds.sort_unstable();
     kinds.dedup();
     if kinds.len() > MAX_VALUES {
-        return refused("kinds", format!("more than {MAX_VALUES} values"));
+        return refused("kinds", format!("it has more than {MAX_VALUES} values"));
     }
     let mut link = Link::to("/v1/kinds");
     if !kinds.is_empty() {

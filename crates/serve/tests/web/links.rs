@@ -16,6 +16,7 @@ use crate::common::{OPS, asked, get, keeping, start};
 use crate::first_day::{collecting, first_hour};
 use crate::markup::{Tag, tags};
 use crate::story::story;
+use crate::watched::words;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
 const OF_A_FORM: usize = 2;
@@ -338,4 +339,65 @@ async fn small() -> TempDb {
     crate::author::listed(&small).await;
     collecting(&small).await;
     small
+}
+
+// Property: a page that refuses a value names each one with a whole clause, and has a link to the same address without
+// them, which answers. Source of truth: the `errors` that the page holds as JSON or that the document of the same address
+// gives, and the answers themselves.
+#[tokio::test]
+async fn a_refused_value_leads_out() {
+    let db = small().await;
+    let addr = start(crate::common::app(&db).await, http::api(), web::pages()).await;
+    for (target, wrong, rest) in [
+        (
+            "/relays?network=x&limit=10",
+            &["network"][..],
+            "/relays?limit=10",
+        ),
+        ("/relays?limit=0", &["limit"], "/relays"),
+        ("/relays?nothing=1", &["nothing"], "/relays"),
+        (
+            "/coverage?network=x&nothing=1",
+            &["network", "nothing"],
+            "/coverage",
+        ),
+        ("/kinds?nothing=1", &["nothing"], "/kinds"),
+        ("/rank?limit=x", &["limit"], "/rank"),
+        (
+            "/stats/events?since=2026-13&period=month",
+            &["since"],
+            "/stats/events?period=month",
+        ),
+        (
+            "/stats/events?kinds=1&family=note",
+            &["family"],
+            "/stats/events?kinds=1",
+        ),
+        ("/stats/events?limit=5&limit=6", &["limit"], "/stats/events"),
+    ] {
+        let answer = asked(addr, target, OPS).await;
+        assert_eq!(answer.status, 400, "{target}: {}", answer.text());
+        let page = tags(answer.text());
+        let from = page.iter().position(|t| t.text.contains("cannot be read"));
+        let from = from.unwrap_or_else(|| panic!("{target}: {}", answer.text()));
+        let to = page[from..].iter().position(|t| t.name == "/div").unwrap();
+        let notice = &page[from..from + to];
+        let words = words(notice);
+        for name in wrong {
+            let reason = words.split_once(&format!("{name}: ")).unwrap().1;
+            let is_clause = !["not ", "given ", "after "]
+                .iter()
+                .any(|part| reason.starts_with(part));
+            assert!(is_clause, "{target}: {words}");
+        }
+        let out = notice
+            .iter()
+            .find(|t| t.text.starts_with("The same page without"));
+        assert_eq!(
+            out.and_then(|t| t.get("href")),
+            Some(rest),
+            "{target}: {words}"
+        );
+        assert_eq!(asked(addr, rest, OPS).await.status, 200, "{target}: {rest}");
+    }
 }

@@ -134,7 +134,7 @@ pub async fn overlap(
             return Err(bad("group_containment", "not a share from 0 to 1"));
         }
         if ask.relay.is_some() && ask.pair.is_some() {
-            return Err(bad("relay", "not together with relay_a and relay_b"));
+            return Err(bad("relay", "it cannot stand beside relay_a and relay_b"));
         }
         if ask
             .largest
@@ -145,7 +145,7 @@ pub async fn overlap(
         if ask.largest.is_some() && (ask.relay.is_some() || ask.pair.is_some()) {
             return Err(bad(
                 "largest",
-                "not together with relay, relay_a or relay_b",
+                "it cannot stand beside relay, relay_a or relay_b",
             ));
         }
         if ask.sort == Sort::Events {
@@ -170,7 +170,7 @@ pub async fn overlap(
             (Some((a, b)), _) => {
                 let (a, b) = (canonical(r, a).await?, canonical(r, b).await?);
                 if a.0 == b.0 {
-                    return Err(bad("relay_b", "the same relay as relay_a"));
+                    return Err(bad("relay_b", "it is the same relay as relay_a"));
                 }
                 let month = frame.key.map(|[month, _, _]| number(month)).transpose()?;
                 one_pair(r, (a, b), &frame, month, ask.range.since != Since::All).await?

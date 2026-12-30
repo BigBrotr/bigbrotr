@@ -42,8 +42,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, ProblemField, QUESTIONS,
-    Rebuilding, StatsQuestion, Theme,
+    self, Citation, Complete, FailedTable, Instead, METHODS, MissingWord, QUESTIONS, Rebuilding,
+    StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -53,7 +53,9 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
 
 use super::address::Address;
-use super::blocks::{ANSWER, Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed};
+use super::blocks::{
+    ANSWER, Answer, Choices, Field, Info, Notice, Source, Title, Tone, failed, refused,
+};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
@@ -372,7 +374,7 @@ async fn answer<Q: Asks>(
             }
             let as_of_ms = Some(counted.as_of_ms());
             let base = Page { as_of_ms, ..base };
-            let page = page::<Q>(&visit, base, asked.own(), question, Some(&counted), &[]);
+            let page = page::<Q>(&visit, base, asked.own(), question, Some(&counted), None);
             return Ok(page.into_response());
         }
         Err(ReadError::InvalidFilter { errors }) => {
@@ -380,12 +382,13 @@ async fn answer<Q: Asks>(
             let fields = asked.question().fields;
             let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
             let own = asked.own_mut();
+            let refused = refused(Q::PATH, &own.address, &errors);
             own.address.0.retain(|(name, _)| !is_wrong(name));
             let question = Question {
                 fields,
                 ..asked.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
+            let page = page::<Q>(&visit, base, asked.own(), question, None, Some(refused));
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(ref e @ (ReadError::NoRelay { .. } | ReadError::RelayWaits { .. })) => {
@@ -408,7 +411,7 @@ async fn answer<Q: Asks>(
                 notices: vec![notice.into()],
                 ..asked.question()
             };
-            let page = page::<Q>(&visit, base, asked.own(), question, None, &[]);
+            let page = page::<Q>(&visit, base, asked.own(), question, None, None);
             return Ok(super::answer(StatusCode::NOT_FOUND, page));
         }
         Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
@@ -418,7 +421,7 @@ async fn answer<Q: Asks>(
         notices: vec![notice],
         ..asked.question()
     };
-    Ok(page::<Q>(&visit, base, asked.own(), question, None, &[]).into_response())
+    Ok(page::<Q>(&visit, base, asked.own(), question, None, None).into_response())
 }
 
 /// One thing under the other.
@@ -493,15 +496,15 @@ struct QuestionPage<'a> {
     related: Vec<Next>,
 }
 
-/// The page of a question. `counted`: none while there is no number of it at all; `errors`: the values of the request that
-/// cannot be read.
+/// The page of a question. `counted`: none while there is no number of it at all; `refused`: the values of the request that
+/// cannot be read (`blocks::refused`).
 fn page<Q: Asks>(
     visit: &Visit,
     base: Page,
     own: &Own,
     question: Question,
     counted: Option<&Counted<'_>>,
-    errors: &[ProblemField],
+    refused: Option<Html>,
 ) -> Html {
     let Words {
         asks,
@@ -564,9 +567,8 @@ fn page<Q: Asks>(
         how.push(Html::of(&Method { href: of.methods() }));
     }
     notices.extend(question.notices);
-    if !errors.is_empty() {
-        notices.push(wrong(errors));
-    }
+    let is_refused = refused.is_some();
+    notices.extend(refused);
     let own_numbers = question.chart.iter().map(|chart| chart.numbers.clone());
     let mut numbers: Vec<Html> = own_numbers.chain(question.numbers).collect();
     let (mut wide, mut parts) = (Vec::new(), Vec::new());
@@ -641,7 +643,7 @@ fn page<Q: Asks>(
                 .collect()
         },
         fields: question.fields.iter().map(Html::of).collect(),
-        is_open: !is_chosen || asked_at.is_some() || !errors.is_empty(),
+        is_open: !is_chosen || asked_at.is_some() || is_refused,
         choices: question.choices.into(),
         what: question
             .what
@@ -805,21 +807,6 @@ fn related(name: &str) -> &'static [Go] {
 /// `8 December 2026`, from `2026-12-08`.
 pub(in crate::web) fn said(day: &str) -> String {
     Date::parse_day(day).map_or_else(|| day.to_owned(), |day| fmt::day_said(day.days()))
-}
-
-/// A sentence for each value that the request has wrong.
-fn wrong(errors: &[ProblemField]) -> Html {
-    let line = |error: &ProblemField| match error.field.as_str() {
-        "" => fmt::visible(&error.reason),
-        field => format!("{}: {}", fmt::visible(field), fmt::visible(&error.reason)),
-    };
-    Notice {
-        tone: Tone::Error,
-        lead: "The question has a value that cannot be read".to_owned(),
-        lines: errors.iter().map(|e| Html::text(&line(e))).collect(),
-        ..Notice::default()
-    }
-    .into()
 }
 
 /// What a table of the answer does not have yet: it is built again, or its last run failed.

@@ -224,13 +224,18 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { errors } => {
                 let fields: Vec<String> = errors.iter().map(field_text).collect();
+                let names = errors.iter().map(|error| match error.field.as_str() {
+                    "" => "the filter",
+                    field => field,
+                });
+                let names: Vec<&str> = names.collect();
                 ProblemDoc {
                     errors: errors.clone(),
                     ..ProblemDoc::new(
                         ProblemType::InvalidFilter,
                         "The filter is not valid".to_owned(),
                         fields.join("; "),
-                        vec!["fix the fields shown".to_owned()],
+                        vec![format!("correct {}", names.join(", "))],
                     )
                 }
             }
@@ -778,7 +783,7 @@ mod tests {
         let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
         let (cut, reason) = (
             "é".repeat(256),
-            "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
+            "there is no such field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
         );
         assert_eq!(long.detail, format!("{cut}: {reason}"));
         assert_eq!(

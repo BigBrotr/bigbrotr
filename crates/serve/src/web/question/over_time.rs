@@ -3,12 +3,10 @@
 
 use bigbrotr_core::doc::Period;
 
-use askama::Template;
-
 use super::own::{self, Own, week_of};
 use super::periods::Periods;
 use crate::web::address::Address;
-use crate::web::blocks::Source;
+use crate::web::blocks::{Source, more_in};
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::html::Html;

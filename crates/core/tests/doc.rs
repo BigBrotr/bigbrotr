@@ -1447,7 +1447,7 @@ fn a_wrong_value_is_shown() {
         "\"yesterday\" is not a day 2026-11-28"
     );
     assert_eq!(said("7", "more than 5"), "\"7\": more than 5");
-    assert_eq!(said("", "not a day"), "not a day");
+    assert_eq!(said("", "not a day"), "it is not a day");
     let shown = "x".repeat(40);
     assert_eq!(quoted(&shown), Some(format!("\"{shown}\"")));
     for hidden in [
