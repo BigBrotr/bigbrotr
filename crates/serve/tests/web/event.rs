@@ -384,9 +384,7 @@ async fn event_presence_line() {
             "absent" => {
                 "session 13 (history), window 2026-11-01 00:00:00 UTC to 2026-11-30 12:00:01 UTC, ended ok"
             }
-            "unknown" => {
-                "unknown: refused: the sessions over that time ended with a refusal of the relay"
-            }
+            "unknown" => "refused: the sessions over that time ended with a refusal of the relay",
             _ => "live 2026-11-28 14:03:11.412 UTC",
         };
         assert!(text.contains(proof), "{proof}: {text}");

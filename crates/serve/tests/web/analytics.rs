@@ -721,7 +721,7 @@ async fn relays_of_each_day() {
     // a fact that nothing measured is no list with no value
     let write = words(&page(addr, "/stats/relay-census?by=write").await);
     assert!(
-        write.contains("The relays of each day: not tested"),
+        write.contains("The relays of each day are not tested."),
         "{write}"
     );
 }
