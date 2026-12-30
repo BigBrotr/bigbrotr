@@ -1729,10 +1729,10 @@ fn first_screen_fits() {
 
 // Property: `stats` has one line for each question, with the question in words: those with a number first, with the
 // number of the last month; one that is not there is under them with its reason, never a zero, and a change over two
-// coverages says so. The names of both parts are one column, however long. With `-v` each has what it counts. `stats
-// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A
-// pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers are by hand;
-// docs/spec/web.md#states.
+// coverages says so. Every question is whole, however long a name of the other part is. With `-v` each has what it
+// counts. `stats summary` prints the first value where it is another one, what changed, and the names that this build
+// does not know. A pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers
+// are by hand; docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
@@ -1745,7 +1745,9 @@ fn headlines_in_words() {
     let text = stats::index(&index, &TTY);
     for item in &index.items {
         let line = text.lines().find(|line| line.contains(&item.asks)).unwrap();
-        assert_eq!(line.find(&item.asks), Some(21), "{text}");
+        // "author-volume" and "deletion-compliance" are the longest names of the two parts
+        let after = if item.now.is_some() { 15 } else { 21 };
+        assert_eq!(line.find(&item.asks), Some(after), "{text}");
     }
     let of = |start: &str| {
         let line = text.lines().find(|l| l.starts_with(start)).unwrap();

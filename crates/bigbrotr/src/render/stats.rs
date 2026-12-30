@@ -1185,15 +1185,8 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
         .collect();
     let start = numbers.first().map(|(_, now)| &now.start);
     let is_one = numbers.iter().all(|(_, now)| Some(&now.start) == start);
-    // both parts of the screen have one column of names
-    let names = doc.items.iter().map(|i| width(&inert_line(&i.question)));
-    let wide = names.max().unwrap_or(0);
-    let name = |i: &IndexItem| {
-        vec![
-            format!("{:<wide$}", inert_line(&i.question)),
-            inert_line(&i.asks),
-        ]
-    };
+    // each part has its own column of names: a long name with no number takes no room from the questions beside one
+    let name = |i: &IndexItem| vec![inert_line(&i.question), inert_line(&i.asks)];
     let more = |i: &IndexItem| style.detail.then(|| inert(&i.meaning));
     let of_number = |(i, now): &(&IndexItem, &Now)| {
         let mut row = name(i);

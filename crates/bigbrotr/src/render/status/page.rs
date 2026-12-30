@@ -201,7 +201,9 @@ fn each_number_is_a_field() {
             let age_s = role["heartbeat_age_s"].as_i64().unwrap();
             fields.push(super::super::form::second(doc.as_of_ms - age_s * 1000));
             // the age itself, in minutes, hours or days
-            fields.extend([60, 3_600, 86_400].map(|unit| ((age_s + unit / 2) / unit).to_string()));
+            for unit in [60, 3_600, 86_400] {
+                forms(&((age_s + unit / 2) / unit).into(), &mut fields);
+            }
         }
         // the line of the past says how many of all are done, and at the end how many are not asked
         let relays = &json["roles"]["collect"]["relays"];

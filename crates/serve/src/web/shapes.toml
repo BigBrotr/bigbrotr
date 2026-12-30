@@ -219,9 +219,9 @@ ranking = [
 routes = ["/"]
 ask = "/"
 [page.on]
-"monitor only" = { says = ["This installation checks relays and collects no events", "checked by the census"] }
+"monitor only" = { says = ["and collects no events", "checked by the census"] }
 "empty" = { says = ["No event is stored yet"] }
-"imported" = { says = ["This installation holds imported data and asks no relay", "Events imported"] }
+"imported" = { says = ["This installation asks no relay: it shows what was imported", "Events imported"] }
 
 [[page]]
 routes = ["/kinds", "/v1/kinds"]

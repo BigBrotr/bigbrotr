@@ -360,19 +360,10 @@ impl Paged for SelectiveAbsenceDoc {
         let cells = || self.authors.iter().flatten();
         let row = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
-            // on a terminal the word stands for the number, as nothing else on the line says why there is none
-            let unknown = |field: &str| match why(&i.missing, field).filter(|_| style.tty) {
-                Some(word) => word.label().to_owned(),
-                None => DASH.to_owned(),
-            };
             row.extend([i.expected, i.refused_or_never].map(|n| count(style, n)));
-            row.push(
-                i.removed
-                    .map_or_else(|| unknown("removed"), |n| count(style, n)),
-            );
+            row.push(or_dash(i.removed, |n| count(style, n)));
             row.push(count(style, i.audited));
-            let of = i.missing_share.map(|part| share(style, part));
-            row.push(of.unwrap_or_else(|| unknown("missing_share")));
+            row.push(or_dash(i.missing_share, |part| share(style, part)));
             row.push(inert(&i.relay));
             if !style.tty {
                 let limit = i.stated_limit.as_ref();
@@ -384,6 +375,12 @@ impl Paged for SelectiveAbsenceDoc {
                 ]);
                 return row;
             }
+            // the word of a number that is not there has a line, as beside the largest numbers a cell has no room for it
+            let label = |field: &str| why(&i.missing, field).map(MissingWord::label);
+            row.extend(label("removed").map(|said| match label("missing_share") {
+                Some(_) => format!("removed and missing: {said}"),
+                None => format!("removed: {said}"),
+            }));
             row.extend(i.stated_limit.as_ref().map(stated));
             let of = |c: &&AuthorCell| c.month == i.month && c.relay == i.relay && c.kind == i.kind;
             let shown: Vec<String> = cells().filter(of).take(AUTHORS).map(author).collect();
