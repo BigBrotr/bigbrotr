@@ -342,7 +342,9 @@ pub(super) fn authors(
     struct More {
         more: usize,
     }
-    let cells: Vec<&AuthorCell> = doc.authors.iter().flat_map(|cells| cells.iter()).collect();
+    let mut cells: Vec<&AuthorCell> = doc.authors.iter().flat_map(|cells| cells.iter()).collect();
+    // the document begins with the oldest month; inside a month the most missing events stay first
+    cells.sort_by(|a, b| b.month.cmp(&a.month));
     if cells.is_empty() {
         return None;
     }

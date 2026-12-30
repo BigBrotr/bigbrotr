@@ -418,6 +418,15 @@ async fn relay_page_of_each_state() {
     );
     let sessions = of("/relays/wss/r19.example?view=sessions").await;
     assert!(sessions.contains("Sessions: not collected"), "{sessions}");
+    for text in [&dormant, &record, &sessions] {
+        assert!(
+            text.contains(
+                "the relay is dormant, and this installation collects from active relays alone"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("network is off"), "one cause: {text}");
+    }
     let docs = of("/relays/wss/r19.example?view=docs").await;
     assert!(
         docs.contains("no NIP-11 document of this relay is stored yet"),

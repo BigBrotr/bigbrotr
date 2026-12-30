@@ -402,6 +402,24 @@ struct Bands {
     is_one: bool,
 }
 
+/// How far back the relay `of` is, for the words beside its band. Its history does not count a window that the operator
+/// asked apart from it (docs/spec/api.md#history): with nothing else, the words are of the windows that the band has.
+pub(super) fn reach(of: &RelayCoverage, axis: Period) -> HistoryReach {
+    let covered = || of.windows.iter().filter(|w| w.status == Status::Ok);
+    match covered().map(|w| w.t_from).min() {
+        Some(first) if of.history.t_from.is_none() => {
+            let read: u64 = covered().map(|w| w.t_to.saturating_sub(w.t_from)).sum();
+            let since = axis.to.saturating_sub(first);
+            HistoryReach {
+                t_from: Some(first),
+                uncovered_s: Some(since.saturating_sub(read)),
+                ..of.history
+            }
+        }
+        _ => of.history,
+    }
+}
+
 /// The table of the relays with their bands: a row for each relay, whatever the method, or, with `is_one` on the page of
 /// the one relay that they are of, for each of its methods.
 pub(super) fn relays(
@@ -414,17 +432,17 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
-        history: Option<&'a HistoryReach>,
+        history: Option<HistoryReach>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
     }
-    fn of_relay(relay: &RelayCoverage) -> Row<'_> {
+    fn of_relay(relay: &RelayCoverage, axis: Period) -> Row<'_> {
         Row {
             band: Band::of_relay(relay),
             relay,
             method: "",
-            history: Some(&relay.history),
+            history: Some(reach(relay, axis)),
             windows: &relay.windows,
             covered: relay.covered_of_asked,
             refused: relay.refused,
@@ -449,7 +467,7 @@ pub(super) fn relays(
     let rows: Vec<Row<'_>> = if is_one {
         items.iter().flat_map(of_methods).collect()
     } else {
-        items.iter().map(of_relay).collect()
+        items.iter().map(|relay| of_relay(relay, axis)).collect()
     };
     let frame = Frame {
         id: "bands",

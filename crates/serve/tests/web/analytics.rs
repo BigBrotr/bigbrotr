@@ -1451,6 +1451,12 @@ async fn a_long_time_ends_at_the_newest_month() {
                     text.contains("Earlier ones, from August 2018 on"),
                     "{target}: {text}"
                 );
+                // the list of the authors has room for some months alone: the newest ones, the newest first
+                let mut authors = rows(&of, "authors").into_iter().map(|row| row[2].clone());
+                if target.contains("absence") {
+                    assert_eq!(authors.next().unwrap(), "2026-11");
+                    assert_eq!(authors.next().unwrap(), "2026-10");
+                }
             }
             months.append(&mut found);
             found = months;
@@ -1469,7 +1475,7 @@ async fn a_long_time_ends_at_the_newest_month() {
         assert_eq!(days.len(), 400, "{target}");
         let text = words(&of);
         assert!(
-            text.contains("back 400 days at most. Earlier ones, from 10 January 2025 on"),
+            text.contains("back 400 days at most. Earlier ones, from 9 January 2025 on"),
             "{target}: {text}"
         );
     }

@@ -7,9 +7,10 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc, RelayState,
-    SeenOnNoOther, StatsRelayDoc,
+    CollectionRole, DayEvents, Health, HealthDay, MissingWord, Received, RelayAlert, RelayDoc,
+    RelayState, SeenOnNoOther, StatsRelayDoc,
 };
+use bigbrotr_core::relay_state::NotAsked;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
@@ -75,9 +76,27 @@ pub(super) struct Of<'a> {
     /// The request, for the links of a list.
     pub address: &'a Address,
     pub now_ms: i64,
+    /// Why no event of the relay is counted, once its document is read.
+    pub not_collected: &'a str,
 }
 
 impl Of<'_> {
+    /// Why a block of the relay has no data here.
+    pub(super) fn why(&self, word: MissingWord) -> missing::Reason {
+        let text = match word {
+            MissingWord::NotCollected => self.not_collected,
+            MissingWord::NotMeasured => "no census round checks this relay from here",
+            MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
+            MissingWord::NotYet => "the daily count has not come to it",
+            MissingWord::Failed => "the last count of it failed, and it is tried again",
+            _ => "the document of the relay has no value here",
+        };
+        missing::Reason {
+            text: text.to_owned(),
+            fix: None,
+        }
+    }
+
     pub(super) fn path(&self) -> String {
         link("/relays", self.url, None)
     }
@@ -119,6 +138,7 @@ pub(super) async fn relay(
         visit: &visit,
         address: &address,
         now_ms,
+        not_collected: "",
     };
     let (q, budget) = (visit.query(), visit.budget());
     let read = relay_tabs::read(tab, &of, &list);
@@ -129,6 +149,11 @@ pub(super) async fn relay(
         return Ok(Html::of(&AliasPage::new(base, &of, &doc)));
     }
     let read = read?;
+    let not_collected = not_collected(&visit, &doc).await;
+    let of = Of {
+        not_collected: &not_collected,
+        ..of
+    };
     let part = match &read {
         relay_tabs::Read::Summary(stats) => summary(&of, &app, &doc, stats.as_deref()),
         read => relay_tabs::part(&of, &doc, read, &list),
@@ -525,10 +550,10 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
             None | Some(MissingWord::NotYet | MissingWord::Failed) => {
                 words(Html::of(&SoFar(doc.received)))
             }
-            Some(word) => words(state::block("Events seen", word, &why(word))),
+            Some(word) => words(state::block("Events seen", word, &of.why(word))),
         },
     };
-    let health = health(doc, last);
+    let health = health(of, doc, last);
     let agent = app.installation.user_agent();
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
@@ -587,23 +612,41 @@ pub(super) fn month_of(doc: &RelayDoc) -> Option<&str> {
     month.map(String::as_str)
 }
 
-/// Why a block of one relay has no data here.
-pub(super) fn why(word: MissingWord) -> missing::Reason {
-    let text = match word {
-        MissingWord::NotCollected => {
-            "this installation does not collect from this relay: it is not active, the list of relays to collect does \
-             not name it, its network is off, or collect is off"
-        }
-        MissingWord::NotMeasured => "no census round checks this relay from here",
-        MissingWord::NotRecorded => "the relays of an event were not recorded in these days",
-        MissingWord::NotYet => "the daily count has not come to it",
-        MissingWord::Failed => "the last count of it failed, and it is tried again",
-        _ => "the document of the relay has no value here",
-    };
-    missing::Reason {
-        text: text.to_owned(),
-        fix: None,
+/// The one cause why no event of the relay is counted. Of a relay that is collected, it is the kind that a block counts.
+async fn not_collected(visit: &Visit, doc: &RelayDoc) -> String {
+    if doc.collected {
+        return "this installation collects from the relay, but not a kind that this counts"
+            .to_owned();
     }
+    // with no answer of PostgreSQL the relay has its own cause, but for the list
+    let here = visit.query().collection().await.ok();
+    if let Some(here) = &here
+        && !here.roles.contains(&CollectionRole::Collect)
+    {
+        return missing::reason(MissingWord::NotCollected, missing::Part::Record, here).text;
+    }
+    let cause = match (doc.state, doc.not_asked) {
+        (RelayState::Alias, _) => "the address is another name of a relay",
+        (RelayState::Blocked, _) => "the operator of this installation blocked the relay",
+        (_, Some(word @ NotAsked::NetworkOff)) => word.says(doc.network),
+        (_, Some(NotAsked::Imported)) => {
+            "an import brought the relay, and no check has said that it answers"
+        }
+        (RelayState::Dormant, None) => {
+            "the relay is dormant, and this installation collects from active relays alone"
+        }
+        (RelayState::Active, None) => match here.and_then(|here| here.relays) {
+            Some(1) => return "this installation collects from one relay, not this one".to_owned(),
+            Some(n) => {
+                let n = fmt::count(n);
+                return format!(
+                    "it is none of the {n} relays that this installation collects from"
+                );
+            }
+            None => "this installation does not collect from the relay now",
+        },
+    };
+    cause.to_owned()
 }
 
 /// Words in the place of a chart.
@@ -615,11 +658,11 @@ fn words(figure: Html) -> Chart {
 }
 
 /// The rounds of the last 30 closed days, or the words for none.
-fn health(doc: &RelayDoc, last: i64) -> Chart {
+fn health(of: &Of<'_>, doc: &RelayDoc, last: i64) -> Chart {
     let days = doc.health_days.as_deref().unwrap_or_default();
     if days.is_empty() && !relay_facts::is_measured(doc) {
         let word = MissingWord::NotMeasured;
-        return words(state::block("Health and reach", word, &why(word)));
+        return words(state::block("Health and reach", word, &of.why(word)));
     }
     if days.is_empty() {
         return words(say("No closed day has a census round of this relay yet."));

@@ -26,7 +26,7 @@ use super::html::{self, Html};
 use super::question::of_relay::{self, Answered, OfRelay};
 use super::relay_cells as cells;
 use super::relay_facts as facts;
-use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
+use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics};
 use super::state::{self, Lens};
 use crate::http::Problem;
 use crate::http::api::{clock, relays::hash};
@@ -170,7 +170,7 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
         },
         Read::Checks(checks) => of_checks(of, doc, checks, list),
         Read::Collection(stats, coverage, answered) => {
-            let answered = answered.blocks(of.visit.context(), of.url);
+            let answered = answered.blocks(of);
             of_collection(of, doc, (stats.as_deref(), coverage), answered)
         }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
@@ -600,22 +600,26 @@ fn of_collection(
 ) -> Part {
     let more = answered.each_mut().map(|block| block.source.take());
     let collection = doc.collection.as_ref();
-    let history = collection.and_then(|c| c.history.as_ref());
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = filter_of(of);
-    let bands = match (&coverage.items, &coverage.complete_to) {
+    // the document of a relay that is not collected now has no history, and the band has what was read before
+    let (bands, reach) = match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
             let axis = coverage::axis(items, &filter, to);
-            Some(coverage::relays(of.visit.context(), items, axis, true))
+            let bands = coverage::relays(of.visit.context(), items, axis, true);
+            let reach = items.first().map(|item| coverage::reach(item, axis));
+            (Some(bands), reach)
         }
-        _ => None,
+        _ => (None, None),
     };
+    let reach = reach.or_else(|| Some(collection?.history.as_ref()?.reach));
+    let reach = reach.unwrap_or_default();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Collection {
         missing: (!doc.collected)
-            .then(|| state::block("What the record has of this relay", word, &why(word))),
+            .then(|| state::block("What the record has of this relay", word, &of.why(word))),
         removals: Removed::months(doc, stats),
         declared,
         delays: delays(
@@ -625,8 +629,8 @@ fn of_collection(
         ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
-        history: fmt::said(&history.map(|h| h.reach).unwrap_or_default().to_string()),
-        is_asked: history.is_some_and(|h| h.reach.t_from.is_some()),
+        history: fmt::said(&reach.to_string()),
+        is_asked: reach.t_from.is_some(),
         answered: answered.into(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
@@ -768,7 +772,8 @@ fn of_sessions(
     let is_empty = week.items.is_empty() && sessions.items.is_empty();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Sessions {
-        missing: (!doc.collected && is_empty).then(|| state::block("Sessions", word, &why(word))),
+        missing: (!doc.collected && is_empty)
+            .then(|| state::block("Sessions", word, &of.why(word))),
         week: by_status
             .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
             .collect(),
@@ -918,7 +923,7 @@ fn of_documents(
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {
             let word = MissingWord::NotMeasured;
-            state::block("NIP-11 document", word, &why(word))
+            state::block("NIP-11 document", word, &of.why(word))
         }
         Some(check) => state::unknown(&match &check.reason {
             Some(reason) => format!("no document: the last check says {}", fmt::visible(reason)),

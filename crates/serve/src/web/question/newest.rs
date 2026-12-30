@@ -11,6 +11,9 @@ use super::over_time::{Earlier, MOST_DAYS, MOST_MONTHS};
 use super::own::{Own, start_of, word};
 use crate::web::fmt;
 
+/// The reads of the newest periods, each of half as many as the one before.
+const TRIES: usize = 3;
+
 /// What the document of a chart has room for.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
@@ -50,7 +53,8 @@ pub(super) struct Newest<D> {
 }
 
 /// The periods of `asked`. Where one page of the document does not have them all, the newest ones that it has room for, if
-/// one of them has a number. A reader who asks for fewer rows, or for the page after a cursor, walks the document from its first period on.
+/// one of them has a number. A reader who asks for fewer rows, or for the page after a cursor, walks the document
+/// from its first period on.
 pub(super) async fn newest<D: ByMonth, F: Future<Output = Result<D, ReadError>>>(
     own: &Own,
     asked: Range,
@@ -62,9 +66,35 @@ pub(super) async fn newest<D: ByMonth, F: Future<Output = Result<D, ReadError>>>
     if !doc.goes_on() || is_walk {
         return Ok(Newest { doc, earlier: None });
     }
-    let most = room.periods();
     let counted_to = Date::parse_day(doc.as_of()).and_then(|day| u16::try_from(day.days()).ok());
-    let Some((start, range)) = own.newest_periods(asked, (room.period, most), counted_to) else {
+    let mut most = room.periods();
+    let mut found = None;
+    let mut reads = 0;
+    while reads < TRIES {
+        let Some((start, range)) = own.newest_periods(asked, (room.period, most), counted_to)
+        else {
+            if most == 1 {
+                break;
+            }
+            // the request has no more periods than that
+            most = most.div_ceil(2);
+            continue;
+        };
+        reads += 1;
+        let late = read(range).await?;
+        if late.months().next().is_none() {
+            // an archive that ends long ago: its first page says more than a chart with no column
+            break;
+        }
+        // a page of authors can end before its rows do
+        let is_whole = !late.goes_on() || most == 1;
+        found = Some((late, start, most));
+        if is_whole {
+            break;
+        }
+        most = most.div_ceil(2);
+    }
+    let Some((late, start, most)) = found else {
         return Ok(Newest { doc, earlier: None });
     };
     let name = |start: i64| match (room.period, fmt::civil(start)) {
@@ -78,11 +108,6 @@ pub(super) async fn newest<D: ByMonth, F: Future<Output = Result<D, ReadError>>>
         until: start_of(room.period, start - 1),
         from: Some(start_of(room.period, start)),
     };
-    let late = read(range).await?;
-    if late.months().next().is_none() {
-        // an archive that ends long ago: its first page says more than a chart with no column
-        return Ok(Newest { doc, earlier: None });
-    }
     Ok(Newest {
         doc: late,
         earlier: Some(earlier),
